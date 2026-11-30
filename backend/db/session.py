@@ -249,6 +249,7 @@ def admin_schema_ready() -> bool:
             connection.execute(text("SELECT shared_key_id, owner_id, week, state, reserved_nano_usd, cost_nano_usd FROM shared_model_charges LIMIT 0"))
             connection.execute(text("SELECT version, mode, cursor FROM shared_key_pool LIMIT 0"))
             connection.execute(text("SELECT enabled, upstream_exhausted, limit_cents, held_nano_usd, spent_nano_usd FROM shared_keys LIMIT 0"))
+            connection.execute(text("SELECT id, key_id, model, reserved_nano_usd FROM closed_account_key_holds LIMIT 0"))
         return len(expected) == 1 and actual == expected
     except Exception:
         return False

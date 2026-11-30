@@ -8,7 +8,7 @@ from sqlalchemy import func, select, text
 from backend.config import settings
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.session import session_scope
-from backend.db.shared_key_models import SharedKey, SharedKeyPool
+from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyPool
 from backend.security.secrets import EncryptedSecret, decrypt_secret
 from backend.services.model_quota import ModelQuotaError
 
@@ -155,7 +155,31 @@ def settle_key(session, charge):
     if not charge.shared_key_id or charge.state not in {"released", "settled"}:
         return
     session.get(SharedKeyPool, POOL_ID, with_for_update=True)
-    row = session.get(SharedKey, charge.shared_key_id)
+    apply_key_cost(session, charge.shared_key_id, charge.reserved_nano_usd, charge.cost_nano_usd or 0)
+
+
+def apply_key_cost(session, key_id, reserved, cost):
+    """Apply one terminal settlement under the caller's pool lock."""
+    row = session.get(SharedKey, key_id)
     if row:
-        row.held_nano_usd -= charge.reserved_nano_usd
-        row.spent_nano_usd += charge.cost_nano_usd or 0
+        row.held_nano_usd -= reserved
+        row.spent_nano_usd += cost
+
+
+def closed_hold_id(owner, charge_id):
+    # The random charge ID disappears with the personal ledger. A late caller
+    # needs both original identities to redeem this one-time settlement.
+    return sha256(f"{owner}\0{charge_id}".encode()).hexdigest()
+
+
+def detach_unsettled_key_holds(session, owner):
+    # Account closure already holds the user lock. Serialize key deletion in
+    # the same owner -> pool order used for reservation and settlement.
+    pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+    if pool is None:
+        return
+    charges = select(Charge).join(SharedKey, Charge.shared_key_id == SharedKey.id).where(
+        Charge.owner_id == owner, Charge.state.in_(("reserved", "unknown")))
+    for charge in session.scalars(charges):
+        session.add(ClosedAccountKeyHold(id=closed_hold_id(owner, charge.id), key_id=charge.shared_key_id,
+                                         model=charge.model, reserved_nano_usd=charge.reserved_nano_usd))

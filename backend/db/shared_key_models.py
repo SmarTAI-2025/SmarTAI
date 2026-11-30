@@ -1,5 +1,5 @@
 """Private platform credential inventory and durable per-key spend."""
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Integer, String, Text, false
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.db.base import Base
@@ -27,3 +27,12 @@ class SharedKey(Base):
     spent_nano_usd: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     held_nano_usd: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     __table_args__ = (CheckConstraint("spent_nano_usd >= 0 AND held_nano_usd >= 0 AND (limit_cents IS NULL OR limit_cents >= 0)", name="ck_shared_key_balances"),)
+
+
+class ClosedAccountKeyHold(Base):
+    """Only outstanding platform liability survives deletion of the personal ledger."""
+    __tablename__ = "closed_account_key_holds"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("shared_keys.id", ondelete="CASCADE"), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    reserved_nano_usd: Mapped[int] = mapped_column(BigInteger, nullable=False)
