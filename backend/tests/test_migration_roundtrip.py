@@ -42,8 +42,11 @@ def test_answer_identity_backfills_existing_rows_and_refuses_lossy_downgrade(tmp
     engine.dispose()
 
 
-@pytest.mark.parametrize("previous_head", ["0018_knowledge_ingestion", "0019_admin_usage_events", "0022_account_closures"])
-def test_admin_knowledge_merge_preserves_existing_users(previous_head, tmp_path, monkeypatch):
+@pytest.mark.parametrize("previous_head", [
+    "0018_knowledge_ingestion", "0019_admin_usage_events", "0022_account_closures",
+    "0036_shared_keys", "0038_byok_route_catalog",
+])
+def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkeypatch):
     from sqlalchemy import create_engine, inspect, text
     url = f"sqlite:///{tmp_path / 'existing.db'}"
     cfg = _alembic_config(url, monkeypatch)
@@ -54,8 +57,11 @@ def test_admin_knowledge_merge_preserves_existing_users(previous_head, tmp_path,
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0038_byok_route_catalog"]
-    assert {"admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration", "user_storage_configuration"} <= set(inspect(engine).get_table_names())
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0039_merge_byok_shared_keys"]
+    assert {
+        "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
+        "user_storage_configuration", "byok_connections", "shared_keys",
+    } <= set(inspect(engine).get_table_names())
 
 
 def _alembic_config(db_url: str, monkeypatch) -> Config:
@@ -256,7 +262,7 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0038_byok_route_catalog"
+        "0039_merge_byok_shared_keys"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")
