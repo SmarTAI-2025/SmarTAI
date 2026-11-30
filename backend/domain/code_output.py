@@ -209,13 +209,15 @@ def _edited_output_parts(stem, source):
     return block, *inputs[0], choices, "\n".join(instructions).strip()
 
 
-def rebind_edited_code_output(previous, stem, *, original_stem):
+def rebind_edited_code_output(previous, stem, *, original_stem, display_only=False):
     """Reuse the previous form only while its source instructions still match."""
     unavailable = CodeOutputQuestion(stem_sha256=stem_digest(stem))
     descriptor = CodeOutputQuestion.model_validate(previous)
     source = descriptor.source
     if source is None or descriptor.stem_sha256 != stem_digest(original_stem):
         return unavailable
+    if display_only:
+        return bind_code_output(source, stem=stem, document=stem)
     original = _edited_output_parts(original_stem, source)
     edited = _edited_output_parts(stem, source)
     if not original or not edited or original[1:3] != (source.input_quote, source.stdin):

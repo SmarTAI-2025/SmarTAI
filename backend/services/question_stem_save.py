@@ -226,12 +226,10 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
     prior = saved_draft(problem_from_question(question), allow_incomplete_alternative=True)
     source, teacher_policy = _generation_input(question, before, patch, prior, edited)
     if "stem" in edited and before.get("code_output"):
-        from backend.domain.code_output import bind_code_output, rebind_edited_code_output
-        previous = before["code_output"]
-        if "stem" in semantic:
-            descriptor = rebind_edited_code_output(previous, source["stem"], original_stem=before["stem"])
-        else:
-            descriptor = bind_code_output(previous.get("source"), stem=source["stem"], document=source["stem"])
+        from backend.domain.code_output import rebind_edited_code_output
+        descriptor = rebind_edited_code_output(
+            before["code_output"], source["stem"], original_stem=before["stem"], display_only="stem" not in semantic,
+        )
         result["code_output"] = descriptor.model_dump(mode="json")
         source["code_output"] = result["code_output"]
     source["ai_completion_provenance"] = provenance

@@ -644,6 +644,10 @@ def _prose_scoring_text(stem):
     stem = re.sub(r"(?<=[\u3400-\u9fff])[，,。](?=(?:请)?(?:返回|计算|求出|输出|说明|证明))", "。", stem)
     stem = re.sub(r"(?<=\w)[ \t]{2,}(?=\w)", " ", stem)
     stem = re.sub(r"(?m)^(?:请(?=计算|求出|返回|说明|证明)|[Pp]lease (?=[a-z]))", "", stem)
+    # An ASCII bang can be a factorial on a Chinese variable. Recognize it
+    # as punctuation only at the end of an explicit prose instruction.
+    stem = re.sub(r"((?:写出|指出|列出|给出|说明|解释|描述)(?:其|该题的?|本题的?|你的|计算|求解)?"
+                  r"(?:对称轴|理由|原因|过程|步骤|结论|答案|方法|思路))!+(?=[ \t]*(?:\n|$))", r"\1", stem)
     # The ideographic full stop is sentence punctuation even after a formula.
     # Keep ASCII dots, factorials and code punctuation significant.
     stem = re.sub(r"。+(?=[ \t]*(?:\n|$|[(（][0-9a-zA-Z一二三四五六七八九十]+[)）]))", "", stem)

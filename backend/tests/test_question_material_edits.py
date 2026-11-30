@@ -88,6 +88,7 @@ def test_semantic_tokens_survive_display_comparison(old, new):
 
 @pytest.mark.parametrize("old,new", [
     ("设甲为 4，计算甲!", "设甲为 4，计算甲"),
+    ("写出甲乙!", "写出甲乙"),
     ("Read a regex pattern:\nfoo.", "Read a regex pattern:\nfoo"),
     (r'打印 "he said \"two  spaces\""', r'打印 "he said \"two spaces\""'),
 ])
@@ -204,3 +205,27 @@ def test_edited_program_input_and_grading_form_stay_bound_to_the_whole_question(
     assert rebind(old + "\nInput: 5") is None
     changed = old.replace("given program?", "given program? Explain how the program reaches the output.")
     assert rebind(changed) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matched", [False, True], ids=["obsolete-blank", "current-explanation"])
+async def test_display_edit_preserves_only_the_original_grading_form(edit, monkeypatch, matched):
+    from backend.domain.code_output import bind_code_output, stem_digest
+    from backend.tests.test_code_output_grading import source_question
+
+    owner, task, _, _ = edit
+    actual_stem, _ = source_question("explanation")
+    previous_stem, candidate = source_question("explanation" if matched else "blank")
+    descriptor = bind_code_output(candidate, stem=previous_stem, document=previous_stem)
+    assignment_repository.update_question(
+        task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,
+        type="推理题", stem=actual_stem, source={"presentation": {"code_output": descriptor.model_dump()}},
+    )
+    edited_stem = actual_stem.replace("reaches the output.", "reaches the output")
+    assert not semantic_text_edits({"stem": actual_stem}, {"stem": edited_stem})
+    submit(edit, stem=edited_stem)
+    await run_once(worker(monkeypatch, None))
+    assert status(edit)["status"] == "done", status(edit)
+    saved = current(edit).source["presentation"]["code_output"]
+    assert saved["stem_sha256"] == stem_digest(edited_stem)
+    assert saved["source"] == (candidate if matched else None)
