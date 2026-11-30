@@ -30,7 +30,8 @@ from backend.db.provider_repository import (
     delete_provider_config,
     get_default_provider_id,
     get_provider_config,
-    list_provider_configs,
+    CustomProviderLimitReached,
+    require_custom_provider_slot,
     set_default_provider_id,
     set_provider_enabled,
     set_provider_verification,
@@ -276,18 +277,20 @@ def add_byok_connection(request: CreateByokConnection, current: User = Depends(r
     base_url, identity, protocol = _validate_provider_request(
         request.provider_type, request.base_url, request.wire_protocol,
     )
-    if is_user_defined_provider_endpoint(request.provider_type, base_url, protocol):
-        custom_count = sum(is_user_defined_provider_endpoint(
-            row.provider_type, row.base_url, row.wire_protocol,
-        ) for row in byok_repository.list_connections(current.id))
-        if custom_count >= settings.custom_provider_max_per_owner:
-            raise HTTPException(409, detail={"code": "custom_provider_limit_reached"})
-    catalog = _discovery(current.id, request.provider_type, base_url, protocol, key)
-    record = byok_repository.create_connection(
-        current.id, provider_type=request.provider_type, base_url=base_url, endpoint_identity=identity,
-        protocol=protocol, display_name=(request.display_name or "").strip() or None,
-        rpm=request.rpm, api_key=key, master_key=master_key, catalog=catalog,
-    )
+    try:
+        if is_user_defined_provider_endpoint(request.provider_type, base_url, protocol):
+            from backend.db.session import session_scope
+            # Avoid probing a service when this owner is already at capacity.
+            with session_scope() as session:
+                require_custom_provider_slot(session, current.id)
+        catalog = _discovery(current.id, request.provider_type, base_url, protocol, key)
+        record = byok_repository.create_connection(
+            current.id, provider_type=request.provider_type, base_url=base_url, endpoint_identity=identity,
+            protocol=protocol, display_name=(request.display_name or "").strip() or None,
+            rpm=request.rpm, api_key=key, master_key=master_key, catalog=catalog,
+        )
+    except CustomProviderLimitReached as exc:
+        raise HTTPException(409, detail={"code": "custom_provider_limit_reached"}) from exc
     return _connection_view(record)
 
 
@@ -387,45 +390,14 @@ def add_key(
     )
     if not settings.provider_encryption_key:
         raise provider_encryption_not_configured_error(api_key_was_submitted=True)
-    if is_user_defined_provider_endpoint(
-        request.provider_type,
-        base_url,
-        wire_protocol,
-    ):
-        stored_configs = list_provider_configs(
-            current.id,
-            master_key=settings.provider_encryption_key,
-        )
-        custom_configs = [
-            stored
-            for stored in stored_configs
-            if is_user_defined_provider_endpoint(
-                stored.config.provider_type,
-                stored.config.base_url,
-                stored.config.wire_protocol,
-            )
-        ]
-        already_exists = any(
-            stored.config.provider_type == request.provider_type
-            and stored.config.wire_protocol == wire_protocol
-            and stored.config.endpoint_identity == endpoint_identity
-            and stored.config.model == model
-            for stored in custom_configs
-        )
-        if (
-            not already_exists
-            and len(custom_configs) >= settings.custom_provider_max_per_owner
-        ):
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                detail={"code": "custom_provider_limit_reached"},
-            )
     try:
         record = upsert_provider_config(
             current.id,
             config,
             master_key=settings.provider_encryption_key,
         )
+    except CustomProviderLimitReached as exc:
+        raise HTTPException(409, detail={"code": "custom_provider_limit_reached"}) from exc
     except IntegrityError as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -628,6 +600,8 @@ def update_provider(
             config,
             master_key=settings.provider_encryption_key,
         )
+    except CustomProviderLimitReached as exc:
+        raise HTTPException(409, detail={"code": "custom_provider_limit_reached"}) from exc
     except IntegrityError as exc:
         # Unique (owner, provider_type, model) conflicts are the only expected
         # persistence failure here. Keep the response stable and do not expose

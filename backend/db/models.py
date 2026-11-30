@@ -281,6 +281,7 @@ class ByokConnectionRecord(Base):
     rpm: Mapped[int] = mapped_column(Integer, nullable=False)
     models: Mapped[list[dict]] = mapped_column(JSON, nullable=False)
     catalog_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    catalog_revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     adaptive_limits: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
     updated_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)

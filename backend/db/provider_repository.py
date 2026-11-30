@@ -7,10 +7,11 @@ from dataclasses import dataclass
 from sqlalchemy import func, literal, select, update
 from sqlalchemy.exc import IntegrityError
 
-from backend.db.models import ByokConnectionRecord, ProviderConfigRecord, ProviderPreferenceRecord, SharedProviderAdmissionRecord
+from backend.config import settings
+from backend.db.models import ByokConnectionRecord, ProviderConfigRecord, ProviderPreferenceRecord, SharedProviderAdmissionRecord, UserRecord
 from backend.db.session import session_scope
 from backend.llm.endpoint_policy import (
-    normalize_provider_endpoint,
+    is_user_defined_provider_endpoint, normalize_provider_endpoint,
 )
 from backend.llm.provider_catalog import effective_wire_protocol
 from backend.models import ProviderConfig
@@ -27,6 +28,27 @@ class StoredProviderConfig:
     updated_at: float | None = None
     adaptive_limits: dict | None = None
     connection_updated_at: float | None = None
+
+
+class CustomProviderLimitReached(RuntimeError):
+    """The owner's saved custom credentials have used all available slots."""
+
+
+def lock_provider_owner(session, owner_id):
+    # The same first write serializes concurrent registrations on SQLite and PostgreSQL.
+    session.execute(update(UserRecord).where(UserRecord.id == owner_id).values(updated_at=UserRecord.updated_at))
+
+
+def require_custom_provider_slot(session, owner_id):
+    connections = select(
+        ByokConnectionRecord.provider_type, ByokConnectionRecord.base_url, ByokConnectionRecord.wire_protocol,
+    ).where(ByokConnectionRecord.owner_id == owner_id)
+    legacy = select(
+        ProviderConfigRecord.provider_type, ProviderConfigRecord.base_url, ProviderConfigRecord.wire_protocol,
+    ).where(ProviderConfigRecord.owner_id == owner_id, ProviderConfigRecord.byok_connection_id.is_(None))
+    used = sum(is_user_defined_provider_endpoint(*row) for row in session.execute(connections.union_all(legacy)))
+    if used >= settings.custom_provider_max_per_owner:
+        raise CustomProviderLimitReached()
 
 
 class DefaultProviderReplacementRequired(RuntimeError):
@@ -192,6 +214,9 @@ def upsert_provider_config(
     now = time.time()
     endpoint_identity, wire_protocol = _route_identity(config)
     with session_scope() as session:
+        custom = is_user_defined_provider_endpoint(config.provider_type, config.base_url, wire_protocol)
+        if custom:
+            lock_provider_owner(session, owner_id)
         record = session.scalar(select(ProviderConfigRecord).where(
             ProviderConfigRecord.owner_id == owner_id,
             ProviderConfigRecord.provider_type == config.provider_type,
@@ -201,6 +226,8 @@ def upsert_provider_config(
             ProviderConfigRecord.byok_connection_id.is_(None),
         ))
         if record is None:
+            if custom:
+                require_custom_provider_slot(session, owner_id)
             record = ProviderConfigRecord(
                 id=uuid.uuid4().hex,
                 owner_id=owner_id,
@@ -297,6 +324,9 @@ def update_provider_config(
     now = time.time()
     endpoint_identity, wire_protocol = _route_identity(config)
     with session_scope() as session:
+        custom = is_user_defined_provider_endpoint(config.provider_type, config.base_url, wire_protocol)
+        if custom:
+            lock_provider_owner(session, owner_id)
         record = session.scalar(select(ProviderConfigRecord).where(
             ProviderConfigRecord.id == provider_id,
             ProviderConfigRecord.owner_id == owner_id,
@@ -304,6 +334,8 @@ def update_provider_config(
         ))
         if record is None:
             return None
+        if custom and not is_user_defined_provider_endpoint(record.provider_type, record.base_url, record.wire_protocol):
+            require_custom_provider_slot(session, owner_id)
         encrypted = encrypt_secret(
             config.api_key,
             master_key=master_key,

@@ -8,9 +8,10 @@ import uuid
 from sqlalchemy import select, update
 
 from backend.db.models import ByokConnectionRecord, ProviderConfigRecord
-from backend.db.provider_repository import _prepare_default_for_removal
+from backend.db.provider_repository import _prepare_default_for_removal, lock_provider_owner, require_custom_provider_slot
 from backend.db.session import session_scope
 from backend.llm.concurrency import initial_concurrency
+from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.llm.model_discovery import ModelCatalog
 from backend.llm.official_reasoning import manual_model_efforts
 from backend.security.secrets import EncryptedSecret, decrypt_secret, encrypt_secret
@@ -73,6 +74,9 @@ def create_connection(owner_id: str, *, provider_type: str, base_url: str | None
     )
     _replace_key(record, api_key, master_key)
     with session_scope() as session:
+        if is_user_defined_provider_endpoint(provider_type, base_url, protocol):
+            lock_provider_owner(session, owner_id)
+            require_custom_provider_slot(session, owner_id)
         session.add(record)
     return record
 
@@ -82,12 +86,13 @@ def update_connection(previous: ByokConnectionRecord, *, api_key: str | None, ma
     """Commit a directory refresh only if the credential still matches."""
     with session_scope() as session:
         record = _locked_connection(session, previous.owner_id, previous.id, revision=previous.updated_at)
-        if record is None:
+        if record is None or record.catalog_revision != previous.catalog_revision:
             return None
+        record.catalog_revision += 1
         if api_key is not None:
             _replace_key(record, api_key, master_key)
             record.adaptive_limits = None
-        if catalog.models or api_key is not None:
+        if catalog.models or catalog.status == "empty" or api_key is not None:
             record.models = catalog.models
         record.catalog_status = catalog.status
         if api_key is not None or rpm != record.rpm or display_name != record.display_name:
