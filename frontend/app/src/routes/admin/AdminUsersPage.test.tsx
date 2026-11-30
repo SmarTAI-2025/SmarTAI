@@ -72,6 +72,21 @@ describe("AdminUsersPage", () => {
     expect(screen.getByText("禁止登录")).toBeInTheDocument();
   });
 
+  it("filters the server query by account identity and switches sort direction", async () => {
+    mockUsers(users);
+    const user = userEvent.setup();
+    renderPage();
+    await user.selectOptions(screen.getByLabelText("账号类型"), "registered");
+    expect(useAdminUsers).toHaveBeenLastCalledWith(expect.objectContaining({ account_type: "registered", page: 1 }));
+    await user.selectOptions(screen.getByLabelText("账号类型"), "demo");
+    const email = screen.getByRole("button", { name: "按邮箱排序" });
+    await user.click(email);
+    expect(email.closest("th")).toHaveAttribute("aria-sort", "ascending");
+    await user.click(email);
+    expect(email.closest("th")).toHaveAttribute("aria-sort", "descending");
+    expect(useAdminUsers).toHaveBeenLastCalledWith(expect.objectContaining({ account_type: "demo", sort_by: "email", direction: "desc", page: 1 }));
+  });
+
   it("filters by role via the select", async () => {
     mockUsers(users);
     const user = userEvent.setup();
@@ -79,6 +94,6 @@ describe("AdminUsersPage", () => {
     await user.selectOptions(screen.getByDisplayValue("全部"), "teacher");
     // The hook is mocked; we assert the filter call shape by checking the
     // selected option is now teacher (the page passes role into the hook).
-    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("teacher");
+    expect((screen.getByRole("combobox", { name: "角色" }) as HTMLSelectElement).value).toBe("teacher");
   });
 });
