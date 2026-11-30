@@ -26,6 +26,7 @@ for (const width of [1280, 390]) {
       ...manual, id: "official", provider_type: "minimax", display_name: "MiniMax",
       base_url: null, endpoint_identity: "https://api.minimax.cn/v1", catalog_status: "partial",
       models: [{ id: "MiniMax-M3", reasoning_efforts: ["none"] }],
+      unavailable_model_ids: ["fixture-no-text-output"],
       manual_model_efforts: { "MiniMax-M3.1-Flash": ["low", "medium", "high", "xhigh", "max"] },
     };
     const connections: ByokConnection[] = [manual, official];
@@ -171,6 +172,9 @@ for (const width of [1280, 390]) {
     await effort.selectOption("none");
     await page.getByRole("button", { name: "Enter ID" }).click();
     const input = page.getByRole("textbox", { name: "Model ID" });
+    await input.fill("fixture-no-text-output");
+    await expect(page.getByText("This model is unavailable in this catalog.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Set as default model" })).toBeDisabled();
     await input.fill("MiniMax-M3.1-Flash");
     await expect(effort.locator("option")).toHaveText(["Provider default", "Low", "Medium", "High", "Extra high", "Maximum"]);
     await effort.selectOption("max");

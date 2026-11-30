@@ -311,6 +311,7 @@ class ProviderConfigRecord(Base):
         index=True,
     )
     reasoning_effort: Mapped[str | None] = mapped_column(String(16))
+    byok_catalog_entry: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     route_variant: Mapped[str] = mapped_column(String(96), nullable=False, server_default="legacy")
     encrypted_api_key: Mapped[str | None] = mapped_column(Text)
     nonce: Mapped[str | None] = mapped_column(String(128))

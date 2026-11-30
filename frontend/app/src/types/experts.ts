@@ -123,6 +123,7 @@ export interface ByokConnection {
   display_name: string | null;
   rpm: number;
   manual_model_efforts?: Record<string, ReasoningEffort[]>;
+  unavailable_model_ids?: string[];
   models: { id: string; reasoning_efforts: ReasoningEffort[] }[];
   catalog_status: "ready" | "partial" | "unavailable" | "empty" | "timeout" | "rate_limited" | "denied";
 }

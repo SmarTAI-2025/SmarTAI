@@ -103,7 +103,7 @@ def _first_enabled_route(session, owner_id: str, *, exclude: str | None = None, 
     from backend.db.byok_repository import model_selection_error
 
     query = select(ProviderConfigRecord.id, ProviderConfigRecord.byok_connection_id,
-                   ProviderConfigRecord.model, ProviderConfigRecord.reasoning_effort).where(
+                   ProviderConfigRecord.model, ProviderConfigRecord.reasoning_effort, ProviderConfigRecord.byok_catalog_entry).where(
         ProviderConfigRecord.owner_id == owner_id, ProviderConfigRecord.enabled.is_(True),
     )
     if exclude is not None:
@@ -114,7 +114,9 @@ def _first_enabled_route(session, owner_id: str, *, exclude: str | None = None, 
         if route.byok_connection_id is None:
             return route.id
         connection = session.get(ByokConnectionRecord, route.byok_connection_id)
-        if connection and connection.owner_id == owner_id and not model_selection_error(connection, route.model, route.reasoning_effort):
+        if connection and connection.owner_id == owner_id and not model_selection_error(
+            connection, route.model, route.reasoning_effort, bound=route.byok_catalog_entry,
+        ):
             return route.id
     return None
 
@@ -281,7 +283,8 @@ def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | Non
         updated_at=record.updated_at,
         adaptive_limits=connection.adaptive_limits if connection else record.adaptive_limits,
         connection_updated_at=connection.updated_at if connection else None,
-        selection_error=model_selection_error(connection, record.model, record.reasoning_effort) if connection else None,
+        selection_error=model_selection_error(connection, record.model, record.reasoning_effort,
+                                              bound=record.byok_catalog_entry) if connection else None,
     )
 
 

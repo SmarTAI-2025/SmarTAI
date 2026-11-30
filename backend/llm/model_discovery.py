@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,7 +19,7 @@ from backend.llm.official_reasoning import OFFICIAL_MODEL_EFFORTS
 from backend.models import ProviderConfig
 
 EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-_MAX_MODELS = 1000
+MAX_CATALOG_MODELS = 1000
 _MAX_BYTES = 2 * 1024 * 1024
 _TIMEOUT = 8.0
 
@@ -28,6 +28,12 @@ _TIMEOUT = 8.0
 class ModelCatalog:
     models: list[dict]
     status: str
+    excluded_ids: list[str] = field(default_factory=list)
+
+    def entries(self) -> dict[str, dict]:
+        rows = {entry["id"]: entry for entry in self.models}
+        rows.update((model, {"id": model, "unavailable": True}) for model in self.excluded_ids)
+        return rows
 
 
 def is_openrouter(base_url: str | None, protocol: str | None) -> bool:
@@ -66,6 +72,8 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
             "o1", "o1-preview", "o1-mini", "o1-pro", "o3-mini", "o4-mini", "o3-pro",
             "o3-deep-research", "o4-mini-deep-research", "computer-use-preview",
             "gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro",
+            "gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5.1-codex-max",
+            "gpt-5.2-codex", "gpt-5.3-codex",
             "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare", "gpt-6-astra-healthcare",
             "gpt-6.1-sol-healthcare", "gpt-6.2-astra-law", "gpt-6-cyber", "gpt-5.6-cyber",
             "gpt-6-rosalind", "gpt-rosalind-research", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
@@ -73,14 +81,42 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
                                "omni-moderation-", "gpt-realtime", "gpt-live", "gpt-4o-transcribe",
                                "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "sora-"))
     if provider_type == "gemini":
-        return model == "gemini-3-pro-preview"
+        # https://aistudio.google.com/docs/deprecations and /docs/speech-generation
+        return model.startswith(("gemini-embedding-", "text-embedding-", "embedding-", "imagen-", "veo-")) or (
+            model.startswith("gemini-") and any(part in model.split("-") for part in ("tts", "live"))
+        ) or model in {
+            "gemini-3-pro-preview", "gemini-3.1-flash-lite-preview",
+            "gemini-2.5-computer-use-preview-10-2025", "gemini-2.5-pro-preview-03-25",
+            "gemini-2.5-pro-preview-05-06", "gemini-2.5-pro-preview-06-05",
+            "gemini-2.5-flash-lite-preview-09-2025", "gemini-2.5-flash-preview-05-20",
+            "gemini-2.5-flash-preview-09-2025", "gemini-2.0-flash", "gemini-2.0-flash-001",
+            "gemini-2.0-flash-lite", "gemini-2.0-flash-lite-001", "gemini-2.0-flash-lite-preview",
+            "gemini-2.0-flash-lite-preview-02-05", "gemini-3.1-flash-image-preview",
+            "gemini-3-pro-image-preview", "gemini-2.5-flash-image-preview", "gemini-2.0-flash-preview-image-generation",
+            "gemini-omni-flash-preview", "gemini-robotics-er-1.5-preview", "gemini-robotics-er-1.6-preview",
+        }
+    if provider_type == "anthropic":
+        # https://platform.claude.com/docs/en/about-claude/model-deprecations
+        return model in {
+            "claude-opus-4-1", "claude-opus-4-1-20250805", "claude-opus-4-0", "claude-opus-4-20250514",
+            "claude-sonnet-4-0", "claude-sonnet-4-20250514", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929",
+            "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022", "claude-3-haiku-20240307",
+            "claude-3-5-sonnet-20240620", "claude-3-5-sonnet-20241022", "claude-3-opus-20240229",
+            "claude-3-sonnet-20240229", "claude-2.0", "claude-2.1", "claude-1.0", "claude-1.1",
+            "claude-1.2", "claude-1.3", "claude-instant-1.0", "claude-instant-1.1", "claude-instant-1.2",
+        }
     if provider_type == "doubao":
         # https://console.volcengine.com/ark/region%3Acn-beijing/docs/model-deprecation-notice
         return model in {"doubao-seed-2-0-lite-260215", "doubao-seed-2-0-mini-260215",
                          "doubao-seed-2-0-code-preview-260215"}
     if provider_type == "moonshot":
         # https://platform.kimi.com/docs/models
-        return model in {"kimi-k2.5", "kimi-k2.6", "kimi-k2-thinking", "kimi-k2-thinking-turbo"}
+        return model in {
+            "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-thinking-turbo", "kimi-k2-0905-preview",
+            "kimi-k2-0711-preview", "kimi-k2-turbo-preview", "kimi-latest", "kimi-thinking-preview",
+            "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k", "moonshot-v1-auto",
+            "moonshot-v1-8k-vision-preview", "moonshot-v1-32k-vision-preview", "moonshot-v1-128k-vision-preview",
+        }
     if provider_type == "tencent":
         return model in {"hy-image-v3", "hy-video-v1.5"}
     return False
@@ -100,11 +136,13 @@ def current_model_efforts(provider_type: str, model: str, cached: list[str], *, 
     return list(known)
 
 
-def _entries(payload: dict, provider_type: str, protocol: str, *, official: bool, openrouter: bool) -> list[dict]:
+def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official: bool, openrouter: bool) -> ModelCatalog:
     items = payload.get("models" if protocol == "gemini_generate_content" else "data")
     if not isinstance(items, list):
         raise ValueError("invalid_model_catalog")
     models = {}
+    excluded = set()
+    incomplete = payload.get("has_more") is True or bool(payload.get("nextPageToken")) or len(items) >= MAX_CATALOG_MODELS
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -112,18 +150,24 @@ def _entries(payload: dict, provider_type: str, protocol: str, *, official: bool
         if protocol == "gemini_generate_content":
             if isinstance(item.get("name"), str):
                 model = item["name"].removeprefix("models/")
-            methods = item.get("supportedGenerationMethods")
-            if isinstance(methods, list) and "generateContent" not in methods:
-                continue
         if not isinstance(model, str) or not valid_model_id(model):
             continue
+        if len(models) + len(excluded) >= MAX_CATALOG_MODELS and model not in models and model not in excluded:
+            incomplete = True
+            break
         if official and unavailable_official_model(provider_type, model):
+            excluded.add(model)
             continue
+        methods = item.get("supportedGenerationMethods") if protocol == "gemini_generate_content" else None
         architecture = item.get("architecture") if openrouter else item if official else None
         outputs = architecture.get("output_modalities") if isinstance(architecture, dict) else None
-        if isinstance(outputs, list) and "text" not in outputs:
+        if (isinstance(methods, list) and "generateContent" not in methods
+                or isinstance(outputs, list) and "text" not in outputs
+                or official and provider_type == "tencent" and item.get("status") == "offline"):
+            models.pop(model, None)
+            excluded.add(model)
             continue
-        if official and provider_type == "tencent" and item.get("status") == "offline":
+        if model in excluded:
             continue
         efforts = OFFICIAL_MODEL_EFFORTS.get(provider_type, {}).get(model, ()) if official else ()
         if official and provider_type == "deepseek" and "effort" in item:
@@ -151,9 +195,8 @@ def _entries(payload: dict, provider_type: str, protocol: str, *, official: bool
         models[model] = {"id": model, "reasoning_efforts": current_model_efforts(
             provider_type, model, list(efforts), official=official,
         )}
-        if len(models) >= _MAX_MODELS:
-            break
-    return list(models.values())
+    status = "partial" if incomplete else "ready" if models else "empty"
+    return ModelCatalog(list(models.values()), status, sorted(excluded))
 
 
 def _headers(protocol: str, api_key: str) -> dict[str, str]:
@@ -209,11 +252,7 @@ def discover_models(provider_type: str, base_url: str | None, protocol: str, api
             payload = json.loads(data)
         if not isinstance(payload, dict):
             return ModelCatalog([], "unavailable")
-        models = _entries(payload, provider_type, protocol, official=official, openrouter=known_router)
-        if not models:
-            return ModelCatalog([], "empty")
-        incomplete = payload.get("has_more") is True or bool(payload.get("nextPageToken")) or len(models) >= _MAX_MODELS
-        return ModelCatalog(models, "partial" if incomplete else "ready")
+        return _catalog_page(payload, provider_type, protocol, official=official, openrouter=known_router)
     except httpx.TimeoutException:
         return ModelCatalog([], "timeout")
     except (httpx.HTTPError, ProviderEndpointError, ValueError):

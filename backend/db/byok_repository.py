@@ -12,7 +12,7 @@ from backend.db.provider_repository import _prepare_default_for_removal, lock_pr
 from backend.db.session import session_scope
 from backend.llm.concurrency import initial_concurrency
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
-from backend.llm.model_discovery import ModelCatalog, current_model_efforts, unavailable_official_model
+from backend.llm.model_discovery import MAX_CATALOG_MODELS, ModelCatalog, current_model_efforts, unavailable_official_model
 from backend.llm.official_reasoning import OFFICIAL_MODEL_EFFORTS
 from backend.security.secrets import EncryptedSecret, decrypt_secret, encrypt_secret
 
@@ -70,7 +70,7 @@ def create_connection(owner_id: str, *, provider_type: str, base_url: str | None
     record = ByokConnectionRecord(
         id=uuid.uuid4().hex, owner_id=owner_id, provider_type=provider_type,
         base_url=base_url, endpoint_identity=endpoint_identity, wire_protocol=protocol,
-        display_name=display_name, rpm=rpm, models=catalog.models, catalog_status=catalog.status,
+        display_name=display_name, rpm=rpm, models=list(catalog.entries().values()), catalog_status=catalog.status,
     )
     _replace_key(record, api_key, master_key)
     with session_scope() as session:
@@ -79,6 +79,55 @@ def create_connection(owner_id: str, *, provider_type: str, base_url: str | None
             require_custom_provider_slot(session, owner_id)
         session.add(record)
     return record
+
+
+def _apply_catalog(session, record, catalog: ModelCatalog, *, rotated: bool) -> None:
+    previous = {} if rotated else {entry["id"]: entry for entry in record.models}
+    current = catalog.entries()
+    complete = catalog.status in {"ready", "empty"}
+    # A complete response also decides the status of previously manual routes.
+    # A failed first refresh after upgrading can still use the old ready snapshot.
+    def evidence(model, bound):
+        if model in current:
+            return current[model]
+        if complete:
+            return {"id": model, "unavailable": True}
+        if rotated:
+            return None
+        if known := previous.get(model) or bound:
+            return known
+        if record.catalog_status == "ready":
+            return {"id": model, "unavailable": True}
+        return None
+
+    if not rotated and not complete and not current and record.catalog_status != "ready":
+        record.catalog_status = catalog.status
+        return
+
+    pinned = {}
+    table = ProviderConfigRecord
+    routes = select(table.id, table.model, table.byok_catalog_entry, table.updated_at).where(
+        table.byok_connection_id == record.id, table.owner_id == record.owner_id,
+    ).order_by(table.id).execution_options(yield_per=128)
+    for batch in session.execute(routes).partitions(128):
+        changes = []
+        for route in batch:
+            entry = evidence(route.model, route.byok_catalog_entry)
+            if entry != route.byok_catalog_entry:
+                changes.append({"id": route.id, "byok_catalog_entry": entry, "updated_at": route.updated_at})
+            if entry and len(pinned) < MAX_CATALOG_MODELS:
+                pinned[route.model] = entry
+        if changes:
+            session.bulk_update_mappings(table, changes)
+
+    # Current answers override old ones. Keep one bounded selector cache; a
+    # bound route's own evidence survives eviction from a large partial catalog.
+    prior = {model: evidence(model, entry) for model, entry in previous.items()}
+    candidates = {**prior, **pinned, **current}
+    static = OFFICIAL_MODEL_EFFORTS.get(record.provider_type, {}) if _official(record) else {}
+    priority = dict.fromkeys([*catalog.excluded_ids, *(current if complete else static), *current, *pinned, *prior])
+    record.models = [candidates[model] for model in priority if model in candidates][:MAX_CATALOG_MODELS]
+    record.catalog_status = catalog.status
 
 
 def update_connection(previous: ByokConnectionRecord, *, api_key: str | None, master_key: str,
@@ -92,9 +141,7 @@ def update_connection(previous: ByokConnectionRecord, *, api_key: str | None, ma
         if api_key is not None:
             _replace_key(record, api_key, master_key)
             record.adaptive_limits = None
-        if catalog.models or catalog.status == "empty" or api_key is not None:
-            record.models = catalog.models
-        record.catalog_status = catalog.status
+        _apply_catalog(session, record, catalog, rotated=api_key is not None)
         if api_key is not None or rpm != record.rpm or display_name != record.display_name:
             now = time.time()
             record.updated_at = now
@@ -142,16 +189,17 @@ def current_catalog(record: ByokConnectionRecord) -> list[dict]:
             record.provider_type, entry["id"], entry["reasoning_efforts"], official=official,
         )}
         for entry in record.models
-        if not (official and unavailable_official_model(record.provider_type, entry["id"]))
+        if not entry.get("unavailable") and not (official and unavailable_official_model(record.provider_type, entry["id"]))
     ]
 
 
-def model_selection_error(record: ByokConnectionRecord, model: str, effort: str | None) -> str | None:
+def model_selection_error(record: ByokConnectionRecord, model: str, effort: str | None, *,
+                          bound: dict | None = None) -> str | None:
     official = _official(record)
     if official and unavailable_official_model(record.provider_type, model):
         return "byok_model_not_listed"
-    match = next((entry for entry in record.models if entry["id"] == model), None)
-    if match is None and record.catalog_status == "ready":
+    match = next((entry for entry in record.models if entry["id"] == model), bound)
+    if (match and match.get("unavailable")) or (match is None and record.catalog_status == "ready"):
         return "byok_model_not_listed"
     if effort is None:
         return None
@@ -171,7 +219,11 @@ def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None
         record = _locked_connection(session, owner_id, connection_id)
         if record is None:
             raise LookupError("byok_connection_not_found")
-        error = model_selection_error(record, model, effort)
+        previous = session.scalar(select(ProviderConfigRecord).where(
+            ProviderConfigRecord.byok_connection_id == record.id, ProviderConfigRecord.model == model,
+        ).limit(1))
+        bound = previous.byok_catalog_entry if previous else None
+        error = model_selection_error(record, model, effort, bound=bound)
         if error:
             raise ValueError(error)
         existing = session.get(ProviderConfigRecord, provider_id)
@@ -183,6 +235,7 @@ def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None
                 provider_type=record.provider_type, model=model, base_url=record.base_url,
                 endpoint_identity=record.endpoint_identity, wire_protocol=record.wire_protocol,
                 reasoning_effort=effort, route_variant=f"{record.id}:{effort or 'default'}",
+                byok_catalog_entry=next((entry for entry in record.models if entry["id"] == model), bound),
                 max_concurrent=initial_concurrency(record.rpm), rpm=record.rpm,
             )
             session.add(route)

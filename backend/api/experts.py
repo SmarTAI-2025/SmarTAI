@@ -228,13 +228,18 @@ class ByokModelChoice(BaseModel):
 
 
 def _connection_view(record):
+    excluded = [entry["id"] for entry in record.models if entry.get("unavailable")]
     return {
         "id": record.id, "provider_type": record.provider_type,
         "base_url": record.base_url, "endpoint_identity": record.endpoint_identity,
         "wire_protocol": record.wire_protocol, "display_name": record.display_name,
         "rpm": record.rpm, "models": byok_repository.current_catalog(record), "catalog_status": record.catalog_status,
-        "manual_model_efforts": manual_model_efforts(record.provider_type, record.base_url, record.wire_protocol)
-        if record.catalog_status != "ready" else {},
+        "unavailable_model_ids": excluded,
+        "manual_model_efforts": {
+            model: levels for model, levels in manual_model_efforts(
+                record.provider_type, record.base_url, record.wire_protocol,
+            ).items() if model not in excluded
+        } if record.catalog_status != "ready" else {},
         "enabled": settings.custom_provider_endpoints_available or not is_user_defined_provider_endpoint(
             record.provider_type, record.base_url, record.wire_protocol,
         ),

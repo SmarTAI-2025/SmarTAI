@@ -221,13 +221,13 @@ def test_gemini_effort_is_serializable_with_max_output_tokens():
     ("anthropic", "claude-arbitrary", ""),
 ])
 def test_exact_documented_efforts_for_listed_and_manual_models(provider, model, choices):
-    from backend.llm.model_discovery import _entries
+    from backend.llm.model_discovery import _catalog_page
     from backend.llm.official_reasoning import manual_model_efforts
     from backend.llm.provider_catalog import PROVIDER_CATALOG_BY_TYPE
     protocol = PROVIDER_CATALOG_BY_TYPE[provider].wire_protocol
     catalog = {"models": [{"name": f"models/{model}"}]} if provider == "gemini" else {"data": [{"id": model}]}
     expected = choices.split()
-    assert _entries(catalog, provider, protocol, official=True, openrouter=False) == [
+    assert _catalog_page(catalog, provider, protocol, official=True, openrouter=False).models == [
         {"id": model, "reasoning_efforts": expected},
     ]
     assert list(manual_model_efforts(provider, None, protocol).get(model, ())) == expected
@@ -266,23 +266,152 @@ def test_current_choices_revalidate_cached_directory_and_frozen_route(monkeypatc
 
 
 def test_capability_projection_respects_endpoint_method_and_vendor_metadata():
-    from backend.llm.model_discovery import _entries
+    from backend.llm.model_discovery import _catalog_page
 
     values = [{"id": "o3"}, {"id": "o3-pro"}, {"id": "gpt-6.2-sol-healthcare"}, {"id": "o4-mini"},
               {"id": "gpt-5.5-pro-2026-04-23"}, {"id": "gpt-6.2-sol"}]
-    projected = _entries({"data": values}, "openai", "openai_chat_completions", official=True, openrouter=False)
+    projected = _catalog_page({"data": values}, "openai", "openai_chat_completions", official=True, openrouter=False).models
     assert [item["id"] for item in projected] == ["o3", "gpt-6.2-sol"]
-    relayed = _entries({"data": values}, "openai", "openai_chat_completions", official=False, openrouter=False)
+    relayed = _catalog_page({"data": values}, "openai", "openai_chat_completions", official=False, openrouter=False).models
     assert [item["id"] for item in relayed] == [item["id"] for item in values]
     assert all(not item["reasoning_efforts"] for item in relayed)
     values = [{"id": "claude-opus-5-5", "capabilities": {"effort": {"supported": False}}},
               {"id": "claude-sonnet-5-5", "capabilities": {"effort": {"high": {"supported": True}}}}]
-    assert _entries({"data": values}, "anthropic", "anthropic_messages", official=True, openrouter=False) == [
+    assert _catalog_page({"data": values}, "anthropic", "anthropic_messages", official=True, openrouter=False).models == [
         {"id": "claude-opus-5-5", "reasoning_efforts": []},
         {"id": "claude-sonnet-5-5", "reasoning_efforts": ["high"]},
     ]
     rows = [{"id": "vendor/image", "architecture": {"output_modalities": ["image"]}},
             {"id": "vendor/text", "architecture": {"output_modalities": ["text", "image"]}}]
-    assert _entries({"data": rows}, "openai", "openai_chat_completions", official=False, openrouter=True) == [
+    assert _catalog_page({"data": rows}, "openai", "openai_chat_completions", official=False, openrouter=True).models == [
         {"id": "vendor/text", "reasoning_efforts": []},
     ]
+
+
+@pytest.mark.parametrize(("vendor", "protocol", "payload", "blocked"), [
+    ("gemini", "gemini_generate_content", {"models": [
+        {"name": "models/account-embedding", "supportedGenerationMethods": ["embedContent"]},
+    ], "nextPageToken": "next"}, "account-embedding"),
+    ("anthropic", "anthropic_messages", {"data": [
+        {"id": "image-only", "output_modalities": ["image"]},
+    ], "has_more": True}, "image-only"),
+    ("tencent", "openai_chat_completions", {"data": [
+        {"id": "changing-status", "status": "offline"},
+    ], "has_more": True}, "changing-status"),
+])
+def test_pagination_with_no_usable_rows_keeps_explicit_account_exclusions(vendor, protocol, payload, blocked):
+    from backend.llm.model_discovery import _catalog_page
+
+    page = _catalog_page(payload, vendor, protocol, official=True, openrouter=False)
+    assert (page.status, page.models, page.excluded_ids) == ("partial", [], [blocked])
+
+
+@pytest.mark.parametrize(("vendor", "rejected", "available"), [
+    ("openai", ["gpt-5.1-codex-mini", "gpt-5.2-codex", "gpt-5.3-codex"], ["o3", "gpt-5-mini"]),
+    ("gemini", ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "gemini-2.0-flash-001",
+                "gemini-2.5-flash-preview-09-2025", "gemini-3.1-flash-lite-preview", "gemini-3.8-live"],
+     ["gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.7-flash"]),
+    ("anthropic", ["claude-opus-4-1-20250805", "claude-3-haiku-20240307"], ["claude-opus-4-5-20251101"]),
+    ("moonshot", ["kimi-k2.5", "kimi-latest", "moonshot-v1-32k", "kimi-k2-turbo-preview"],
+     ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"]),
+])
+def test_official_retirements_and_protocol_exclusions_do_not_reject_live_aliases(vendor, rejected, available):
+    from backend.llm.model_discovery import unavailable_official_model
+    from backend.llm.official_reasoning import OFFICIAL_MODEL_EFFORTS
+
+    assert all(unavailable_official_model(vendor, model) for model in rejected)
+    assert not any(unavailable_official_model(vendor, model) for model in available)
+    if vendor == "gemini":
+        choices = OFFICIAL_MODEL_EFFORTS[vendor]
+        assert choices["gemini-3.5-flash"] == choices["gemini-3.6-flash"]
+        assert choices["gemini-3.7-flash"] == choices["gemini-3.8-flash"]
+
+
+def test_account_catalog_preserves_narrowed_efforts_and_retired_routes_until_positive_evidence(monkeypatch):
+    client = TestClient(app)
+    owner = "byok-account-evidence"
+    headers = _teacher(owner)
+    model = "claude-sonnet-5-5"
+    high = {"id": model, "reasoning_efforts": ["high"]}
+    other = {"id": "other-id", "reasoning_efforts": []}
+    page = ModelCatalog([], "unavailable")
+    monkeypatch.setattr(experts, "discover_models", lambda *_: page)
+    connection = client.post("/experts/connections", headers=headers, json={
+        "provider_type": "anthropic", "api_key": "fixture",
+    }).json()["id"]
+    path = f"/experts/connections/{connection}"
+
+    def bind(name, effort=None):
+        return client.post(f"{path}/model", headers=headers, json={"model": name, "reasoning_effort": effort})
+
+    def refresh(catalog):
+        nonlocal page
+        page = catalog
+        result = client.post(f"{path}/refresh", headers=headers)
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    def stored_error(route):
+        return get_provider_config(owner, route, master_key=settings.provider_encryption_key).selection_error
+
+    manual = bind("manual-before-catalog").json()["provider_id"]
+    refresh(ModelCatalog([high], "ready"))
+    assert stored_error(manual) == "byok_model_not_listed"
+    frozen = bind(model, "high").json()["provider_id"]
+    # A route created before the nullable evidence column must inherit the
+    # previous account-specific restriction on its first partial refresh.
+    with session_scope() as session:
+        session.get(ProviderConfigRecord, frozen).byok_catalog_entry = None
+    assert bind(model, "low").status_code == 422
+    assert high in refresh(ModelCatalog([other], "partial"))["models"]
+    assert stored_error(frozen) is None
+    assert bind(model, "low").status_code == 422
+    view = refresh(ModelCatalog([], "partial", [model]))
+    assert view["models"] == [other] and model in view["unavailable_model_ids"]
+    assert model not in view["manual_model_efforts"]
+    assert bind(model).status_code == 422
+    assert stored_error(frozen) == "byok_model_not_listed"
+    refresh(ModelCatalog([], "rate_limited"))
+    assert stored_error(manual) == stored_error(frozen) == "byok_model_not_listed"
+    assert bind("never-seen-on-this-key").status_code == 200
+    refresh(ModelCatalog([high], "partial"))
+    assert stored_error(frozen) is None
+    assert stored_error(manual) == "byok_model_not_listed"
+    page = ModelCatalog([], "denied")
+    rotated = client.put(path, headers=headers, json={"api_key": "changed-fixture", "rpm": 8}).json()
+    assert rotated["models"] == rotated["unavailable_model_ids"] == []
+    assert stored_error(manual) is None
+    assert bind(model, "low").status_code == 200
+
+
+def test_bound_account_evidence_survives_eviction_from_a_bounded_selector(monkeypatch):
+    from backend.db import byok_repository
+
+    monkeypatch.setattr(byok_repository, "MAX_CATALOG_MODELS", 2)
+    client = TestClient(app)
+    owner = "byok-bounded-cache"
+    headers = _teacher(owner)
+    page = ModelCatalog([], "partial")
+    monkeypatch.setattr(experts, "discover_models", lambda *_: page)
+    connection = client.post("/experts/connections", headers=headers, json={
+        "provider_type": "anthropic", "api_key": "fixture",
+    }).json()["id"]
+    path = f"/experts/connections/{connection}"
+    routes = {}
+    for model in ("a", "b", "c", "d"):
+        page = ModelCatalog([{"id": model, "reasoning_efforts": ["high"]}], "partial")
+        view = client.post(f"{path}/refresh", headers=headers).json()
+        assert len(view["models"]) <= 2
+        assert model in {entry["id"] for entry in view["models"]}
+        choice = client.post(f"{path}/model", headers=headers, json={"model": model, "reasoning_effort": "high"})
+        routes[model] = choice.json()["provider_id"]
+    for model, route in routes.items():
+        assert get_provider_config(owner, route, master_key=settings.provider_encryption_key).selection_error is None
+        assert client.post(f"{path}/model", headers=headers, json={"model": model, "reasoning_effort": "low"}).status_code == 422
+    page = ModelCatalog([], "empty")
+    client.post(f"{path}/refresh", headers=headers).raise_for_status()
+    page = ModelCatalog([], "timeout")
+    client.post(f"{path}/refresh", headers=headers).raise_for_status()
+    for model, route in routes.items():
+        assert get_provider_config(owner, route, master_key=settings.provider_encryption_key).selection_error == "byok_model_not_listed"
+        assert client.post(f"{path}/model", headers=headers, json={"model": model}).status_code == 422

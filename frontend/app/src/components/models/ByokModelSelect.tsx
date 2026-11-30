@@ -108,8 +108,12 @@ function ByokModelSelectForm({
     && !connection?.models.some((entry) => entry.id === selected.model);
   const useManualId = Boolean(connection && connection.catalog_status !== "ready" && (!connection.models.length || (manual ?? savedManualId)));
   const fallback = useManualId ? connection?.manual_model_efforts?.[safeId] : undefined;
-  const options = listed?.reasoning_efforts ?? (Array.isArray(fallback) ? fallback : []);
-  const canChoose = Boolean(connection && connection.enabled !== false && safeId && (useManualId || listed));
+  const savedVariants = experts.filter(expert => expert.byok_connection_id === connection?.id && expert.model === safeId);
+  const savedEfforts = savedVariants.flatMap(expert => expert.enabled && expert.reasoning_effort ? [expert.reasoning_effort] : []);
+  const options = listed?.reasoning_efforts ?? [...new Set([...(Array.isArray(fallback) ? fallback : []), ...savedEfforts])];
+  const rejected = Boolean(connection?.unavailable_model_ids?.includes(safeId)
+    || (!listed && savedVariants.some(expert => expert.verification_error_code === "byok_model_not_listed")));
+  const canChoose = Boolean(connection && connection.enabled !== false && safeId && !rejected && (useManualId || listed));
   const chosenEffort = effort && options.includes(effort) ? effort : null;
   const alreadyChosen = selected?.byok_connection_id === connection?.id
     && selected?.model === safeId && (selected?.reasoning_effort ?? null) === chosenEffort;
@@ -174,6 +178,7 @@ function ByokModelSelectForm({
               </select>
             )}
           </label>
+          {rejected && <span role="alert" className="text-xs text-danger">{zh ? "此模型已不在可用目录中。" : "This model is unavailable in this catalog."}</span>}
           {connection.catalog_status !== "ready" && connection.models.length > 0 ? (
             <button type="button" className="mt-1 text-xs text-primary underline" onClick={() => {
               setManual(!useManualId);
