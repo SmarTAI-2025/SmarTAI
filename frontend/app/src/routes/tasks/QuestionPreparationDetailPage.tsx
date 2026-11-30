@@ -89,7 +89,8 @@ function QuestionPreparationDetailPageForm() {
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const { updateProblem, latestRevision: latestWorkflowRevisionRef, confirming, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
-  const savingQuestion = updateProblem.isPending || confirming || updateModel.isPending || stemSaves.busy;
+  const [applyingModel, setApplyingModel] = useState(false);
+  const savingQuestion = applyingModel || updateProblem.isPending || confirming || updateModel.isPending || stemSaves.busy;
   useEffect(() => {
     if (failure && isQuestionModelError(failure.error)) setModelFailure(failure.error);
   }, [failure]);
@@ -323,7 +324,7 @@ function QuestionPreparationDetailPageForm() {
       </div>
       {taskQuery.data && !readOnly ? <div className="mt-4">
         <QuestionPreparationModelSelect locale={locale} value={taskQuery.data.question_recognition_provider_id}
-          onChange={value => void chooseModel(value)} disabled={savingQuestion} />
+          onApplyingChange={setApplyingModel} onChange={chooseModel} disabled={savingQuestion} />
       </div> : null}
       {modelFailure ? <UnsavedChangesDialog
         title={tx(locale, "请检查题目准备模型", "Check the question preparation model")}

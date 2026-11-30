@@ -85,6 +85,7 @@ function GradingSetupPageForm() {
   const [syncNoticeKey, setSyncNoticeKey] = useState<GradingSetupCopyKey | null>(null);
   const [selectionNoticeKey, setSelectionNoticeKey] = useState<GradingSetupCopyKey | null>(null);
   const [savingServerKey, setSavingServerKey] = useState<string | null>(null);
+  const [applyingModel, setApplyingModel] = useState(false);
   const isSaving = saveSetup.isPending || savingServerKey !== null;
 
   const response = setupQuery.data;
@@ -157,7 +158,7 @@ function GradingSetupPageForm() {
     : null;
   const actionDisabled = !taskId
     || !setup
-    || isSaving;
+    || applyingModel || isSaving;
 
   function updateSetup(updater: (current: GradingSetup) => GradingSetup) {
     setActionError(null);
@@ -237,7 +238,7 @@ function GradingSetupPageForm() {
   }
 
   async function handleSubmit() {
-    if (isSaving) return;
+    if (isSaving || applyingModel) return;
     setSaveFailure(null);
     if (!taskId || !response || !setup || validationMessage || saveBlockingIssue) {
       setActionError(validationMessage ?? startBlockingMessage ?? gradingSetupText(locale, "invalidForm"));
@@ -307,7 +308,7 @@ function GradingSetupPageForm() {
           connections?.length ? <ByokModelSelect
             id="grading-initial-byok" locale={locale} connections={connections}
             actionLabel={locale === "zh-CN" ? "使用所选模型" : "Use selected model"}
-            onChange={addByokModel}
+            onApplyingChange={setApplyingModel} onChange={addByokModel}
           /> : <ModelRequiredState
             locale={locale}
             setupHref={setupHref ?? `/tasks/${taskId}/grading-setup`}
@@ -317,7 +318,7 @@ function GradingSetupPageForm() {
         ) : response && setup ? (
           <form className="flex h-full min-h-0 flex-col" onSubmit={(event) => { event.preventDefault(); void handleSubmit(); }}>
             <fieldset
-              disabled={Boolean(saveBlockingIssue) || isSaving}
+              disabled={Boolean(saveBlockingIssue) || isSaving || applyingModel}
               className={cn("min-h-0 min-w-0 flex-1 border-0 p-0", saveBlockingIssue && "opacity-70")}
             >
               <div className="min-h-0">
@@ -338,7 +339,7 @@ function GradingSetupPageForm() {
                     <ByokModelSelect
                       id="grading-byok" locale={locale} connections={connections}
                       actionLabel={locale === "zh-CN" ? "添加或更新专家" : "Add or update expert"}
-                      onChange={addByokModel}
+                      onApplyingChange={setApplyingModel} onChange={addByokModel}
                     />
                   </div> : null}
                   <ModelSection

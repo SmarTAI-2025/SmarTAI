@@ -8,6 +8,7 @@ import { DraftActions, DraftLeaveProvider } from "@/hooks/useDraftLeave";
 import { PageDraftSession } from "@/hooks/useDraftProtection";
 import { clearPageDrafts } from "@/lib/pageDraftStore";
 
+vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
 vi.mock("@/api/hooks/tasks", () => ({ useTask: () => ({ data: undefined }) }));
 
 vi.mock("@/api/hooks", () => ({

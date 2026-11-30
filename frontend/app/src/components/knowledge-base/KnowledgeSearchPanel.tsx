@@ -19,6 +19,7 @@ export function KnowledgeSearchPanel({ documentIds }: { documentIds: string[] })
   const zh = locale === "zh-CN";
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<KnowledgeMatch[] | null>(null);
+  const [applyingModel, setApplyingModel] = useState(false);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const expertsQuery = useExperts(!frontier && documentIds.length > 0);
@@ -33,7 +34,7 @@ export function KnowledgeSearchPanel({ documentIds }: { documentIds: string[] })
   useEffect(() => () => { generation.current += 1; }, []);
   const ids = JSON.parse(scope) as string[];
   function search() {
-    if (!query.trim() || pending || ids.length > 20) return;
+    if (!query.trim() || applyingModel || pending || ids.length > 20) return;
     const current = ++generation.current;
     setPending(true); setFailed(false); setRewriteFailed(false); setMatches(null); setQueryUsage(null);
     void postJSON<{ matches: KnowledgeMatch[]; query_plan?: QueryUsage }>("/knowledge/search", {
@@ -49,7 +50,7 @@ export function KnowledgeSearchPanel({ documentIds }: { documentIds: string[] })
   }
   if (!ids.length) return null;
   return <section className="mt-4 min-w-0 border-t pt-3" aria-label={zh ? "资料内容检索" : "Search material content"}>
-    {!frontier && byok.data?.length ? <ByokModelSelect
+    {!frontier && byok.data?.length ? <ByokModelSelect onApplyingChange={setApplyingModel}
       id="knowledge-query-model" locale={locale} connections={byok.data} experts={sortByProvider(experts)}
       value={providerId} onChange={setProviderId} disabled={pending} allowEmpty
       placeholder={zh ? "本地检索" : "Local search"}
@@ -70,7 +71,7 @@ export function KnowledgeSearchPanel({ documentIds }: { documentIds: string[] })
         }}
         aria-label={zh ? "检索词或题目" : "Search terms or question"} placeholder={zh ? "检索资料内容" : "Search material content"}
         className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm" />
-      <button type="button" onClick={search} disabled={pending || !query.trim() || ids.length > 20} title={zh ? "检索" : "Search"}
+      <button type="button" onClick={search} disabled={applyingModel || pending || !query.trim() || ids.length > 20} title={zh ? "检索" : "Search"}
         aria-label={zh ? "检索" : "Search"} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-primary disabled:opacity-50">
         {pending ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Search aria-hidden="true" className="h-4 w-4" />}
       </button>

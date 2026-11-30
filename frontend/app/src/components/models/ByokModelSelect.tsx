@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getAPIErrorCode } from "@/api/client";
 import { useBindByokModel } from "@/api/hooks/byok";
 import { modelDisplayName } from "@/lib/modelPresentation";
@@ -69,6 +69,7 @@ interface Props {
   placeholder?: string;
   actionLabel?: string;
   initialConnection?: string;
+  onApplyingChange?: (pending: boolean) => void;
   onChange: (id: string) => void | Promise<void>;
 }
 
@@ -81,8 +82,13 @@ export function ByokModelSelect(props: Props) {
 
 function ByokModelSelectForm({
   id, locale, connections, experts = [], selected, disabled, allowEmpty,
-  placeholder, actionLabel, initialConnection, onChange,
+  placeholder, actionLabel, initialConnection, onChange, onApplyingChange,
 }: Props & { selected?: ExpertConfig }) {
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const zh = locale === "zh-CN";
   const bind = useBindByokModel();
   const [selection, setSelection] = useState(selected?.byok_connection_id
@@ -110,18 +116,20 @@ function ByokModelSelectForm({
 
   async function commit(providerId?: string) {
     setSaving(true);
+    onApplyingChange?.(true);
     setError(null);
     try {
       if (connection && providerId === undefined) {
         const result = await bind.mutateAsync({ connectionId: connection.id, model: safeId, effort: chosenEffort });
-        await onChange(result.provider_id);
+        if (active.current) await onChange(result.provider_id);
       } else {
         await onChange(providerId ?? "");
       }
     } catch (cause) {
-      setError(byokError(cause, locale));
+      if (active.current) setError(byokError(cause, locale));
     } finally {
-      setSaving(false);
+      onApplyingChange?.(false);
+      if (active.current) setSaving(false);
     }
   }
 

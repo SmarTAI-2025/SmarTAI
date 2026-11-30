@@ -199,6 +199,7 @@ interface UploadDialogProps {
 
 export function UploadDialog({ courses, groups, onClose, onUploaded }: UploadDialogProps) {
   const { locale } = useI18n();
+  const [applyingModel, setApplyingModel] = useState(false);
   const upload = useUploadCourseMaterial();
   const providers = useStageProviders();
   const [recognitionRouteId, setRecognitionRouteId] = useState("");
@@ -232,7 +233,7 @@ export function UploadDialog({ courses, groups, onClose, onUploaded }: UploadDia
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (upload.isPending) return;
+    if (upload.isPending || applyingModel) return;
     if (!file) {
       const message = uploadError ?? tx(locale, "尚未选择可上传的文件，请先选择一份资料文件。", "No uploadable file is selected. Choose a material file first.");
       setUploadError(message);
@@ -292,7 +293,7 @@ export function UploadDialog({ courses, groups, onClose, onUploaded }: UploadDia
       description={knowledgeUploadFormatHint(locale)}
       closeLabel={tx(locale, "关闭", "Close")}
       onClose={onClose}
-      footer={<><Button type="button" variant="secondary" onClick={() => leave.request(onClose)} disabled={upload.isPending}>{tx(locale, "取消", "Cancel")}</Button><Button type="submit" form="course-material-upload-form" disabled={upload.isPending} title={!file ? tx(locale, "请先选择一份资料文件。", "Choose a material file first.") : undefined}>{upload.isPending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <FileUp className="h-4 w-4" />}{upload.isPending ? tx(locale, "正在上传…", "Uploading…") : tx(locale, "上传资料", "Upload")}</Button></>}
+      footer={<><Button type="button" variant="secondary" onClick={() => leave.request(onClose)} disabled={upload.isPending}>{tx(locale, "取消", "Cancel")}</Button><Button type="submit" form="course-material-upload-form" disabled={upload.isPending || applyingModel} title={!file ? tx(locale, "请先选择一份资料文件。", "Choose a material file first.") : undefined}>{upload.isPending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <FileUp className="h-4 w-4" />}{upload.isPending ? tx(locale, "正在上传…", "Uploading…") : tx(locale, "上传资料", "Upload")}</Button></>}
     >
       <form id="course-material-upload-form" className="grid gap-4" onSubmit={(event) => void submit(event)}>
         <div>
@@ -310,7 +311,7 @@ export function UploadDialog({ courses, groups, onClose, onUploaded }: UploadDia
         </label>
         {!nativeOnly ? <>
           <StageProviderSelect
-            allowByok allowEmpty id={`${inputId}-vision-model`}
+            onApplyingChange={setApplyingModel} allowByok allowEmpty id={`${inputId}-vision-model`}
             label={tx(locale, "视觉/OCR 模型", "Vision/OCR model")}
             hint="" locale={locale} value={recognitionRouteId} onChange={setRecognitionRouteId}
             disabled={upload.isPending}

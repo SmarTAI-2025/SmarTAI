@@ -116,7 +116,8 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   const activeSources = sources.filter((source) => source.role === activeRole);
   const configuredSources = sources.filter(sourceHasValue);
   const enabledExperts = (expertsQuery.data ?? []).filter((expert) => expert.enabled);
-  const isBusy = preflight.isPending || startPreparation.isPending;
+  const [applyingModel, setApplyingModel] = useState(false);
+  const isBusy = applyingModel || preflight.isPending || startPreparation.isPending;
   const hasExistingProblems = Boolean(taskQuery.data?.problem_file_name || taskQuery.data?.problem_count);
   const hasRecognizedProblems = (taskQuery.data?.problem_count ?? 0) > 0;
   const hasProblemSource = configuredSources.some((source) => source.role === "problem");
@@ -491,6 +492,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
         </section>
 
         <StageProviderSelect
+          onApplyingChange={setApplyingModel}
           allowByok
           id="question-recognition-provider"
           label={tx(locale, "题目准备模型", "Question preparation model")}

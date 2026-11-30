@@ -129,7 +129,8 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   }, [needsRosterUpload]);
 
   const retryLabel = localText(locale, "重新识别全部作答", "Recognize All Submissions Again");
-  const isPending = parseSubmissions.isPending;
+  const [applyingModel, setApplyingModel] = useState(false);
+  const isPending = applyingModel || parseSubmissions.isPending;
   const missingSubmissionMessage = localText(locale,
     draft.value.selectedFileName ? `“${draft.value.selectedFileName}” 当前没有可用文件，请重新选择作答文件。其他设置已保留。` : "尚未选择作答文件，请先选择文件。",
     draft.value.selectedFileName ? `“${draft.value.selectedFileName}” is unavailable. Reselect the submission file; other settings are preserved.` : "No submission file is selected. Choose a file first.");
@@ -399,6 +400,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
         </p>
 
         <StageProviderSelect
+          onApplyingChange={setApplyingModel}
           allowByok
           id="submission-recognition-provider"
           label={localText(locale, "作答识别模型", "Submission recognition model")}

@@ -1178,12 +1178,9 @@ function ExpertEditorDialog({
   const initialCatalogEntry = catalog.find(
     (item) => item.provider_type === initialProvider,
   );
-  const initialWireProtocol =
-    target.mode === "edit" &&
-    target.expert.wire_protocol &&
-    target.expert.wire_protocol !== initialCatalogEntry?.wire_protocol
-      ? target.expert.wire_protocol
-      : "";
+  const savedProtocol = target.mode === "connection" ? target.connection.wire_protocol
+    : target.mode === "edit" ? target.expert.wire_protocol : undefined;
+  const initialWireProtocol = savedProtocol && savedProtocol !== initialCatalogEntry?.wire_protocol ? savedProtocol : "";
   const [provider, setProvider] = useState<ProviderType>(initialProvider);
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState(

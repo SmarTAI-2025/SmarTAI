@@ -87,7 +87,7 @@ function safeModelSecondaryLabel(expert: ExpertConfig) {
 }
 
 
-type StageProviderSelectProps = Parameters<typeof FixedStageProviderSelect>[0] & { allowByok?: boolean };
+type StageProviderSelectProps = Parameters<typeof FixedStageProviderSelect>[0] & { allowByok?: boolean; onApplyingChange?: (pending: boolean) => void };
 
 export function StageProviderSelect(props: StageProviderSelectProps) {
   return props.allowByok ? <StageConnectionSelect {...props} /> : <FixedStageProviderSelect {...props} />;
@@ -110,6 +110,7 @@ function StageConnectionSelect(props: StageProviderSelectProps) {
       value={props.value}
       disabled={props.disabled}
       onChange={props.onChange}
+      onApplyingChange={props.onApplyingChange}
       allowEmpty={props.allowEmpty}
       placeholder={props.placeholder}
     />

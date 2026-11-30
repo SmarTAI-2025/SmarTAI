@@ -14,8 +14,8 @@ const MODEL_ERRORS = new Set([
 ]);
 export const isQuestionModelError = (error: unknown) => MODEL_ERRORS.has(getAPIErrorCode(error) ?? "");
 
-export function QuestionPreparationModelSelect({ locale, value, onChange, disabled }: {
-  locale: string; value?: string | null; onChange: (value: string) => void; disabled: boolean;
+export function QuestionPreparationModelSelect({ locale, value, onChange, disabled, onApplyingChange }: {
+  locale: string; value?: string | null; onChange: (value: string) => void | Promise<void>; disabled: boolean; onApplyingChange?: (pending: boolean) => void;
 }) {
   const providers = useStageProviders();
   const connections = useByokConnections().data?.filter((connection) => connection.enabled !== false);
@@ -25,7 +25,7 @@ export function QuestionPreparationModelSelect({ locale, value, onChange, disabl
   return <div className="flex min-w-0 flex-wrap items-center gap-2" id="question-model-control">
     {connections?.length ? <div className="grid w-full min-w-0 gap-2">
       <span className="text-sm font-medium">{zh ? "题目准备模型" : "Question preparation model"}</span>
-      <ByokModelSelect id="question-preparation-model" locale={zh ? "zh-CN" : "en-US"}
+      <ByokModelSelect onApplyingChange={onApplyingChange} id="question-preparation-model" locale={zh ? "zh-CN" : "en-US"}
         connections={connections} experts={models} value={selected} onChange={onChange}
         disabled={disabled || providers.isPending} />
     </div> : <>

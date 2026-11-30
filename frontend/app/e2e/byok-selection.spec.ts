@@ -39,6 +39,7 @@ for (const width of [1280, 390]) {
       feedback_tone: "neutral", feedback_length: "medium", feedback_language: "en",
       suggest_corrections: true, low_confidence_threshold: .6,
     });
+    let finishGradingBind: (() => void) | undefined;
     await page.route(`${backend}/**`, async route => {
       const request = route.request(), path = new URL(request.url()).pathname;
       if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: {
@@ -72,6 +73,7 @@ for (const width of [1280, 390]) {
         const choice = request.postDataJSON();
         const id = `bound-${choices.length}`;
         choices.push(choice);
+        if (id === "bound-3") await new Promise<void>(resolve => { finishGradingBind = resolve; });
         const connection = connections.find(row => path.includes(`/${row.id}/`))!;
         experts.push({
           provider_id: id, provider_type: connection.provider_type, model: choice.model, byok_connection_id: connection.id,
@@ -151,6 +153,9 @@ for (const width of [1280, 390]) {
     await page.getByRole("combobox", { name: "Reasoning effort" }).selectOption("low");
     await page.getByRole("button", { name: "Add or update expert" }).click();
     await expect.poll(() => choices[3]).toEqual({ model: longModel, reasoning_effort: "low" });
+    await expect(page.getByRole("button", { name: "Save & Review Grading" })).toBeDisabled();
+    expect(gradingSelection).toBeFalsy();
+    finishGradingBind!();
     await expect(page.getByRole("checkbox", { name: new RegExp(longModel) })).toBeChecked();
     await page.getByRole("button", { name: "Save & Review Grading" }).click();
     await expect.poll(() => gradingSelection).toMatchObject({
