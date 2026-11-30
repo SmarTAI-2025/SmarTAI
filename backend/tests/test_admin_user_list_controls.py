@@ -18,6 +18,8 @@ def test_account_filter_agrees_with_runtime_identity_and_precedes_pagination(cli
             ("ordinary_guest_name", "teacher", None, ""),
         ]:
             session.add(UserRecord(id=user_id, username=user_id + "_alias", role=role, email=email, password_hash=password))
+        session.get(UserRecord, "other").username = "FinanceUser"
+        session.get(UserRecord, "other").email = "finance@example.edu"
         session.flush()
         expected = {row.id: "demo" if is_frontier_user(row) else "registered" for row in session.query(UserRecord)}
 
@@ -33,6 +35,7 @@ def test_account_filter_agrees_with_runtime_identity_and_precedes_pagination(cli
         assert result["total"] == len(result["items"])
     assert not rows(account_type="demo", role="admin")["items"]
     assert rows(account_type="demo", search="empty")["total"] == 1
+    assert [row["id"] for row in rows(account_type="registered", search="other")["items"]] == ["other"]
 
     for key in ["username", "email", "role", "account_type", "access", "created_at"]:
         for direction in ["asc", "desc"]:

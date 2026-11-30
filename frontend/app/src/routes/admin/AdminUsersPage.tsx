@@ -36,7 +36,7 @@ export function AdminUsersPage() {
   return <div className="space-y-5">
     <SectionHeader title="用户管理" description="搜索账号，查看共享 API 用量，调整限额和访问权限。" />
     <Card className="flex flex-wrap gap-4">
-      <label className="grid grow gap-1 text-sm"><span>搜索用户</span><input className="h-10 rounded-md border bg-background px-3" maxLength={128} placeholder="用户名或邮箱（支持部分匹配）" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></label>
+      <label className="grid grow gap-1 text-sm"><span>搜索用户</span><input className="h-10 rounded-md border bg-background px-3" maxLength={128} placeholder="用户名、邮箱片段或完整账号 ID" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></label>
       <label className="grid gap-1 text-sm"><span>账号类型</span><select className="h-10 rounded-md border bg-background px-3" value={accountType ?? ""} onChange={e => {
         setAccountType(e.target.value === "registered" || e.target.value === "demo" ? e.target.value : undefined);
         setPage(1);

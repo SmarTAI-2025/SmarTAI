@@ -201,6 +201,7 @@ def admin_list_users(
         if search and search.strip():
             term = search.strip().lower()
             conditions.append(or_(
+                UserRecord.id == search.strip(),
                 func.lower(UserRecord.username).contains(term, autoescape=True),
                 func.lower(UserRecord.email).contains(term, autoescape=True),
             ))
