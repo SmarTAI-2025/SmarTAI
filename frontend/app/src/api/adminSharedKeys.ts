@@ -4,6 +4,7 @@ export interface SharedKey {
   id: string;
   label: string;
   enabled: boolean;
+  upstream_exhausted: boolean;
   source: "admin" | "environment";
   limit_cents: number | null;
   spent_usd: number;

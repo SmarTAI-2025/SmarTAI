@@ -85,6 +85,7 @@ def _view(pool, rows):
         "version": pool.version if pool else 0, "mode": pool.mode if pool else "sequential",
         "pool_enabled": settings.shared_pool_enabled, "quota_mode": settings.shared_pool_quota_mode,
         "keys": [{"id": row.id, "label": row.label, "enabled": row.enabled,
+                  "upstream_exhausted": bool(row.upstream_exhausted),
                   "source": "environment" if row.ciphertext is None else "admin",
                   "limit_cents": row.limit_cents, "spent_usd": row.spent_nano_usd / 1_000_000_000,
                   "held_usd": row.held_nano_usd / 1_000_000_000} for row in rows],
@@ -114,6 +115,7 @@ def _set_secret(row, secret, rows):
     encrypted = encrypt_secret(secret.get_secret_value(), master_key=settings.provider_encryption_key,
                                associated_data=f"shared-key/{row.id}")
     row.ciphertext, row.nonce = encrypted.ciphertext, encrypted.nonce
+    row.upstream_exhausted = False
 
 
 def _apply(session, pool, rows, command):
@@ -139,6 +141,8 @@ def _apply(session, pool, rows, command):
             session.delete(row)
         elif isinstance(command, SetEnabled):
             row.enabled = command.enabled
+            if command.enabled:
+                row.upstream_exhausted = False
         else:
             row.label, row.limit_cents = command.label, command.limit_cents
             if command.secret:
@@ -184,7 +188,8 @@ def change_keys(req: Change, current: User = Depends(require_admin),
             row = next((item for item in ordered if item.id == identity), None)
             if not row:
                 return {"version": pool.version}
-            return {"label": row.label, "enabled": row.enabled, "limit_cents": row.limit_cents}
+            return {"label": row.label, "enabled": row.enabled, "upstream_exhausted": row.upstream_exhausted,
+                    "limit_cents": row.limit_cents}
 
         before = audit_state()
         _apply(session, pool, rows, command)

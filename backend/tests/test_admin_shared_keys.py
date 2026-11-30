@@ -88,3 +88,21 @@ def test_private_validation_and_public_route_boundary(tmp_path, monkeypatch):
         json={"expected_version": 0, "command": {"action": "add", "label": "QA", "secret": secret, "limit_cents": 1}})
     assert result.status_code == 422 and "private-fixture" not in result.text
     assert TestClient(app).get(PATH).status_code == 404
+
+
+@pytest.mark.parametrize("recover", ["set_enabled", "edit"])
+def test_recover_after_upstream_credit_rejection(keys, recover):
+    from backend.services.shared_keys import mark_upstream_exhausted
+    assert change(keys, {"action": "mode", "mode": "sequential"}, 0).status_code == 200
+    route = select_route()
+    mark_upstream_exhausted(route)
+    view = keys.get(PATH, headers=headers()).json()
+    assert view["keys"][0]["upstream_exhausted"] and view["version"] == 2
+    command = {"action": recover, "id": route.id}
+    command.update({"enabled": True} if recover == "set_enabled" else {
+        "secret": "synthetic-replacement", "label": "replacement", "limit_cents": None,
+    })
+    assert change(keys, command, 1).status_code == 409
+    assert change(keys, command, 2).status_code == 200
+    assert not keys.get(PATH, headers=headers()).json()["keys"][0]["upstream_exhausted"]
+    assert select_route().secret == ("synthetic-env" if recover == "set_enabled" else "synthetic-replacement")
