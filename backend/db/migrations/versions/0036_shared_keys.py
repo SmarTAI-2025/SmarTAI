@@ -20,6 +20,7 @@ def upgrade():
         sa.Column("label", sa.String(80), nullable=False),
         sa.Column("position", sa.Integer(), nullable=False),
         sa.Column("enabled", sa.Boolean(), nullable=False),
+        sa.Column("upstream_exhausted", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("ciphertext", sa.Text()),
         sa.Column("nonce", sa.String(64)),
         sa.Column("limit_cents", sa.BigInteger()),
