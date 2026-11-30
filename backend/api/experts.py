@@ -232,7 +232,7 @@ def _connection_view(record):
         "id": record.id, "provider_type": record.provider_type,
         "base_url": record.base_url, "endpoint_identity": record.endpoint_identity,
         "wire_protocol": record.wire_protocol, "display_name": record.display_name,
-        "rpm": record.rpm, "models": record.models, "catalog_status": record.catalog_status,
+        "rpm": record.rpm, "models": byok_repository.current_catalog(record), "catalog_status": record.catalog_status,
         "manual_model_efforts": manual_model_efforts(record.provider_type, record.base_url, record.wire_protocol)
         if record.catalog_status != "ready" else {},
         "enabled": settings.custom_provider_endpoints_available or not is_user_defined_provider_endpoint(
@@ -643,6 +643,8 @@ async def verify_provider(
     )
     provider = registry.get(provider_id)
     shared = bool(getattr(provider, "is_shared_pool", False))
+    if stored and stored.selection_error:
+        raise HTTPException(422, detail={"code": stored.selection_error})
     if provider is None or (stored is None and not shared):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Provider not found")
     shared_snapshot = None
@@ -744,6 +746,8 @@ async def verify_provider_image(
 ):
     """One opt-in image request using the saved endpoint/protocol/model/key."""
     stored = get_provider_config(current.id, provider_id, master_key=settings.provider_encryption_key) if settings.provider_encryption_key else None
+    if stored and stored.selection_error:
+        raise HTTPException(422, detail={"code": stored.selection_error})
     shared = bool(getattr(registry.get(provider_id), "is_shared_pool", False))
     shared_snapshot = None
     if shared:

@@ -1664,6 +1664,8 @@ function expertErrorMessage(code: string | null | undefined, locale: "zh-CN" | "
     provider_wire_protocol_requires_custom_endpoint: ["跨协议配置必须填写中转站 Base URL。", "A cross-protocol configuration requires a relay base URL."],
     provider_auth_failed: ["API key 无效或没有调用权限。", "The API key is invalid or lacks permission."],
     provider_model_or_endpoint_not_found: ["模型名称或中转站接口路径不存在。", "The model or relay endpoint was not found."],
+    byok_model_not_listed: ["当前连接已无法使用这个模型，请重新选择模型。", "This connection no longer offers this model. Select another model."],
+    byok_effort_unsupported: ["当前模型已不支持此思考强度，请重新选择档位。", "This model no longer supports the saved reasoning effort. Select another effort."],
     provider_rate_limited: ["模型服务触发限流，请稍后重试。", "The model service rate-limited this request. Try again later."],
     provider_timeout: ["模型服务响应超时；配置和任务数据均已保留。", "The model service timed out; your configuration and task data are preserved."],
     provider_unreachable: ["无法连接模型服务，请检查 URL、网络或服务状态。", "Unable to reach the model service. Check the URL, network, or service status."],

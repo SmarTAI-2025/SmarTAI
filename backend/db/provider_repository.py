@@ -28,6 +28,7 @@ class StoredProviderConfig:
     updated_at: float | None = None
     adaptive_limits: dict | None = None
     connection_updated_at: float | None = None
+    selection_error: str | None = None
 
 
 class CustomProviderLimitReached(RuntimeError):
@@ -98,20 +99,32 @@ def _preference(
     return preference
 
 
+def _first_enabled_route(session, owner_id: str, *, exclude: str | None = None, require: str | None = None) -> str | None:
+    from backend.db.byok_repository import model_selection_error
+
+    query = select(ProviderConfigRecord.id, ProviderConfigRecord.byok_connection_id,
+                   ProviderConfigRecord.model, ProviderConfigRecord.reasoning_effort).where(
+        ProviderConfigRecord.owner_id == owner_id, ProviderConfigRecord.enabled.is_(True),
+    )
+    if exclude is not None:
+        query = query.where(ProviderConfigRecord.id != exclude)
+    if require is not None:
+        query = query.where(ProviderConfigRecord.id == require)
+    for route in session.execute(query.order_by(ProviderConfigRecord.created_at, ProviderConfigRecord.id)):
+        if route.byok_connection_id is None:
+            return route.id
+        connection = session.get(ByokConnectionRecord, route.byok_connection_id)
+        if connection and connection.owner_id == owner_id and not model_selection_error(connection, route.model, route.reasoning_effort):
+            return route.id
+    return None
+
+
 def _set_first_default_if_missing(session, owner_id: str) -> str | None:
     preference = _preference(session, owner_id, create=True)
     assert preference is not None
     if preference.default_provider_id:
         return preference.default_provider_id
-    provider_id = session.scalar(
-        select(ProviderConfigRecord.id)
-        .where(
-            ProviderConfigRecord.owner_id == owner_id,
-            ProviderConfigRecord.enabled.is_(True),
-        )
-        .order_by(ProviderConfigRecord.created_at, ProviderConfigRecord.id)
-        .limit(1)
-    )
+    provider_id = _first_enabled_route(session, owner_id)
     if provider_id:
         preference.default_provider_id = provider_id
         preference.updated_at = time.time()
@@ -133,20 +146,13 @@ def ensure_default_provider_id(owner_id: str) -> str | None:
 def set_default_provider_id(owner_id: str, provider_id: str) -> str:
     now = time.time()
     with session_scope() as session:
-        provider = session.scalar(
-            select(ProviderConfigRecord).where(
-                ProviderConfigRecord.id == provider_id,
-                ProviderConfigRecord.owner_id == owner_id,
-                ProviderConfigRecord.enabled.is_(True),
-            )
-        )
-        if provider is None:
+        if _first_enabled_route(session, owner_id, require=provider_id) is None:
             raise DefaultProviderNotEnabled(provider_id)
         preference = _preference(session, owner_id, create=True)
         assert preference is not None
-        preference.default_provider_id = provider.id
+        preference.default_provider_id = provider_id
         preference.updated_at = now
-        return provider.id
+        return provider_id
 
 
 def _prepare_default_for_removal(
@@ -158,15 +164,7 @@ def _prepare_default_for_removal(
     preference = _preference(session, owner_id, create=False)
     if preference is None or preference.default_provider_id != provider_id:
         return
-    alternative = session.scalar(
-        select(ProviderConfigRecord.id)
-        .where(
-            ProviderConfigRecord.owner_id == owner_id,
-            ProviderConfigRecord.id != provider_id,
-            ProviderConfigRecord.enabled.is_(True),
-        )
-        .limit(1)
-    )
+    alternative = _first_enabled_route(session, owner_id, exclude=provider_id)
     if alternative is not None:
         raise DefaultProviderReplacementRequired(provider_id)
     preference.default_provider_id = None
@@ -273,6 +271,7 @@ def _with_connection(owner_id: str):
 
 
 def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | None, master_key: str) -> StoredProviderConfig:
+    from backend.db.byok_repository import model_selection_error
     return StoredProviderConfig(
         id=record.id,
         config=_to_config(record, master_key, connection),
@@ -282,6 +281,7 @@ def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | Non
         updated_at=record.updated_at,
         adaptive_limits=connection.adaptive_limits if connection else record.adaptive_limits,
         connection_updated_at=connection.updated_at if connection else None,
+        selection_error=model_selection_error(connection, record.model, record.reasoning_effort) if connection else None,
     )
 
 

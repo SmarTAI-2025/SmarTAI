@@ -12,8 +12,8 @@ from backend.db.provider_repository import _prepare_default_for_removal, lock_pr
 from backend.db.session import session_scope
 from backend.llm.concurrency import initial_concurrency
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
-from backend.llm.model_discovery import ModelCatalog
-from backend.llm.official_reasoning import manual_model_efforts
+from backend.llm.model_discovery import ModelCatalog, current_model_efforts, unavailable_official_model
+from backend.llm.official_reasoning import OFFICIAL_MODEL_EFFORTS
 from backend.security.secrets import EncryptedSecret, decrypt_secret, encrypt_secret
 
 
@@ -131,6 +131,37 @@ def delete_connection(owner_id: str, connection_id: str) -> bool:
         return True
 
 
+def _official(record: ByokConnectionRecord) -> bool:
+    return not is_user_defined_provider_endpoint(record.provider_type, record.base_url, record.wire_protocol)
+
+
+def current_catalog(record: ByokConnectionRecord) -> list[dict]:
+    official = _official(record)
+    return [
+        {"id": entry["id"], "reasoning_efforts": current_model_efforts(
+            record.provider_type, entry["id"], entry["reasoning_efforts"], official=official,
+        )}
+        for entry in record.models
+        if not (official and unavailable_official_model(record.provider_type, entry["id"]))
+    ]
+
+
+def model_selection_error(record: ByokConnectionRecord, model: str, effort: str | None) -> str | None:
+    official = _official(record)
+    if official and unavailable_official_model(record.provider_type, model):
+        return "byok_model_not_listed"
+    match = next((entry for entry in record.models if entry["id"] == model), None)
+    if match is None and record.catalog_status == "ready":
+        return "byok_model_not_listed"
+    if effort is None:
+        return None
+    if match is not None:
+        levels = current_model_efforts(record.provider_type, model, match["reasoning_efforts"], official=official)
+    else:
+        levels = OFFICIAL_MODEL_EFFORTS.get(record.provider_type, {}).get(model, ()) if official else ()
+    return None if effort in levels else "byok_effort_unsupported"
+
+
 def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None) -> str:
     """Validate a choice and materialize exactly one stable provider ID."""
     provider_id = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
@@ -140,14 +171,9 @@ def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None
         record = _locked_connection(session, owner_id, connection_id)
         if record is None:
             raise LookupError("byok_connection_not_found")
-        match = next((entry for entry in record.models if entry["id"] == model), None)
-        if match is None and record.catalog_status == "ready":
-            raise ValueError("byok_model_not_listed")
-        levels = match["reasoning_efforts"] if match else manual_model_efforts(
-            record.provider_type, record.base_url, record.wire_protocol,
-        ).get(model, ())
-        if effort is not None and effort not in levels:
-            raise ValueError("byok_effort_unsupported")
+        error = model_selection_error(record, model, effort)
+        if error:
+            raise ValueError(error)
         existing = session.get(ProviderConfigRecord, provider_id)
         if existing is not None and not existing.enabled:
             raise ValueError("byok_model_disabled")
