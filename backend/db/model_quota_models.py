@@ -29,10 +29,12 @@ class SharedModelChargeRecord(Base):
     cost_nano_usd: Mapped[int | None] = mapped_column(BigInteger)
     usage: Mapped[dict | None] = mapped_column(JSON)
     response_id: Mapped[str | None] = mapped_column(String(128))
+    shared_key_id: Mapped[str | None] = mapped_column(String(64))
     price_version: Mapped[str] = mapped_column(String(32), nullable=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
     settled_at: Mapped[float | None] = mapped_column(Float)
     __table_args__ = (
+        Index("ix_shared_charge_key_state", "shared_key_id", "state"),
         Index("ix_shared_charges_owner_week", "owner_id", "week"),
         CheckConstraint("state IN ('reserved', 'settled', 'unknown', 'released')", name="ck_shared_charge_state"),
         CheckConstraint("reserved_nano_usd >= 0 AND (cost_nano_usd IS NULL OR cost_nano_usd >= 0)", name="ck_shared_charge_nonnegative"),

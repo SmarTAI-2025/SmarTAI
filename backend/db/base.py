@@ -12,3 +12,4 @@ from backend.db import source_outcome_repository as _source_outcome_repository  
 from backend.db import model_quota_models as _model_quota_models  # noqa: E402,F401
 from backend.db import business_config_models as _business_config_models  # noqa: E402,F401
 from backend.db import frontier_demo_models as _frontier_demo_models  # noqa: E402,F401
+from backend.db import shared_key_models as _shared_key_models  # noqa: E402,F401

@@ -17,6 +17,7 @@ import { AdminClosurePage } from "@/routes/admin/AdminClosurePage";
 import { AdminAccountPage } from "@/routes/admin/AdminAccountPage";
 import { ForgotPasswordPage } from "@/routes/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/routes/ResetPasswordPage";
+import { AdminSharedKeysPage } from "@/routes/admin/AdminSharedKeysPage";
 import { AdminBusinessConfigPage } from "@/routes/admin/AdminBusinessConfigPage";
 import { AdminAuditPage } from "@/routes/admin/AdminAuditPage";
 import { LoginPage } from "@/routes/LoginPage";
@@ -36,6 +37,7 @@ const router = createBrowserRouter([{ element: <DraftLeaveProvider><Outlet /></D
     { path: "monitoring", element: <AdminMonitoringPage /> },
     { path: "analytics", element: <AdminAnalyticsPage /> },
     { path: "maintenance", element: <AdminMaintenancePage /> },
+    { path: "shared-keys", element: <AdminSharedKeysPage /> },
     { path: "business-config", element: <AdminBusinessConfigPage /> },
     { path: "users", element: <AdminUsersPage /> },
     { path: "users/:userId/shared-usage", element: <AdminUserSharedUsagePage /> },

@@ -632,7 +632,7 @@ class BaseProvider(ABC):
     def _shared_cooldown_remaining(self) -> float | None:
         return get_scheduler().cooldown_remaining(quota_key(self.config, endpoint_key(self.config)))
 
-    async def _invoke_response(self, invoke, *, timeout_seconds=None):
+    async def _invoke_response(self, invoke, *, timeout_seconds=None, validate_dispatch=None):
         scope = current_response_scope()
         if scope is None:
             from backend.services.submission_work_budget import current_budget
@@ -640,6 +640,8 @@ class BaseProvider(ABC):
             if budget is not None:
                 budget.start()
             try:
+                if validate_dispatch is not None:
+                    validate_dispatch()
                 return await invoke()
             finally:
                 if budget is not None:
@@ -651,7 +653,8 @@ class BaseProvider(ABC):
 
         previous_attempts = scope.attempt_count
         try:
-            return await scope.run_response(invoke, timeout_seconds=timeout_seconds, before_request=ready)
+            return await scope.run_response(invoke, timeout_seconds=timeout_seconds, before_request=ready,
+                                            validate_dispatch=validate_dispatch)
         except Exception as exc:
             if scope.attempt_count > previous_attempts and _request_definitely_rejected(exc):
                 scope.rejected()

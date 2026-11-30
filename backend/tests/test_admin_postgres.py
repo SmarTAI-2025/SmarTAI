@@ -138,3 +138,25 @@ def test_model_daily_admission_serializes_postgres_sessions(pg_database, monkeyp
         except ModelQuotaError:return False
     with ThreadPoolExecutor(max_workers=12) as pool:assert sum(pool.map(call,range(32)))==7
     with session_scope() as session:assert model_usage(session,"quota-owner")["shared"]["requests"]==7
+
+
+def test_managed_shared_key_cap_serializes_distinct_owners(pg_database):
+    from backend.db.models import UserRecord
+    from backend.db.session import session_scope
+    from backend.db.shared_key_models import SharedKey, SharedKeyPool
+    from backend.services.shared_keys import KeyRoute, RouteChanged
+    from backend.services.shared_weekly_budget import reserve
+
+    with session_scope() as session:
+        for owner in ("user-a", "user-b"):
+            session.add(UserRecord(id=owner, username=owner, role="teacher", password_hash="unused"))
+        session.add(SharedKeyPool(id="openai", version=1))
+        session.add(SharedKey(id="fixture", label="fixture", ciphertext="unused", position=0, limit_cents=1))
+    route = KeyRoute("fixture", 1, "unused")
+    def attempt(owner):
+        try:
+            return reserve(owner, "gpt-6.1-sol", 0, key_route=route)[1]
+        except RouteChanged:
+            return 0
+    with ThreadPoolExecutor(2) as executor:
+        assert sorted(executor.map(attempt, ("user-a", "user-b"))) == [0, 1000]
