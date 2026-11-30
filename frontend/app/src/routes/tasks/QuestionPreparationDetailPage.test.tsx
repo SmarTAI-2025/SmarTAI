@@ -871,7 +871,7 @@ it.each([
   ["en-US", "Test Cases", "Edit", "Save Test Cases", "Test case 1 was not saved. The same input has different expected results. Check the expected values."],
 ])("keeps a rejected programming case editable and explains the conflicting expectation (%s)", async (locale, title, edit, save, message) => {
   testState.locale = locale;
-  renderPage("/tasks/task-1/questions/Q3/answer");
+  await renderPage("/tasks/task-1/questions/Q3/answer");
   const question = within(document.querySelector<HTMLElement>('article[data-question-id="Q3"]')!);
   const section = within(question.getByText(title, { selector: "h4" }).closest("section")!);
   await userEvent.click(section.getByRole("button", { name: edit }));
