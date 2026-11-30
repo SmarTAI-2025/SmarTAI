@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   useCurrentUser: vi.fn(),
 }));
 
+vi.mock("@/components/ModelQuotaCard", () => ({ ModelQuotaCard: () => null }));
+
 vi.mock("@/api/tasks", () => ({
   getSourceStorageUsage: mocks.getSourceStorageUsage,
 }));
