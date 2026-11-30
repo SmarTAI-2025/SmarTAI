@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import ast
+import inspect
 from dataclasses import dataclass
 
 from backend.models import ProblemInfo
 from backend.services.programming_reference_inputs import ReferenceInputCase, expectations_from_reference
 from backend.services.programming_test_contract import (
-    _declared_modes, adapt_programming_cases, bind_programming_cases, bind_stdin_cases, case_input_key, has_function_only_contract,
+    _declared_modes, _signature, _teacher_signature, adapt_programming_cases, bind_programming_cases, bind_stdin_cases, case_input_key, has_function_only_contract,
     native_standard_supported, required_function_name,
 )
 from backend.tools.structured_llm import llm_attempt_budget
@@ -91,9 +92,40 @@ class ReferenceRunner:
         name = required_function_name(self.problem.stem)
         # A module may legally export an alias or a callable constructed by
         # top-level code. Reject only a demonstrably absent declared entry.
-        if (all(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Pass)) for node in self.body)
-                and not any(isinstance(node, ast.FunctionDef) and (not name or node.name == name) for node in self.body)):
+        definitions = []
+        for node in self.body:
+            if isinstance(node, ast.FunctionDef) and (not name or node.name == name):
+                definitions.append(node)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                if any(alias.name == "*" or (alias.asname or alias.name.split(".")[0]) == name for alias in node.names):
+                    return
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                continue
+            elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Pass)):
+                return
+        if not definitions:
             raise ReferenceExecutionError("The reference must implement the question's declared function.")
+        declared = _teacher_signature(self.problem.stem, name)
+        if not declared or len(definitions) != 1 or definitions[0].decorator_list:
+            return
+        actual = _signature(definitions[0].args)
+        # Both a minimal call and one using every declared optional parameter
+        # must work. Use positional arguments where the question allows them.
+        for include_optional in (False, True):
+            args, kwargs = [], {}
+            for param in declared.parameters.values():
+                if not include_optional and param.default is not inspect.Parameter.empty:
+                    continue
+                if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
+                    args.append(None)
+                elif param.kind == param.KEYWORD_ONLY:
+                    kwargs[param.name] = None
+                elif not any(item.kind == param.kind for item in actual.parameters.values()):
+                    raise ReferenceExecutionError("The reference cannot accept the question's declared arguments.")
+            try:
+                actual.bind(*args, **kwargs)
+            except TypeError as exc:
+                raise ReferenceExecutionError("The reference cannot accept the question's declared arguments.") from exc
 
     def check_stdin_entry(self):
         definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

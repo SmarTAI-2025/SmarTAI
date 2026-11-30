@@ -379,7 +379,7 @@ def _adapt_case(case, name, signature, *, function_mode, stdin_mode, edited, arg
     ):
         raise ProgrammingCaseError("The displayed expectation conflicts with the stored return.", issue="expected_result")
     updates = dict(io_mode="function", expected_return=result)
-    if not structured and signature is None and text.strip().startswith("["):
+    if not argument_vector and not structured and signature is None and text.strip().startswith("["):
         # A plain list can mean f(xs) or f(a,b). With no required signature
         # keep that original input until binding; never use a student's
         # signature to alter a teacher-mandated entry.

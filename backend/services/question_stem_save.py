@@ -146,7 +146,27 @@ def _generation_input(question, before, patch, prior, edited):
     return raw, teacher_policy
 
 
-def provider_for_edit(workflow, owner_id):
+class _LeasedEditProvider:
+    """Fence the first model call before an edit can leave the worker process."""
+
+    def __init__(self, provider, operation):
+        self.provider = provider
+        self.operation = operation
+
+    def __getattr__(self, name):
+        return getattr(self.provider, name)
+
+    async def ainvoke(self, messages, **kwargs):
+        operation = self.operation
+        if not operation.checkpoint_data.get("edit_model_started"):
+            await operation.checkpoint(
+                stage="generating_question_edit",
+                checkpoint={**operation.checkpoint_data, "edit_model_started": True},
+            )
+        return await self.provider.ainvoke(messages, **kwargs)
+
+
+def provider_for_edit(workflow, owner_id, operation=None):
     @cache
     def get_provider():
         requested = workflow.question_recognition_provider_id
@@ -156,7 +176,7 @@ def provider_for_edit(workflow, owner_id):
         ).provider
         if provider is None:
             raise ValidationError("Enable a model to update question materials.", code="no_provider_configured")
-        return provider
+        return _LeasedEditProvider(provider, operation) if operation is not None else provider
     return get_provider
 
 
@@ -181,7 +201,7 @@ def _adopt_rubric(rubric, teacher_policy, prior, source, language):
     return criterion, draft.model_copy(update={"plan": plan})
 
 
-async def prepare(question, workflow, patch, *, owner_id, reporter):
+async def prepare(question, workflow, patch, *, owner_id, reporter, operation=None):
     """Prepare all affected fields outside the transaction; teacher inputs win."""
     before = task_facade._serialize_problem(question)
     presentation = (question.source or {}).get("presentation") or {}
@@ -206,11 +226,16 @@ async def prepare(question, workflow, patch, *, owner_id, reporter):
     prior = saved_draft(problem_from_question(question), allow_incomplete_alternative=True)
     source, teacher_policy = _generation_input(question, before, patch, prior, edited)
     if "stem" in edited and before.get("code_output"):
-        from backend.domain.code_output import rebind_edited_code_output
-        result["code_output"] = rebind_edited_code_output(before["code_output"], source["stem"]).model_dump(mode="json")
+        from backend.domain.code_output import bind_code_output, rebind_edited_code_output
+        previous = before["code_output"]
+        if "stem" in semantic:
+            descriptor = rebind_edited_code_output(previous, source["stem"], original_stem=before["stem"])
+        else:
+            descriptor = bind_code_output(previous.get("source"), stem=source["stem"], document=source["stem"])
+        result["code_output"] = descriptor.model_dump(mode="json")
         source["code_output"] = result["code_output"]
     source["ai_completion_provenance"] = provenance
-    get_provider = provider_for_edit(workflow, owner_id)
+    get_provider = provider_for_edit(workflow, owner_id, operation)
     language = workflow.initial_content_language or "zh"
     candidate_type = source["type"]
     programming = is_programming_question_type(candidate_type)
@@ -342,11 +367,13 @@ async def prepare(question, workflow, patch, *, owner_id, reporter):
 
 
 async def run(operation: LeasedOperation) -> None:
+    if operation.checkpoint_data.get("edit_model_started"):
+        raise InvalidTransition("The interrupted edit may already have used the model.", code="provider_submit_uncertain")
     workflow, question = await run_in_threadpool(_load_edit, operation)
     field = operation.payload.get("field", "stem")
     patch = {field: operation.payload[field]}
     reporter = ProgressReporter(operation.operation_id, total_questions=1)
     await reporter.set_stage_progress("generating_question_edit", total_steps=2, completed_steps=0)
-    result, compiled = await prepare(question, workflow, patch, owner_id=operation.owner_id, reporter=reporter)
+    result, compiled = await prepare(question, workflow, patch, owner_id=operation.owner_id, reporter=reporter, operation=operation)
     await reporter.set_stage_progress("saving_question_edit", total_steps=2, completed_steps=1)
     await run_in_threadpool(task_facade.publish_linked_question_edit, operation, question.version, result, compiled)

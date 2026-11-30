@@ -86,6 +86,15 @@ def test_semantic_tokens_survive_display_comparison(old, new):
     assert semantic_text_edits({"stem": old}, {"stem": new}) == {"stem"}
 
 
+@pytest.mark.parametrize("old,new", [
+    ("设甲为 4，计算甲!", "设甲为 4，计算甲"),
+    ("Read a regex pattern:\nfoo.", "Read a regex pattern:\nfoo"),
+    (r'打印 "he said \"two  spaces\""', r'打印 "he said \"two spaces\""'),
+])
+def test_math_and_literal_punctuation_requires_material_review(old, new):
+    assert semantic_text_edits({"stem": old}, {"stem": new}) == {"stem"}
+
+
 def test_punctuation_around_a_preserved_program_does_not_change_meaning():
     code = "\n```python\nprint('x!')\n```"
     assert not semantic_text_edits({"stem": "运行下面程序" + code}, {"stem": "运行下面程序。" + code})
@@ -159,9 +168,9 @@ def test_ordinary_given_program_and_input_are_rebound_to_edited_text():
     from backend.tests.test_code_output_grading import source_question
     stem, candidate = source_question("blank")
     before = bind_code_output(candidate, stem=stem, document=stem)
-    after = rebind_edited_code_output(before.model_dump(), stem.replace("* 2", "* 3").replace("Input: 3", "Input: 4"))
+    after = rebind_edited_code_output(before.model_dump(), stem.replace("* 2", "* 3").replace("Input: 3", "Input: 4"), original_stem=stem)
     assert "* 3" in after.source.code and after.source.stdin == "4"
-    assert rebind_edited_code_output(before.model_dump(), stem + "\nInput: 5").source is None
+    assert rebind_edited_code_output(before.model_dump(), stem + "\nInput: 5", original_stem=stem).source is None
 
 
 @pytest.mark.asyncio
@@ -181,3 +190,17 @@ async def test_teacher_result_receives_only_the_requested_missing_derivation(edi
     assert after.source["presentation"]["teacher_material_supplements"]["reference_answer"]["original"] == "42"
     assert "reference_answer" not in after.source["presentation"]["ai_completion_provenance"]
     assert "only the missing derivation" in provider.calls[-1][1].content
+
+
+def test_edited_program_input_and_grading_form_stay_bound_to_the_whole_question():
+    from backend.domain.code_output import bind_code_output, rebind_edited_code_output
+    from backend.tests.test_code_output_grading import source_question
+    old, candidate = source_question("blank", input_quote="Input:\n3\n4", stdin="3\n4")
+    previous = bind_code_output(candidate, stem=old, document=old)
+    def rebind(stem):
+        return rebind_edited_code_output(previous.model_dump(), stem, original_stem=old).source
+    assert rebind(old + "\n5").stdin == "3\n4\n5"
+    assert rebind(old.replace("3\n4", "3\n5")).stdin == "3\n5"
+    assert rebind(old + "\nInput: 5") is None
+    changed = old.replace("given program?", "given program? Explain how the program reaches the output.")
+    assert rebind(changed) is None

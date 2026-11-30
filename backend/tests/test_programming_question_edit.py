@@ -416,3 +416,27 @@ async def test_ai_code_appended_to_teacher_text_is_not_an_independent_teacher_or
     assert _reference(problem).strip() == TRIPLE
     assert _reference(problem, teacher_only=True) is None
     assert after["reference_answer"].startswith(before["reference_answer"])
+
+
+@pytest.mark.asyncio
+async def test_remove_conflicting_historical_case_verifies_remaining_expected_value():
+    before = question(test_cases=[case("4", "8"), case("4", "9")])
+    good = await save(before, test_cases=[before["test_cases"][0]], test_case_origins=[0])
+    assert good["test_cases"][0]["expected_return"] == "8"
+    with pytest.raises(ValidationError) as error:
+        await save(before, test_cases=[before["test_cases"][1]], test_case_origins=[1])
+    assert error.value.code == "programming_reference_conflict"
+
+
+@pytest.mark.asyncio
+async def test_new_vector_with_named_but_unspecified_signature():
+    before = question(stem="Implement a function named scale. Return twice its integer argument.")
+    saved = await save(before, test_cases=[case("[4]", "8", io_mode="function")], test_case_origins=[None])
+    assert saved["test_cases"][0]["function_args"] == [4]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["def scale(x,y): return x*y", '"""module docstring"""\ndef unrelated(n): return n'])
+async def test_no_cases_cannot_admit_statically_incompatible_implementation(code):
+    with pytest.raises(ValidationError):
+        await save(question(stem="Implement scale(x)."), solution_code=code)

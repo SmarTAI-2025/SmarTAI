@@ -290,3 +290,35 @@ def test_another_teacher_cannot_start_or_read_the_saved_draft(edit):
     assert client.post(f"/tasks/{task}/problems/q1/stem-save", json={
         "stem": NEW_STEM, "expected_workflow_revision": revision,
     }).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_worker_reclaim_preserves_uncertain_model_call_and_explicit_retry(edit, monkeypatch):
+    import time
+    from sqlalchemy import update
+    from backend.db import workflow_repository as repo
+    from backend.db.session import session_scope
+
+    began = asyncio.Event()
+    class Interrupted(Provider):
+        async def ainvoke(self, messages):
+            began.set()
+            await asyncio.Event().wait()
+
+    receipt = submit(edit)
+    first = worker(monkeypatch, Interrupted([]))
+    assert await first.poll_once() == 1
+    await asyncio.wait_for(began.wait(), 5)
+    await first.shutdown()
+    with session_scope() as session:
+        op = repo.WorkflowOperationRecord
+        session.execute(update(op).where(op.id == receipt["id"]).values(lease_expires_at=time.time() - 5))
+    provider = Provider([response()])
+    second = worker(monkeypatch, provider)
+    await run_once(second)
+    assert status(edit)["error_code"] == "provider_submit_uncertain"
+    assert provider.calls == []
+    retry = submit(edit, retry_of=receipt["id"])
+    assert retry["id"] != receipt["id"]
+    await run_once(second)
+    assert status(edit)["status"] == "done" and len(provider.calls) == 1

@@ -82,7 +82,19 @@ def _edited_case(stem, row, previous, *, new_editor_row=False):
 
 def _case_edits(before, candidate):
     stem = before["stem"]
-    old = adapt_programming_cases(stem, before.get("test_cases") or [])
+    previous_rows = before.get("test_cases") or []
+    old = {}
+    old_inputs = {}
+    comparison_stem = stem if candidate["stem"] == stem else ""
+    for index, row in enumerate(previous_rows):
+        # Invalid historical rows can still be deleted or replaced. Validate
+        # the complete proposed batch, including disagreements between rows.
+        try:
+            case, = adapt_programming_cases(stem, [row])
+            old_inputs[index] = case_input_key(comparison_stem, case)
+        except ProgrammingCaseError:
+            continue
+        old[index] = case
     rows = candidate.get("test_cases") or []
     if not isinstance(rows, list) or len(rows) > 50:
         raise _invalid("Supply at most 50 test cases.", issue="case_limit")
@@ -91,27 +103,28 @@ def _case_edits(before, candidate):
         if not isinstance(origins, list) or len(origins) != len(rows):
             raise _invalid("Each submitted row must identify its original position or be marked new.")
         supplied = [i for i in origins if i is not None]
-        if any(type(i) is not int or not 0 <= i < len(old) for i in supplied) or len(supplied) != len(set(supplied)):
+        if any(type(i) is not int or not 0 <= i < len(previous_rows) for i in supplied) or len(supplied) != len(set(supplied)):
             raise _invalid("Test case origins must be unique valid positions in the previous version.")
     cases = []
     for index, row in enumerate(rows, 1):
         try:
-            if before["stem"] != candidate["stem"] and row in (before.get("test_cases") or []):
-                cases.append(old[before["test_cases"].index(row)])
+            original = previous_rows.index(row) if stem != candidate["stem"] and row in previous_rows else None
+            if original in old:
+                cases.append(old[original])
             else:
-                prior = old
+                prior = old.values()
                 if origins is not None:
                     j = origins[index - 1]
-                    prior = [old[j]] if j is not None else []
+                    prior = [old[j]] if j in old else []
                 cases.append(_edited_case(candidate["stem"], row, prior,
                                           new_editor_row=origins is not None and origins[index - 1] is None))
         except ProgrammingCaseError as exc:
             raise _invalid(str(exc), index, exc.issue) from exc
 
-    comparison_stem = stem if candidate["stem"] == stem else ""
-    old_inputs = [case_input_key(comparison_stem, case) for case in old]
+    disputed = {key for j, key in old_inputs.items() for k in old if k < j
+                and key == old_inputs[k] and not _same_expected(old[k], old[j])}
     inputs = [case_input_key(comparison_stem, case) for case in cases]
-    remaining = set(range(len(old)))
+    remaining = set(old)
     validate, authored = set(), set()
     for i, case in enumerate(cases):
         if origins is None:
@@ -120,7 +133,7 @@ def _case_edits(before, candidate):
             j = next((j for j in matches if old[j].title == case.title), matches[0] if matches else None)
         else:
             j = origins[i]
-        if j is None:
+        if j not in old:
             authored.add(i)
             continue
         remaining.remove(j)
@@ -131,7 +144,7 @@ def _case_edits(before, candidate):
             authored.add(i)
             continue
         cases[i] = case.model_copy(update={"source": old[j].source})
-        if _comparison(case) != _comparison(old[j]):
+        if inputs[i] in disputed or _comparison(case) != _comparison(old[j]):
             validate.add(i)
     for i in sorted(authored):
         if origins is None and any(inputs[i] == old_inputs[j] or _same_expected(cases[i], old[j]) for j in remaining):
