@@ -8,6 +8,7 @@ export interface BusinessConfigField {
   bounds: [number, number] | null;
 }
 export interface BusinessConfiguration {
+  shared_quota_applicable?: boolean;
   shared_quota_mode?: "weekly_usd" | "daily_estimated";
   scope: "global" | "user";
   owner_id: string | null;

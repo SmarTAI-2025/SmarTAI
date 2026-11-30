@@ -112,7 +112,10 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
     catch { setError("重新载入失败，当前修改仍保留，请重试。"); }
     finally { active.current = false; setBusy(false); }
   }
-  const modelGroup = snapshot.shared_quota_mode === "weekly_usd" ? { title: "共享模型周额度", hint: "三个模型共用，每周一新加坡时间 00:00 重置。0 禁止共享调用。按 OpenAI 真实用量和官方价格结算；个人 BYOK 独立。任务 Ask 仍使用每日次数上限。", keys: ["shared_pool_weekly_limit_cents", "history_query_llm_daily_limit"] as BusinessConfigKey[] } : groups[3];
+  const modelGroup = snapshot.shared_quota_applicable === false ? {
+    title: "任务 Ask 日额度", hint: "Demo 临时账号使用全平台共用的 Demo 日额度，无法单独设置共享 API 费用限额。",
+    keys: ["history_query_llm_daily_limit"] as BusinessConfigKey[],
+  } : snapshot.shared_quota_mode === "weekly_usd" ? { title: "共享模型周额度", hint: "三个模型共用，每周一新加坡时间 00:00 重置。0 禁止共享调用。按 OpenAI 真实用量和官方价格结算；个人 BYOK 独立。任务 Ask 仍使用每日次数上限。", keys: ["shared_pool_weekly_limit_cents", "history_query_llm_daily_limit"] as BusinessConfigKey[] } : groups[3];
   const visibleGroups = sharedOnly ? [{ ...modelGroup, keys: sharedKeys }] : userScope ? [{ ...groups[2], title: "该用户的存储覆盖" }, modelGroup] : [...groups.slice(0, 3), modelGroup];
   return <form onSubmit={event => void submit(event)} className="space-y-5" aria-label={userScope ? "用户配额表单" : "全局配置表单"}>
     {visibleGroups.map(group => <Card key={group.title} id={!userScope ? ({ "注册规则": "registration-rules", "邮件发送限制": "mail-limits", "用户存储配额": "default-quotas", "模型日额度": "model-limits", "共享模型周额度": "model-limits" } as Record<string, string>)[group.title] : undefined} className="scroll-mt-6 space-y-5">
