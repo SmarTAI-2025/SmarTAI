@@ -14,6 +14,7 @@ from sqlalchemy import case, func, select, text
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.models import UserRecord
 from backend.db.session import get_session
+from backend.services.shared_keys import reserve_key, settle_key
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
 
@@ -96,7 +97,7 @@ def _limit(config):
     return int(config.values["shared_pool_weekly_limit_cents"]) * (NANO_USD // 100)
 
 
-def reserve(owner, model, input_tokens, *, max_output_tokens=128000, now=None):
+def reserve(owner, model, input_tokens, *, max_output_tokens=128000, now=None, key_route=None):
     """Reserve the worst priced input and bounded output before sending."""
     inputs = _number(input_tokens)
     maximum = _number(max_output_tokens)
@@ -119,8 +120,9 @@ def reserve(owner, model, input_tokens, *, max_output_tokens=128000, now=None):
                     can_wait = limit - spent - unknown_amount >= input_hold + 16 * rate[3]
                     raise ModelQuotaError("shared_pool_budget_pending" if can_wait else "shared_pool_usage_unavailable")
                 raise ModelQuotaError("shared_pool_weekly_limit_reached")
+            maximum = reserve_key(session, key_route, input_hold, rate[3], maximum)
             charge_id = uuid4().hex
-            session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model,
+            session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model, shared_key_id=key_route.id if key_route else None,
                 state="reserved", reserved_nano_usd=input_hold + maximum * rate[3],
                 price_version=PRICE_VERSION, created_at=(now or datetime.now(timezone.utc)).timestamp()))
             session.commit()
@@ -158,6 +160,7 @@ def finish(owner, charge_id, *, usage=None, response_id=None, rejected=False, no
                         error = ModelQuotaError("shared_pool_usage_unavailable")
                 except ModelQuotaError as exc:
                     row.state, error = "unknown", exc
+            settle_key(session, row)
             session.commit()
             if error:
                 raise error

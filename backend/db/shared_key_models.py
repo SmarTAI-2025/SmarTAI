@@ -1,0 +1,28 @@
+"""Private platform credential inventory and durable per-key spend."""
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from backend.db.base import Base
+
+
+class SharedKeyPool(Base):
+    __tablename__ = "shared_key_pool"
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="sequential")
+    cursor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    __table_args__ = (CheckConstraint("mode IN ('sequential','round_robin')", name="ck_shared_key_mode"),)
+
+
+class SharedKey(Base):
+    __tablename__ = "shared_keys"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(80), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    ciphertext: Mapped[str | None] = mapped_column(Text)
+    nonce: Mapped[str | None] = mapped_column(String(64))
+    limit_cents: Mapped[int | None] = mapped_column(BigInteger)
+    spent_nano_usd: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    held_nano_usd: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    __table_args__ = (CheckConstraint("spent_nano_usd >= 0 AND held_nano_usd >= 0 AND (limit_cents IS NULL OR limit_cents >= 0)", name="ck_shared_key_balances"),)

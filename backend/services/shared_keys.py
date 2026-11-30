@@ -1,0 +1,129 @@
+"""Selection across API processes. The pool row serializes selection and reservations."""
+from dataclasses import dataclass, field
+from hashlib import sha256
+
+from sqlalchemy import func, select, text
+
+from backend.config import settings
+from backend.db.model_quota_models import SharedModelChargeRecord as Charge
+from backend.db.session import session_scope
+from backend.db.shared_key_models import SharedKey, SharedKeyPool
+from backend.security.secrets import EncryptedSecret, decrypt_secret
+from backend.services.model_quota import ModelQuotaError
+
+POOL_ID = "openai"
+ENV_ID = "environment"
+NANO_PER_CENT = 10_000_000
+
+
+def environment_key():
+    key = settings.openai_api_key
+    return key if key and key != "YOUR_API_KEY_HERE" else None
+
+
+def inventory(session):
+    return list(session.scalars(select(SharedKey).order_by(SharedKey.position, SharedKey.id)))
+
+
+def available(row):
+    if row.limit_cents is None:
+        return None
+    return row.limit_cents * NANO_PER_CENT - row.spent_nano_usd - row.held_nano_usd
+
+
+def usable(row):
+    return row.enabled and (row.ciphertext is not None or (row.id == ENV_ID and environment_key()))
+
+
+def credential(row):
+    if row.ciphertext is None and row.id == ENV_ID:
+        return environment_key()
+    try:
+        return decrypt_secret(EncryptedSecret(row.ciphertext, row.nonce),
+                              master_key=settings.provider_encryption_key, associated_data=f"shared-key/{row.id}")
+    except ValueError:
+        raise ModelQuotaError("shared_pool_billing_unavailable") from None
+
+
+def pool_identity():
+    """Registry snapshot for evidence and worker fingerprints; never used for transport."""
+    with session_scope() as session:
+        pool = session.get(SharedKeyPool, POOL_ID)
+        if pool is None:
+            return None
+        rows = [row for row in inventory(session) if usable(row)]
+        if not rows or settings.shared_pool_quota_mode != "weekly_usd":
+            return ""
+        env = environment_key() if any(row.ciphertext is None for row in rows) else ""
+        return f"managed-pool-{pool.version}-{sha256((env or '').encode()).hexdigest()}"
+
+
+@dataclass(frozen=True)
+class KeyRoute:
+    id: str
+    version: int
+    secret: str = field(repr=False)
+
+
+class RouteChanged(Exception):
+    """Reselect before generation, with the exact minimum once inputs are counted."""
+    def __init__(self, minimum=1):
+        self.minimum = minimum
+
+
+def select_route(minimum=1):
+    with session_scope() as session:
+        if session.bind.dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
+        pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+        if pool is None:
+            return None
+        rows = [row for row in inventory(session) if usable(row)]
+        if pool.mode == "round_robin" and rows:
+            start = pool.cursor % len(rows)
+            rows = rows[start:] + rows[:start]
+        for index, row in enumerate(rows):
+            balance = available(row)
+            if balance is not None and balance < minimum:
+                continue
+            if pool.mode == "round_robin":
+                pool.cursor = (pool.cursor + index + 1) % len(rows)
+            return KeyRoute(row.id, pool.version, credential(row))
+        # A concurrent generation may release unused funds. Unknown usage never
+        # grants new capacity and must not make callers wait indefinitely.
+        for row in rows:
+            if row.held_nano_usd:
+                inflight = session.scalar(select(func.sum(Charge.reserved_nano_usd)).where(
+                    Charge.shared_key_id == row.id, Charge.state == "reserved")) or 0
+                if available(row) + inflight >= minimum:
+                    raise ModelQuotaError("shared_pool_budget_pending")
+        raise ModelQuotaError("shared_pool_billing_unavailable")
+
+
+def reserve_key(session, route, input_hold, output_rate, maximum):
+    pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+    if pool is None and route is None:
+        return maximum
+    if route is None or pool is None or pool.version != route.version:
+        raise RouteChanged()
+    row = session.get(SharedKey, route.id)
+    if row is None or not usable(row):
+        raise RouteChanged()
+    balance = available(row)
+    if balance is not None:
+        maximum = min(maximum, (balance - input_hold) // output_rate)
+    if maximum < 16:
+        raise RouteChanged(input_hold + 16 * output_rate)
+    row.held_nano_usd += input_hold + maximum * output_rate
+    return maximum
+
+
+def settle_key(session, charge):
+    # Held balances survive account deletion. Deleted credentials cannot route again.
+    if not charge.shared_key_id or charge.state not in {"released", "settled"}:
+        return
+    session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+    row = session.get(SharedKey, charge.shared_key_id)
+    if row:
+        row.held_nano_usd -= charge.reserved_nano_usd
+        row.spent_nano_usd += charge.cost_nano_usd or 0

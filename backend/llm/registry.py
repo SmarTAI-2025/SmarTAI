@@ -150,6 +150,11 @@ def shared_provider_configs(*, frontier_demo: bool = False) -> list[ProviderConf
     provider_types = ("gemini",) if frontier_demo else ("openai",)
     for provider_type in provider_types:
         api_key = getattr(settings, provider_type + "_api_key")
+        if not frontier_demo:
+            from backend.services.shared_keys import pool_identity
+            identity = pool_identity()
+            if identity is not None:
+                api_key = identity
         if not api_key or (provider_type == "openai" and api_key == "YOUR_API_KEY_HERE"):
             continue
         models = (getattr(settings, provider_type + "_model"),) if frontier_demo else SHARED_OPENAI_MODELS
@@ -188,6 +193,9 @@ class _GuardedSharedProvider:
         if not settings.shared_pool_enabled:
             raise SharedPoolLimitError("shared_pool_disabled")
         if settings.shared_pool_quota_mode != "daily_estimated":
+            raise SharedPoolLimitError("shared_pool_billing_unavailable")
+        from backend.services.shared_keys import pool_identity
+        if pool_identity() is not None:
             raise SharedPoolLimitError("shared_pool_billing_unavailable")
         _shared_pool_usage.consume(self._owner_id, messages, image_count=image_count,
                                    sol=self.provider_type == "openai" and self.model == "gpt-6.1-sol")
