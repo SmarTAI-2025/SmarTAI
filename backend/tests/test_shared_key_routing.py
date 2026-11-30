@@ -276,3 +276,40 @@ def test_late_upstream_error_cannot_suspend_replacement(managed):
         row.ciphertext, row.nonce = encrypted.ciphertext, encrypted.nonce
     mark_upstream_exhausted(route)
     assert select_route().secret == "new-key"
+
+
+@pytest.mark.parametrize("rejected", [True, False])
+def test_closure_drops_personal_ledger_and_reconciles_key_once(managed, client, monkeypatch, tmp_path, rejected):
+    from backend.api.admin_accounts import router
+    from backend.db.models import UserRecord
+    from backend.db.shared_key_models import ClosedAccountKeyHold
+    from backend.services.account_closure import process_one_closure
+    from backend.services.model_quota import ModelQuotaError
+    from backend.storage.local import LocalStorage
+    from backend.tests.test_admin_business_config import headers
+    client.app.include_router(router)
+    monkeypatch.setattr("backend.services.account_closure.get_storage", lambda: LocalStorage(tmp_path))
+    route = select_route()
+    charge, _ = reserve("teacher", "gpt-6-luna", 1000, key_route=route)
+    response = client.post("/admin/users/teacher/closure", headers=headers(), json={
+        "mode": "normal", "reason": "test", "confirm_username": "teacher"})
+    assert response.status_code == 202
+    assert process_one_closure(raise_errors=True)
+    with session_scope() as session:
+        assert session.get(UserRecord, "teacher") is None and session.get(SharedModelChargeRecord, charge) is None
+        hold = session.scalars(select(ClosedAccountKeyHold)).one()
+        assert hold.id != charge and hold.key_id == "a"
+        held = hold.reserved_nano_usd
+    with pytest.raises(ModelQuotaError):
+        finish("other", charge, rejected=True)
+    with pytest.raises(ModelQuotaError):
+        finish("teacher", charge)  # An ambiguous outcome keeps the full anonymous hold.
+    with session_scope() as session:
+        assert session.get(SharedKey, "a").held_nano_usd == held > 0
+    for _ in range(2):
+        with pytest.raises(ModelQuotaError, match="model_quota_owner_unavailable"):
+            finish("teacher", charge, usage=None if rejected else usage(), rejected=rejected)
+    with session_scope() as session:
+        assert session.scalars(select(ClosedAccountKeyHold)).first() is None
+        key = session.get(SharedKey, "a")
+        assert (key.held_nano_usd, key.spent_nano_usd) == (0, 0 if rejected else 139500)

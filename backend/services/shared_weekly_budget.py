@@ -13,8 +13,9 @@ from sqlalchemy import case, func, select, text
 
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.models import UserRecord
+from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKeyPool
 from backend.db.session import get_session
-from backend.services.shared_keys import reserve_key, settle_key
+from backend.services.shared_keys import POOL_ID, apply_key_cost, closed_hold_id, reserve_key, settle_key
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
 
@@ -78,8 +79,9 @@ def _lock_owner(session, owner, *, require_active=True):
     if session.bind.dialect.name == "sqlite":
         session.execute(text("BEGIN IMMEDIATE"))
     row = session.scalar(select(UserRecord).where(UserRecord.id == owner).with_for_update())
-    if row is None or (require_active and not row.is_active):
+    if require_active and (row is None or not row.is_active):
         raise ModelQuotaError("model_quota_owner_unavailable")
+    return row
 
 
 def _totals(session, owner, week):
@@ -132,13 +134,27 @@ def reserve(owner, model, input_tokens, *, max_output_tokens=128000, now=None, k
             raise
 
 
+def _finish_after_closure(session, owner, charge_id, usage, rejected):
+    if usage is None and not rejected:
+        return
+    session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+    hold = session.get(ClosedAccountKeyHold, closed_hold_id(owner, charge_id))
+    if hold:
+        cost = 0 if rejected else actual_charge(hold.model, usage)[0]
+        apply_key_cost(session, hold.key_id, hold.reserved_nano_usd, cost)
+        session.delete(hold)
+
+
 def finish(owner, charge_id, *, usage=None, response_id=None, rejected=False, now=None):
     """Idempotent settlement; interruptions keep a durable hold across restarts."""
     with get_session() as session:
         try:
             # Disabling an account blocks new admissions, not settlement of
             # requests already sent while the account was active.
-            _lock_owner(session, owner, require_active=False)
+            if _lock_owner(session, owner, require_active=False) is None:
+                _finish_after_closure(session, owner, charge_id, usage, rejected)
+                session.commit()
+                raise ModelQuotaError("model_quota_owner_unavailable")
             row = session.scalar(select(Charge).where(Charge.id == charge_id, Charge.owner_id == owner))
             if row is None:
                 raise ModelQuotaError("shared_pool_usage_unavailable")
