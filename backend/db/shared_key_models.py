@@ -1,5 +1,5 @@
 """Private platform credential inventory and durable per-key spend."""
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.db.base import Base
@@ -20,6 +20,7 @@ class SharedKey(Base):
     label: Mapped[str] = mapped_column(String(80), nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    upstream_exhausted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     ciphertext: Mapped[str | None] = mapped_column(Text)
     nonce: Mapped[str | None] = mapped_column(String(64))
     limit_cents: Mapped[int | None] = mapped_column(BigInteger)

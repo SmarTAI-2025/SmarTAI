@@ -18,6 +18,7 @@ from backend.security import encrypt_secret
 from backend.services.shared_keys import RouteChanged, select_route
 from backend.services.shared_weekly_budget import finish, reserve
 from backend.tests.test_admin_business_config import client
+from backend.tests.test_provider_response_deadlines import scheduler
 from backend.tests.test_shared_weekly_budget import usage
 
 
@@ -209,3 +210,69 @@ def test_adopting_the_deployment_key_preserves_queued_jobs(client, monkeypatch):
         session.add(SharedKey(id="environment", label="renamed", position=0, limit_cents=2, enabled=True))
     assert identity() == previous
     assert select_route().id == "environment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_stage, status, code, switch", [
+    ("input_tokens", 402, "billing_hard_limit_reached", True),
+    ("responses", 429, "insufficient_quota", True),
+    ("responses", 429, "rate_limit_exceeded", False),
+    ("responses", 500, "insufficient_quota", False),
+    ("responses", None, None, False),
+])
+async def test_only_definite_credit_rejection_advances(managed, scheduler, monkeypatch, failure_stage, status, code, switch):
+    from openai import APIError
+    from backend.llm.providers import OpenAIProvider
+    from backend.services.shared_keys import pool_identity
+    identity = pool_identity()
+    wire = []
+    def handler(request):
+        stage = request.url.path.split("/")[-1]
+        key = request.headers["authorization"].split("-")[-1]
+        wire.append((key, stage))
+        if key == "a" and stage == failure_stage:
+            if status is None:
+                raise httpx.ReadTimeout("synthetic")
+            return httpx.Response(status, json={"error": {"code": code, "message": "synthetic"}})
+        if stage == "input_tokens":
+            return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 1000})
+        return httpx.Response(200, json={"id": "resp", "object": "response", "created_at": 1,
+            "status": "completed", "model": "gpt-6-luna", "service_tier": "default", "usage": usage(),
+            "output": []})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        sdk = AsyncOpenAI(api_key="unused", http_client=http)
+        async def transport(self):
+            return SimpleNamespace(root_async_client=sdk)
+        monkeypatch.setattr(OpenAIProvider, "_get_client", transport)
+        guard = ExpertRegistry(shared_owner_id="teacher").get("openai:gpt-6-luna")
+        call = guard.ainvoke([HumanMessage(content="sample")], max_output_tokens=256)
+        if switch:
+            await call
+        else:
+            with pytest.raises(APIError):
+                await call
+    with session_scope() as session:
+        first = session.get(SharedKey, "a")
+        assert first.upstream_exhausted is switch
+        assert first.spent_nano_usd == 0
+        if status in {402, 429}:
+            assert first.held_nano_usd == 0
+        else:
+            assert first.held_nano_usd > 0
+        charges = list(session.scalars(select(SharedModelChargeRecord)))
+        assert sum(row.state == "settled" for row in charges) == int(switch)
+    assert [stage for key, stage in wire if key == "b"] == (["input_tokens", "responses"] if switch else [])
+    assert select_route().id == ("b" if switch else "a")
+    assert pool_identity() == identity
+
+
+def test_late_upstream_error_cannot_suspend_replacement(managed):
+    from backend.services.shared_keys import mark_upstream_exhausted
+    route = select_route()
+    with session_scope() as session:
+        session.get(SharedKeyPool, "openai").version += 1
+        row = session.get(SharedKey, route.id)
+        encrypted = encrypt_secret("new-key", master_key=settings.provider_encryption_key, associated_data="shared-key/a")
+        row.ciphertext, row.nonce = encrypted.ciphertext, encrypted.nonce
+    mark_upstream_exhausted(route)
+    assert select_route().secret == "new-key"

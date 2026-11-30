@@ -78,14 +78,17 @@ class RouteChanged(Exception):
         self.minimum = minimum
 
 
-def select_route(minimum=1):
+def select_route(minimum=1, *, rejected_ids=frozenset()):
     with session_scope() as session:
         if session.bind.dialect.name == "sqlite":
             session.execute(text("BEGIN IMMEDIATE"))
         pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
         if pool is None:
             return None
-        rows = [row for row in inventory(session) if usable(row)]
+        configured = [row for row in inventory(session) if usable(row)]
+        rows = [row for row in configured if not row.upstream_exhausted and row.id not in rejected_ids]
+        if configured and not rows:
+            raise ModelQuotaError("provider_quota_exceeded")
         if pool.mode == "round_robin" and rows:
             start = pool.cursor % len(rows)
             rows = rows[start:] + rows[:start]
@@ -116,6 +119,19 @@ def check_dispatch_route(route):
             raise RouteChanged()
 
 
+def mark_upstream_exhausted(route):
+    """A delayed rejection may suspend only the credential that actually sent it."""
+    with session_scope() as session:
+        if session.bind.dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
+        pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+        row = session.get(SharedKey, route.id)
+        if (pool and row and pool.version == route.version and not row.upstream_exhausted
+                and usable(row) and credential(row) == route.secret):
+            row.upstream_exhausted = True
+            pool.version += 1
+
+
 def reserve_key(session, route, input_hold, output_rate, maximum):
     pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     if pool is None and route is None:
@@ -123,7 +139,7 @@ def reserve_key(session, route, input_hold, output_rate, maximum):
     if route is None or pool is None or pool.version != route.version:
         raise RouteChanged()
     row = session.get(SharedKey, route.id)
-    if row is None or not usable(row):
+    if row is None or not usable(row) or row.upstream_exhausted:
         raise RouteChanged()
     balance = available(row)
     if balance is not None:

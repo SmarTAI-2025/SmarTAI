@@ -7,16 +7,18 @@ import asyncio
 import time
 from contextlib import nullcontext
 
+from openai import APIStatusError
+
 from backend.config import settings
 from backend.llm.providers import (
-    LLMResponse, _request_definitely_rejected,
+    LLMResponse, ProviderRequestError, _request_definitely_rejected,
     _wait_provider_local, _is_overload_failure, _safe_finish_reason,
 )
 from backend.llm.request_timeouts import (
     current_response_scope, provider_local_step, response_timeout_scope,
 )
 from backend.progress.recognition_activity import report_provider_state
-from backend.services.shared_keys import RouteChanged, check_dispatch_route, select_route
+from backend.services.shared_keys import RouteChanged, check_dispatch_route, mark_upstream_exhausted, select_route
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import PRICES, reserve, finish
 from backend.services.submission_work_budget import wait_for_admission
@@ -68,6 +70,25 @@ async def _reserve_when_available(provider, owner, inputs, maximum, route):
             await asyncio.sleep(0.1)
 
 
+class _UpstreamCreditExhausted(ProviderRequestError):
+    pass
+
+
+async def _send(route, method, **payload):
+    try:
+        return await method(**payload)
+    except APIStatusError as exc:
+        # Only a definite billing rejection from this exact SDK call can
+        # advance to another credential. RPM, timeouts and 5xx keep their paths.
+        if route and exc.status_code in {402, 429} and isinstance(exc.code, str) and exc.code in {
+            "insufficient_quota", "credit_balance_exhausted", "billing_hard_limit_reached",
+            "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
+            "organization_usage_limit_exceeded",
+        }:
+            raise _UpstreamCreditExhausted("provider_quota_exceeded", status_code=exc.status_code) from exc
+        raise
+
+
 async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
     if (provider.provider_type != "openai" or provider.model not in PRICES or
             (provider.config.base_url or "https://api.openai.com/v1").rstrip("/") != "https://api.openai.com/v1"):
@@ -76,9 +97,10 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
     payload = {"model": provider.model, "input": response_input(messages)}
     minimum = 1
     waiting_for_key = False
+    rejected_ids = set()
     while True:
         try:
-            route = select_route(minimum)
+            route = select_route(minimum, rejected_ids=rejected_ids)
         except ModelQuotaError as exc:
             if str(exc) != "shared_pool_budget_pending":
                 raise
@@ -101,6 +123,12 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
         except RouteChanged as exc:
             # Only local admission can request reselection, before paid generation.
             minimum = exc.minimum
+        except _UpstreamCreditExhausted:
+            mark_upstream_exhausted(route)
+            scope = current_response_scope()
+            if scope and (scope.submission_may_exist or scope.had_uncertain_timeout):
+                raise
+            rejected_ids.add(route.id)
 
 
 async def _invoke_route(provider, transport, owner, messages, payload, maximum, route):
@@ -130,7 +158,7 @@ async def _invoke_metered(provider, owner, messages, payload, client, maximum, s
         # Counting must not authorize a paid recognition request or consume
         # its attempt budget. Only generation uses the enclosing scope's hooks.
         with response_timeout_scope(seconds, response_only=True):
-            count = await provider._invoke_response(lambda: client.responses.input_tokens.count(**payload),
+            count = await provider._invoke_response(lambda: _send(route, client.responses.input_tokens.count, **payload),
                                                     validate_dispatch=validate_dispatch)
         charge_id, maximum = await wait_for_admission(
             _reserve_when_available(provider, owner, count.input_tokens, maximum, route),
@@ -143,7 +171,7 @@ async def _invoke_metered(provider, owner, messages, payload, client, maximum, s
                 nonlocal submitted, started
                 started = time.perf_counter()
                 submitted = True
-                return await client.responses.create(**payload, max_output_tokens=maximum,
+                return await _send(route, client.responses.create, **payload, max_output_tokens=maximum,
                     service_tier="default", store=False, prompt_cache_options={"ttl": "30m"})
             response = await provider._invoke_response(call, validate_dispatch=validate_dispatch)
             response_id = response.id
