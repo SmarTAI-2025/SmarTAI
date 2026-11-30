@@ -1,6 +1,7 @@
 """Selection across API processes. The pool row serializes selection and reservations."""
 from dataclasses import dataclass, field
 from hashlib import sha256
+import json
 
 from sqlalchemy import func, select, text
 
@@ -54,8 +55,10 @@ def pool_identity():
         rows = [row for row in inventory(session) if usable(row)]
         if not rows or settings.shared_pool_quota_mode != "weekly_usd":
             return ""
-        env = environment_key() if any(row.ciphertext is None for row in rows) else ""
-        return f"managed-pool-{pool.version}-{sha256((env or '').encode()).hexdigest()}"
+        # Display labels, budget edits, ordering and rotation of the cursor do not
+        # change the model configuration a teacher confirmed for a queued job.
+        identities = sorted((row.id, row.ciphertext or environment_key()) for row in rows)
+        return "managed-pool-" + sha256(json.dumps(identities).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,15 @@ def select_route(minimum=1):
                 if available(row) + inflight >= minimum:
                     raise ModelQuotaError("shared_pool_budget_pending")
         raise ModelQuotaError("shared_pool_billing_unavailable")
+
+
+def check_route_before_count(route):
+    # The per-credential scheduler can queue for minutes. Recheck eligibility
+    # before sending even the token-count request for a key selected earlier.
+    with session_scope() as session:
+        pool = session.get(SharedKeyPool, POOL_ID)
+        if (pool.version if pool else None) != (route.version if route else None):
+            raise RouteChanged()
 
 
 def reserve_key(session, route, input_hold, output_rate, maximum):

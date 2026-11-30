@@ -103,3 +103,47 @@ def test_disabled_or_rotated_during_count_cannot_reserve(managed):
     with pytest.raises(RouteChanged):
         reserve("teacher", "gpt-6-luna", 1000, key_route=route)
     assert select_route().id == "b"
+
+
+@pytest.mark.asyncio
+async def test_sequential_exact_input_crosses_key_threshold_without_paid_replay(managed, monkeypatch):
+    # The first key still has funds but cannot pay for this particular input.
+    with session_scope() as session:
+        session.get(SharedKey, "a").spent_nano_usd = 9_999_999
+    from backend.llm.providers import OpenAIProvider
+    calls = []
+    class SDK:
+        def with_options(self, *, api_key, **options):
+            async def count(**payload):
+                calls.append((api_key, "count"))
+                return SimpleNamespace(input_tokens=1000)
+            async def create(**payload):
+                calls.append((api_key, "create"))
+                return SimpleNamespace(id="test", model="gpt-6-luna", service_tier="default",
+                    usage=SimpleNamespace(model_dump=lambda: usage()), status="completed",
+                    output_text="ok", output=[])
+            return SimpleNamespace(responses=SimpleNamespace(input_tokens=SimpleNamespace(count=count), create=create))
+    async def transport(self):
+        return SimpleNamespace(root_async_client=SDK())
+    monkeypatch.setattr(OpenAIProvider, "_get_client", transport)
+    guard = ExpertRegistry(shared_owner_id="teacher").get("openai:gpt-6-luna")
+    await guard.ainvoke([HumanMessage(content="sample")], max_output_tokens=200)
+    assert calls == [("test-only-a", "count"), ("test-only-b", "count"), ("test-only-b", "create")]
+    with session_scope() as session:
+        ledger = session.scalars(select(SharedModelChargeRecord)).one()
+        assert (ledger.shared_key_id, ledger.state) == ("b", "settled")
+
+
+def test_noncredential_admin_edits_keep_confirmation_fingerprint(managed):
+    from backend.services.shared_keys import pool_identity
+    before = pool_identity()
+    with session_scope() as session:
+        pool = session.get(SharedKeyPool, "openai")
+        pool.version += 1
+        pool.mode = "round_robin"
+        row = session.get(SharedKey, "a")
+        row.limit_cents, row.position, row.label = 100, 3, "renamed"
+    assert pool_identity() == before
+    with session_scope() as session:
+        session.get(SharedKey, "a").enabled = False
+    assert pool_identity() != before
