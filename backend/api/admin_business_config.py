@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import time
+from datetime import date
 from typing import Any
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, update
 from backend.api.admin import _audit, _request_hash, _replay_or_conflict
@@ -91,6 +92,23 @@ def get_user_config(user_id: str, current: User = Depends(require_admin)):
         if session.get(UserRecord, user_id) is None:
             raise HTTPException(404, detail="User not found")
         return _view(session, user_id)
+
+
+@router.get("/users/{user_id}/shared-usage")
+def get_user_shared_usage(
+    user_id: str,
+    start_date: date = Query(ge=date(1970, 1, 1), le=date(9999, 12, 30)),
+    end_date: date = Query(ge=date(1970, 1, 1), le=date(9999, 12, 30)),
+    current: User = Depends(require_admin),
+):
+    from backend.analytics.admin_shared_usage import shared_usage_report
+
+    if end_date < start_date:
+        raise HTTPException(422, detail="end_date must be on or after start_date")
+    with session_scope() as session:
+        if session.get(UserRecord, user_id) is None:
+            raise HTTPException(404, detail="User not found")
+        return shared_usage_report(session, user_id, start_date, end_date)
 
 
 def _save(req, current, key, owner_id=None):

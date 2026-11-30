@@ -78,7 +78,9 @@ class MetricsQueryRequest(BaseModel):
 
 
 def _user_public(record: UserRecord) -> dict[str, Any]:
+    from backend.services.frontier_demo import is_frontier_user
     return {
+        "account_type": "demo" if is_frontier_user(record) else "registered",
         "id": record.id,
         "username": record.username,
         "email": record.email or "",
@@ -176,8 +178,11 @@ def admin_list_users(
         if is_active is not None:
             conditions.append(UserRecord.is_active == is_active)
         if search and search.strip():
-            term = f"%{search.strip().casefold()}%"
-            conditions.append(or_(func.lower(UserRecord.username).like(term), func.lower(func.coalesce(UserRecord.email, "")).like(term)))
+            term = search.strip().lower()
+            conditions.append(or_(
+                func.lower(UserRecord.username).contains(term, autoescape=True),
+                func.lower(UserRecord.email).contains(term, autoescape=True),
+            ))
         if conditions:
             stmt = stmt.where(*conditions)
             count_stmt = count_stmt.where(*conditions)
