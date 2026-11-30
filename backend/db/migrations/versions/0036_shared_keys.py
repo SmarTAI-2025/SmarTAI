@@ -28,9 +28,11 @@ def upgrade():
         sa.CheckConstraint("spent_nano_usd >= 0 AND held_nano_usd >= 0 AND (limit_cents IS NULL OR limit_cents >= 0)", name="ck_shared_key_balances"))
     # Independent identities preserve historical attribution when an admin removes a key.
     op.add_column("shared_model_charges", sa.Column("shared_key_id", sa.String(64)))
+    op.create_index("ix_shared_charge_key_state", "shared_model_charges", ["shared_key_id", "state"])
 
 
 def downgrade():
+    op.drop_index("ix_shared_charge_key_state", table_name="shared_model_charges")
     op.drop_column("shared_model_charges", "shared_key_id")
     op.drop_table("shared_keys")
     op.drop_table("shared_key_pool")

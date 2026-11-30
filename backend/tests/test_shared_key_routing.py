@@ -147,3 +147,65 @@ def test_noncredential_admin_edits_keep_confirmation_fingerprint(managed):
     with session_scope() as session:
         session.get(SharedKey, "a").enabled = False
     assert pool_identity() != before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["disable", "delete", "replace"])
+async def test_admin_change_after_authorization_before_generation(managed, monkeypatch, action):
+    from backend.llm.providers import OpenAIProvider
+    from backend.llm.request_timeouts import response_timeout_scope
+    wire = []
+    def handler(request):
+        wire.append((request.headers["authorization"], request.url.path))
+        if request.url.path.endswith("input_tokens"):
+            return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 1000})
+        return httpx.Response(200, json={"id": "fixture", "object": "response", "created_at": 1,
+            "status": "completed", "model": "gpt-6-luna", "service_tier": "default", "usage": usage(),
+            "output": [{"id": "m", "type": "message", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": "ok", "annotations": []}]}]})
+    async def change_before_dispatch():
+        with session_scope() as session:
+            session.get(SharedKeyPool, "openai").version += 1
+            row = session.get(SharedKey, "a")
+            if action == "disable":
+                row.enabled = False
+            elif action == "delete":
+                session.delete(row)
+            else:
+                encrypted = encrypt_secret("replacement", master_key=settings.provider_encryption_key,
+                                           associated_data="shared-key/a")
+                row.ciphertext, row.nonce = encrypted.ciphertext, encrypted.nonce
+    sends = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        sdk = AsyncOpenAI(api_key="unused", http_client=http)
+        async def transport(self):
+            return SimpleNamespace(root_async_client=sdk)
+        monkeypatch.setattr(OpenAIProvider, "_get_client", transport)
+        guard = ExpertRegistry(shared_owner_id="teacher").get("openai:gpt-6-luna")
+        with response_timeout_scope(10, response_only=True, before_send=change_before_dispatch,
+                                    on_send=lambda: sends.append(True)) as scope:
+            await guard.ainvoke([HumanMessage(content="sample")], max_output_tokens=256)
+            assert scope.attempt_count == 1 and not scope.submission_may_exist
+    replacement = "Bearer replacement" if action == "replace" else "Bearer test-only-b"
+    assert wire == [("Bearer test-only-a", "/v1/responses/input_tokens"),
+                    (replacement, "/v1/responses/input_tokens"), (replacement, "/v1/responses")]
+    assert sends == [True]
+    with session_scope() as session:
+        states = sorted(row.state for row in session.scalars(select(SharedModelChargeRecord)))
+        assert states == ["released", "settled"]
+        assert all(row.held_nano_usd == 0 for row in session.scalars(select(SharedKey)))
+
+
+def test_adopting_the_deployment_key_preserves_queued_jobs(client, monkeypatch):
+    from backend.services.grading_input_security import provider_configuration_fingerprint
+    monkeypatch.setattr(settings, "shared_pool_enabled", True)
+    monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
+    monkeypatch.setattr(settings, "openai_api_key", "test-deployment")
+    def identity():
+        return provider_configuration_fingerprint(owner_id="teacher", selected_provider_ids=["openai:gpt-6-luna"])
+    previous = identity()
+    with session_scope() as session:
+        session.add(SharedKeyPool(id="openai", version=1, mode="round_robin"))
+        session.add(SharedKey(id="environment", label="renamed", position=0, limit_cents=2, enabled=True))
+    assert identity() == previous
+    assert select_route().id == "environment"

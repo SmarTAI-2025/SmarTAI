@@ -86,7 +86,7 @@ class ResponseDeadlineScope:
             yield
 
     async def run_response(
-        self, invoke: Callable[[], Awaitable[T]], *, timeout_seconds=None, before_request=None,
+        self, invoke: Callable[[], Awaitable[T]], *, timeout_seconds=None, before_request=None, validate_dispatch=None,
     ) -> T:
         from backend.llm.providers import ProviderRequestError
         if self.submission_may_exist and not (
@@ -111,6 +111,10 @@ class ResponseDeadlineScope:
                 if self.before_send is not None:
                     await self.before_send()
                 self._authorized = True
+            # Recheck the selected credential after asynchronous authorization.
+            # Local rejection here consumes neither a send marker nor an attempt.
+            if validate_dispatch is not None:
+                validate_dispatch()
             if not self._reserved:
                 if self.on_send is not None:
                     self.on_send()
