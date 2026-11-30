@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -56,6 +57,49 @@ def valid_model_id(value: str) -> bool:
     return 0 < len(value) <= 200 and all(character.isprintable() and not character.isspace() for character in value)
 
 
+def unavailable_official_model(provider_type: str, model: str) -> bool:
+    """IDs retired or served only on endpoints other than this worker's text API."""
+    if provider_type == "openai":
+        # https://developers.openai.com/api/docs/deprecations and /api/docs/models
+        family = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model)
+        return family in {
+            "o1", "o1-preview", "o1-mini", "o1-pro", "o3-mini", "o4-mini", "o3-pro",
+            "o3-deep-research", "o4-mini-deep-research", "computer-use-preview",
+            "gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro",
+            "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare", "gpt-6-astra-healthcare",
+            "gpt-6.1-sol-healthcare", "gpt-6.2-astra-law", "gpt-6-cyber", "gpt-5.6-cyber",
+            "gpt-6-rosalind", "gpt-rosalind-research", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
+        } or model.startswith(("text-embedding-", "whisper-", "tts-", "dall-e-", "gpt-image-",
+                               "omni-moderation-", "gpt-realtime", "gpt-live", "gpt-4o-transcribe",
+                               "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "sora-"))
+    if provider_type == "gemini":
+        return model == "gemini-3-pro-preview"
+    if provider_type == "doubao":
+        # https://console.volcengine.com/ark/region%3Acn-beijing/docs/model-deprecation-notice
+        return model in {"doubao-seed-2-0-lite-260215", "doubao-seed-2-0-mini-260215",
+                         "doubao-seed-2-0-code-preview-260215"}
+    if provider_type == "moonshot":
+        # https://platform.kimi.com/docs/models
+        return model in {"kimi-k2.5", "kimi-k2.6", "kimi-k2-thinking", "kimi-k2-thinking-turbo"}
+    if provider_type == "tencent":
+        return model in {"hy-image-v3", "hy-video-v1.5"}
+    return False
+
+
+def current_model_efforts(provider_type: str, model: str, cached: list[str], *, official: bool) -> list[str]:
+    """Refresh static tables on read while preserving per-account directory restrictions."""
+    if not official or provider_type == "anthropic":
+        return cached
+    known = OFFICIAL_MODEL_EFFORTS.get(provider_type, {}).get(model, ())
+    if provider_type == "deepseek":
+        # supported_levels describes thinking-on efforts. The Chat API also
+        # accepts none on these documented IDs, independently of this list.
+        if "none" in known:
+            return ["none", *(level for level in cached if level != "none")]
+        return cached
+    return list(known)
+
+
 def _entries(payload: dict, provider_type: str, protocol: str, *, official: bool, openrouter: bool) -> list[dict]:
     items = payload.get("models" if protocol == "gemini_generate_content" else "data")
     if not isinstance(items, list):
@@ -73,9 +117,13 @@ def _entries(payload: dict, provider_type: str, protocol: str, *, official: bool
                 continue
         if not isinstance(model, str) or not valid_model_id(model):
             continue
-        if official and provider_type == "openai" and model.startswith((
-            "text-embedding-", "whisper-", "tts-", "dall-e-", "gpt-image-", "omni-moderation-",
-        )):
+        if official and unavailable_official_model(provider_type, model):
+            continue
+        architecture = item.get("architecture") if openrouter else item if official else None
+        outputs = architecture.get("output_modalities") if isinstance(architecture, dict) else None
+        if isinstance(outputs, list) and "text" not in outputs:
+            continue
+        if official and provider_type == "tencent" and item.get("status") == "offline":
             continue
         efforts = OFFICIAL_MODEL_EFFORTS.get(provider_type, {}).get(model, ()) if official else ()
         if official and provider_type == "deepseek" and "effort" in item:
@@ -86,9 +134,10 @@ def _entries(payload: dict, provider_type: str, protocol: str, *, official: bool
         elif protocol == "anthropic_messages":
             capabilities = item.get("capabilities")
             capability = capabilities.get("effort") if isinstance(capabilities, dict) else None
-            if isinstance(capability, dict) and capability.get("supported") is not False:
+            if isinstance(capability, dict):
                 efforts = [
-                    level for level in EFFORT_LEVELS if isinstance(capability.get(level), dict)
+                    level for level in EFFORT_LEVELS if capability.get("supported") is not False
+                    and isinstance(capability.get(level), dict)
                     and capability[level].get("supported") is True
                 ]
         elif openrouter and isinstance(item.get("reasoning"), dict):
@@ -99,7 +148,9 @@ def _entries(payload: dict, provider_type: str, protocol: str, *, official: bool
             if isinstance(supported, (list, tuple)):
                 efforts = [level for level in EFFORT_LEVELS if level in supported
                            and not (level == "none" and reasoning.get("mandatory") is True)]
-        models[model] = {"id": model, "reasoning_efforts": list(efforts)}
+        models[model] = {"id": model, "reasoning_efforts": current_model_efforts(
+            provider_type, model, list(efforts), official=official,
+        )}
         if len(models) >= _MAX_MODELS:
             break
     return list(models.values())

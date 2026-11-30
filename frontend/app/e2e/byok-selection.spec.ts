@@ -5,11 +5,12 @@ const backend = process.env.SMARTAI_E2E_BACKEND_URL ?? "http://127.0.0.1:8000";
 const longModel = "openai/reasoning-model-with-an-intentionally-long-provider-identifier";
 const relay: ByokConnection = {
   id: "relay", provider_type: "openai", display_name: "School relay",
-  base_url: "https://relay.example.com/v1", endpoint_identity: "https://relay.example.com/v1",
+  base_url: "https://openrouter.ai/api/v1", endpoint_identity: "https://openrouter.ai/api/v1",
   wire_protocol: "openai_chat_completions", rpm: 12, catalog_status: "ready",
   models: [{ id: longModel, reasoning_efforts: ["low", "high"] }, { id: "anthropic/relay-unknown", reasoning_efforts: [] }],
 };
-const manual: ByokConnection = { ...relay, id: "manual", display_name: "Manual relay", catalog_status: "unavailable", models: [] };
+const manual: ByokConnection = { ...relay, id: "manual", display_name: "Manual relay", base_url: "https://relay.example.com/v1",
+  endpoint_identity: "https://relay.example.com/v1", catalog_status: "unavailable", models: [] };
 
 for (const width of [1280, 390]) {
   test(`BYOK saves the connection, selects model and effort, and supports manual fallback at ${width}px`, async ({ page }, testInfo) => {
@@ -24,7 +25,7 @@ for (const width of [1280, 390]) {
     const official: ByokConnection = {
       ...manual, id: "official", provider_type: "minimax", display_name: "MiniMax",
       base_url: null, endpoint_identity: "https://api.minimax.cn/v1", catalog_status: "partial",
-      models: [{ id: "MiniMax-M3", reasoning_efforts: [] }],
+      models: [{ id: "MiniMax-M3", reasoning_efforts: ["none"] }],
       manual_model_efforts: { "MiniMax-M3.1-Flash": ["low", "medium", "high", "xhigh", "max"] },
     };
     const connections: ByokConnection[] = [manual, official];
@@ -161,7 +162,8 @@ for (const width of [1280, 390]) {
     await page.goto("/settings/byok");
     await page.getByRole("combobox", { name: "BYOK connection" }).selectOption("connection:official");
     await model.selectOption("MiniMax-M3");
-    await expect(effort).toBeDisabled();
+    await expect(effort.locator("option")).toHaveText(["Provider default", "Off"]);
+    await effort.selectOption("none");
     await page.getByRole("button", { name: "Enter ID" }).click();
     const input = page.getByRole("textbox", { name: "Model ID" });
     await input.fill("MiniMax-M3.1-Flash");

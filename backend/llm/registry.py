@@ -46,6 +46,8 @@ def build_configured_provider(config: ProviderConfig, *, stored: StoredProviderC
     """Attach the admission identity to the same snapshot that will send the request."""
     from backend.db.provider_repository import record_adaptive_limits, record_shared_adaptive_limits
 
+    if error := getattr(stored, "selection_error", None):
+        raise ProviderRequestError(error, status_code=422)
     provider = build_provider(config)
     if stored is not None:
         owner = config.scheduling_owner
@@ -326,7 +328,14 @@ class ExpertRegistry:
         )
         if shared_pool and custom_route:
             raise ValueError("custom_provider_shared_pool_not_allowed")
-        if custom_route and not settings.custom_provider_endpoints_available:
+        selection_error = getattr(stored, "selection_error", None)
+        if selection_error:
+            # Keep the saved ID visible for replacement. Never invoke a former
+            # effort with the vendor default or send it on an incompatible route.
+            config = config.model_copy(update={"enabled": False})
+            verification_status, verification_error_code = "failed", selection_error
+            last_checked_at = None
+        if selection_error or (custom_route and not settings.custom_provider_endpoints_available):
             registry_id = provider_id or f"{config.provider_type}:{config.model}"
             with self._lock:
                 self._providers.pop(registry_id, None)

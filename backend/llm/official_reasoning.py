@@ -13,7 +13,6 @@ _LOW_THROUGH_MAX = (*_LOW_MEDIUM_HIGH, "xhigh", "max")
 _MINIMAL_THROUGH_HIGH = ("minimal", *_LOW_MEDIUM_HIGH)
 _OFF_LOW_HIGH_MAX = ("none", *_LOW_HIGH_MAX)
 _HY_MODELS = ("hy3", "hy4", "hy4-flash", "hy4-preview")
-_GEMINI_BUDGET_MODELS = ("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
 
 # Google documents these equivalent token budgets for reasoning_effort.
 # https://aistudio.google.com/docs/openai#thinking
@@ -22,8 +21,7 @@ _GEMINI_BUDGETS = {"none": 0, "low": 1024, "medium": 8192, "high": 24576}
 OFFICIAL_MODEL_EFFORTS = {
     # https://developers.openai.com/api/docs/models
     "openai": {
-        **dict.fromkeys(("o1", "o1-2024-12-17", "o3-mini", "o3-mini-2025-01-31",
-                         "o3", "o3-2025-04-16", "o4-mini", "o4-mini-2025-04-16"), _LOW_MEDIUM_HIGH),
+        **dict.fromkeys(("o3", "o3-2025-04-16"), _LOW_MEDIUM_HIGH),
         **dict.fromkeys(("gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-2025-08-07",
                          "gpt-5-mini-2025-08-07", "gpt-5-nano-2025-08-07"), _MINIMAL_THROUGH_HIGH),
         **dict.fromkeys(("gpt-5.1", "gpt-5.1-2025-11-13"), ("none", *_LOW_MEDIUM_HIGH)),
@@ -34,21 +32,31 @@ OFFICIAL_MODEL_EFFORTS = {
                          "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"), ("none", *_LOW_THROUGH_MAX)),
         **dict.fromkeys(("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"), _LOW_THROUGH_MAX),
     },
-    # https://aistudio.google.com/docs/thinking
+    # https://aistudio.google.com/docs/deprecations and /docs/thinking?generate-content=true
+    # On 2026-12-01 the 2.5 Pro and Flash IDs route to 3.8 Flash and 3.5 Flash-Lite.
     "gemini": {
         "gemini-2.5-pro": _LOW_MEDIUM_HIGH,
-        "gemini-2.5-flash": ("none", *_LOW_MEDIUM_HIGH),
+        "gemini-2.5-flash": _MINIMAL_THROUGH_HIGH,
         "gemini-2.5-flash-lite": ("none", *_LOW_MEDIUM_HIGH),
-        "gemini-3-pro-preview": ("low", "high"),
         "gemini-3.1-flash-lite-image": ("minimal", "high"),
         **dict.fromkeys(("gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash-lite",
-                         "gemini-3.6-flash"), _MINIMAL_THROUGH_HIGH),
+                         "gemini-3.6-flash", "gemini-robotics-er-2-preview"), _MINIMAL_THROUGH_HIGH),
         **dict.fromkeys(("gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-4-argon",
                          "gemini-4-carbon"), _LOW_MEDIUM_HIGH),
         **dict.fromkeys(("gemini-4-neon", "gemini-4-hydrogen"), (*_LOW_MEDIUM_HIGH, "xhigh")),
     },
     # https://api-docs.deepseek.com/api/list-models/ and /api/create-chat-completion/
-    "deepseek": dict.fromkeys(("deepseek-flash", "deepseek-v4-pro"), _LOW_HIGH_MAX),
+    "deepseek": dict.fromkeys(("deepseek-flash", "deepseek-v4-pro"), _OFF_LOW_HIGH_MAX),
+    # https://platform.claude.com/docs/en/build-with-claude/effort
+    # When present, the Models API's explicit capabilities take precedence.
+    "anthropic": {
+        **dict.fromkeys(("claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1",
+                         "claude-fable-5", "claude-mythos-5", "claude-opus-5-5", "claude-sonnet-5-5",
+                         "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+                         "claude-sonnet-5"), _LOW_THROUGH_MAX),
+        **dict.fromkeys(("claude-opus-4-6", "claude-sonnet-4-6"), (*_LOW_MEDIUM_HIGH, "max")),
+        **dict.fromkeys(("claude-opus-4-5", "claude-opus-4-5-20251101"), _LOW_MEDIUM_HIGH),
+    },
     # https://docs.z.ai/api-reference/llm/chat-completion (GLM-5.2 and GLM-5.3 series)
     "zhipu": {
         "glm-5.2": ("none", "high", "max"),
@@ -61,13 +69,14 @@ OFFICIAL_MODEL_EFFORTS = {
         "qwen4-max": ("none", "low", "high", "xhigh"),
         **dict.fromkeys(("qwen3.8-max", "qwen3.8-max-0902", "qwen3.8-flash", "qwen3.8-2.4t-a95b",
                          "qwen3.8-27b", "qwen3.8-omni-flash"), ("none", "low", "medium", "xhigh")),
-        "kimi-k3.1-pro": (*_LOW_MEDIUM_HIGH, "max"),
+        "kimi-k3.1-pro": ("none", *_LOW_MEDIUM_HIGH, "max"),
+        "MiniMax/MiniMax-M3": ("none",),
         "MiniMax/MiniMax-M3.1-Flash": _LOW_THROUGH_MAX,
-        **dict.fromkeys(("glm-5.2", "glm-5.1", "glm-5", "deepseek-v4-pro"), ("high", "max")),
+        **dict.fromkeys(("glm-5.2", "glm-5.1", "glm-5", "deepseek-v4-pro"), ("none", "high", "max")),
         **dict.fromkeys(("kimi/kimi-k3", "kimi/kimi-k3.1-pro", "kimi/kimi-k3.1-pro-highspeed"), ("max",)),
-        **dict.fromkeys(("glm-5.3", "ZHIPU/GLM-5.3", "ZHIPU/GLM-5.3-Flash", "ZHIPU/GLM-5.3-FlashX",
-                         "kimi-k3", "deepseek-v4-flash-0731", "deepseek-v4-pro-0813", "deepseek-v4.1-flash"),
-                        _LOW_HIGH_MAX),
+        **dict.fromkeys(("glm-5.3", "ZHIPU/GLM-5.3", "ZHIPU/GLM-5.3-Flash", "ZHIPU/GLM-5.3-FlashX"), _LOW_HIGH_MAX),
+        **dict.fromkeys(("kimi-k3", "deepseek-v4-flash-0731", "deepseek-v4-pro-0813",
+                         "deepseek-v4.1-flash"), _OFF_LOW_HIGH_MAX),
     },
     # https://cloud.tencent.com/document/product/1823/131208
     "tencent": {
@@ -81,16 +90,16 @@ OFFICIAL_MODEL_EFFORTS = {
     "doubao": {
         **dict.fromkeys(("doubao-seed-evolving", "doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915",
                          "doubao-seed-2-1-pro-260628", "doubao-seed-2-1-turbo-260628", "doubao-seed-2-0-lite-260428",
-                         "doubao-seed-2-0-mini-260428", "doubao-seed-2-0-pro-260215", "doubao-seed-2-0-lite-260215",
-                         "doubao-seed-2-0-mini-260215", "doubao-seed-2-0-code-preview-260215",
+                         "doubao-seed-2-0-mini-260428", "doubao-seed-2-0-pro-260215",
                          "doubao-seed-character-260628"), ("none", *_LOW_MEDIUM_HIGH)),
-        **dict.fromkeys(("glm-5-3-flash-260828", "glm-5-2-260617", "kimi-k3-1-pro-261024"), _LOW_HIGH_MAX),
+        "glm-5-2-260617": ("none", "high", "max"),
+        **dict.fromkeys(("glm-5-3-flash-260828", "kimi-k3-1-pro-261024"), _LOW_HIGH_MAX),
         **dict.fromkeys(("deepseek-v4-1-flash-261017", "deepseek-v4-1-flash-260910",
                          "deepseek-v4-1-flash-economy-261017", "deepseek-v4-pro-ga-260813",
                          "deepseek-v4-flash-ga-260731"), _OFF_LOW_HIGH_MAX),
     },
     # https://platform.minimax.cn/docs/api-reference/text-openai-api
-    "minimax": {"MiniMax-M3.1-Flash": _LOW_THROUGH_MAX},
+    "minimax": {"MiniMax-M3.1-Flash": _LOW_THROUGH_MAX, "MiniMax-M3": ("none",)},
 }
 
 
@@ -101,12 +110,22 @@ def manual_model_efforts(provider_type: str, base_url: str | None, protocol: str
 
 
 def gemini_thinking_config(model: str, effort: str) -> dict:
-    if model in _GEMINI_BUDGET_MODELS:
+    if model == "gemini-2.5-flash-lite":
         return {"thinking_budget": _GEMINI_BUDGETS[effort]}
     return {"thinking_level": effort.upper()}
 
 
-def compatible_reasoning_effort(provider_type: str, model: str, effort: str | None) -> str | None:
-    if provider_type == "tencent" and model in _HY_MODELS and effort == "none":
-        return "no_think"
-    return effort
+def compatible_reasoning_fields(provider_type: str, model: str, effort: str | None) -> dict:
+    if effort is None:
+        return {}
+    if effort == "none":
+        if provider_type == "tencent" and model in _HY_MODELS:
+            return {"reasoning_effort": "no_think"}
+        if (provider_type, model) in {("minimax", "MiniMax-M3"), ("qwen", "MiniMax/MiniMax-M3")}:
+            return {"thinking": {"type": "disabled"}}
+        if provider_type == "qwen" and model in {
+            "kimi-k3", "kimi-k3.1-pro", "glm-5.2", "glm-5.1", "glm-5", "deepseek-v4-pro",
+            "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "deepseek-v4.1-flash",
+        }:
+            return {"enable_thinking": False}
+    return {"reasoning_effort": effort}

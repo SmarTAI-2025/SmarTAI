@@ -31,7 +31,7 @@ def test_catalog_connects_once_and_materializes_owner_scoped_model_and_effort(mo
     owner = "byok-owner"
     headers = _teacher(owner)
     other = _teacher("other-byok-owner")
-    models = [{"id": "gpt-5.4", "reasoning_efforts": ["low", "high"]},
+    models = [{"id": "gpt-5.4", "reasoning_efforts": ["none", "low", "medium", "high", "xhigh"]},
               {"id": "gpt-4.1", "reasoning_efforts": []}]
     discover_calls = []
 
@@ -122,7 +122,7 @@ def test_missing_catalog_preserves_manual_model_ids_without_synthetic_efforts(mo
         {"id": "deepseek-v4-pro", "effort": {"supported_levels": []}},
         {"id": "new-id", "effort": {"supported_levels": ["low", "max"]}},
         {"id": "bad", "effort": {"supported_levels": "high"}},
-    ]}, "/v1/models", "authorization", {"deepseek-flash": ["high"], "deepseek-v4-pro": [],
+    ]}, "/v1/models", "authorization", {"deepseek-flash": ["none", "high"], "deepseek-v4-pro": ["none"],
                                          "new-id": ["low", "max"], "bad": []}),
     ("deepseek", "https://relay.example.com/v1", "openai_chat_completions", {"data": [
         {"id": "deepseek-flash", "effort": {"supported_levels": ["low", "max"]}},
@@ -205,17 +205,19 @@ def test_gemini_effort_is_serializable_with_max_output_tokens():
     ("gemini", "gemini-4-argon", "low medium high"),
     ("gemini", "gemini-2.5-pro", "low medium high"),
     ("gemini", "gemini-2.5-flash-lite", "none low medium high"),
-    ("deepseek", "deepseek-flash", "low high max"),
+    ("deepseek", "deepseek-flash", "none low high max"),
     ("zhipu", "glm-5.3-flash", "low high max"),
     ("moonshot", "kimi-k3.1-pro", "low high max"),
-    ("moonshot", "kimi-k2.5", ""),
     ("qwen", "qwen3.8-flash", "none low medium xhigh"),
-    ("qwen", "kimi-k3.1-pro", "low medium high max"),
+    ("qwen", "kimi-k3.1-pro", "none low medium high max"),
     ("tencent", "hy3", "none low high"),
     ("doubao", "doubao-seed-2-1-lite-260915", "none low medium high"),
     ("doubao", "ep-private-alias", ""),
     ("minimax", "MiniMax-M3.1-Flash", "low medium high xhigh max"),
-    ("minimax", "MiniMax-M3", ""),
+    ("minimax", "MiniMax-M3", "none"),
+    ("anthropic", "claude-fable-5-2", "low medium high xhigh max"),
+    ("doubao", "glm-5-2-260617", "none high max"),
+    ("gemini", "gemini-2.5-flash", "minimal low medium high"),
     ("anthropic", "claude-arbitrary", ""),
 ])
 def test_exact_documented_efforts_for_listed_and_manual_models(provider, model, choices):
@@ -230,3 +232,57 @@ def test_exact_documented_efforts_for_listed_and_manual_models(provider, model, 
     ]
     assert list(manual_model_efforts(provider, None, protocol).get(model, ())) == expected
     assert manual_model_efforts(provider, "https://relay.example.com/v1", protocol) == {}
+
+
+def test_current_choices_revalidate_cached_directory_and_frozen_route(monkeypatch):
+    from backend.llm.official_reasoning import OFFICIAL_MODEL_EFFORTS
+
+    client, headers = TestClient(app), _teacher("previous-gemini-owner")
+    model = "gemini-2.5-flash"
+    old_levels = ["none", "low", "medium", "high"]
+    monkeypatch.setattr(experts, "discover_models", lambda *_: ModelCatalog(
+        [{"id": model, "reasoning_efforts": old_levels},
+         {"id": "gemini-3-pro-preview", "reasoning_efforts": ["low", "high"]}], "ready",
+    ))
+    with monkeypatch.context() as previous_version:
+        previous_version.setitem(OFFICIAL_MODEL_EFFORTS["gemini"], model, old_levels)
+        connection = client.post("/experts/connections", headers=headers, json={
+            "provider_type": "gemini", "api_key": "fixture-only",
+        }).json()
+        path = f"/experts/connections/{connection['id']}/model"
+        frozen = client.post(path, headers=headers, json={"model": model, "reasoning_effort": "none"}).json()["provider_id"]
+
+    current = client.get("/experts/connections", headers=headers).json()[0]
+    assert current["models"] == [{"id": model, "reasoning_efforts": ["minimal", "low", "medium", "high"]}]
+    assert client.post(path, headers=headers, json={"model": model, "reasoning_effort": "none"}).status_code == 422
+    assert client.post(path, headers=headers, json={"model": model, "reasoning_effort": "minimal"}).status_code == 200
+    routes = client.get("/experts/stage-options", headers=headers).json()
+    preserved = next(route for route in routes if route["provider_id"] == frozen)
+    assert preserved["reasoning_effort"] == "none" and not preserved["enabled"]
+    assert preserved["verification_error_code"] == "byok_effort_unsupported"
+    assert client.put("/experts/default", headers=headers, json={"provider_id": frozen}).status_code == 422
+    for operation in ("verify", "verify-image"):
+        assert client.post(f"/experts/{frozen}/{operation}", headers=headers).json()["detail"]["code"] == "byok_effort_unsupported"
+
+
+def test_capability_projection_respects_endpoint_method_and_vendor_metadata():
+    from backend.llm.model_discovery import _entries
+
+    values = [{"id": "o3"}, {"id": "o3-pro"}, {"id": "gpt-6.2-sol-healthcare"}, {"id": "o4-mini"},
+              {"id": "gpt-5.5-pro-2026-04-23"}, {"id": "gpt-6.2-sol"}]
+    projected = _entries({"data": values}, "openai", "openai_chat_completions", official=True, openrouter=False)
+    assert [item["id"] for item in projected] == ["o3", "gpt-6.2-sol"]
+    relayed = _entries({"data": values}, "openai", "openai_chat_completions", official=False, openrouter=False)
+    assert [item["id"] for item in relayed] == [item["id"] for item in values]
+    assert all(not item["reasoning_efforts"] for item in relayed)
+    values = [{"id": "claude-opus-5-5", "capabilities": {"effort": {"supported": False}}},
+              {"id": "claude-sonnet-5-5", "capabilities": {"effort": {"high": {"supported": True}}}}]
+    assert _entries({"data": values}, "anthropic", "anthropic_messages", official=True, openrouter=False) == [
+        {"id": "claude-opus-5-5", "reasoning_efforts": []},
+        {"id": "claude-sonnet-5-5", "reasoning_efforts": ["high"]},
+    ]
+    rows = [{"id": "vendor/image", "architecture": {"output_modalities": ["image"]}},
+            {"id": "vendor/text", "architecture": {"output_modalities": ["text", "image"]}}]
+    assert _entries({"data": rows}, "openai", "openai_chat_completions", official=False, openrouter=True) == [
+        {"id": "vendor/text", "reasoning_efforts": []},
+    ]

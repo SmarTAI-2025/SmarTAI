@@ -34,7 +34,7 @@ from backend.llm.concurrency import (
     HARD_LIMIT, get_scheduler, initial_concurrency, quota_key, request_memory,
 )
 from backend.llm.model_discovery import relay_reasoning_fields
-from backend.llm.official_reasoning import compatible_reasoning_effort, gemini_thinking_config
+from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
 from backend.llm.endpoint_policy import (
     build_safe_provider_clients,
     effective_provider_base_url,
@@ -961,7 +961,7 @@ class AnthropicProvider(BaseProvider):
             model=self.model,
             # Recent Claude models reject non-default sampling parameters.
             temperature=None,
-            model_kwargs={"output_config": {"effort": effort}} if effort is not None else {},
+            output_config={"effort": effort} if effort is not None else None,
             timeout=settings.llm_timeout,
             max_retries=0,
             api_key=self.config.api_key,
@@ -997,7 +997,11 @@ class _DomesticOpenAICompatibleProvider(BaseProvider):
     _default_base_url: str = ""
 
     def _generation_kwargs(self, max_output_tokens: int | None) -> dict[str, Any]:
-        return _compatible_generation_kwargs(max_output_tokens)
+        kwargs = _compatible_generation_kwargs(max_output_tokens)
+        fields = compatible_reasoning_fields(self.provider_type, self.model, self.config.reasoning_effort)
+        if fields:
+            kwargs.setdefault("extra_body", {}).update(fields)
+        return kwargs
 
     def __init__(self, config: ProviderConfig):
         super().__init__(config)
@@ -1022,7 +1026,6 @@ class _DomesticOpenAICompatibleProvider(BaseProvider):
             max_retries=0,
             api_key=self.config.api_key,
             base_url=self.config.base_url or self._default_base_url,
-            reasoning_effort=compatible_reasoning_effort(self.provider_type, self.model, self.config.reasoning_effort),
             http_client=http_client,
             http_async_client=http_async_client,
         )
