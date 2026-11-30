@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { adminListUsers } from "@/api/admin";
-import { getBusinessConfig, saveBusinessConfig, type BusinessConfiguration, type BusinessConfigKey, type BusinessConfigUpdate } from "@/api/adminBusinessConfig";
+import { formatSharedUsd, getBusinessConfig, saveBusinessConfig, type BusinessConfiguration, type BusinessConfigKey, type BusinessConfigUpdate } from "@/api/adminBusinessConfig";
 import { normalizeAPIError } from "@/api/client";
 import { Button } from "@/components/ui/Button";
 import { Card, SectionHeader } from "@/components/ui/Card";
@@ -40,7 +40,7 @@ function displayValue(key: BusinessConfigKey, value: string | number) {
   return storageKeys.includes(key) ? `${Number(value).toLocaleString()} 字节（${(Number(value) / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB）` : String(value);
 }
 
-function ConfigEditor({ initial, reload, onDirty, onSaved }: { initial: BusinessConfiguration; reload: () => Promise<BusinessConfiguration>; onDirty: (dirty: boolean) => void; onSaved?: () => void }) {
+export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = false }: { sharedOnly?: boolean; initial: BusinessConfiguration; reload: () => Promise<BusinessConfiguration>; onDirty?: (dirty: boolean) => void; onSaved?: () => void }) {
   const [snapshot, setSnapshot] = useState(initial);
   const [draft, setDraft] = useState<Draft>(() => initialDraft(initial));
   const [reason, setReason] = useState("");
@@ -51,13 +51,16 @@ function ConfigEditor({ initial, reload, onDirty, onSaved }: { initial: Business
   const active = useRef(false);
   const retry = useRef<{ serialized: string; key: string } | null>(null);
   const userScope = snapshot.scope === "user";
+  const sharedKeys: BusinessConfigKey[] = snapshot.shared_quota_mode === "weekly_usd"
+    ? ["shared_pool_weekly_limit_cents"] : ["shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit"];
   const changedKeys = (Object.keys(snapshot.fields) as BusinessConfigKey[]).filter(key => {
+    if (sharedOnly && !sharedKeys.includes(key)) return false;
     const field = snapshot.fields[key]!, item = draft[key]!;
     return item.inherit ? field.override !== null : field.override === null || item.text !== inputValue(key, field.override);
   });
   const dirty = changedKeys.length > 0;
-  const localDraft = useDraftProtection({ scope: `admin-config:${snapshot.scope}:${snapshot.owner_id ?? "global"}`, value: { draft, reason }, baseline: { draft: initialDraft(snapshot), reason: "" }, version: JSON.stringify([snapshot.version, snapshot.global_version]), busy, onRestore: restored => { setDraft(restored.draft); setReason(restored.reason); } });
-  useEffect(() => { onDirty(dirty || busy); return () => onDirty(false); }, [dirty, busy, onDirty]);
+  const localDraft = useDraftProtection({ scope: `admin-config:${sharedOnly ? "shared-only" : snapshot.scope}:${snapshot.owner_id ?? "global"}`, value: { draft, reason }, baseline: { draft: initialDraft(snapshot), reason: "" }, version: JSON.stringify([snapshot.version, snapshot.global_version]), busy, onRestore: restored => { setDraft(restored.draft); setReason(restored.reason); } });
+  useEffect(() => { onDirty?.(dirty || busy); return () => onDirty?.(false); }, [dirty, busy, onDirty]);
 
   function change(key: BusinessConfigKey, value: { inherit: boolean; text: string }) {
     setDraft(previous => ({ ...previous, [key]: value })); setMessage("");
@@ -109,8 +112,11 @@ function ConfigEditor({ initial, reload, onDirty, onSaved }: { initial: Business
     catch { setError("重新载入失败，当前修改仍保留，请重试。"); }
     finally { active.current = false; setBusy(false); }
   }
-  const modelGroup = snapshot.shared_quota_mode === "weekly_usd" ? { title: "共享模型周额度", hint: "三个模型共用，每周一新加坡时间 00:00 重置。0 禁止共享调用。按 OpenAI 真实用量和官方价格结算；个人 BYOK 独立。任务 Ask 仍使用每日次数上限。", keys: ["shared_pool_weekly_limit_cents", "history_query_llm_daily_limit"] as BusinessConfigKey[] } : groups[3];
-  const visibleGroups = userScope ? [{ ...groups[2], title: "该用户的存储覆盖" }, modelGroup] : [...groups.slice(0, 3), modelGroup];
+  const modelGroup = snapshot.shared_quota_applicable === false ? {
+    title: "任务 Ask 日额度", hint: "Demo 临时账号使用全平台共用的 Demo 日额度，无法单独设置共享 API 费用限额。",
+    keys: ["history_query_llm_daily_limit"] as BusinessConfigKey[],
+  } : snapshot.shared_quota_mode === "weekly_usd" ? { title: "共享模型周额度", hint: "三个模型共用，每周一新加坡时间 00:00 重置。0 禁止共享调用。按 OpenAI 真实用量和官方价格结算；个人 BYOK 独立。任务 Ask 仍使用每日次数上限。", keys: ["shared_pool_weekly_limit_cents", "history_query_llm_daily_limit"] as BusinessConfigKey[] } : groups[3];
+  const visibleGroups = sharedOnly ? [{ ...modelGroup, keys: sharedKeys }] : userScope ? [{ ...groups[2], title: "该用户的存储覆盖" }, modelGroup] : [...groups.slice(0, 3), modelGroup];
   return <form onSubmit={event => void submit(event)} className="space-y-5" aria-label={userScope ? "用户配额表单" : "全局配置表单"}>
     {visibleGroups.map(group => <Card key={group.title} id={!userScope ? ({ "注册规则": "registration-rules", "邮件发送限制": "mail-limits", "用户存储配额": "default-quotas", "模型日额度": "model-limits", "共享模型周额度": "model-limits" } as Record<string, string>)[group.title] : undefined} className="scroll-mt-6 space-y-5">
       <div><h2 className="text-lg font-semibold">{group.title}</h2><p className="mt-2 text-sm text-muted-foreground">{group.hint}</p></div>
@@ -130,7 +136,7 @@ function ConfigEditor({ initial, reload, onDirty, onSaved }: { initial: Business
       {group.title === "邮件发送限制" && <p className="text-xs text-muted-foreground">新邮件采用新冷却时间；已发注册邮件保留已有冷却截止时间。验证链接有效期：{snapshot.read_only?.email_verification_expiry_seconds ?? 1800} 秒（只读）。管理员协助找回密码也受上述限制。</p>}
     </Card>)}
     {snapshot.model_usage && snapshot.shared_quota_mode !== "weekly_usd" && <Card className="text-sm space-y-2"><h2 className="font-semibold">今日模型使用 · UTC</h2><p>共享池已准入 {snapshot.model_usage.shared.requests} 次；估算输入 {snapshot.model_usage.shared.estimated_input_tokens} token。任务 Ask 已准入 {snapshot.model_usage.history.requests} 次。</p><p>下次重置：{snapshot.model_usage.resets_at}。调整上限不清零已有计数。</p></Card>}
-    {snapshot.shared_quota_mode === "weekly_usd" && snapshot.model_usage?.shared_weekly && <Card className="text-sm space-y-2"><h2 className="font-semibold">本周共享用量</h2><p>已用 ${snapshot.model_usage.shared_weekly.spent_usd.toFixed(2)} / ${snapshot.model_usage.shared_weekly.limit_usd.toFixed(2)}；待结算预留 ${snapshot.model_usage.shared_weekly.reserved_usd.toFixed(2)}。</p><p>下次重置：{snapshot.model_usage.shared_weekly.resets_at}</p></Card>}
+    {snapshot.shared_quota_mode === "weekly_usd" && snapshot.model_usage?.shared_weekly && <Card className="text-sm space-y-2"><h2 className="font-semibold">本周共享用量</h2><p>已用 ${formatSharedUsd(snapshot.model_usage.shared_weekly.spent_usd)} / ${snapshot.model_usage.shared_weekly.limit_usd.toFixed(2)}；待结算预留 ${formatSharedUsd(snapshot.model_usage.shared_weekly.reserved_usd)}。</p><p>下次重置：{snapshot.model_usage.shared_weekly.resets_at}</p></Card>}
     <Card className="space-y-3">
       <label className="grid gap-2 text-sm">修改原因<input className="h-10 rounded-md border bg-background px-3" maxLength={80} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} placeholder="填写本次调整原因，记录到审计日志" /></label>
       {dirty && <p role="status" className="text-sm text-amber-700">有未保存的修改。</p>}

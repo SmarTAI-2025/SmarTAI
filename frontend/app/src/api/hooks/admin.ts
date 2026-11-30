@@ -1,10 +1,11 @@
+import type { AdminUserFilters } from "@/api/admin";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as adminApi from "@/api/admin";
 import { adminKeys } from "./keys";
 import type { AdminUser, Invite } from "@/types/education";
 import type { AdminAuditEntry, AdminOverview, AdminMetricsResult, AdminUsersPage } from "@/api/admin";
 
-export function useAdminUsers(filter?: { role?: string; is_active?: boolean; search?: string; page?: number; page_size?: number }) {
+export function useAdminUsers(filter?: AdminUserFilters) {
   return useQuery({
     queryKey: adminKeys.users(filter),
     queryFn: () => adminApi.adminListUsers(filter),

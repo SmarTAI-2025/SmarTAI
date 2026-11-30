@@ -140,6 +140,7 @@ export interface GradeResult {
 }
 
 export interface AdminUser {
+  account_type?: "registered" | "demo";
   closure?: { id: string; status: string; mode: string; error_code?: string | null } | null;
   id: string;
   username: string;

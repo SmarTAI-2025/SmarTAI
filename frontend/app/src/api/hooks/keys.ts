@@ -1,3 +1,4 @@
+import type { AdminUserFilters } from "@/api/admin";
 export const authKeys = {
   me: ["auth", "me"] as const,
 };
@@ -133,7 +134,7 @@ export const resultKeys = {
 
 export const adminKeys = {
   all: ["admin"] as const,
-  users: (filter?: { role?: string; is_active?: boolean; search?: string; page?: number; page_size?: number }) =>
+  users: (filter?: AdminUserFilters) =>
     ["admin", "users", filter ?? {}] as const,
   invites: () => ["admin", "invites"] as const,
   overview: () => ["admin", "overview"] as const,

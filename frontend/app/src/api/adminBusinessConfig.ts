@@ -8,6 +8,7 @@ export interface BusinessConfigField {
   bounds: [number, number] | null;
 }
 export interface BusinessConfiguration {
+  shared_quota_applicable?: boolean;
   shared_quota_mode?: "weekly_usd" | "daily_estimated";
   scope: "global" | "user";
   owner_id: string | null;
@@ -41,5 +42,28 @@ export async function getBusinessConfig(ownerId?: string, signal?: AbortSignal) 
 }
 export async function saveBusinessConfig(input: BusinessConfigUpdate, key: string, ownerId?: string) {
   const { data } = await apiClient.patch<BusinessConfiguration>(path(ownerId), input, { headers: { "Idempotency-Key": key } });
+  return data;
+}
+
+export interface SharedUsageReport {
+  requests: { settled: number; reserved: number; unknown: number; released: number };
+  settled_usd: string;
+  pending_usd: string;
+  unknown_usd: string;
+  input_tokens: number;
+  output_tokens: number;
+  legacy_utc_days: { start: string; end: string; requests: number; estimated_input_tokens: number };
+}
+
+const amount = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 9 });
+
+export function formatSharedUsd(value: string | number) {
+  return amount.format(Number(value));
+}
+
+export async function getSharedUsage(ownerId: string, start: string, end: string, signal: AbortSignal) {
+  const { data } = await apiClient.get<SharedUsageReport>(`${path(ownerId)}/shared-usage`, {
+    params: { start_date: start, end_date: end }, signal,
+  });
   return data;
 }
