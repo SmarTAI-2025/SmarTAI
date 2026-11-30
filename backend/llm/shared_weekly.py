@@ -16,7 +16,7 @@ from backend.llm.request_timeouts import (
     current_response_scope, provider_local_step, response_timeout_scope,
 )
 from backend.progress.recognition_activity import report_provider_state
-from backend.services.shared_keys import RouteChanged, check_route_before_count, select_route
+from backend.services.shared_keys import RouteChanged, check_dispatch_route, select_route
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import PRICES, reserve, finish
 from backend.services.submission_work_budget import wait_for_admission
@@ -124,11 +124,14 @@ async def _invoke_route(provider, transport, owner, messages, payload, maximum, 
 async def _invoke_metered(provider, owner, messages, payload, client, maximum, seconds, route):
     await provider._endpoint_breaker().before_call()
     async with provider._call_capacity(messages):
-        check_route_before_count(route)
+        def validate_dispatch():
+            check_dispatch_route(route)
+
         # Counting must not authorize a paid recognition request or consume
         # its attempt budget. Only generation uses the enclosing scope's hooks.
         with response_timeout_scope(seconds, response_only=True):
-            count = await provider._invoke_response(lambda: client.responses.input_tokens.count(**payload))
+            count = await provider._invoke_response(lambda: client.responses.input_tokens.count(**payload),
+                                                    validate_dispatch=validate_dispatch)
         charge_id, maximum = await wait_for_admission(
             _reserve_when_available(provider, owner, count.input_tokens, maximum, route),
         )
@@ -142,7 +145,7 @@ async def _invoke_metered(provider, owner, messages, payload, client, maximum, s
                 submitted = True
                 return await client.responses.create(**payload, max_output_tokens=maximum,
                     service_tier="default", store=False, prompt_cache_options={"ttl": "30m"})
-            response = await provider._invoke_response(call)
+            response = await provider._invoke_response(call, validate_dispatch=validate_dispatch)
             response_id = response.id
             # Price identity must be explicit. No inference from a requested
             # model if the upstream actually served something else.

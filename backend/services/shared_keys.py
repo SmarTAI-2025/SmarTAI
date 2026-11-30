@@ -55,6 +55,10 @@ def pool_identity():
         rows = [row for row in inventory(session) if usable(row)]
         if not rows or settings.shared_pool_quota_mode != "weekly_usd":
             return ""
+        if len(rows) == 1 and rows[0].id == ENV_ID and rows[0].ciphertext is None:
+            # Initial admin adoption can retain exactly the deployed credential.
+            # Keep the existing evidence and queued jobs valid in that case.
+            return environment_key()
         # Display labels, budget edits, ordering and rotation of the cursor do not
         # change the model configuration a teacher confirmed for a queued job.
         identities = sorted((row.id, row.ciphertext or environment_key()) for row in rows)
@@ -103,9 +107,9 @@ def select_route(minimum=1):
         raise ModelQuotaError("shared_pool_billing_unavailable")
 
 
-def check_route_before_count(route):
+def check_dispatch_route(route):
     # The per-credential scheduler can queue for minutes. Recheck eligibility
-    # before sending even the token-count request for a key selected earlier.
+    # after all queue/authorization waits for both counting and generation.
     with session_scope() as session:
         pool = session.get(SharedKeyPool, POOL_ID)
         if (pool.version if pool else None) != (route.version if route else None):
