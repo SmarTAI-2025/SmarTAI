@@ -5,7 +5,7 @@ from backend.db.model_quota_models import ModelDailyUsageRecord
 from backend.db.models import UserRecord
 from backend.db.session import session_scope
 from backend.services.shared_weekly_budget import reserve, finish
-from backend.tests.test_admin_business_config import client, headers
+from backend.tests.test_admin_business_config import client, headers, save
 from backend.tests.test_shared_weekly_budget import usage
 
 
@@ -66,3 +66,22 @@ def test_admin_search_returns_literal_partial_name_or_email(client):
     for term in ["o_Exa", "NCE%Ch", "_", "%"]:
         assert ids(term) == ["teacher"]
     assert ids("missing") == []
+
+def test_demo_cannot_receive_formal_pool_spend_or_limit(client):
+    from backend.services.frontier_demo import USER_PREFIX
+    guest = USER_PREFIX + "test"
+    with session_scope() as session:
+        session.add(UserRecord(id=guest, username=guest, role="teacher", password_hash=""))
+    path = f"/admin/business-config/users/{guest}"
+    report = client.get(path + "/shared-usage", params={"start_date": "2026-11-16", "end_date": "2026-11-16"}, headers=headers())
+    assert report.status_code == 409
+    assert report.json()["detail"]["code"] == "demo_shared_usage_unattributed"
+    config = client.get(path, headers=headers()).json()
+    assert config["shared_quota_applicable"] is False and "model_usage" not in config
+    assert not any(k.startswith("shared_pool_") for k in config["fields"])
+    for key in ["shared_pool_weekly_limit_cents", "shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit"]:
+        rejected = save(client, {key: 0, "knowledge_storage_quota_bytes": 20}, user=guest)
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"]["code"] == "demo_uses_global_daily_quota"
+    assert client.get(path, headers=headers()).json()["version"] == 0
+    assert save(client, {"knowledge_storage_quota_bytes": 20}, user=guest).status_code == 200
