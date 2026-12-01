@@ -443,6 +443,23 @@ async def test_explanation_compares_the_full_stdout_block(monkeypatch, multi):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("form,answers", [("choice", ["B", "A"]), ("blank", ["7", "6"])])
+async def test_redundant_output_marker_on_single_objective_step_does_not_block_grading(monkeypatch, form, answers):
+    stem, candidate = source_question(form)
+    questions = await recognize(monkeypatch, stem, candidate)
+    question = questions["q1"]
+    definition = rubric_definition(question, form).model_dump()
+    definition["part_rubric"]["parts"][0]["steps"][0]["code_output"] = True
+    if form == "choice":
+        definition["part_rubric"]["parts"][0]["steps"][0]["criterion"] = "Select A (6)."
+    problem = await generate_problem(monkeypatch, questions, form, definition=RubricDefinition.model_validate(definition))
+    assert "Select A (6)" not in problem["criterion"]
+    rows, scored = await grade_fixture(monkeypatch, problem, answers, stdout="7\n")
+    assert [row.ai_score for row in rows] == [10, 0]
+    scored.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_two_blanks_keep_frozen_teacher_awards_and_never_shift_missing_values(monkeypatch):
     program = PROGRAM + "print(8)\n"
     stem, candidate = source_question("blank", code=program)

@@ -344,7 +344,7 @@ def code_output_rubric_context(problem):
 RUBRIC_INSTRUCTION = (
     "For code_output_form=blank, fund exactly one independent part_rubric step per blank, "
     "in source order, using code_output_blank_count. Name each step by blank position and keep each explicit teacher award. "
-    "Output whitespace or line breaks never create more blanks. For code_output_form=choice, "
+    "Omit the code_output marker for blanks and single-choice items. Output whitespace or line breaks never create more blanks. For code_output_form=choice, "
     "fund only the option selection, without quoting or predicting the output. When code_output_multi_select "
     "is true, state the full-set, wrong-selection, and nonempty proper-subset awards in the single funded step. "
     "Preserve teacher rules. Without a teacher rule, use 'All correct options: full credit; "
