@@ -237,11 +237,16 @@ def _document_program(content, question_number):
             number, separator, caption = re.match(r"^(.*?)(\s*[-–—:：]+\s*|$)(.*)$", title).groups()
             if _DOCUMENT_LABEL.fullmatch(number) and (
                     not caption or re.fullmatch(r"programming(?: question)?|编程题", caption, re.I)):
-                if label is not None or block is None:
-                    return None  # Every heading must belong to its own following block.
-                label = normalize_question_number(number)
-                if label in seen:
+                next_label = normalize_question_number(number)
+                if block is None or (label is not None and next_label != label):
                     return None
+                if next_label == label:
+                    # A page title and the student's heading can name the same
+                    # following block. Neither changes the source it contains.
+                    continue
+                if next_label in seen:
+                    return None
+                label = next_label
                 seen.add(label)
                 continue
             if _SOURCE_CAPTION.fullmatch(title.strip("：:。.！! ")):

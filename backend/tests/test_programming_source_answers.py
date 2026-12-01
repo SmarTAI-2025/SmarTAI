@@ -473,6 +473,17 @@ def test_same_question_fence_survives_document_separators_and_captions(intro):
     assert _source(document, question_number="4") == code
 
 
+@pytest.mark.parametrize("caption", ["# Q4", "Q4:", "Question 4: Programming"])
+def test_repeated_display_label_binds_once_to_the_following_code(caption):
+    from backend.services.programming_runs import _source
+    code = "# Q4\nprint('x  ')  \n"
+    document = f"Question 4\n---\n{caption}\n```python\n{code}```"
+    assert _source(document, question_number="4") == code
+    for ambiguous in (document + "\nQ4\n```python\npass\n```", document.replace("Question 4\n", "Question 3\n")):
+        with pytest.raises(ValueError):
+            _source(ambiguous, question_number="4")
+
+
 def test_distinct_numbered_programs_are_bound_to_the_requested_question():
     from backend.services.programming_runs import _source
     first = "def f(): return 1\n"
