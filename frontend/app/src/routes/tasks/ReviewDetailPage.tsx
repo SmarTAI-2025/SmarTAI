@@ -1,3 +1,4 @@
+import { ProgrammingJudgeResults } from "@/components/tasks/ProgrammingJudgeResults";
 import { ScoreRoundingNotes } from "@/components/tasks/ScoreRoundingNotes";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
@@ -734,6 +735,8 @@ function ReviewQuestionCard({ locale, student, question, correction, primaryProv
                 {primaryExpert ? <p className="mt-3 break-words text-xs font-semibold text-foreground">{primaryExpert.provider}（{expertScoreSummary(primaryExpert)}, conf={primaryExpert.confidence?.toFixed(2) ?? "--"}）<ExpertMethod locale={locale} expert={primaryExpert} /></p> : null}
                 <MarkdownMath className="mt-3 text-[13px] leading-6 text-foreground">{(primaryExpert && !disputedScore ? primaryExpert.comment : correction.comment) || tx(locale, "SmarTAI 未返回文字说明。", "SmarTAI returned no written rationale.")}</MarkdownMath>
                 <ScoringSteps locale={locale} steps={primaryExpert && !disputedScore ? primaryExpert.steps : correction.steps} />
+                {correction.programming_judge?.cases.length ? <ProgrammingJudgeResults
+                  key={correction.programming_judge.evidence_id} locale={locale} judge={correction.programming_judge} /> : null}
                   <dl className="mt-4 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
                     <Signal label={tx(locale, "置信度", "Confidence")} value={formatConfidence(correction.confidence)} />
                     <Signal label={tx(locale, "专家数", "Models")} value={correction.expert_results?.length ? `${validExpertResults(correction).length} / ${correction.expert_results.length}${hasPartialExperts(correction) ? tx(locale, " · 部分专家完成", " · Some experts completed") : ""}` : hasPartialExperts(correction) ? tx(locale, "部分专家完成", "Some experts completed") : displayScore !== null ? "1" : "0"} />
@@ -815,7 +818,7 @@ function expertStepScores(expert: ExpertResult) {
   for (const step of expert.steps) {
     const key = step.part_id ?? `row:${step.step_no}`;
     const scores = groups.get(key) ?? [];
-    scores.push(expert.programming_evidence && step.awards?.length
+    scores.push(expert.programming_evidence && !step.programming_test_suite && step.awards?.length
       ? `[${step.awards.map(award => formatEvidenceAmount(award.points)).join(",")}]`
       : formatScore(step.score, undefined, step.part_id ? 2 : 1));
     groups.set(key, scores);

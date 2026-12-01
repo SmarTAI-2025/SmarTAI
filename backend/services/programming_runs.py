@@ -76,12 +76,15 @@ class ProgrammingEvidence:
     domain_review: dict | None = None
 
 
-def _saved(run_id, manifest, owner, *, auxiliary_events=None):
+def _saved(run_id, manifest, owner, *, auxiliary_events=None, kinds=None):
     # Failed-only manifests carry small source references. Keep large output
     # and every case observation exactly once, in the originating run.
     records = {}
     references = manifest.get("programming_artifacts") or {}
-    kinds = _REUSABLE
+    if kinds is None:
+        kinds = _REUSABLE
+    else:
+        references = {key: ref for key, ref in references.items() if ref.get("kind") in kinds}
     if auxiliary_events is not None:
         kinds = (AUXILIARY,)
         references = {key: ref for key, ref in references.items() if ref.get("kind") == AUXILIARY}
@@ -710,6 +713,7 @@ async def evidence_for_answer(*, problem: ProblemInfo, answer: StudentAnswerInfo
     if reason:
         return ProgrammingEvidence("unsupported" if reason == "programming_mode_unsupported" else "unavailable",
                                    code, [], reason=reason, domain_review=domain_review)
+    prepared_cases_sha = digest([c.model_dump(mode="json") for c in cases])
     case_ids = [digest([plan_key, index, c.model_dump(mode="json")]) for index, c in enumerate(cases)]
     try:
         hints = {f.removeprefix("programming_source_entry:") for f in answer.flag
@@ -763,6 +767,8 @@ async def evidence_for_answer(*, problem: ProblemInfo, answer: StudentAnswerInfo
                 "rows": [_persisted_row(row) for row in report.results],
                 "summary": {k: getattr(report, k) for k in ("passed_count", "total_count", "pass_rate", "summary")},
                 "case_ids": case_ids}
+            if identity["cases_sha256"] != prepared_cases_sha:
+                saved["bound_cases"] = [case.model_dump(mode="json") for case in cases]
             saved["evidence_id"] = digest([state.run_id, identity, saved["rows"]])
             state.store(COMPLETED, key, saved)
         _validate_report(report, cases)

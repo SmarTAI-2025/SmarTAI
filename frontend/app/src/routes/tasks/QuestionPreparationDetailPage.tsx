@@ -1,3 +1,5 @@
+import { CaseNumberPicker } from "@/components/tasks/CaseNumberPicker";
+import { programmingCaseInput } from "@/lib/programmingCaseInput";
 import { questionSaveError, questionSaveErrorCode } from "@/lib/questionSaveError";
 import { QuestionPreparationModelSelect, isQuestionModelError } from "@/components/tasks/QuestionPreparationModelSelect";
 import { rubricReviewText } from "@/lib/rubricReviewText";
@@ -17,8 +19,6 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
-  Eye,
-  EyeOff,
   Loader2,
   Pencil,
   Plus,
@@ -1038,10 +1038,10 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
         </div>
       ) : original.length ? (
         <div className="mt-4">
-          <div className="flex gap-2 overflow-x-auto pb-2">
-            {original.map((testCase, index) => (
-              <button key={index} type="button" onClick={() => setActiveIndex(index)} className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] border px-3 text-xs font-semibold", activeIndex === index ? "border-primary bg-blue-50 text-primary dark:bg-blue-950/20" : "text-muted-foreground hover:bg-muted")}>{(testCase.visibility ?? "example") === "hidden" ? <EyeOff aria-hidden="true" className="h-3.5 w-3.5" /> : <Eye aria-hidden="true" className="h-3.5 w-3.5" />}{testCaseLabel(testCase.title, index, locale)}</button>
-            ))}
+          <div className="mb-3">
+            <CaseNumberPicker locale={locale} value={Math.min(activeIndex + 1, original.length)}
+              options={original.map((item, index) => ({ number: index + 1, label: testCaseLabel(item.title, index, locale) }))}
+              onChange={number => setActiveIndex(number - 1)} />
           </div>
           <TestCaseViewer testCase={original[Math.min(activeIndex, original.length - 1)]} locale={locale} />
         </div>
@@ -1054,13 +1054,14 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
 
 function TestCaseViewer({ testCase, locale }: { testCase: TestCase; locale: string }) {
   const functionMode = Boolean(testCase.function_name || testCase.io_mode === "function");
-  const input = functionMode ? JSON.stringify(testCase.function_args ?? [], null, 2) : testCase.input;
+  const input = programmingCaseInput(testCase);
   const output = functionMode ? (testCase.expected_return ?? "") : testCase.expected_output;
   return (
     <article className="rounded-[8px] border bg-slate-50 p-4 dark:bg-slate-950/20">
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className={cn("rounded-full px-2.5 py-1 font-semibold", (testCase.visibility ?? "example") === "hidden" ? "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200" : "bg-blue-100 text-blue-700")}>{(testCase.visibility ?? "example") === "hidden" ? tx(locale, "隐藏测试", "Hidden") : tx(locale, "公开样例", "Example")}</span>
         <span className="text-muted-foreground">{functionMode ? tx(locale, "函数调用", "Function Call") : "stdin / stdout"}</span>
+        {testCase.title && <span className="text-muted-foreground">{testCase.title}</span>}
       </div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         <CodeBlock label={tx(locale, "输入", "Input")} value={input} />

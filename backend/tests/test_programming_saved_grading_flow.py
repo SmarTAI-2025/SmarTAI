@@ -31,7 +31,7 @@ def exercise_saved_grading_flow(monkeypatch, *, io_mode, native_filename=None):
     path = f"/tasks/{task}/problems/q1"
     def revision():
         return workflow_repository.get_live_workflow(task, owner_id=owner).workflow_revision
-    old = {"source": "teacher", "io_mode": io_mode, "input": "2、3", "expected_output": "5"}
+    old = {"source": "teacher", "visibility": "hidden" if io_mode == "function" else "example", "io_mode": io_mode, "input": "2、3", "expected_output": "5"}
     if io_mode == "function":
         old.update(function_name="add", function_args=[2, 3], expected_return="5")
         stem = "实现 def add(a,b):"
@@ -131,4 +131,23 @@ def exercise_saved_grading_flow(monkeypatch, *, io_mode, native_filename=None):
     else:
         assert executed.call_args.args[1][0].input == "3 4"
         assert (row["actual_output"], row["return_value"], row["stdout"]) == ("7\n", None, "7\n")
+    url = f"/tasks/{task}/result"
+    teacher_payload = client.get(url, headers=headers)
+    assert teacher_payload.status_code == 200, teacher_payload.text
+    correction, = teacher_payload.json()["results"][0]["corrections"]
+    judge = correction["programming_judge"]
+    case, = judge["cases"]
+    assert judge["total_count"] == 1 and case["verdict"] == "AC"
+    assert case["expected"] == "7" and case["actual"] == row["actual_output"]
+    assert case["visibility"] == old["visibility"]
+    # Exercise the same mounted route under the public Demo's task-only capability.
+    from backend.auth import get_task_user
+    from backend.models import User
+    monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
+                        lambda: User(id=owner, username="limited-demo", auth_scope="frontier_demo"))
+    guest = client.get(url, headers=headers).json()["results"][0]["corrections"][0]
+    assert (guest.get("programming_judge") == judge if io_mode == "stdin" else "programming_judge" not in guest)
+    monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
+                        lambda: User(id=owner, username="student", role="student"))
+    assert client.get(url, headers=headers).status_code == 403
     return row

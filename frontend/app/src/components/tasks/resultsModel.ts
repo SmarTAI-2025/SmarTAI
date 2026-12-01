@@ -160,7 +160,7 @@ function roundAIScore(value: number, maxScore: number, decimals = 1): number {
 }
 
 export function scoringRows(steps: StepScore[] = []) {
-  return steps.flatMap(step => step.deductions == null
+  return steps.flatMap(step => step.programming_test_suite || step.deductions == null
     ? [{ ...step, deduction: false }]
     : [
       ...(step.awards ?? []).map(item => ({ ...step, item_id: item.item_id, desc: item.desc, score: item.points, is_correct: item.is_correct, deduction: false })),

@@ -30,6 +30,7 @@ export interface TestCase {
   sandbox_feasible: boolean;
   function_name?: string | null;
   function_args?: unknown[] | null;
+  function_kwargs?: Record<string, unknown> | null;
   expected_return?: string | null;
 }
 
@@ -255,6 +256,7 @@ export interface SubmissionSourceOutcome {
 }
 
 export interface StepScore {
+  programming_test_suite?: boolean;
   step_no: number;
   part_id?: string | null;
   item_id?: string | null;
@@ -295,7 +297,28 @@ export interface ExpertResult {
   provider_failure?: import("./progress").ProviderFailure | null;
 }
 
+export interface ProgrammingJudgeCase {
+  case_id: string;
+  case_number: number;
+  title: string;
+  visibility: "example" | "hidden";
+  source: "teacher" | "llm_generated";
+  io_mode: "stdin" | "function";
+  input: string;
+  function_name?: string | null;
+  function_args?: unknown[] | null;
+  function_kwargs?: Record<string, unknown> | null;
+  expected: string | null;
+  actual: string | null;
+  stdout: string | null;
+  stdout_truncated: boolean;
+  passed: boolean;
+  exit_reason: string;
+  verdict: string;
+}
+
 export interface Correction {
+  programming_judge?: { evidence_id: string; total_count: number; cases: ProgrammingJudgeCase[] } | null;
   primary_provider_id?: string;
   q_id: string;
   type: string;
