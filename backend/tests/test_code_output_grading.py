@@ -698,6 +698,11 @@ def test_conflicting_answer_claim_and_literal_dollars_are_preserved():
     ("a line beginning Output: and reporting 7", False),
     ("Writes the exact final output as `7` on a line beginning `Output:`.", False),
     ("Report the printed output value.", True),
+    ("Writes the exact output on a line beginning `Output:` as `7` (i.e. `Output: 7`).", False),
+    ("The response identifies the final output as 7 on a line beginning with 'Output:'.", False),
+    ("Writes the exact output line `Output: 7` (the final running total after processing 2).", False),
+    ("Writes the exact output line `Output: 7` or reports the result in prose.", True),
+    ("One possible output line is `Output: 7`.", True),
     ("A line beginning Output: is optional.", True),
 ])
 async def test_earned_output_value_obeys_explicit_frozen_line_format(monkeypatch, criterion, earned):

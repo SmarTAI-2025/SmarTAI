@@ -202,6 +202,13 @@ def recognized_question_section(stem, document, number):
     extracted = displayed(stem)
     if displayed(section) == extracted:
         return section
+    # Adjacent PDF pages can contribute the same printed running header.
+    # The full preamble must repeat verbatim, apart from the numbered exercise.
+    preamble = document[:headings[0].start()].strip("\r\n")
+    if preamble and i + 1 < len(headings) and section.endswith("\n\n" + preamble):
+        section = section.removesuffix(preamble).rstrip("\r\n")
+        if displayed(section) == extracted:
+            return section
     # A reader may omit a Markdown title while copying the complete exercise below it.
     # Freeze the original title too, including any instructions it carries.
     title, _, body = section.partition("\n")
@@ -378,20 +385,30 @@ def code_output_form(problem):
 # scalar value. Match affirmative whole criteria so examples and optional
 # formatting in nearby steps cannot become deductions.
 _SCALAR = r"[`'\"]?[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?[`'\"]?"
+_AWARD_VERB = (
+    r"(?:(?:the\s+)?(?:student|response|answer)\s+)?(?:first\s+)?"
+    r"(?:writ(?:e|es)|giv(?:e|es)|reports?|states?|shows?|identif(?:y|ies)|provides?)"
+)
+_OUTPUT_WORD = r"(?:the\s+)?(?:(?:exact|correct|final|actual|printed)\s+)*(?:output|value|result)"
+_LABEL = r"(?P<label>output:)"
+_QUOTED_LABEL = rf"(?P<quote>[`'\"]?){_LABEL}(?P=quote)"
 _REQUIRED_LINE = re.compile(
     r"(?:(?:\d+(?:\.\d+)?\s+points?\s+for\s+)|"
-    r"(?:(?:first\s+)?(?:write|give|report|state|show)s?\s+(?:the\s+)?(?:(?:exact|correct|final|actual|printed)\s+)*"
-    rf"(?:output|value|result)(?:\s+(?:as\s+)?{_SCALAR})?\s+on\s+))?"
-    r"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+"
-    r"(?P<quote>[`'\"]?)(?P<label>output:)(?P=quote)"
-    rf"(?:\s+and\s+(?:reporting|showing|giving|stating|containing)\s+{_SCALAR})?"
-    rf"(?:\s*\(e\.g\.,?\s*[`'\"]?output:\s*{_SCALAR}[`'\"]?\))?\.?", re.I,
+    rf"(?:{_AWARD_VERB}\s+{_OUTPUT_WORD}(?:\s+(?:as\s+)?{_SCALAR})?\s+on\s+))?"
+    rf"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+{_QUOTED_LABEL}"
+    rf"(?:\s+(?:as|and\s+(?:reporting|showing|giving|stating|containing))\s+{_SCALAR})?"
+    rf"(?:\s*\((?:e\.g\.|i\.e\.),?\s*[`'\"]?output:\s*{_SCALAR}[`'\"]?\))?\.?", re.I,
+)
+_EXACT_OUTPUT_LINE = re.compile(
+    rf"{_AWARD_VERB}\s+{_OUTPUT_WORD}\s+line\s+(?P<quote>[`'\"]){_LABEL}\s*"
+    r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?P=quote)"
+    r"(?:\s+\(the final (?:running )?(?:total|value|output) after processing [+-]?\d+\))?\.?", re.I,
 )
 
 
 def required_output_line(text):
     lines = [line.strip().rstrip(".。") for line in text.splitlines() if line.strip()]
-    matches = [_REQUIRED_LINE.fullmatch(line) for line in lines]
+    matches = [_REQUIRED_LINE.fullmatch(line) or _EXACT_OUTPUT_LINE.fullmatch(line) for line in lines]
     if matches and all(matches) and len({m["label"] for m in matches}) == 1:
         return matches[0]
     return None

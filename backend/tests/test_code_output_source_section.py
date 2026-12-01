@@ -71,3 +71,24 @@ def test_typed_source_needs_one_original_section_and_one_literal_input():
     for ambiguous in (stem+"\nInput: b", stem+"\n"+stem, stem.replace("fill in", "explain or fill in")):
         assert explicitly_typed_output(ambiguous, ambiguous, "2") is None
     assert explicitly_typed_output(stem, stem.replace("print(input())", "print(42)"), "2") is None
+
+
+def test_repeated_pdf_header_between_output_exercises_preserves_the_original_program():
+    from backend.domain.code_output import explicitly_typed_output
+
+    header = "Output Tracing and Programming\nAssessment | Five questions"
+    stem = ("Question 3. Output prediction - short explanation\nExplain the result.\n"
+            "```python\nprint(input())\n```\nInput: 3  4")
+    other = "Question 4. Explain the next program."
+    doc = "\n\n".join((header, "Question 1. Another exercise", stem, header, other))
+    frozen, descriptor = explicitly_typed_output(stem, doc, "3")
+    assert frozen == stem
+    assert descriptor.source.code == "print(input())\n"
+    assert descriptor.source.stdin == "3  4"
+    for changed in (
+        doc.replace(header + "\n\n" + other, "Use integer division.\n\n" + other),
+        doc.replace("Input: 3  4", "Input: 3 4"),
+        doc.replace(header + "\n\n" + other, header + "\nExtra instruction.\n" + other),
+        doc.replace("Question 4.", "Question 3."),
+    ):
+        assert explicitly_typed_output(stem, changed, "3") is None
