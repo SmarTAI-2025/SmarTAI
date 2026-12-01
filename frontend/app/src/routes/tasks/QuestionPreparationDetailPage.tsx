@@ -1073,7 +1073,7 @@ function TestCaseViewer({ testCase, locale }: { testCase: TestCase; locale: stri
 }
 
 function CodeBlock({ label, value }: { label: string; value: string }) {
-  return <div><p className="text-xs font-semibold text-muted-foreground">{label}</p><pre className="mt-2 min-h-[72px] overflow-x-auto rounded-[7px] bg-slate-900 px-4 py-3 font-mono text-xs leading-5 text-slate-100">{value || "—"}</pre></div>;
+  return <div><p className="text-xs font-semibold text-muted-foreground">{label}</p><pre className="mt-2 min-h-[72px] overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[7px] bg-slate-900 px-4 py-3 font-mono text-xs leading-5 text-slate-100">{value || "—"}</pre></div>;
 }
 
 function CaseTextarea({ label, value, rows = 4, onChange }: { label: string; value: string; rows?: number; onChange: (value: string) => void }) {

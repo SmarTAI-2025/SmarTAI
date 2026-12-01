@@ -31,7 +31,7 @@ function localizedLabel(code: string, zh: boolean, reason?: string) {
 function ValueBlock({ label, value, zh }: { label: string; value: string | null; zh: boolean }) {
   return <div className="min-w-0">
     <p className="text-xs font-semibold text-muted-foreground">{label}</p>
-    <pre className="mt-1.5 max-h-72 min-h-14 overflow-auto rounded-md bg-slate-900 p-3 font-mono text-xs leading-5 text-slate-100">
+    <pre className="mt-1.5 max-h-72 min-h-14 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-slate-900 p-3 font-mono text-xs leading-5 text-slate-100">
       {value === null ? <span className="text-slate-400">{zh ? "未记录" : "Not recorded"}</span>
         : value === "" ? <span className="text-slate-400">{zh ? "（空）" : "(empty)"}</span> : value}
     </pre>
@@ -55,7 +55,7 @@ export function ProgrammingJudgeResults({ judge, locale }: { judge: NonNullable<
     <h4 className="text-sm font-semibold text-foreground">{zh ? "测试样例结果" : "Test case results"}</h4>
     {total > cases.length && <p className="mt-1 text-xs text-muted-foreground">{zh
       ? `共 ${total} 例，公开 ${cases.length} 例` : `${cases.length} public cases of ${total} total`}</p>}
-    <div className="my-3 flex flex-wrap items-end gap-3">
+    <div className="my-3 flex flex-wrap items-end gap-2">
       <CaseNumberPicker key={filter} locale={locale} value={active.case_number} onChange={setNumber}
         options={visible.map(row => ({ number: row.case_number, label: [row.title, row.verdict].filter(Boolean).join(" · ") }))} />
       <label className="grid gap-1 text-xs font-semibold text-muted-foreground">
@@ -67,7 +67,7 @@ export function ProgrammingJudgeResults({ judge, locale }: { judge: NonNullable<
         </select>
       </label>
     </div>
-    <div className="rounded-lg border bg-slate-50 p-3 dark:bg-slate-950/20">
+    <div className="@container rounded-lg border bg-slate-50 p-3 dark:bg-slate-950/20">
       <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
         <strong className={active.passed ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}>
           {active.verdict} · {localizedLabel(active.verdict, zh, active.exit_reason)}
@@ -76,8 +76,8 @@ export function ProgrammingJudgeResults({ judge, locale }: { judge: NonNullable<
         {active.visibility === "hidden" && <span className="text-muted-foreground">{zh ? "隐藏测试" : "Hidden test"}</span>}
         {active.io_mode === "function" && active.function_name && <code>{active.function_name}</code>}
       </div>
-      <div className="grid gap-3 md:grid-cols-3">
-        <ValueBlock zh={zh} label={zh ? "输入" : "Input"} value={programmingCaseInput(active)} />
+      <div className="grid gap-3 @min-[25rem]:grid-cols-2 @min-[44rem]:grid-cols-3">
+        <div className="@min-[25rem]:col-span-2 @min-[44rem]:col-span-1"><ValueBlock zh={zh} label={zh ? "输入" : "Input"} value={programmingCaseInput(active)} /></div>
         <ValueBlock zh={zh} label={zh ? "期望输出" : "Expected output"} value={active.expected} />
         <ValueBlock zh={zh} label={zh ? "实际输出" : "Actual output"} value={active.actual} />
       </div>

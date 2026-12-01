@@ -20,10 +20,10 @@ function show(cases: ProgrammingJudgeCase[], total_count = cases.length, locale 
 
 describe("programming case results", () => {
   it("filters the list and jumps to original numbers when there are gaps", () => {
-    const { container } = show([sample(1, "AC"), sample(3, "WA"), sample(42, "AC")], 45);
+    show([sample(1, "AC"), sample(3, "WA"), sample(42, "AC")], 45);
     const filter = screen.getByRole("combobox", { name: "判定状态" });
-    const picker = () => screen.getByRole("combobox", { name: "样例序号" });
-    const numbers = () => [...container.querySelectorAll("datalist option")].map(option => option.getAttribute("value"));
+    const picker = () => screen.getByRole("textbox", { name: "样例序号" });
+    const numbers = () => [...screen.getByRole("combobox", { name: "选择样例" }).querySelectorAll("option")].map(option => option.getAttribute("value"));
     expect(screen.getByText("共 45 例，公开 3 例")).toBeVisible();
     fireEvent.change(filter, { target: { value: "AC" } });
     expect(numbers()).toEqual(["1", "42"]);
@@ -38,6 +38,8 @@ describe("programming case results", () => {
     expect(screen.getByText("（空）")).toBeVisible();
     fireEvent.change(filter, { target: { value: "" } });
     expect(numbers()).toEqual(["1", "3", "42"]);
+    fireEvent.change(screen.getByRole("combobox", { name: "选择样例" }), { target: { value: "42" } });
+    expect(picker()).toHaveValue("42");
   });
 
   it("distinguishes an absent return, zero, and stdout from a function call", () => {
