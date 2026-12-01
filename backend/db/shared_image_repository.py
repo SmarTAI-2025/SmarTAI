@@ -29,7 +29,7 @@ class SharedImageEvidence:
 
 def shared_image_fingerprint(config: ProviderConfig) -> str:
     endpoint, protocol = _route_identity(config)
-    content = json.dumps([config.provider_type, config.model, endpoint, protocol, config.api_key]).encode()
+    content = json.dumps([config.provider_type, config.model, endpoint, protocol, config.shared_evidence_revision or config.api_key]).encode()
     # Persist only an irreversible keyed identity, never the shared credential.
     return hmac.new(settings.jwt_secret.encode(), content, hashlib.sha256).hexdigest()
 
@@ -47,12 +47,7 @@ def shared_image_evidence(owner: str, config: ProviderConfig, *, create: bool = 
     if start_probe and not (text_probe and create):
         raise ValueError("text_probe_start_requires_created_evidence")
     fingerprint = shared_image_fingerprint(config)
-    # Fixed OpenAI presets each need independent evidence. Other configured
-    # providers retain their legacy slot and edit/revert invalidation behavior.
-    from backend.llm.registry import SHARED_OPENAI_MODELS
-    slot = f"openai:{config.model}" if config.provider_type == "openai" and config.model in SHARED_OPENAI_MODELS else config.provider_type
-    # Reuse the bounded evidence record in a separate namespace, so text
-    # checks never replace image evidence and no credential is duplicated.
+    slot = config.shared_model_id or config.provider_type
     if text_probe:
         slot = "text:" + slot
     with session_scope() as session:

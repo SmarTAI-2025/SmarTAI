@@ -1,7 +1,8 @@
+import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getAPIErrorCode } from "@/api/client";
 import { useBindByokModel } from "@/api/hooks/byok";
-import { modelDisplayName } from "@/lib/modelPresentation";
+import { modelDisplayName, providerDisplayName } from "@/lib/modelPresentation";
 import type { ByokConnection, ExpertConfig, ReasoningEffort } from "@/types";
 
 type Locale = "zh-CN" | "en-US";
@@ -9,7 +10,7 @@ type Locale = "zh-CN" | "en-US";
 const selectStyle = "h-10 w-full min-w-0 rounded-md border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60";
 
 export function byokConnectionLabel(connection: ByokConnection) {
-  return connection.display_name || connection.endpoint_identity;
+  return connection.display_name || providerDisplayName(connection.provider_type);
 }
 
 export function byokError(error: unknown, locale: Locale) {
@@ -38,7 +39,7 @@ export function byokCatalogLabel(status: ByokConnection["catalog_status"], local
     case "partial":
       return zh ? "目录不完整，可手填模型 ID" : "Partial catalog. You can enter a model ID.";
     case "denied":
-      return zh ? "目录访问被拒绝，请检查 Key 或手填模型 ID" : "Catalog access denied. Check the key or enter a model ID.";
+      return zh ? "无法读取模型列表。请检查密钥，或输入模型 ID。" : "Access denied. Check your key or enter a model ID.";
     case "timeout":
       return zh ? "目录查询超时，可手填模型 ID" : "Catalog request timed out. You can enter a model ID.";
     case "rate_limited":
@@ -58,152 +59,159 @@ const effortLabels: Record<ReasoningEffort, [string, string]> = {
   max: ["最高", "Maximum"],
 };
 
-interface Props {
-  id: string;
-  locale: Locale;
-  connections: ByokConnection[];
-  experts?: ExpertConfig[];
-  value?: string;
-  disabled?: boolean;
-  allowEmpty?: boolean;
-  placeholder?: string;
-  actionLabel?: string;
-  initialConnection?: string;
-  onApplyingChange?: (pending: boolean) => void;
-  onChange: (id: string) => void | Promise<void>;
-}
+export type ModelChoice = { model: string; effort: ReasoningEffort | ""; manual?: boolean };
 
-/** Selection is committed only after the concrete route is available to task requests. */
-export function ByokModelSelect(props: Props) {
-  const selected = props.experts?.find((expert) => expert.provider_id === props.value);
-  const appliedKey = selected?.provider_id ?? props.value ?? "";
-  return <ByokModelSelectForm key={`${appliedKey}:${Boolean(selected)}`} {...props} selected={selected} />;
-}
-
-function ByokModelSelectForm({
-  id, locale, connections, experts = [], selected, disabled, allowEmpty,
-  placeholder, actionLabel, initialConnection, onChange, onApplyingChange,
-}: Props & { selected?: ExpertConfig }) {
-  const active = useRef(false);
-  useEffect(() => {
-    active.current = true;
-    return () => { active.current = false; };
-  }, []);
+export function ModelFields({ connection, choice, experts, locale, onChoose, onRefresh }: {
+  connection: ByokConnection; choice: ModelChoice; experts: ExpertConfig[]; locale: Locale;
+  onChoose: (choice: ModelChoice, complete: boolean) => void; onRefresh?: () => void;
+}) {
   const zh = locale === "zh-CN";
+  const model = choice.model.trim();
+  const listed = connection.models.find(entry => entry.id === model);
+  const canType = connection.catalog_status !== "ready";
+  const manual = canType && (connection.models.length === 0 || choice.manual || Boolean(model && !listed));
+  const known = experts.filter(e => e.byok_connection_id === connection.id && e.model === model);
+  const options = listed?.reasoning_efforts ?? [...new Set([...(connection.manual_model_efforts?.[model] ?? []),
+    ...known.flatMap(e => e.enabled && e.reasoning_effort ? [e.reasoning_effort] : [])])];
+  const invalid = Boolean(connection.unavailable_model_ids?.includes(model)
+    || (!listed && known.some(e => e.verification_error_code === "byok_model_not_listed")));
+  return <>
+    <div className="min-w-0">
+      <div className="mb-1 flex items-center justify-between text-xs">
+        <span className="model-field-label">{zh ? "模型 ID" : "Model ID"}</span>
+        {onRefresh && <button type="button" onClick={onRefresh} className="inline-flex items-center gap-1 text-primary">
+          <RefreshCw size={12} aria-hidden />{zh ? "刷新" : "Refresh"}</button>}
+      </div>
+      {manual ? <input aria-label={zh ? "模型 ID" : "Model ID"} className={selectStyle} value={choice.model} maxLength={200}
+        onChange={e => onChoose({model:e.target.value, effort:"", manual:true}, false)}
+        onBlur={() => {if (model && !invalid) onChoose({...choice, model}, true);}}
+        onKeyDown={e => {if (e.key === "Enter") {e.preventDefault(); e.currentTarget.blur();}}} />
+      : <select aria-label={zh ? "模型 ID" : "Model ID"} className={selectStyle} value={choice.model}
+          onChange={e => onChoose({model:e.target.value, effort:""}, Boolean(e.target.value))}>
+          <option value="">{zh ? "选择模型" : "Choose a model"}</option>
+          {choice.model && !listed && <option disabled value={choice.model}>{choice.model}</option>}
+          {connection.models.map(m => <option key={m.id}>{m.id}</option>)}
+        </select>}
+      {invalid && <span role="alert" className="text-xs text-danger">{zh ? "此模型已不在可用目录中。" : "Model unavailable in this catalog."}</span>}
+      {canType && connection.models.length > 0 && <button type="button" className="mt-1 text-xs text-primary underline"
+        onClick={() => onChoose({model:"", effort:"", manual:!manual},false)}>
+        {manual ? (zh ? "从目录选择" : "Choose from catalog") : (zh ? "输入模型 ID" : "Enter ID")}</button>}
+    </div>
+    <label className="grid min-w-0 content-start gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}
+      <select className={selectStyle} value={choice.effort} disabled={!model || !options.length || invalid}
+        onChange={e => onChoose({...choice, effort:e.target.value as ModelChoice["effort"]},true)}>
+        <option value="">{zh ? "服务商默认" : "Provider default"}</option>
+        {options.map(e => <option key={e} value={e}>{effortLabels[e][zh ? 0 : 1]}</option>)}
+      </select>
+    </label>
+  </>;
+}
+
+interface Props {
+  id: string; locale: Locale; connections: ByokConnection[]; experts?: ExpertConfig[]; value?: string;
+  disabled?: boolean; allowEmpty?: boolean; placeholder?: string;
+  onApplyingChange?: (pending:boolean) => void;
+  onChange: (id:string) => void | Promise<void>;
+}
+
+type Selection = ModelChoice & { mode:"key"|"preset"; connectionId:string; presetId:string };
+function initialSelection(selected?:ExpertConfig):Selection {
+  return {mode:selected?.byok_saved_preset === false ? "key" : "preset",
+    connectionId:selected?.byok_connection_id ?? "", presetId:selected?.provider_id ?? "",
+    model:selected?.model ?? "", effort:selected?.reasoning_effort ?? ""};
+}
+
+export function ByokModelSelect({id, locale, connections, experts=[], value, disabled, allowEmpty,
+  placeholder, onChange, onApplyingChange}: Props) {
+  const zh = locale === "zh-CN";
+  const selected = experts.find(e => e.provider_id === value);
+  const [draft,setDraft] = useState<Selection>(() => selected ? initialSelection(selected)
+    : {...initialSelection(), mode:experts.length ? "preset" : "key"});
+  const [error,setError] = useState<string|null>(null);
+  const [saving,setSaving] = useState(false);
+  const version = useRef(0);
+  const applied = useRef(value);
+  const previous = useRef(value);
+  const changed = useRef(false);
+  const writer = useRef(Promise.resolve());
+  const pending = useRef(onApplyingChange);
+  pending.current = onApplyingChange;
+  useEffect(() => () => {version.current++; pending.current?.(false);},[]);
+  useEffect(() => {
+    if (value === previous.current && (changed.current || !selected)) return;
+    previous.current = value;
+    if (value === applied.current && changed.current) return;
+    version.current++;
+    applied.current = value;
+    changed.current = false;
+    setDraft(initialSelection(selected)); setSaving(false); setError(null); pending.current?.(false);
+  },[value, selected?.provider_id]);
   const bind = useBindByokModel();
-  const [selection, setSelection] = useState(selected?.byok_connection_id
-    ? `connection:${selected.byok_connection_id}`
-    : selected ? `model:${selected.provider_id}` : initialConnection ? `connection:${initialConnection}` : "");
-  const [model, setModel] = useState(selected?.byok_connection_id ? selected.model : "");
-  const [effort, setEffort] = useState<ReasoningEffort | "">(selected?.reasoning_effort ?? "");
-  const [manual, setManual] = useState<boolean | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const fixedModels = experts.filter((expert) => !expert.byok_connection_id);
-  const connection = connections.find((row) => `connection:${row.id}` === selection);
-  const safeId = model.trim();
-  const listed = connection?.models.find((entry) => entry.id === safeId);
-  const savedManualId = selected && selected.byok_connection_id === connection?.id
-    && !connection?.models.some((entry) => entry.id === selected.model);
-  const useManualId = Boolean(connection && connection.catalog_status !== "ready" && (!connection.models.length || (manual ?? savedManualId)));
-  const fallback = useManualId ? connection?.manual_model_efforts?.[safeId] : undefined;
-  const savedVariants = experts.filter(expert => expert.byok_connection_id === connection?.id && expert.model === safeId);
-  const savedEfforts = savedVariants.flatMap(expert => expert.enabled && expert.reasoning_effort ? [expert.reasoning_effort] : []);
-  const options = listed?.reasoning_efforts ?? [...new Set([...(Array.isArray(fallback) ? fallback : []), ...savedEfforts])];
-  const rejected = Boolean(connection?.unavailable_model_ids?.includes(safeId)
-    || (!listed && savedVariants.some(expert => expert.verification_error_code === "byok_model_not_listed")));
-  const canChoose = Boolean(connection && connection.enabled !== false && safeId && !rejected && (useManualId || listed));
-  const chosenEffort = effort && options.includes(effort) ? effort : null;
-  const alreadyChosen = selected?.byok_connection_id === connection?.id
-    && selected?.model === safeId && (selected?.reasoning_effort ?? null) === chosenEffort;
-
-  async function commit(providerId?: string) {
+  const presets = experts.filter(e => e.enabled && (!e.byok_connection_id || e.byok_saved_preset !== false));
+  const connection = connections.find(c => c.id === draft.connectionId);
+  const fixed = experts.find(e => e.provider_id === draft.presetId);
+  function change(next:Selection, complete=false, direct?:string) {
+    changed.current = true;
+    const rev = ++version.current;
+    setDraft(next); setError(null); setSaving(false);
+    pending.current?.(true);
+    if (!complete) return;
     setSaving(true);
-    onApplyingChange?.(true);
-    setError(null);
-    try {
-      if (connection && providerId === undefined) {
-        const result = await bind.mutateAsync({ connectionId: connection.id, model: safeId, effort: chosenEffort });
-        if (active.current) await onChange(result.provider_id);
-      } else {
-        await onChange(providerId ?? "");
+    async function apply() {
+      try {
+        const match = experts.find(e => e.enabled && e.byok_connection_id === next.connectionId && e.model === next.model
+          && (e.reasoning_effort || "") === next.effort);
+        const result = direct ?? match?.provider_id ?? (await bind.mutateAsync({connectionId:next.connectionId,
+          model:next.model.trim(), effort:next.effort || null})).provider_id;
+        if (rev !== version.current) return;
+        const update = writer.current.catch(() => {}).then(async () => {
+          if (rev !== version.current) return;
+          applied.current = result;
+          await onChange(result);
+        });
+        writer.current = update;
+        await update;
+        if (rev === version.current) pending.current?.(false);
+      } catch (e) {
+        if (rev === version.current) setError(byokError(e,locale));
+      } finally {
+        if (rev === version.current) setSaving(false);
       }
-    } catch (cause) {
-      if (active.current) setError(byokError(cause, locale));
-    } finally {
-      onApplyingChange?.(false);
-      if (active.current) setSaving(false);
     }
+    void apply();
   }
-
-  return <div className="w-full min-w-0">
-    <fieldset disabled={disabled || saving} className="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)]">
-      <label className={`grid min-w-0 gap-1 text-xs ${connection ? "col-span-2 lg:col-span-1" : "col-span-full"}`}>
-        {fixedModels.length ? (zh ? "连接或模型" : "Connection or model") : (zh ? "BYOK 连接" : "BYOK connection")}
-        <select id={id} value={selection} className={selectStyle} onChange={(event) => {
-          const next = event.target.value;
-          setSelection(next);
-          setModel("");
-          setEffort("");
-          setManual(false);
-          setError(null);
-          if (!next || next.startsWith("model:")) void commit(next.replace(/^model:/, ""));
-        }}>
-          <option value="" disabled={!allowEmpty}>{placeholder ?? (zh ? "选择连接或模型" : "Choose a connection or model")}</option>
-          {connections.map((row) => <option key={row.id} value={`connection:${row.id}`} disabled={row.enabled === false}>
-            {byokConnectionLabel(row)}{connections.some(other => other.id !== row.id && byokConnectionLabel(other) === byokConnectionLabel(row)) ? ` · ${row.id.slice(-6)}` : ""}
-          </option>)}
-          {fixedModels.map((expert) =>
-            <option key={expert.provider_id} value={`model:${expert.provider_id}`}>{modelDisplayName(expert)}</option>)}
+  return <div className="model-fields min-w-0">
+    <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <label className="grid min-w-0 gap-1 text-xs">{zh ? "选择方式" : "Select by"}
+        <select className={selectStyle} value={draft.mode} onChange={e => change({...initialSelection(),mode:e.target.value as Selection["mode"]})}>
+          <option value="key">{zh ? "API 密钥" : "API key"}</option>
+          <option value="preset">{zh ? "模型配置" : "Model preset"}</option>
         </select>
       </label>
-      {connection ? <>
-        <div className="min-w-0">
-          <label className="grid min-w-0 gap-1 text-xs">
-            {zh ? "模型 ID" : "Model ID"}
-            {useManualId ? (
-              <input className={selectStyle} value={model} maxLength={200} onChange={(event) => {
-                setModel(event.target.value);
-                setEffort("");
-              }} />
-            ) : (
-              <select value={model} className={selectStyle} onChange={(event) => {
-                setModel(event.target.value);
-                setEffort("");
-              }}>
-                <option value="">{zh ? "选择模型" : "Choose a model"}</option>
-                {safeId && !listed ? <option value={safeId} disabled>{safeId}</option> : null}
-                {connection.models.map((entry) => <option key={entry.id} value={entry.id}>{entry.id}</option>)}
-              </select>
-            )}
-          </label>
-          {rejected && <span role="alert" className="text-xs text-danger">{zh ? "此模型已不在可用目录中。" : "This model is unavailable in this catalog."}</span>}
-          {connection.catalog_status !== "ready" && connection.models.length > 0 ? (
-            <button type="button" className="mt-1 text-xs text-primary underline" onClick={() => {
-              setManual(!useManualId);
-              setModel("");
-              setEffort("");
-            }}>{useManualId ? (zh ? "从目录选择" : "Choose from catalog") : (zh ? "手填 ID" : "Enter ID")}</button>
-          ) : null}
-        </div>
-        <label className="grid min-w-0 content-start gap-1 text-xs">
-          {zh ? "推理强度" : "Reasoning effort"}
-          <select className={selectStyle} disabled={!canChoose || options.length === 0} value={chosenEffort ?? ""} onChange={(event) => setEffort(event.target.value as ReasoningEffort | "")}>
-            <option value="">{zh ? "服务商默认" : "Provider default"}</option>
-            {options.map((value) => <option key={value} value={value}>{effortLabels[value][zh ? 0 : 1]}</option>)}
-          </select>
-        </label>
-        <div className="col-span-full flex flex-wrap items-center gap-2">
-          {!alreadyChosen ? <button type="button" disabled={!canChoose} className="rounded-md border px-3 py-1.5 text-xs font-semibold text-primary disabled:opacity-50" onClick={() => void commit()}>
-            {saving ? (zh ? "应用中…" : "Applying…") : actionLabel ?? (zh ? "应用选择" : "Apply selection")}
-          </button> : null}
-          {selected && !alreadyChosen ? <span className="min-w-0 break-all text-xs text-muted-foreground">
-            {zh ? "当前使用" : "Currently using"} {modelDisplayName(selected)}
-          </span> : null}
-        </div>
+      <label className="grid min-w-0 gap-1 text-xs">{draft.mode === "key" ? (zh ? "密钥名称" : "Key name") : (zh ? "配置名称" : "Preset name")}
+        <select id={id} className={selectStyle} value={draft.mode === "key" ? draft.connectionId : draft.presetId}
+          onChange={e => {const v=e.target.value;
+            if (!v) {change({...initialSelection(),mode:draft.mode},Boolean(allowEmpty),"");return;}
+            if (draft.mode==="key") {change({...initialSelection(),mode:"key",connectionId:v});return;}
+            const item=presets.find(p=>p.provider_id===v);
+            if (item) change({...initialSelection(item),mode:"preset"},true,v);
+          }}>
+          <option value="" disabled={!allowEmpty}>{placeholder ?? (zh ? "请选择" : "Choose")}</option>
+          {draft.mode==="key" ? connections.map(c=><option key={c.id} value={c.id} disabled={c.enabled===false}>
+            {byokConnectionLabel(c)}{connections.filter(x=>byokConnectionLabel(x)===byokConnectionLabel(c)).length>1 ? " · "+c.id.slice(-6) : ""}</option>)
+            : presets.map(p=><option key={p.provider_id} value={p.provider_id}>{modelDisplayName(p)}</option>)}
+        </select>
+      </label>
+      {connection ? <ModelFields locale={locale} connection={connection} choice={draft} experts={experts}
+        onChoose={(choice,complete)=>change({...draft,...choice},complete)} /> : fixed && draft.mode==="preset" ? <>
+        <label className="grid gap-1 text-xs">{zh ? "模型 ID" : "Model ID"}<input className={selectStyle} value={fixed.model} readOnly /></label>
+        <label className="grid gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}<select className={selectStyle}
+          value={fixed.provider_id} onChange={e=>{const p=presets.find(x=>x.provider_id===e.target.value);if(p)change(initialSelection(p),true,p.provider_id);}}>
+          {presets.filter(p=>p.provider_id===fixed.provider_id || (fixed.is_shared && p.is_shared && p.model===fixed.model)).map(p=>
+            <option key={p.provider_id} value={p.provider_id}>{p.reasoning_effort ? effortLabels[p.reasoning_effort][zh?0:1] : (zh?"服务商默认":"Provider default")}</option>)}</select></label>
       </> : null}
     </fieldset>
-    {error ? <p role="alert" className="mt-2 text-xs text-danger">{error}</p> : null}
+    {saving && <span role="status" className="text-xs text-muted-foreground">{zh?"正在选择模型…":"Selecting model…"}</span>}
+    {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
   </div>;
 }

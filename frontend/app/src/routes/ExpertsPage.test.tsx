@@ -68,9 +68,9 @@ vi.mock("@/api/hooks/byok", () => ({
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   queryClient.setQueryData(["model-quota"], {
-    shared_pool_enabled: true, resets_at: "2026-11-17T00:00:00Z",
-    shared: { requests: 8, request_limit: 100, estimated_input_tokens: 6000, estimated_token_limit: 100000 },
-    shared_sol: { requests: 3, request_limit: 50, estimated_input_tokens: 2000, estimated_token_limit: 50000 },
+    shared_pool_enabled: true, shared_quota_mode: "weekly_usd",
+    shared_weekly: { available: true, limit_usd: 2, spent_usd: 0.5, reserved_usd: 0, remaining_usd: 1.5,
+      resets_at: "2026-11-23T00:00:00+08:00", unknown_requests: 0 },
     history: { requests: 0, request_limit: 10 },
   });
   return render(
@@ -147,7 +147,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
   it("shows official endpoints and the requested provider order without a model field", async () => {
     hookState.catalog.find((item) => item.provider_type === "openai")!.default_model = "gpt-6-luna";
     const user = userEvent.setup(); renderPage();
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     const dialog = screen.getByRole("dialog");
     const provider = within(dialog).getByRole("combobox", { name: "服务商" });
     expect(within(provider).getAllByRole("option").map((item) => (item as HTMLOptionElement).value))
@@ -156,6 +156,20 @@ describe("ExpertsPage editable vendor Base URL", () => {
     expect(within(dialog).queryByLabelText("模型名称")).not.toBeInTheDocument();
     expect(within(dialog).getByDisplayValue("https://api.openai.com/v1")).toBeInTheDocument();
     expect(addExpert).not.toHaveBeenCalled();
+  });
+
+  it.each(["zh-CN", "en-US"])("shows the event message only when no free shared model is available in %s", locale => {
+    window.localStorage.setItem("smartai_locale", locale);
+    const zh = locale === "zh-CN";
+    hookState.experts = [];
+    renderPage();
+    const shared = screen.getByRole("region", { name: zh ? "免费共享模型" : "Free shared models" });
+    expect(within(shared).getByRole("status").textContent).toBe(zh
+      ? "暂时没有可用的免费共享模型，敬请期待后续活动。"
+      : "No free shared models are available right now. Stay tuned for upcoming events.");
+    const keys = screen.getByRole("region", { name: zh ? "我的 API 密钥" : "My API keys" });
+    expect(shared.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(keys).getByText(zh ? "百度 Unlimited-OCR" : "Baidu Unlimited-OCR")).toBeVisible();
   });
 
   it("orders official links consistently and includes the Baidu OCR console and API documentation", () => {
@@ -173,7 +187,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     ["minimax", "MiniMax-M3", "https://api.minimax.cn/v1"],
   ])("saves %s with its official endpoint without testing automatically", async (providerType, _model, baseUrl) => {
     const user = userEvent.setup(); renderPage();
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     const dialog = screen.getByRole("dialog");
     await user.selectOptions(within(dialog).getByLabelText("服务商"), providerType);
     expect(within(dialog).queryByLabelText("模型名称")).not.toBeInTheDocument();
@@ -250,7 +264,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
       verification_error_code: status === "failed" ? "expert_verification_auth_failed" : null,
     })));
     renderPage();
-    const rows = screen.getAllByRole("row").slice(1);
+    const rows = screen.getAllByRole("row").filter(row => within(row).queryAllByRole("cell").length > 0);
     for (let index = 0; index < states.length; index++) {
       const shared = rows.find(row => within(row).queryByText(zh ? "平台" : "Platform") && row.textContent?.includes(`model-${index}`))!;
       const personal = rows.find(row => within(row).queryByRole("button", { name: zh ? "编辑" : "Edit" }) && row.textContent?.includes(`model-${index}`))!;
@@ -295,23 +309,23 @@ describe("ExpertsPage editable vendor Base URL", () => {
     }
   });
 
-  it("shows three shared presets beside editable personal BYOK and one total with Sol's half allowance", async () => {
+  it("shows published models beside editable personal BYOK and their shared weekly allowance", async () => {
     window.localStorage.setItem("smartai_locale", "en-US");
     hookState.experts = [
-      ...["gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol"].map(model => ({
-        provider_id: "openai:" + model, provider_type: "openai", model,
+      ...["Classroom A", "Classroom B", "Classroom C"].map((model, index) => ({
+        provider_id: "sm_" + String(index).padStart(24, "0"), provider_type: "platform", model,
         enabled: true, editable: false, is_shared: true, rpm: 0, max_concurrent: 1,
       })),
       { provider_id: "pc-own", provider_type: "openai", model: "gpt-6.1-sol",
         display_name: "My Sol", enabled: true, editable: true, is_shared: false, rpm: 0, max_concurrent: 1 },
     ];
     const user = userEvent.setup(); renderPage();
-    const rows = screen.getAllByRole("row").slice(1);
+    const rows = screen.getAllByRole("row").filter(row => within(row).queryAllByRole("cell").length > 0);
     expect(rows).toHaveLength(4);
     expect(rows.filter(row => within(row).queryByRole("button", { name: "Edit" }))).toHaveLength(1);
-    expect(screen.getByRole("region", { name: "Daily model allowance" })).toHaveTextContent("8 / 100");
-    expect(screen.getByRole("region", { name: "Daily model allowance" })).toHaveTextContent("3 / 50");
-    await user.click(screen.getByRole("button", { name: "Add configuration" }));
+    expect(screen.getByRole("region", { name: "Weekly shared allowance" })).toHaveTextContent("$0.50 / $2.00");
+    expect(screen.getByRole("region", { name: "Weekly shared allowance" })).toHaveTextContent("$1.50");
+    await user.click(screen.getByRole("button", { name: "Add API key" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
@@ -320,7 +334,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     renderPage();
     expect(screen.getByText("Google Gemini")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     expect(screen.getByLabelText("服务商")).toHaveDisplayValue("DeepSeek");
     const baseUrl = screen.getByLabelText(/API Base URL/);
     expect(baseUrl).toHaveValue("https://api.deepseek.com/v1");
@@ -346,35 +360,16 @@ describe("ExpertsPage editable vendor Base URL", () => {
     expect(window.localStorage.getItem("sk-secret-value")).toBeNull();
   });
 
-  it("saves blank RPM without a manual concurrency limit", async () => {
-    const user = userEvent.setup();
-    renderPage();
-
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
-    expect(screen.getByLabelText(/^RPM/)).toHaveValue(null);
+  it("keeps model limits out of the API key form and request", async () => {
+    const user = userEvent.setup(); renderPage();
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
+    expect(screen.queryByLabelText(/^RPM/)).not.toBeInTheDocument();
     expect(screen.queryByRole("spinbutton", { name: /并发/ })).not.toBeInTheDocument();
-    expect(screen.getByText("自动")).toBeInTheDocument();
-
-    await user.type(screen.getByLabelText(/^API key/), "sk-test-only");
+    await user.type(screen.getByLabelText(/^API key/), "synthetic-test-key");
     await user.click(screen.getByRole("button", { name: "保存配置" }));
-
     await waitFor(() => expect(addExpert).toHaveBeenCalledTimes(1));
-    expect(addExpert.mock.calls[0]?.[0].request).toMatchObject({ rpm: 0 });
-    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("max_concurrent");
-  });
-
-  it("lets the backend derive concurrency when saving RPM 10", async () => {
-    const user = userEvent.setup();
-    renderPage();
-
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
-    await user.type(screen.getByLabelText(/^API key/), "sk-test-only");
-    await user.type(screen.getByLabelText(/^RPM/), "10");
-    await user.click(screen.getByRole("button", { name: "保存配置" }));
-
-    await waitFor(() => expect(addExpert).toHaveBeenCalledTimes(1));
-    expect(addExpert.mock.calls[0]?.[0].request).toMatchObject({ rpm: 10 });
-    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("max_concurrent");
+    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("rpm");
+    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("concurrency_limit");
   });
 
   it("updates an existing configuration without resubmitting its legacy concurrency", async () => {
@@ -401,7 +396,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     await user.selectOptions(screen.getByLabelText("服务商"), "anthropic");
     expect(screen.getByLabelText(/API Base URL/)).toHaveValue("https://api.anthropic.com");
     expect(screen.getByLabelText(/API Base URL/)).toBeEnabled();
@@ -417,13 +412,13 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     await user.selectOptions(screen.getByLabelText("服务商"), "anthropic");
     expect(screen.queryByLabelText("模型名称")).not.toBeInTheDocument();
     await user.type(screen.getByLabelText(/^API key/), "sk-relay-secret");
     await user.clear(screen.getByLabelText(/API Base URL/));
     await user.type(screen.getByLabelText(/API Base URL/), "https://relay.example.com/v1");
-    await user.click(screen.getByText("高级设置"));
+    await user.click(screen.getByText("接入协议"));
     await user.selectOptions(screen.getByLabelText(/API 协议/), "openai_chat_completions");
     await user.click(screen.getByRole("button", { name: "保存配置" }));
 
@@ -474,7 +469,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
 
     expect(screen.getByLabelText(/API Base URL/)).toBeDisabled();
     expect(screen.getByLabelText(/API Base URL/)).toHaveValue("https://api.deepseek.com/v1");
@@ -484,6 +479,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
+    await user.click(within(screen.getByRole("region", { name: "我的 API 密钥" })).getByText("百度 Unlimited-OCR"));
     await user.type(screen.getByLabelText("API Key"), "fake-baidu-ak");
     await user.type(screen.getByLabelText("Secret Key"), "fake-baidu-sk");
     await user.click(screen.getByRole("button", { name: "保存凭据" }));
@@ -579,7 +575,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     window.localStorage.setItem("smartai_locale", locale);
     const user = userEvent.setup();
     renderPage();
-    await user.click(screen.getByRole("button", { name: locale === "zh-CN" ? "添加模型配置" : "Add configuration" }));
+    await user.click(screen.getByRole("button", { name: locale === "zh-CN" ? "添加 API 密钥" : "Add API key" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/\/v1.*\/chat\/completions/)).toBeInTheDocument();
   });
@@ -617,6 +613,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
+    await user.click(within(screen.getByRole("region", { name: "我的 API 密钥" })).getByText("百度 Unlimited-OCR"));
     expect(screen.queryByText("ocr-record-1")).not.toBeInTheDocument();
     expect(screen.getByText("已保存")).toBeInTheDocument();
     expect(screen.getByText("API Key / Secret Key 已验证")).toBeInTheDocument();

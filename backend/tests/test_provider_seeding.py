@@ -18,7 +18,7 @@ def test_demo_does_not_seed_other_providers_when_gemini_is_missing(monkeypatch):
     monkeypatch.setattr(settings, "qwen_api_base", "https://dashscope.aliyuncs.com/compatible-mode/v1")
     monkeypatch.setattr(settings, "qwen_model", "qwen-plus")
     # No Gemini is configured; other server credentials must stay unused.
-    for foreign in ("gemini_api_key", "openai_api_key", "zhipu_api_key", "anthropic_api_key"):
+    for foreign in ("gemini_api_key", "zhipu_api_key", "anthropic_api_key"):
         monkeypatch.setattr(settings, foreign, "")
 
     registry = ExpertRegistry(seed_from_settings=True, frontier_demo=True)

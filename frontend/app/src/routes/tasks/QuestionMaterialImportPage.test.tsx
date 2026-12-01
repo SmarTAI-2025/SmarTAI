@@ -3,11 +3,13 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QuestionMaterialImportPage } from "./QuestionMaterialImportPage";
 
+vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({data: []}) }));
+
 const preflight = vi.hoisted(() => vi.fn());
 const start = vi.hoisted(() => vi.fn());
 vi.mock("@/api/hooks", () => ({
   useTask: () => ({ isSuccess: true, data: { task_id: "task-1", status: "problems_ready", course_id: "course-1" } }),
-  useExperts: () => ({ isSuccess: true, data: [{ enabled: true }] }),
+  useExperts: () => ({ isSuccess: true, data: [{ provider_id: "fixture-text", provider_type: "openai", model: "fixture-text", enabled: true }] }),
   usePreflightMaterialImport: () => ({ mutateAsync: preflight, isPending: false }),
   useStartMaterialImport: () => ({ mutateAsync: start, isPending: false }),
   useProblemSourceLibrary: () => ({ data: { items: [] } }),

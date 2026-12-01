@@ -48,6 +48,7 @@ export function SubmissionRecognitionProgressPage() {
   const retryRecognition = useRetrySubmissionRecognition();
   const manualRecognition = useManuallyCompleteSubmissionRecognition();
   const expertsQuery = useStageProviders();
+  const [applyingModel, setApplyingModel] = useState(false);
   const [providerChoice, setProviderChoice] = useState<{ taskId: string | undefined; id: string } | null>(null);
   const [acknowledgedJobId, setAcknowledgedJobId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -77,7 +78,7 @@ export function SubmissionRecognitionProgressPage() {
     finally { setOpeningManual(false); }
   }
   async function retry() {
-    if (requiresReupload || retrying.current || retryRecognition.isPending || !taskId || !taskState || !failedJobId || !providerId) return;
+    if (applyingModel || requiresReupload || retrying.current || retryRecognition.isPending || !taskId || !taskState || !failedJobId || !providerId) return;
     if (uncertain && acknowledgedJobId !== failedJobId) return;
     retrying.current = true; setRetryError(null);
     try {
@@ -125,7 +126,7 @@ export function SubmissionRecognitionProgressPage() {
     ?? taskQuery.error;
 
   const retryModelSelect = (
-    <StageProviderSelect
+    <StageProviderSelect allowByok onApplyingChange={setApplyingModel}
       id="submission-retry-provider"
       label={locale === "zh-CN" ? "作答识别模型" : "Submission recognition model"}
       hint={locale === "zh-CN" ? "可选择继续处理或重试时使用的模型。" : "Choose the model for continuing or retrying submission recognition."}
@@ -169,12 +170,12 @@ export function SubmissionRecognitionProgressPage() {
           {uncertain && failedJobId ? <label className="mb-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={acknowledgedJobId === failedJobId} disabled={retryRecognition.isPending} onChange={(event) => setAcknowledgedJobId(event.target.checked ? failedJobId : null)} />{locale === "zh-CN" ? "我了解上次请求可能已计费，确认重试可能再次消耗额度" : "I understand the previous call may have been billed and retrying may incur additional charges"}</label> : null}
           {paused && !retryError && !info.retryUnavailable && !requiresReupload ? <TaskPausedState status="submissions_paused" onContinue={() => void retry()}
             onManual={failedJobId ? () => void continueManually() : undefined}
-            busy={retryRecognition.isPending || manualRecognition.isPending || openingManual || refreshing} manualBusy={openingManual} disabled={!failedJobId || !providerId} /> : <RecoverableActionState
+            busy={retryRecognition.isPending || manualRecognition.isPending || openingManual || refreshing} manualBusy={openingManual} disabled={applyingModel || !failedJobId || !providerId} /> : <RecoverableActionState
             info={requiresReupload ? { ...info, retryUnavailable: true } : info}
             locale={locale}
             usageContext={{ providerIds: [providerId], providers: expertsQuery.data ?? [] }}
             className="min-h-[300px]"
-            workflowRecovery={{ retry: { onClick: () => void retry(), busy: retryRecognition.isPending || refreshing, disabled: openingManual || !failedJobId || !providerId || (uncertain && acknowledgedJobId !== failedJobId) }, configurationHref: `/tasks/${taskId}/submissions/upload`, configurationState: { imageRecoveryModel: providerId } }}
+            workflowRecovery={{ retry: { onClick: () => void retry(), busy: retryRecognition.isPending || refreshing, disabled: applyingModel || openingManual || !failedJobId || !providerId || (uncertain && acknowledgedJobId !== failedJobId) }, configurationHref: `/tasks/${taskId}/submissions/upload`, configurationState: { imageRecoveryModel: providerId } }}
             additionalActions={[...(failedJobId && !info.retryUnavailable ? [{ label: openingManual ? (locale === "zh-CN" ? "正在打开…" : "Opening…") : (locale === "zh-CN" ? "人工继续处理" : "Continue manually"), onClick: () => void continueManually(), busy: openingManual || manualRecognition.isPending, disabled: retryRecognition.isPending || refreshing }] : []), { label: t("submissionProgressRefresh"), onClick: () => void refresh(), busy: retryRecognition.isPending || refreshing, disabled: openingManual }]}
           />}
           {!paused && <SubmissionSourceOutcomePanel

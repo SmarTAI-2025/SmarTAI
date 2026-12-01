@@ -51,14 +51,14 @@ def build_configured_provider(config: ProviderConfig, *, stored: StoredProviderC
     provider = build_provider(config)
     if stored is not None:
         owner = config.scheduling_owner
-        connection_id = config.byok_connection_id
-        source_id = f"connection:{connection_id}" if connection_id else stored.id
-        revision = stored.connection_updated_at if connection_id else stored.updated_at
+        limit_id = stored.model_limit_id
+        source_id = f"model:{limit_id}" if limit_id else stored.id
+        revision = stored.model_limit_updated_at if limit_id else stored.updated_at
         provider._adaptive_source = (owner, source_id)
         provider._adaptive_binding = (
             f"{owner}:{source_id}", stored.adaptive_limits, revision,
-            partial(record_adaptive_limits, owner, connection_id or stored.id,
-                    expected_updated_at=revision, connection=bool(connection_id)),
+            partial(record_adaptive_limits, owner, limit_id or stored.id,
+                    expected_updated_at=revision, model_limit=bool(limit_id)),
         )
     elif shared_pool:
         # All owners using these platform credentials share one durable estimate.
@@ -133,43 +133,14 @@ def _shared_input_estimate(messages: List[Any], *, image_count: int = 0) -> int:
     return max(1, characters // 4) + image_count * _SHARED_IMAGE_INPUT_ESTIMATE
 
 
-class _SharedPoolUsageLimiter:
-    def consume(self, owner_id: str, messages: List[Any], *, image_count: int = 0, sol: bool = False) -> None:
-        from backend.services.model_quota import admit_model_call, ModelQuotaError
-        estimate = _shared_input_estimate(messages, image_count=image_count)
-        try:
-            admit_model_call(owner_id, "shared", estimated_input_tokens=estimate, shared_sol=sol)
-        except ModelQuotaError as exc:
-            raise SharedPoolLimitError(str(exc)) from None
-
-
-_shared_pool_usage = _SharedPoolUsageLimiter()
-
-
-SHARED_OPENAI_MODELS = ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol")
-
-
-def shared_provider_configs(*, frontier_demo: bool = False) -> list[ProviderConfig]:
-    """One source for environment credentials, registry seeding and fingerprints."""
-    configs = []
-    # Demo must never discover or fall back to the registered-teacher pool.
-    provider_types = ("gemini",) if frontier_demo else ("openai",)
-    for provider_type in provider_types:
-        api_key = getattr(settings, provider_type + "_api_key")
-        if not frontier_demo:
-            from backend.services.shared_keys import pool_identity
-            identity = pool_identity()
-            if identity is not None:
-                api_key = identity
-        if not api_key or (provider_type == "openai" and api_key == "YOUR_API_KEY_HERE"):
-            continue
-        models = (getattr(settings, provider_type + "_model"),) if frontier_demo else SHARED_OPENAI_MODELS
-        for model in models:
-            configs.append(ProviderConfig(
-                provider_type=provider_type, api_key=api_key, model=model,
-                base_url=getattr(settings, provider_type + "_api_base", None),
-            ))
-    return configs
+def shared_provider_configs(*, frontier_demo: bool = False, owner=None) -> list[ProviderConfig]:
+    if frontier_demo:
+        if not settings.frontier_demo_enabled or not settings.gemini_api_key:
+            return []
+        return [ProviderConfig(provider_type="gemini", api_key=settings.gemini_api_key,
+                               model=settings.gemini_model)]
+    from backend.services.shared_connections import published_configs
+    return published_configs(owner)
 
 
 class _GuardedSharedProvider:
@@ -182,8 +153,9 @@ class _GuardedSharedProvider:
         self._owner_id = owner_id
         self._frontier_demo = frontier_demo
         self.provider_id = provider.provider_id
-        self.provider_type = provider.provider_type
-        self.model = provider.model
+        managed = getattr(provider.config, "shared_model_id", None)
+        self.provider_type = "platform" if managed else provider.provider_type
+        self.model = provider.config.display_name if managed else provider.model
         self.config = provider.config
 
     @property
@@ -191,23 +163,12 @@ class _GuardedSharedProvider:
         # get()/list_available() create fresh guards for the same runtime model.
         return getattr(self._provider, "preparation_identity", self._provider)
 
-    def _admit(self, messages: List[Any], *, image_count: int = 0) -> None:
-        if self._frontier_demo:
-            from backend.services.frontier_demo import admit_model_call
-            admit_model_call(self._owner_id, _shared_input_estimate(messages, image_count=image_count))
-            return
-        if not settings.shared_pool_enabled:
-            raise SharedPoolLimitError("shared_pool_disabled")
-        if settings.shared_pool_quota_mode != "daily_estimated":
-            raise SharedPoolLimitError("shared_pool_billing_unavailable")
-        from backend.services.shared_keys import pool_identity
-        if pool_identity() is not None:
-            raise SharedPoolLimitError("shared_pool_billing_unavailable")
-        _shared_pool_usage.consume(self._owner_id, messages, image_count=image_count,
-                                   sol=self.provider_type == "openai" and self.model == "gpt-6.1-sol")
+    def _admit_demo(self, messages, *, image_count=0):
+        from backend.services.frontier_demo import admit_model_call
+        admit_model_call(self._owner_id, _shared_input_estimate(messages, image_count=image_count))
 
     async def ainvoke(self, messages: List[Any], *, max_output_tokens: int | None = None) -> LLMResponse:
-        if not self._frontier_demo and settings.shared_pool_quota_mode == "weekly_usd":
+        if not self._frontier_demo:
             if not settings.shared_pool_enabled:
                 raise SharedPoolLimitError("shared_pool_disabled")
             from backend.llm.shared_weekly import invoke_weekly
@@ -216,14 +177,12 @@ class _GuardedSharedProvider:
                 return await invoke_weekly(self._provider, self._owner_id, messages, max_output_tokens=max_output_tokens)
             except ModelQuotaError as exc:
                 raise SharedPoolLimitError(str(exc)) from None
-        if not self._frontier_demo and settings.shared_pool_quota_mode != "daily_estimated":
-            raise SharedPoolLimitError("shared_pool_billing_unavailable")
-        self._admit(messages)
+        self._admit_demo(messages)
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         return await self._provider.ainvoke(messages, **options)
 
     async def ainvoke_vision(self, prompt: str, images: List[VisionImage], *, max_output_tokens: int | None = None) -> LLMResponse:
-        if not self._frontier_demo and settings.shared_pool_quota_mode != "daily_estimated":
+        if not self._frontier_demo:
             from backend.llm.providers import _build_vision_messages, _validate_output_limit
             from backend.llm.image_capability import is_explicit_image_rejection
             if not self._provider.can_attempt_vision:
@@ -238,7 +197,7 @@ class _GuardedSharedProvider:
                     self._provider._record_image_rejection()
                     raise ProviderRequestError("provider_vision_not_supported", status_code=400) from exc
                 raise
-        self._admit([HumanMessage(content=prompt)], image_count=len(images))
+        self._admit_demo([HumanMessage(content=prompt)], image_count=len(images))
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         # Delegate on the underlying instance: its internal self.ainvoke and
         # SDK retries belong to this admission, rather than charging again.
@@ -276,7 +235,7 @@ class ExpertRegistry:
 
     def _seed_from_settings(self) -> None:
         """Seed server-managed presets; owner records are registered separately."""
-        for config in shared_provider_configs(frontier_demo=self._frontier_demo):
+        for config in shared_provider_configs(frontier_demo=self._frontier_demo, owner=self._shared_owner_id):
             self._register_shared_setting(config)
 
     def _register_shared_setting(self, config: ProviderConfig) -> None:
@@ -294,13 +253,13 @@ class ExpertRegistry:
                 exc.code,
             )
             return
-        if custom_route:
+        if custom_route and not (config.shared_model_id and settings.custom_provider_endpoints_available):
             logger.error(
                 "Skipped shared provider with a user-defined route; provider_type=%s",
                 config.provider_type,
             )
             return
-        provider_id = self.register(config, shared_pool=True)
+        provider_id = self.register(config, shared_pool=True, managed=bool(config.shared_model_id))
         if self._shared_owner_id and self._shared_owner_id != "anonymous":
             from backend.db.shared_image_repository import shared_image_evidence, record_shared_image_rejection
             snapshot = shared_image_evidence(self._shared_owner_id, config)
@@ -327,6 +286,7 @@ class ExpertRegistry:
         last_checked_at: float | None = None,
         verification_error_code: str | None = None,
         shared_pool: bool = False,
+        managed: bool = False,
     ) -> str:
         """Register or update a provider. Returns its provider_id."""
         custom_route = is_user_defined_provider_endpoint(
@@ -334,8 +294,10 @@ class ExpertRegistry:
             config.base_url,
             config.wire_protocol,
         )
-        if shared_pool and custom_route:
+        if shared_pool and custom_route and not managed:
             raise ValueError("custom_provider_shared_pool_not_allowed")
+        if shared_pool and not self._frontier_demo and not (managed and config.shared_model_id):
+            raise ValueError("published_platform_model_required")
         selection_error = getattr(stored, "selection_error", None)
         if selection_error:
             # Keep the saved ID visible for replacement. Never invoke a former
@@ -556,8 +518,8 @@ class ExpertRegistry:
                 image_config = provider.config if provider is not None else c
                 # Fixed platform names stay short even beside a same-model
                 # BYOK; only owner configurations need route/ID disambiguation.
-                resolved_display_name = base_labels[pid] if shared else candidate_labels[pid]
-                if not shared and candidate_counts[resolved_display_name.casefold()] > 1:
+                resolved_display_name = base_labels[pid] if shared and not c.shared_model_id else candidate_labels[pid]
+                if (not shared or c.shared_model_id) and candidate_counts[resolved_display_name.casefold()] > 1:
                     resolved_display_name = (
                         f"{resolved_display_name} · {pid[-8:]}"
                     )
@@ -566,6 +528,8 @@ class ExpertRegistry:
                     "provider_type": c.provider_type,
                     "model": c.model,
                     "byok_connection_id": c.byok_connection_id,
+                    "byok_saved_preset": c.byok_saved_preset,
+                    "concurrency_limit": c.concurrency_limit,
                     "reasoning_effort": c.reasoning_effort,
                     "base_url": c.base_url,
                     "endpoint_identity": c.endpoint_identity,
@@ -598,6 +562,11 @@ class ExpertRegistry:
                         "verification_error_code"
                     ),
                 })
+                if c.shared_model_id:
+                    label = c.display_name + (f" · {c.reasoning_effort}" if c.reasoning_effort else "")
+                    out[-1].update(provider_type="platform", model=c.display_name, base_url=None, endpoint_identity=None,
+                                   endpoint_descriptor=None, wire_protocol=None, display_name=label,
+                                   configured_display_name=c.display_name, resolved_display_name=label)
             return out
 
     def select(
@@ -636,10 +605,6 @@ class ExpertRegistry:
         owned = [provider for provider in available if not getattr(provider, "is_shared_pool", False)]
         if owned:
             available = owned
-        elif not self._frontier_demo:
-            luna = next((provider for provider in available if provider.provider_id == "openai:gpt-6-luna"), None)
-            if luna is not None:
-                return luna
         return next((provider for provider in available if provider.provider_type == settings.default_provider),
                     available[0] if available else None)
 
@@ -664,13 +629,11 @@ class ExpertRegistry:
         owned = [item for item in enabled if item[0] not in self._shared_ids]
         if owned:
             enabled = owned
-        elif not self._frontier_demo and any(pid == "openai:gpt-6-luna" for pid, _ in enabled):
-            return "openai:gpt-6-luna"
         preferred = next(
             (
                 provider_id
                 for provider_id, config in enabled
-                if config.provider_type == settings.default_provider
+                if config.provider_type == settings.default_provider and not config.shared_model_id
             ),
             None,
         )

@@ -307,7 +307,7 @@ function GradingSetupPageForm() {
         ) : response && !setup ? (
           connections?.length ? <ByokModelSelect
             id="grading-initial-byok" locale={locale} connections={connections}
-            actionLabel={locale === "zh-CN" ? "使用所选模型" : "Use selected model"}
+            experts={response.available_experts.filter(e => e.enabled && !e.is_shared).map(({verification_status: _status, scope: _scope, ...expert}) => expert)}
             onApplyingChange={setApplyingModel} onChange={addByokModel}
           /> : <ModelRequiredState
             locale={locale}
@@ -318,7 +318,7 @@ function GradingSetupPageForm() {
         ) : response && setup ? (
           <form className="flex h-full min-h-0 flex-col" onSubmit={(event) => { event.preventDefault(); void handleSubmit(); }}>
             <fieldset
-              disabled={Boolean(saveBlockingIssue) || isSaving || applyingModel}
+              disabled={Boolean(saveBlockingIssue) || isSaving}
               className={cn("min-h-0 min-w-0 flex-1 border-0 p-0", saveBlockingIssue && "opacity-70")}
             >
               <div className="min-h-0">
@@ -338,7 +338,7 @@ function GradingSetupPageForm() {
                   {connections?.length ? <div className="mb-3">
                     <ByokModelSelect
                       id="grading-byok" locale={locale} connections={connections}
-                      actionLabel={locale === "zh-CN" ? "添加或更新专家" : "Add or update expert"}
+                      experts={response.available_experts.filter(e => e.enabled && !e.is_shared).map(({verification_status: _status, scope: _scope, ...expert}) => expert)}
                       onApplyingChange={setApplyingModel} onChange={addByokModel}
                     />
                   </div> : null}

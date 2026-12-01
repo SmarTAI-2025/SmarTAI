@@ -27,6 +27,7 @@ export interface GradingSetupExpert {
   provider_type: string;
   model: string;
   byok_connection_id?: string | null;
+  byok_saved_preset?: boolean;
   reasoning_effort?: ReasoningEffort | null;
   display_name?: string | null;
   enabled: boolean;

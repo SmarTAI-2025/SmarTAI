@@ -3,9 +3,8 @@ from sqlalchemy import select
 from backend.tests.test_admin_account_lifecycle import accounts, headers
 from backend.db.auth_repository import AuthRepositoryError, register_without_invite
 from backend.db.session import session_scope
-from backend.db.models import AccountClosureRecord, BlockedRegistrationEmailRecord, UserRecord
+from backend.db.models import AccountClosureRecord, UserRecord
 from backend.services.account_closure import process_one_closure
-from backend.auth import hash_password
 from backend.storage.local import LocalStorage
 
 
@@ -22,8 +21,10 @@ def test_closure_releases_expected_identity_only_after_storage_cleanup(mode, tmp
     from backend.services.model_quota import admit_model_call
     from backend.db.model_quota_models import ModelDailyUsageRecord, SharedModelChargeRecord
     from backend.services.shared_weekly_budget import reserve
-    admit_model_call(user.id, "shared")
-    reserve(user.id, "gpt-6-luna", 1000)
+    admit_model_call(user.id, "history")
+    from backend.tests.shared_pool_fixtures import seed_model
+    _, route = seed_model(monkeypatch)
+    reserve(user.id, "fixture", 1000, key_route=route)
     request_headers = headers(admin, "close-once")
     body = {"mode": mode, "confirm_username": "teacher", "reason": "requested_or_abuse"}
     response = client.post(f"/admin/users/{user.id}/closure", json=body, headers=request_headers)

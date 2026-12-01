@@ -26,6 +26,8 @@ export interface ExpertConfig {
   provider_type: ProviderType | string;
   model: string;
   byok_connection_id?: string | null;
+  byok_saved_preset?: boolean;
+  concurrency_limit?: number;
   reasoning_effort?: ReasoningEffort | null;
   base_url?: string | null;
   endpoint_identity?: string | null;
@@ -121,7 +123,7 @@ export interface ByokConnection {
   endpoint_identity: string;
   wire_protocol: WireProtocol;
   display_name: string | null;
-  rpm: number;
+  rpm?: number;
   manual_model_efforts?: Record<string, ReasoningEffort[]>;
   unavailable_model_ids?: string[];
   models: { id: string; reasoning_efforts: ReasoningEffort[] }[];

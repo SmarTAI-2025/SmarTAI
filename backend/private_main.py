@@ -93,7 +93,7 @@ def create_private_app(*, maintenance_only: bool = False) -> FastAPI:
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str):
-            if path.startswith(("api/", "assets/", "brand/")) or path == "api":
+            if path.startswith(("api/", "assets/", "brand/")) or path == "api" or (path + "/").startswith("admin/shared-keys/"):
                 raise HTTPException(404)
             return FileResponse(static / "admin.html", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     from backend.services.admin_lifecycle import install_maintenance_lifespan

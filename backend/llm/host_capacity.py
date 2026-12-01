@@ -385,8 +385,8 @@ class HostCapacity:
                 _lease_fds.discard(fd)
                 os.close(fd)
 
-    def _try_acquire_slot(self, slot: int) -> HostLease | None:
-        fd = self._open_slot(slot)
+    def _try_acquire_slot(self, slot: int, model: str | None = None) -> HostLease | None:
+        fd = self._open_slot(slot) if model is None else self._open_name(f"model-{model}-{slot}.lock")
         try:
             with _lease_lock:
                 if _try_lock(fd):
@@ -411,6 +411,14 @@ class HostCapacity:
                     return None
                 held.enter_context(lease)
             return held.pop_all()
+
+    def try_acquire_model(self, key: str, limit: int) -> HostLease | None:
+        model = hashlib.sha256(key.encode()).hexdigest()
+        for slot in range(min(limit, MAX_HOST_CONCURRENCY)):
+            lease = self._try_acquire_slot(slot, model)
+            if lease is not None:
+                return lease
+        return None
 
     def try_acquire(self, limit: int = MAX_HOST_CONCURRENCY) -> HostLease | None:
         if not isinstance(limit, int) or isinstance(limit, bool):

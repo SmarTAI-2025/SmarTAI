@@ -3,6 +3,8 @@ import hmac
 from typing import Annotated, Literal
 from uuid import uuid4
 
+from sqlalchemy import select
+
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
@@ -10,14 +12,18 @@ from backend.api.admin import _audit, _replay_or_conflict, _request_hash
 from backend.auth import require_admin
 from backend.config import settings
 from backend.db.session import session_scope
-from backend.db.shared_key_models import SharedKey, SharedKeyPool
-from backend.models import User
+from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyPool, SharedModel
+from backend.db.byok_repository import current_catalog, model_selection_error
+from backend.llm.model_discovery import valid_model_id
+from backend.llm.official_reasoning import manual_model_efforts
+from backend.services.shared_connections import ModelTariff, catalog_for
+from backend.models import ProviderType, ReasoningEffort, User, WireProtocol
 from backend.security import encrypt_secret
 from backend.services.model_quota import ModelQuotaError
 from backend.services.admin_transactions import administrator_transaction
-from backend.services.shared_keys import ENV_ID, POOL_ID, credential, environment_key, inventory
+from backend.services.shared_keys import POOL_ID, credential, inventory
 
-router = APIRouter(prefix="/admin/shared-keys", tags=["admin"])
+router = APIRouter(prefix="/admin/platform-pool", tags=["admin"])
 
 
 class Command(BaseModel):
@@ -39,6 +45,7 @@ class KeyFields(Command):
 
 
 class Add(KeyFields):
+    connection_id: str = Field(min_length=1, max_length=32)
     action: Literal["add"]
     secret: SecretStr
 
@@ -70,23 +77,78 @@ class Mode(Command):
     mode: Literal["sequential", "round_robin"]
 
 
+class CreateConnection(Command):
+    action: Literal["create_connection"]
+    label: str = Field(min_length=1, max_length=80)
+    provider_type: ProviderType
+    base_url: str | None = Field(default=None, max_length=512)
+    wire_protocol: WireProtocol | None = None
+
+
+class ConnectionCommand(Command):
+    connection_id: str
+
+
+class RemoveConnection(ConnectionCommand):
+    action: Literal["remove_connection"]
+
+
+class SetOffer(Command):
+    action: Literal["set_offer"]
+    id: str
+    model_id: str
+    enabled: bool = Field(strict=True)
+
+
+class Refresh(ConnectionCommand):
+    key_id: str
+    action: Literal["refresh_models"]
+
+
+class Publish(ConnectionCommand):
+    key_id: str
+    public_name: str = Field(min_length=1, max_length=200)
+    action: Literal["publish"]
+    model: str = Field(min_length=1, max_length=200)
+    reasoning_effort: ReasoningEffort | None = None
+    tariff: ModelTariff
+
+
+class Unpublish(Command):
+    action: Literal["unpublish"]
+    id: str
+
+
 class Change(Command):
     expected_version: int = Field(ge=0, strict=True)
-    command: Annotated[Add | Edit | SetEnabled | Remove | Reorder | Mode, Field(discriminator="action")]
+    command: Annotated[Add | Edit | SetEnabled | Remove | Reorder | Mode | CreateConnection | RemoveConnection |
+                       Refresh | Publish | Unpublish | SetOffer, Field(discriminator="action")]
 
 
-def _environment_row():
-    return SharedKey(id=ENV_ID, label="部署环境 Key", enabled=True, position=0,
-                     spent_nano_usd=0, held_nano_usd=0)
-
-
-def _view(pool, rows):
+def _view(pool, rows, session):
+    from backend.api.experts import provider_catalog
+    models = list(session.scalars(select(SharedModel).order_by(SharedModel.model, SharedModel.id)))
+    connections = {c.id: c for c in session.scalars(select(SharedConnection).order_by(SharedConnection.label, SharedConnection.id))}
+    def key_catalog(key):
+        if key.connection_id not in connections:
+            return {}
+        source = catalog_for(key, connections[key.connection_id])
+        return {"catalog_status": source.catalog_status, "catalog": current_catalog(source),
+                "unavailable": [m.id for m in models if m.connection_id == key.connection_id and
+                                model_selection_error(source, m.model, m.reasoning_effort)]}
     return {
         "version": pool.version if pool else 0, "mode": pool.mode if pool else "sequential",
         "pool_enabled": settings.shared_pool_enabled, "quota_mode": settings.shared_pool_quota_mode,
-        "keys": [{"id": row.id, "label": row.label, "enabled": row.enabled,
+        "providers": provider_catalog(None),
+        "connections": [{"id": c.id, "label": c.label, "provider_type": c.provider_type,
+            "endpoint_identity": c.endpoint_identity, "wire_protocol": c.wire_protocol,
+            "manual_efforts": manual_model_efforts(c.provider_type, c.base_url, c.wire_protocol),
+            "models": [{"id": m.id, "model": m.model, "public_name": m.public_name, "reasoning_effort": m.reasoning_effort,
+                        "tariff": m.tariff} for m in models if m.connection_id == c.id]}
+            for c in connections.values()],
+        "keys": [{**key_catalog(row), "connection_id": row.connection_id, "offers": row.offers or {},"id": row.id, "label": row.label, "enabled": row.enabled,
                   "upstream_exhausted": bool(row.upstream_exhausted),
-                  "source": "environment" if row.ciphertext is None else "admin",
+                  "source": "admin",
                   "limit_cents": row.limit_cents, "spent_usd": row.spent_nano_usd / 1_000_000_000,
                   "held_usd": row.held_nano_usd / 1_000_000_000} for row in rows],
     }
@@ -96,8 +158,8 @@ def _view(pool, rows):
 def list_keys(current: User = Depends(require_admin)):
     with session_scope() as session:
         pool = session.get(SharedKeyPool, POOL_ID)
-        rows = inventory(session) if pool else ([_environment_row()] if environment_key() else [])
-        return _view(pool, rows)
+        rows = inventory(session) if pool else []
+        return _view(pool, rows, session)
 
 
 def _set_secret(row, secret, rows):
@@ -116,11 +178,70 @@ def _set_secret(row, secret, rows):
                                associated_data=f"shared-key/{row.id}")
     row.ciphertext, row.nonce = encrypted.ciphertext, encrypted.nonce
     row.upstream_exhausted = False
+    row.catalog_status, row.models = None, None
 
 
-def _apply(session, pool, rows, command):
+def _connection(session, identity):
+    row = session.get(SharedConnection, identity)
+    if not row:
+        raise HTTPException(404, "连接已删除。")
+    return row
+
+
+def _apply(session, pool, rows, command, prepared):
     by_id = {row.id: row for row in rows}
-    if isinstance(command, Mode):
+    if isinstance(command, CreateConnection):
+        base, endpoint, protocol = prepared
+        session.add(SharedConnection(id=uuid4().hex, label=command.label, provider_type=command.provider_type,
+                    base_url=base, endpoint_identity=endpoint, wire_protocol=protocol))
+    elif isinstance(command, ConnectionCommand):
+        connection = _connection(session, command.connection_id)
+        if isinstance(command, (Refresh, Publish)):
+            key = by_id.get(command.key_id)
+            if not key or key.connection_id != connection.id:
+                raise HTTPException(422, "请选择此连接的密钥。")
+        if isinstance(command, Refresh):
+            if prepared.status in {"ready", "partial"} or not key.models:
+                key.models = list(prepared.entries().values())
+                key.catalog_status = prepared.status
+            else:
+                raise HTTPException(422, "获取目录失败，已保留原目录。")
+        elif isinstance(command, RemoveConnection):
+            if any(row.connection_id == connection.id for row in rows):
+                raise HTTPException(409, "请先删除此连接的密钥。")
+            for model in session.scalars(select(SharedModel).where(SharedModel.connection_id == connection.id)):
+                session.delete(model)
+            session.flush()
+            session.delete(connection)
+        else:
+            if not valid_model_id(command.model) or model_selection_error(catalog_for(key, connection), command.model, command.reasoning_effort):
+                raise HTTPException(422, "模型或思考强度不适用于此连接。")
+            model = session.scalar(select(SharedModel).where(SharedModel.connection_id == connection.id,
+                SharedModel.model == command.model, SharedModel.reasoning_effort == command.reasoning_effort))
+            if model is None:
+                model = SharedModel(id="sm_" + uuid4().hex[:24], connection_id=connection.id,
+                                    model=command.model, reasoning_effort=command.reasoning_effort)
+                session.add(model)
+            model.public_name = command.public_name
+            model.tariff = command.tariff.model_dump()
+            key.offers = {**(key.offers or {}), model.id: True}
+    elif isinstance(command, SetOffer):
+        key, model = by_id.get(command.id), session.get(SharedModel, command.model_id)
+        if not key or not model or key.connection_id != model.connection_id:
+            raise HTTPException(422, "密钥与模型不属于同一连接。")
+        if command.enabled and model_selection_error(catalog_for(key, _connection(session, key.connection_id)),
+                                                      model.model, model.reasoning_effort):
+            raise HTTPException(422, "模型或思考强度不适用于此密钥。")
+        key.offers = {**(key.offers or {}), model.id: command.enabled}
+    elif isinstance(command, Unpublish):
+        model = session.get(SharedModel, command.id)
+        if model is None:
+            raise HTTPException(404, "模型已移除。")
+        for key in rows:
+            if model.id in (key.offers or {}):
+                key.offers = {k: v for k, v in key.offers.items() if k != model.id}
+        session.delete(model)
+    elif isinstance(command, Mode):
         pool.mode, pool.cursor = command.mode, 0
     elif isinstance(command, Reorder):
         if len(command.ids) != len(rows) or set(command.ids) != set(by_id):
@@ -131,6 +252,7 @@ def _apply(session, pool, rows, command):
     elif isinstance(command, Add):
         row = SharedKey(id=uuid4().hex, position=max((row.position for row in rows), default=-1) + 1,
                         enabled=True, label=command.label, limit_cents=command.limit_cents)
+        row.connection_id = _connection(session, command.connection_id).id
         _set_secret(row, command.secret, rows)
         session.add(row)
     else:
@@ -138,7 +260,14 @@ def _apply(session, pool, rows, command):
         if row is None:
             raise HTTPException(404, "密钥已删除。")
         if isinstance(command, Remove):
-            session.delete(row)
+            if row.held_nano_usd or row.spent_nano_usd:
+                # Detach the secret immediately. Keep an unreachable balance row
+                # for obligations and one-time late settlement after account closure.
+                row.connection_id = row.ciphertext = row.nonce = row.limit_cents = None
+                row.catalog_status = row.models = row.offers = None
+                row.label, row.enabled = "Retired", False
+            else:
+                session.delete(row)
         elif isinstance(command, SetEnabled):
             row.enabled = command.enabled
             if command.enabled:
@@ -147,6 +276,7 @@ def _apply(session, pool, rows, command):
             row.label, row.limit_cents = command.label, command.limit_cents
             if command.secret:
                 _set_secret(row, command.secret, rows)
+                row.offers = {}
 
 
 @router.post("")
@@ -155,13 +285,37 @@ def change_keys(req: Change, current: User = Depends(require_admin),
     idem = idempotency_key.strip()
     if not idem:
         raise HTTPException(400, "操作标识不能为空。")
+    if settings.shared_pool_quota_mode != "weekly_usd":
+        raise HTTPException(409, "多密钥管理需要启用美元周额度模式。")
     command = req.command
     payload = command.model_dump(mode="json", exclude={"secret"})
     secret = getattr(command, "secret", None)
     if secret is not None:
         payload["secret_digest"] = hmac.digest(settings.jwt_secret.encode(), secret.get_secret_value().encode(), "sha256").hex()
-    action = f"shared_key_{command.action}"
+    action = f"platform_key_{command.action}"
     digest = _request_hash(action, None, {**payload, "expected_version": req.expected_version})
+    prepared = None
+    if isinstance(command, (CreateConnection, Refresh)):
+        # DNS and catalog IO happen outside the write transaction. The second
+        # CAS/replay check below fences concurrent replacement and revocation.
+        from backend.api.experts import _validate_provider_request, _discovery
+        with session_scope() as session:
+            replay = _replay_or_conflict(session, actor_id=current.id, idempotency_key=idem, request_hash=digest)
+            if replay is not None:
+                return replay
+            pool = session.get(SharedKeyPool, POOL_ID)
+            if (pool.version if pool else 0) != req.expected_version:
+                raise HTTPException(409, "配置已更新，请重新载入后核对。")
+            if isinstance(command, Refresh):
+                conn = _connection(session, command.connection_id)
+                key = session.get(SharedKey, command.key_id)
+                if not key or key.connection_id != conn.id or not key.enabled:
+                    raise HTTPException(422, "请先添加并启用此连接的密钥。")
+                args = (conn.provider_type, conn.base_url, conn.wire_protocol, credential(key))
+        if isinstance(command, Refresh):
+            prepared = _discovery(current.id, *args)
+        else:
+            prepared = _validate_provider_request(command.provider_type, command.base_url, command.wire_protocol)
     with administrator_transaction(current) as session:
         replay = _replay_or_conflict(session, actor_id=current.id, idempotency_key=idem, request_hash=digest)
         if replay is not None:
@@ -169,13 +323,9 @@ def change_keys(req: Change, current: User = Depends(require_admin),
         pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
         if (pool.version if pool else 0) != req.expected_version:
             raise HTTPException(409, "配置已更新，请重新载入后核对。")
-        if settings.shared_pool_quota_mode != "weekly_usd":
-            raise HTTPException(409, "多密钥管理需要启用美元周额度模式。")
         if pool is None:
             pool = SharedKeyPool(id=POOL_ID, version=0, mode="sequential", cursor=0)
             session.add(pool)
-            if environment_key():
-                session.add(_environment_row())
             session.flush()
         rows = inventory(session)
         def audit_state():
@@ -192,7 +342,7 @@ def change_keys(req: Change, current: User = Depends(require_admin),
                     "limit_cents": row.limit_cents}
 
         before = audit_state()
-        _apply(session, pool, rows, command)
+        _apply(session, pool, rows, command, prepared)
         pool.version += 1
         session.flush()
         result = {"version": pool.version}

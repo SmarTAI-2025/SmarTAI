@@ -14,6 +14,8 @@ export async function preflightMaterialImport(
   const formData = new FormData();
   if (input.file) formData.append("file", input.file);
   if (input.libraryMaterialId) formData.append("library_material_id", input.libraryMaterialId);
+  if (input.recognitionProviderId) formData.append("recognition_provider_id", input.recognitionProviderId);
+  if (input.parserProviderId) formData.append("parser_provider_id", input.parserProviderId);
   formData.append("targets", JSON.stringify(input.targets));
   formData.append("structure_mode", input.structureMode);
   formData.append("extraction_hint", input.extractionHint.trim());

@@ -9,9 +9,8 @@ import { Button } from "@/components/ui/Button";
 import { Card, SectionHeader } from "@/components/ui/Card";
 
 const labels: Record<BusinessConfigKey, string> = {
+  shared_pool_valid_through: "共享额度有效至（UTC+8，含当天）",
   shared_pool_weekly_limit_cents: "共享模型每周金额（美元）",
-  shared_pool_daily_request_limit: "共享模型每日请求次数",
-  shared_pool_daily_estimated_token_limit: "共享模型每日估算输入 token",
   history_query_llm_daily_limit: "任务 Ask 每日模型调用次数",
   allowed_email_domains: "允许注册的邮箱域名",
   email_verification_resend_seconds: "重发冷却（秒）",
@@ -26,7 +25,6 @@ const groups: Array<{ title: string; hint: string; keys: BusinessConfigKey[] }> 
   { title: "注册规则", hint: "仅影响后续注册；待验证申请在完成验证时按当时规则检查。已有账号保持可用。", keys: ["allowed_email_domains"] },
   { title: "邮件发送限制", hint: "注册、重发与找回密码使用相同设置，沿用各自已有计数。修改不清空当前小时次数，也不改写已有链接的过期时间。", keys: ["email_verification_resend_seconds", "email_verification_hourly_email_limit", "email_verification_hourly_ip_limit"] },
   { title: "用户存储配额", hint: "每人分别计算两类占用。512 MiB = 536870912 字节。0 表示禁止新增占用；降低配额不删除已有数据，超过额度时仍可释放空间。", keys: storageKeys },
-  { title: "模型日额度", hint: "按每用户每天计量，UTC 00:00 重置。0 禁止调用，-1 无限制。失败及中断保留次数；SDK 内部重试计一次，重新发起模型调用计新的一次。共享池开关仍由部署管理；普通 BYOK 批改不受共享池额度限制。token 为输入估算，不是实际用量或费用。降低额度不删除数据，已超额用户须等待重置或由管理员调整。", keys: ["shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit", "history_query_llm_daily_limit"] },
 ];
 function inputValue(key: string, value: string | number) { return String(key === "shared_pool_weekly_limit_cents" ? Number(value) / 100 : value); }
 type Draft = Partial<Record<BusinessConfigKey, { inherit: boolean; text: string }>>;
@@ -34,6 +32,7 @@ function initialDraft(config: BusinessConfiguration): Draft {
   return Object.fromEntries(Object.entries(config.fields).map(([key, field]) => [key, { inherit: field.override === null, text: inputValue(key, field.override ?? field.effective) }]));
 }
 function displayValue(key: BusinessConfigKey, value: string | number) {
+  if (key === "shared_pool_valid_through") return value || "长期有效";
   if (key === "allowed_email_domains") return value === "" ? "全部拒绝" : value === "*" ? "允许全部域名" : String(value);
   if (key === "shared_pool_weekly_limit_cents") return `$${(Number(value) / 100).toFixed(2)}`;
   if (value === -1) return "无限制";
@@ -51,8 +50,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
   const active = useRef(false);
   const retry = useRef<{ serialized: string; key: string } | null>(null);
   const userScope = snapshot.scope === "user";
-  const sharedKeys: BusinessConfigKey[] = snapshot.shared_quota_mode === "weekly_usd"
-    ? ["shared_pool_weekly_limit_cents"] : ["shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit"];
+  const sharedKeys: BusinessConfigKey[] = ["shared_pool_weekly_limit_cents", "shared_pool_valid_through"];
   const changedKeys = (Object.keys(snapshot.fields) as BusinessConfigKey[]).filter(key => {
     if (sharedOnly && !sharedKeys.includes(key)) return false;
     const field = snapshot.fields[key]!, item = draft[key]!;
@@ -73,7 +71,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
     for (const key of changedKeys) {
       const item = draft[key]!, bounds = snapshot.fields[key]!.bounds;
       if (item.inherit) changes[key] = null;
-      else if (key === "allowed_email_domains") changes[key] = item.text;
+      else if (key === "allowed_email_domains" || key === "shared_pool_valid_through") changes[key] = item.text;
       else if (key === "shared_pool_weekly_limit_cents") {
         const cents = Math.round(Number(item.text) * 100);
         if (!/^\d+(?:\.\d{1,2})?$/.test(item.text) || !Number.isSafeInteger(cents) || (bounds && (cents < bounds[0] || cents > bounds[1]))) {
@@ -115,7 +113,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
   const modelGroup = snapshot.shared_quota_applicable === false ? {
     title: "任务 Ask 日额度", hint: "Demo 临时账号使用全平台共用的 Demo 日额度，无法单独设置共享 API 费用限额。",
     keys: ["history_query_llm_daily_limit"] as BusinessConfigKey[],
-  } : snapshot.shared_quota_mode === "weekly_usd" ? { title: "共享模型周额度", hint: "三个模型共用，每周一新加坡时间 00:00 重置。0 禁止共享调用。按 OpenAI 真实用量和官方价格结算；个人 BYOK 独立。任务 Ask 仍使用每日次数上限。", keys: ["shared_pool_weekly_limit_cents", "history_query_llm_daily_limit"] as BusinessConfigKey[] } : groups[3];
+  } : { title: "共享模型周额度", hint: "已开放模型共用周金额，每周一 UTC+8 00:00 重置。截止日全天有效，留空长期有效。金额与日期可分别覆盖或继承。", keys: ["shared_pool_weekly_limit_cents", "shared_pool_valid_through", "history_query_llm_daily_limit"] as BusinessConfigKey[] };
   const visibleGroups = sharedOnly ? [{ ...modelGroup, keys: sharedKeys }] : userScope ? [{ ...groups[2], title: "该用户的存储覆盖" }, modelGroup] : [...groups.slice(0, 3), modelGroup];
   return <form onSubmit={event => void submit(event)} className="space-y-5" aria-label={userScope ? "用户配额表单" : "全局配置表单"}>
     {visibleGroups.map(group => <Card key={group.title} id={!userScope ? ({ "注册规则": "registration-rules", "邮件发送限制": "mail-limits", "用户存储配额": "default-quotas", "模型日额度": "model-limits", "共享模型周额度": "model-limits" } as Record<string, string>)[group.title] : undefined} className="scroll-mt-6 space-y-5">
@@ -124,7 +122,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
         const field = snapshot.fields[key]!, item = draft[key]!, usage = snapshot.usage?.[key];
         return <div key={key} className="space-y-2 border-t pt-4">
           <label className="grid gap-2 text-sm font-medium"><span>{labels[key]}</span>
-            <input className="h-10 w-full rounded-md border bg-background px-3 font-normal disabled:bg-muted" value={item.text} disabled={item.inherit || busy} inputMode={key === "allowed_email_domains" ? "text" : key === "shared_pool_weekly_limit_cents" ? "decimal" : "numeric"} maxLength={key === "allowed_email_domains" ? 4096 : 16} onChange={e => change(key, { inherit: false, text: e.target.value })} />
+            <input type={key === "shared_pool_valid_through" ? "date" : "text"} className="h-10 w-full rounded-md border bg-background px-3 font-normal disabled:bg-muted" value={item.text} disabled={item.inherit || busy} inputMode={key === "allowed_email_domains" ? "text" : key === "shared_pool_weekly_limit_cents" ? "decimal" : "numeric"} maxLength={key === "allowed_email_domains" ? 4096 : 16} onChange={e => change(key, { inherit: false, text: e.target.value })} />
           </label>
           <p className="break-words text-sm text-muted-foreground">当前生效：{displayValue(key, field.effective)} · 来源：{sources[field.source]}</p>
           {usage && <p className="text-sm">已占用 {usage.used_bytes.toLocaleString()} 字节（含预留 {usage.reserved_bytes.toLocaleString()} 字节）{usage.used_bytes > usage.limit_bytes ? "，已超过当前配额，新增占用将被拒绝。" : "。"}</p>}
@@ -135,8 +133,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
       })}
       {group.title === "邮件发送限制" && <p className="text-xs text-muted-foreground">新邮件采用新冷却时间；已发注册邮件保留已有冷却截止时间。验证链接有效期：{snapshot.read_only?.email_verification_expiry_seconds ?? 1800} 秒（只读）。管理员协助找回密码也受上述限制。</p>}
     </Card>)}
-    {snapshot.model_usage && snapshot.shared_quota_mode !== "weekly_usd" && <Card className="text-sm space-y-2"><h2 className="font-semibold">今日模型使用 · UTC</h2><p>共享池已准入 {snapshot.model_usage.shared.requests} 次；估算输入 {snapshot.model_usage.shared.estimated_input_tokens} token。任务 Ask 已准入 {snapshot.model_usage.history.requests} 次。</p><p>下次重置：{snapshot.model_usage.resets_at}。调整上限不清零已有计数。</p></Card>}
-    {snapshot.shared_quota_mode === "weekly_usd" && snapshot.model_usage?.shared_weekly && <Card className="text-sm space-y-2"><h2 className="font-semibold">本周共享用量</h2><p>已用 ${formatSharedUsd(snapshot.model_usage.shared_weekly.spent_usd)} / ${snapshot.model_usage.shared_weekly.limit_usd.toFixed(2)}；待结算预留 ${formatSharedUsd(snapshot.model_usage.shared_weekly.reserved_usd)}。</p><p>下次重置：{snapshot.model_usage.shared_weekly.resets_at}</p></Card>}
+    {snapshot.shared_quota_mode === "weekly_usd" && snapshot.model_usage?.shared_weekly && <Card className="text-sm space-y-2"><h2 className="font-semibold">本周共享用量</h2><p>已用 ${formatSharedUsd(snapshot.model_usage.shared_weekly.spent_usd)}{snapshot.model_usage.shared_weekly.available && ` / $${snapshot.model_usage.shared_weekly.limit_usd.toFixed(2)}`}；待结算预留 ${formatSharedUsd(snapshot.model_usage.shared_weekly.reserved_usd)}。</p>{(snapshot.model_usage.shared_weekly.remaining_usd ?? 0) < 0 && <p>本周结算余额 {formatSharedUsd(snapshot.model_usage.shared_weekly.remaining_usd!)} 美元</p>}<p>下次重置：{snapshot.model_usage.shared_weekly.resets_at}</p></Card>}
     <Card className="space-y-3">
       <label className="grid gap-2 text-sm">修改原因<input className="h-10 rounded-md border bg-background px-3" maxLength={80} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} placeholder="填写本次调整原因，记录到审计日志" /></label>
       {dirty && <p role="status" className="text-sm text-amber-700">有未保存的修改。</p>}
@@ -184,6 +181,6 @@ export function AdminBusinessConfigPage() {
       </Card>
       {ownerId && (userConfig.isPending ? <p role="status">正在载入用户配额…</p> : userConfig.isError ? <Card role="alert">用户配额加载失败，账号可能已销户。<Button onClick={() => void userConfig.refetch()}>重试用户配额</Button></Card> : <ConfigEditor key={`${ownerId}:${userEpoch}`} initial={userConfig.data} onDirty={setUserDirty} reload={async () => { const result = await userConfig.refetch(); if (!result.data || result.error) throw new Error("load"); return result.data; }} />)}
     </section>
-    {global.data?.read_only && <Card className="space-y-2 text-sm text-muted-foreground"><h2 className="font-semibold text-foreground">模型额度计量说明</h2><p>{global.data.shared_quota_mode === "weekly_usd" ? `共享池每周金额：$${((global.data.read_only.shared_pool_weekly_limit_cents ?? 500) / 100).toFixed(2)}` : <>共享池每日请求：{global.data.read_only.shared_pool_daily_request_limit}；估算 token：{global.data.read_only.shared_pool_daily_estimated_token_limit}</>}；历史任务 Ask 每日调用：{global.data.read_only.history_query_llm_daily_limit}。</p><p>{global.data.read_only.model_quota_note}</p></Card>}
+    {global.data?.read_only && <Card className="space-y-2 text-sm text-muted-foreground"><h2 className="font-semibold text-foreground">模型额度计量说明</h2><p>{`共享池每周金额：$${((global.data.read_only.shared_pool_weekly_limit_cents ?? 500) / 100).toFixed(2)}`}；历史任务 Ask 每日调用：{global.data.read_only.history_query_llm_daily_limit}。</p><p>{global.data.read_only.model_quota_note}</p></Card>}
   </div>;
 }

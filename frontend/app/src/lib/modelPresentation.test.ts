@@ -15,12 +15,13 @@ const unnamedGemini = {
 };
 
 describe("model presentation", () => {
-  it.each(["gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol"])("keeps shared %s concise even with a cached disambiguated label", (model) => {
-    const oldLabel = `OpenAI · ${model} · api.openai.com/v1 · OpenAI Chat Completions · ${model.slice(-8)}`;
-    const expert = { provider_id: `openai:${model}`, provider_type: "openai", model, is_shared: true,
-      display_name: oldLabel, resolved_display_name: oldLabel };
-    expect(modelDisplayName(expert)).toBe(`OpenAI · ${model}`);
-    expect(modelDisplayName({ ...expert, provider_id: "personal", is_shared: false })).toBe(oldLabel);
+  it.each([null, "high"])("uses only the published model and effort (%s) for shared labels", (effort) => {
+    const internal = "Private upstream · relay.example";
+    const expert = { provider_id: "sm_" + "1".repeat(24), provider_type: "platform", model: "Classroom",
+      reasoning_effort: effort, is_shared: true, resolved_display_name: internal, endpoint_descriptor: internal };
+    expect(modelDisplayName(expert)).toBe(effort ? "Classroom · high" : "Classroom");
+    expect(modelSecondaryLabel(expert)).toBe("");
+    expect(modelDisplayName({ ...expert, is_shared: false })).toBe(internal);
   });
   it("orders providers without mutating records or changing order within a provider", () => {
     const records = [

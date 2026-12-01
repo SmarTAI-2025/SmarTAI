@@ -3,12 +3,14 @@ import * as expertsApi from "@/api/experts";
 import { expertKeys } from "./keys";
 import { useFrontierWorkspace } from "@/lib/frontierContext";
 
-export function useExperts(enabled = true) {
+export function useExperts(enabled = true, refetchInterval: number | false = false) {
   const frontier = useFrontierWorkspace();
   return useQuery({
     queryKey: expertKeys.list(),
     queryFn: () => expertsApi.listExperts(frontier),
     enabled,
+    refetchInterval,
+    refetchOnWindowFocus: refetchInterval ? "always" : undefined,
   });
 }
 

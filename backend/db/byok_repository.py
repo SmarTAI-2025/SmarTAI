@@ -7,7 +7,7 @@ import uuid
 
 from sqlalchemy import select, update
 
-from backend.db.models import ByokConnectionRecord, ProviderConfigRecord
+from backend.db.models import ByokConnectionRecord, ByokModelLimit, ProviderConfigRecord
 from backend.db.provider_repository import _prepare_default_for_removal, lock_provider_owner, require_custom_provider_slot
 from backend.db.session import session_scope
 from backend.llm.concurrency import initial_concurrency
@@ -22,10 +22,28 @@ def _credential_context(record: ByokConnectionRecord) -> str:
 
 
 def connection_key(record: ByokConnectionRecord, master_key: str) -> str:
+    if record.credential_provider_id:
+        with session_scope() as session:
+            source = _credential_source(session, record)
+            return decrypt_secret(EncryptedSecret(source.encrypted_api_key, source.nonce, source.key_version),
+                                  master_key=master_key, associated_data=f"provider-config:{record.owner_id}:{source.id}")
     return decrypt_secret(
         EncryptedSecret(record.encrypted_api_key, record.nonce, record.key_version),
         master_key=master_key, associated_data=_credential_context(record),
     )
+
+
+def _credential_source(session, record):
+    source = session.scalar(select(ProviderConfigRecord).where(ProviderConfigRecord.id == record.credential_provider_id,
+                            ProviderConfigRecord.owner_id == record.owner_id, ProviderConfigRecord.byok_connection_id.is_(None)))
+    if source is None:
+        raise LookupError("byok_connection_not_found")
+    return source
+
+
+def _route_filter(record):
+    children = ProviderConfigRecord.byok_connection_id == record.id
+    return children | (ProviderConfigRecord.id == record.credential_provider_id) if record.credential_provider_id else children
 
 
 def _replace_key(record: ByokConnectionRecord, api_key: str, master_key: str) -> None:
@@ -107,7 +125,7 @@ def _apply_catalog(session, record, catalog: ModelCatalog, *, rotated: bool) -> 
     pinned = {}
     table = ProviderConfigRecord
     routes = select(table.id, table.model, table.byok_catalog_entry, table.updated_at).where(
-        table.byok_connection_id == record.id, table.owner_id == record.owner_id,
+        _route_filter(record), table.owner_id == record.owner_id,
     ).order_by(table.id).execution_options(yield_per=128)
     for batch in session.execute(routes).partitions(128):
         changes = []
@@ -139,7 +157,12 @@ def update_connection(previous: ByokConnectionRecord, *, api_key: str | None, ma
             return None
         record.catalog_revision += 1
         if api_key is not None:
-            _replace_key(record, api_key, master_key)
+            if record.credential_provider_id:
+                source = _credential_source(session, record)
+                rotated = encrypt_secret(api_key, master_key=master_key, associated_data=f"provider-config:{record.owner_id}:{source.id}")
+                source.encrypted_api_key, source.nonce, source.key_version = rotated.ciphertext, rotated.nonce, rotated.key_version
+            else:
+                _replace_key(record, api_key, master_key)
             record.adaptive_limits = None
         _apply_catalog(session, record, catalog, rotated=api_key is not None)
         if api_key is not None or rpm != record.rpm or display_name != record.display_name:
@@ -147,14 +170,16 @@ def update_connection(previous: ByokConnectionRecord, *, api_key: str | None, ma
             record.updated_at = now
             record.rpm = rpm
             record.display_name = display_name
-            values = dict(rpm=rpm, max_concurrent=initial_concurrency(rpm), updated_at=now)
+            values = dict(updated_at=now)
             if api_key is not None:
+                session.execute(update(ByokModelLimit).where(ByokModelLimit.connection_id == record.id)
+                                .values(adaptive_limits=None, updated_at=now))
                 values.update(
                     verification_status="unverified", last_checked_at=None, verification_error_code=None,
                     image_capability_status="unverified", image_checked_at=None, image_reason=None,
                 )
             session.execute(update(ProviderConfigRecord).where(
-                ProviderConfigRecord.byok_connection_id == record.id,
+                _route_filter(record),
                 ProviderConfigRecord.owner_id == record.owner_id,
             ).values(**values))
         return record
@@ -167,13 +192,15 @@ def delete_connection(owner_id: str, connection_id: str) -> bool:
             return False
         # Disable all variants before checking alternatives to this connection.
         routes = list(session.scalars(select(ProviderConfigRecord).where(
-            ProviderConfigRecord.owner_id == owner_id, ProviderConfigRecord.byok_connection_id == record.id,
+            ProviderConfigRecord.owner_id == owner_id, _route_filter(record),
         )))
         for route in routes:
             route.enabled = False
         session.flush()
         for route in routes:
             _prepare_default_for_removal(session, owner_id=owner_id, provider_id=route.id)
+        if record.credential_provider_id:
+            session.delete(_credential_source(session, record))
         session.delete(record)
         return True
 
@@ -210,7 +237,9 @@ def model_selection_error(record: ByokConnectionRecord, model: str, effort: str 
     return None if effort in levels else "byok_effort_unsupported"
 
 
-def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None) -> str:
+def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None, *,
+               save_preset: bool = False, name: str | None = None, rpm: int | None = None,
+               concurrency_limit: int | None = None) -> str:
     """Validate a choice and materialize exactly one stable provider ID."""
     provider_id = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
         ["smartai:byok", owner_id, connection_id, model, effort], ensure_ascii=False,
@@ -220,23 +249,52 @@ def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None
         if record is None:
             raise LookupError("byok_connection_not_found")
         previous = session.scalar(select(ProviderConfigRecord).where(
-            ProviderConfigRecord.byok_connection_id == record.id, ProviderConfigRecord.model == model,
+            _route_filter(record), ProviderConfigRecord.model == model,
         ).limit(1))
         bound = previous.byok_catalog_entry if previous else None
         error = model_selection_error(record, model, effort, bound=bound)
         if error:
             raise ValueError(error)
-        existing = session.get(ProviderConfigRecord, provider_id)
-        if existing is not None and not existing.enabled:
-            raise ValueError("byok_model_disabled")
-        if existing is None:
+        limits = session.scalar(select(ByokModelLimit).where(ByokModelLimit.connection_id == record.id,
+                                                             ByokModelLimit.model == model))
+        if limits is None:
+            limits = ByokModelLimit(id=uuid.uuid4().hex, owner_id=owner_id, connection_id=record.id,
+                                    model=model, rpm=rpm or 0, concurrency_limit=concurrency_limit or 0)
+            session.add(limits)
+        elif save_preset and ((rpm is not None and rpm != limits.rpm)
+                              or (concurrency_limit is not None and concurrency_limit != limits.concurrency_limit)):
+            if rpm is not None:
+                limits.rpm = rpm
+            if concurrency_limit is not None:
+                limits.concurrency_limit = concurrency_limit
+            limits.adaptive_limits, limits.updated_at = None, time.time()
+            session.execute(update(ProviderConfigRecord).where(_route_filter(record), ProviderConfigRecord.owner_id == owner_id,
+                            ProviderConfigRecord.model == model).values(rpm=limits.rpm, max_concurrent=initial_concurrency(limits.rpm),
+                                                                        updated_at=limits.updated_at))
+        existing = session.scalar(select(ProviderConfigRecord).where(
+            ProviderConfigRecord.owner_id == owner_id, _route_filter(record),
+            ProviderConfigRecord.model == model, ProviderConfigRecord.reasoning_effort == effort,
+        ))
+        if existing is not None:
+            if not existing.enabled:
+                if save_preset and not existing.byok_saved_preset and existing.id == record.credential_provider_id:
+                    existing.enabled = True
+                elif not (save_preset and existing.byok_saved_preset):
+                    raise ValueError("byok_model_disabled")
+            if save_preset:
+                existing.byok_saved_preset = True
+                if name is not None:
+                    existing.display_name = name.strip() or None
+            return existing.id
+        else:
             route = ProviderConfigRecord(
                 id=provider_id, owner_id=owner_id, byok_connection_id=record.id,
                 provider_type=record.provider_type, model=model, base_url=record.base_url,
                 endpoint_identity=record.endpoint_identity, wire_protocol=record.wire_protocol,
                 reasoning_effort=effort, route_variant=f"{record.id}:{effort or 'default'}",
+                byok_saved_preset=save_preset, display_name=((name or "").strip() or None) if save_preset else None,
                 byok_catalog_entry=next((entry for entry in record.models if entry["id"] == model), bound),
-                max_concurrent=initial_concurrency(record.rpm), rpm=record.rpm,
+                max_concurrent=initial_concurrency(limits.rpm), rpm=limits.rpm,
             )
             session.add(route)
         return provider_id

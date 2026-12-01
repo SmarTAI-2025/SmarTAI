@@ -34,7 +34,7 @@ function FixedStageProviderSelect({
   const zh = locale === "zh-CN";
 
   return (
-    <section className={cn("rounded-[10px] border bg-card px-4 py-3", className)}>
+    <section className={cn("model-fields rounded-[10px] border bg-card px-4 py-3", className)}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <label htmlFor={id} className="text-sm font-semibold text-foreground">
@@ -99,7 +99,7 @@ function StageConnectionSelect(props: StageProviderSelectProps) {
   if (!connections?.length) return <FixedStageProviderSelect {...props} />;
   return <section className={cn("grid min-w-0 gap-3 rounded-[10px] border bg-card px-4 py-3", props.className)}>
     <div className="min-w-0">
-      <h3 className="text-sm font-semibold">{props.label}</h3>
+      <h3 className="text-lg font-semibold">{props.label}</h3>
       {props.hint ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{props.hint}</p> : null}
     </div>
     <ByokModelSelect

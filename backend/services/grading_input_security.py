@@ -5,6 +5,7 @@ import hashlib
 import json
 
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 
 from backend.config import settings
 from backend.db.models import ByokConnectionRecord, ProviderConfigRecord
@@ -28,21 +29,26 @@ def provider_configuration_fingerprint(
     from backend.state import get_user_store
     demo_owner = is_frontier_user(get_user_store().get(owner_id))
     with session_scope() as session:
+        credential_source = aliased(ProviderConfigRecord)
         records = session.execute(
-            select(ProviderConfigRecord, ByokConnectionRecord).outerjoin(
-                ByokConnectionRecord, ByokConnectionRecord.id == ProviderConfigRecord.byok_connection_id,
+            select(ProviderConfigRecord, ByokConnectionRecord, credential_source).outerjoin(
+                ByokConnectionRecord, (ByokConnectionRecord.id == ProviderConfigRecord.byok_connection_id)
+                & (ByokConnectionRecord.owner_id == ProviderConfigRecord.owner_id),
+            ).outerjoin(
+                credential_source, (credential_source.id == ByokConnectionRecord.credential_provider_id)
+                & (credential_source.owner_id == ProviderConfigRecord.owner_id),
             ).where(
                 ProviderConfigRecord.owner_id == owner_id,
                 ProviderConfigRecord.id.in_(selected),
             )
         ).all() if selected else []
-    by_id = {record.id: (record, connection) for record, connection in records}
+    by_id = {record.id: (record, connection, source) for record, connection, source in records}
     rows: list[dict] = []
     for provider_id in selected:
         bound = by_id.get(provider_id)
         if bound is not None:
-            record, connection = bound
-            credential = connection or record
+            record, connection, source = bound
+            credential = source or connection or record
             secret_digest = hashlib.sha256(
                 f"{credential.encrypted_api_key}:{credential.nonce}".encode("utf-8")
             ).hexdigest()
@@ -82,9 +88,8 @@ def _shared_provider_row(provider_id: str, *, frontier_demo: bool = False) -> di
     from backend.llm.registry import shared_provider_configs
     for config in shared_provider_configs(frontier_demo=frontier_demo):
         provider_type, model = config.provider_type, config.model
-        # Provider implementations use this descriptive id for environment
-        # configs. Keep matching deliberately narrow; unknown ids fail closed.
-        expected_ids = {f"{provider_type}:{model}", f"{provider_type}/{model}"}
+        expected_ids = ({f"{provider_type}:{model}", f"{provider_type}/{model}"} if frontier_demo
+                        else {config.shared_model_id})
         if provider_id not in expected_ids:
             continue
         return {
@@ -92,8 +97,8 @@ def _shared_provider_row(provider_id: str, *, frontier_demo: bool = False) -> di
             "provider_type": provider_type,
             "model": model,
             "base_url": config.base_url,
-            "endpoint_identity": catalog_entry(provider_type).default_base_url,
-            "wire_protocol": catalog_entry(provider_type).wire_protocol,
+            "endpoint_identity": config.endpoint_identity or catalog_entry(provider_type).default_base_url,
+            "wire_protocol": config.wire_protocol or catalog_entry(provider_type).wire_protocol,
             "secret_digest": hashlib.sha256(config.api_key.encode("utf-8")).hexdigest(),
             "scope": "shared",
         }

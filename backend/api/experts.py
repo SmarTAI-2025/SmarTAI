@@ -208,7 +208,6 @@ def _validated_api_key(api_key: str) -> str:
 
 class ByokConnectionSettings(BaseModel):
     display_name: str | None = Field(default=None, max_length=120)
-    rpm: int = Field(default=0, ge=0, le=10_000)
 
 
 class CreateByokConnection(ByokConnectionSettings):
@@ -225,6 +224,10 @@ class EditByokConnection(ByokConnectionSettings):
 class ByokModelChoice(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     reasoning_effort: ReasoningEffort | None = None
+    save_preset: bool = False
+    rpm: int | None = Field(default=None, ge=0, le=10_000)
+    concurrency_limit: int | None = Field(default=None, ge=0, le=50)
+    name: str | None = Field(default=None, max_length=120)
 
 
 def _connection_view(record):
@@ -233,7 +236,7 @@ def _connection_view(record):
         "id": record.id, "provider_type": record.provider_type,
         "base_url": record.base_url, "endpoint_identity": record.endpoint_identity,
         "wire_protocol": record.wire_protocol, "display_name": record.display_name,
-        "rpm": record.rpm, "models": byok_repository.current_catalog(record), "catalog_status": record.catalog_status,
+        "models": byok_repository.current_catalog(record), "catalog_status": record.catalog_status,
         "unavailable_model_ids": excluded,
         "manual_model_efforts": {
             model: levels for model, levels in manual_model_efforts(
@@ -292,7 +295,7 @@ def add_byok_connection(request: CreateByokConnection, current: User = Depends(r
         record = byok_repository.create_connection(
             current.id, provider_type=request.provider_type, base_url=base_url, endpoint_identity=identity,
             protocol=protocol, display_name=(request.display_name or "").strip() or None,
-            rpm=request.rpm, api_key=key, master_key=master_key, catalog=catalog,
+            rpm=0, api_key=key, master_key=master_key, catalog=catalog,
         )
     except CustomProviderLimitReached as exc:
         raise HTTPException(409, detail={"code": "custom_provider_limit_reached"}) from exc
@@ -318,7 +321,7 @@ def edit_byok_connection(connection_id: str, request: EditByokConnection, curren
     record = _require_connection(current.id, connection_id)
     return _save_connection(
         record, new_key=_validated_api_key(request.api_key or "") or None,
-        display_name=(request.display_name or "").strip() or None, rpm=request.rpm,
+        display_name=(request.display_name or "").strip() or None, rpm=0,
     )
 
 
@@ -351,7 +354,10 @@ def choose_byok_model(connection_id: str, request: ByokModelChoice, current: Use
     if not valid_model_id(model):
         raise HTTPException(422, detail={"code": "byok_model_invalid"})
     try:
-        provider_id = byok_repository.bind_model(current.id, connection_id, model, request.reasoning_effort)
+        provider_id = byok_repository.bind_model(current.id, connection_id, model, request.reasoning_effort,
+                                               save_preset=request.save_preset, name=request.name,
+                                               rpm=request.rpm if request.save_preset else None,
+                                               concurrency_limit=request.concurrency_limit if request.save_preset else None)
     except LookupError:
         raise HTTPException(404, detail={"code": "byok_connection_not_found"}) from None
     except ValueError as exc:
@@ -408,7 +414,10 @@ def add_key(
             status.HTTP_409_CONFLICT,
             detail={"code": "expert_provider_conflict"},
         ) from exc
-    provider_id = registry.register(config, provider_id=record.id, stored=record)
+    stored = get_provider_config(current.id, record.id, master_key=settings.provider_encryption_key)
+    if stored is None:
+        raise HTTPException(404, detail="Provider not found")
+    provider_id = registry.register(stored.config, provider_id=stored.id, stored=stored)
     return {
         "status": "success",
         "provider_id": provider_id,
@@ -630,6 +639,25 @@ def update_provider(
     }
 
 
+def _shared_probe_still_current(current, provider_id, config, snapshot):
+    from backend.db.session import session_scope
+    from backend.db.shared_key_models import SharedKeyPool
+    from backend.db.shared_image_repository import shared_image_fingerprint
+    from backend.services.shared_keys import POOL_ID
+
+    if snapshot is None:
+        return False
+    # A paid probe can exhaust the user's or key's balance and disappear
+    # from the picker. Its result still belongs to the configuration it tested.
+    with session_scope() as db:
+        pool = db.get(SharedKeyPool, POOL_ID)
+        if pool is not None and config.shared_pool_revision == pool.version:
+            return True
+    latest = _build_scoped_registry(current).get(provider_id)
+    return bool(latest and getattr(latest, "is_shared_pool", False)
+                and shared_image_fingerprint(latest.config) == snapshot.fingerprint)
+
+
 @router.post("/{provider_id}/verify")
 async def verify_provider(
     provider_id: str,
@@ -670,14 +698,13 @@ async def verify_provider(
                 status.HTTP_403_FORBIDDEN,
                 detail={"code": "custom_provider_endpoints_disabled"},
             )
-        _check_custom_probe_limit(current.id, "verify_text")
+        if not shared:
+            _check_custom_probe_limit(current.id, "verify_text")
 
     def persist_verification(state: str, checked_at: float, error_code: str | None = None) -> bool:
         if shared:
-            from backend.db.shared_image_repository import shared_image_fingerprint, set_shared_image_evidence
-            latest = _build_scoped_registry(current).get(provider_id)
-            if not (shared_snapshot and latest and getattr(latest, "is_shared_pool", False)
-                    and shared_image_fingerprint(latest.config) == shared_snapshot.fingerprint):
+            from backend.db.shared_image_repository import set_shared_image_evidence
+            if not _shared_probe_still_current(current, provider_id, config, shared_snapshot):
                 return False
             if not set_shared_image_evidence(current.id, shared_snapshot, status=state,
                     checked_at=checked_at, reason=error_code, text_probe=True):
@@ -801,11 +828,8 @@ async def verify_provider_image(
             reason = _verification_error_code(exc)
     checked_at = time.time()
     if shared:
-        from backend.db.shared_image_repository import shared_image_fingerprint, set_shared_image_evidence
-        latest_registry = _build_scoped_registry(current)
-        latest = latest_registry.get(provider_id)
-        saved = bool(shared_snapshot and latest and getattr(latest, "is_shared_pool", False)
-            and shared_image_fingerprint(latest.config) == shared_snapshot.fingerprint
+        from backend.db.shared_image_repository import set_shared_image_evidence
+        saved = bool(_shared_probe_still_current(current, provider_id, provider.config, shared_snapshot)
             and set_shared_image_evidence(current.id, shared_snapshot,
                                          status=state, checked_at=checked_at, reason=reason))
     else:

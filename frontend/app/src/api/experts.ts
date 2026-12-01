@@ -78,7 +78,8 @@ const connectionUrl = "/experts/connections";
 
 export type SaveByokConnection = Omit<AddExpertKeyRequest, "model">;
 type EditByokConnection = Pick<SaveByokConnection, "display_name" | "rpm"> & { api_key?: string };
-export type ByokChoice = { connectionId: string; model: string; effort: ReasoningEffort | null };
+export type ByokChoice = { connectionId: string; model: string; effort: ReasoningEffort | null;
+  preset?: { name: string; rpm: number; concurrencyLimit: number } };
 
 export async function listByokConnections(): Promise<ByokConnection[]> {
   const rows = await getJSON<ByokConnection[]>(connectionUrl);
@@ -107,5 +108,7 @@ export function bindByokModel(choice: ByokChoice): Promise<{ provider_id: string
   return postJSON(`${connectionUrl}/${encodeURIComponent(choice.connectionId)}/model`, {
     model: choice.model,
     reasoning_effort: choice.effort,
+    ...(choice.preset && { save_preset: true, name: choice.preset.name, rpm: choice.preset.rpm,
+      concurrency_limit: choice.preset.concurrencyLimit }),
   });
 }

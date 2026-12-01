@@ -37,7 +37,7 @@ const router = createBrowserRouter([{ element: <DraftLeaveProvider><Outlet /></D
     { path: "monitoring", element: <AdminMonitoringPage /> },
     { path: "analytics", element: <AdminAnalyticsPage /> },
     { path: "maintenance", element: <AdminMaintenancePage /> },
-    { path: "shared-keys", element: <AdminSharedKeysPage /> },
+    { path: "platform-pool", element: <AdminSharedKeysPage /> },
     { path: "business-config", element: <AdminBusinessConfigPage /> },
     { path: "users", element: <AdminUsersPage /> },
     { path: "users/:userId/shared-usage", element: <AdminUserSharedUsagePage /> },

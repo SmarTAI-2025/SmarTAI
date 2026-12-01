@@ -38,11 +38,6 @@ class Settings(BaseSettings):
     gemini_api_key: Optional[str] = os.getenv("GEMINI_API_KEY", "")
     gemini_model: str = os.getenv("GEMINI_MODEL", catalog_entry("gemini").default_model)
 
-    # OpenAI-compatible (Zhipu, OpenAI, etc.)
-    openai_api_key: Optional[str] = os.getenv("OPENAI_API_KEY", "")
-    openai_api_base: str = os.getenv("OPENAI_API_BASE", "https://api.openai.com/v1")
-    openai_model: str = os.getenv("OPENAI_MODEL", catalog_entry("openai").default_model)
-
     # Zhipu
     zhipu_api_key: Optional[str] = os.getenv("ZHIPU_API_KEY", "")
     zhipu_api_base: str = "https://open.bigmodel.cn/api/paas/v4"
@@ -108,16 +103,12 @@ class Settings(BaseSettings):
     history_query_llm_daily_limit: int = 20
     history_query_llm_cooldown_seconds: float = 10.0
 
-    # ─── Shared environment model pool safety ───────────────────────
-    # BYOK remains the default.  Environment keys are invisible to ordinary
-    # teachers unless this explicit kill switch is enabled.  When enabled,
-    # Weekly shared billing uses official usage; legacy daily admission remains
-    # available only through the explicit daily_estimated mode.
+    # ─── Managed shared model pool ───────────────────────
+    # Registered teachers can use explicitly published models with weekly billing.
+    # A deployment still selecting the retired daily mode has no registered-user pool.
     shared_pool_enabled: bool = False
     shared_pool_quota_mode: Literal["weekly_usd", "daily_estimated"] = "weekly_usd"
     shared_pool_weekly_limit_cents: int = Field(default=500, ge=0)
-    shared_pool_daily_request_limit: int = 100
-    shared_pool_daily_estimated_token_limit: int = 100_000
 
     # Anonymous Frontier uses its own switch and durable global
     # budget. Enabling it never enables shared fallback for registered teachers.

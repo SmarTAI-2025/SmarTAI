@@ -74,11 +74,17 @@ def test_user_search_and_pagination_are_explicit():
     assert response.json()["total"] == 1
 
 
-def test_overview_marks_uncollected_usage_instead_of_zero():
+def test_overview_marks_uncollected_usage_instead_of_zero(monkeypatch):
+    from backend.config import settings
+    monkeypatch.setattr(settings, "shared_pool_enabled", True)
+    monkeypatch.setattr(settings, "shared_pool_quota_mode", "daily_estimated")
     client, token = _admin_client()
     response = client.get("/admin/overview", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
     assert response.json()["usage"]["status"] == "not_collected"
+    pool = response.json()["shared_pool"]
+    assert pool["enabled"] is False and pool["weekly_limit_usd"] >= 0
+    assert "daily_request_limit" not in pool
 
 
 def test_public_production_app_does_not_mount_admin_routes(monkeypatch):

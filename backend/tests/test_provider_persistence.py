@@ -306,7 +306,7 @@ def test_missing_provider_master_key_never_hides_existing_byok_or_uses_shared_po
     monkeypatch.setattr(settings, "runtime_environment", "development")
     monkeypatch.setattr(settings, "provider_encryption_key", "")
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
-    monkeypatch.setattr(settings, "openai_api_key", "sk-shared-must-not-be-used")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_KEY", "sk-shared-must-not-be-used")
     client = TestClient(app)
     response = client.get(
         "/experts/available",
@@ -321,7 +321,7 @@ def test_missing_provider_master_key_never_hides_existing_byok_or_uses_shared_po
     assert "sk-shared-must-not-be-used" not in response.text
 
 
-def test_missing_provider_master_key_keeps_shared_pool_for_owner_without_byok(
+def test_missing_provider_master_key_does_not_publish_environment_key(
     monkeypatch,
 ):
     owner = "missing-master-key-no-record"
@@ -340,9 +340,9 @@ def test_missing_provider_master_key_keeps_shared_pool_for_owner_without_byok(
     monkeypatch.setattr(settings, "runtime_environment", "development")
     monkeypatch.setattr(settings, "provider_encryption_key", "")
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
-    monkeypatch.setattr(settings, "openai_api_key", "sk-shared-test-only")
-    monkeypatch.setattr(settings, "openai_model", "shared-test-model")
-    monkeypatch.setattr(settings, "openai_api_base", "https://api.openai.com/v1")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_KEY", "sk-shared-test-only")
+    monkeypatch.setenv("SMARTAI_OPENAI_MODEL", "shared-test-model")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_BASE", "https://api.openai.com/v1")
     client = TestClient(app)
     response = client.get(
         "/experts/available",
@@ -351,9 +351,7 @@ def test_missing_provider_master_key_keeps_shared_pool_for_owner_without_byok(
 
     assert response.status_code == 200
     providers = response.json()
-    assert len(providers) == 3
-    assert all(p["is_shared"] for p in providers)
-    assert {p["model"] for p in providers} == {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol"}
+    assert providers == []
     assert "sk-shared-test-only" not in response.text
 
 

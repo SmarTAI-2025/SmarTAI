@@ -23,6 +23,8 @@ export interface MaterialImportPreflightInput {
   extractionHint: string;
   saveToLibrary: boolean;
   enableMaterialOcr?: boolean;
+  recognitionProviderId?: string;
+  parserProviderId?: string;
 }
 
 export interface MaterialImportPreflightResponse {

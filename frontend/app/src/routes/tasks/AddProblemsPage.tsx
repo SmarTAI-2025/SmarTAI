@@ -503,7 +503,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
           )}
           experts={enabledExperts}
           value={recognitionProviderId}
-          disabled={isBusy || expertsQuery.isLoading}
+          disabled={preflight.isPending || startPreparation.isPending || expertsQuery.isLoading}
           locale={locale}
           onChange={(providerId) => {
             setRecognitionProviderId(providerId);

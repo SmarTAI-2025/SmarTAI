@@ -324,7 +324,7 @@ function QuestionPreparationDetailPageForm() {
       </div>
       {taskQuery.data && !readOnly ? <div className="mt-4">
         <QuestionPreparationModelSelect locale={locale} value={taskQuery.data.question_recognition_provider_id}
-          onApplyingChange={setApplyingModel} onChange={chooseModel} disabled={savingQuestion} />
+          onApplyingChange={setApplyingModel} onChange={chooseModel} disabled={updateProblem.isPending || confirming || updateModel.isPending || stemSaves.busy} />
       </div> : null}
       {modelFailure ? <UnsavedChangesDialog
         title={tx(locale, "请检查题目准备模型", "Check the question preparation model")}

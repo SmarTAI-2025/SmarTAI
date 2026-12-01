@@ -248,7 +248,7 @@ async def report_provider_state(provider, state, **details):
         return
     try:
         from backend.services.execution_control import provider_key
-        if provider_key(provider) == unit["key"]:
+        if provider_key(getattr(provider, "activity_provider", provider)) == unit["key"]:
             await unit["observer"].transition(unit, state, **details)
     except Exception:
         logger.warning("Grading provider activity update failed", exc_info=False)

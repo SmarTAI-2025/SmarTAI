@@ -23,6 +23,26 @@ def test_rpm_is_paced_before_dispatch_across_processes(tmp_path):
     assert child.returncode == 0, child.stderr.decode()
 
 
+def test_manual_model_cap_is_shared_across_workers_and_releases(tmp_path):
+    directory = tmp_path / "permits"
+    host = HostCapacity(directory)
+    lease = host.try_acquire_model("algebra", 1)
+    assert lease is not None
+    probe = """
+import sys
+from backend.llm.host_capacity import HostCapacity
+host = HostCapacity(sys.argv[1])
+algebra = host.try_acquire_model("algebra", 1)
+assert (algebra is not None) == (sys.argv[2] == "released")
+with host.try_acquire_model("database", 1):
+    assert host.try_acquire_model("database", 1) is None
+"""
+    for state in ("held", "released"):
+        if state == "released":
+            lease.release()
+        subprocess.run([sys.executable, "-c", probe, str(directory), state], check=True, timeout=10)
+
+
 def test_rpm_recovers_at_interval_and_does_not_spend_on_denied_start(tmp_path, monkeypatch):
     now = [100.0]
     monkeypatch.setattr(host_capacity.time, "monotonic", lambda: now[0])

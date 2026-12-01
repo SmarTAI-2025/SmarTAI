@@ -271,8 +271,8 @@ def test_relay_cannot_be_added_to_an_active_shared_pool_registry(monkeypatch):
 def test_shared_pool_seed_skips_custom_environment_route(monkeypatch):
     monkeypatch.setattr(settings, "runtime_environment", "development")
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
-    monkeypatch.setattr(settings, "openai_api_key", "shared-key")
-    monkeypatch.setattr(settings, "openai_api_base", "https://relay.example.com/v1")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_KEY", "shared-key")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_BASE", "https://relay.example.com/v1")
     for field in (
         "gemini_api_key",
         "zhipu_api_key",
@@ -291,8 +291,8 @@ def test_shared_pool_seed_skips_custom_environment_route(monkeypatch):
 
 def test_shared_pool_seed_skips_invalid_environment_route(monkeypatch):
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
-    monkeypatch.setattr(settings, "openai_api_key", "shared-key")
-    monkeypatch.setattr(settings, "openai_api_base", "http://127.0.0.1/v1")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_KEY", "shared-key")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_BASE", "http://127.0.0.1/v1")
     for field in (
         "gemini_api_key",
         "zhipu_api_key",

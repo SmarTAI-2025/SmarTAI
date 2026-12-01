@@ -60,6 +60,7 @@ export function ProblemRecognitionProgressPage() {
   const progressQuery = useTaskProgress(taskId);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [acknowledgedJobId, setAcknowledgedJobId] = useState<string | null>(null);
+  const [applyingModel, setApplyingModel] = useState(false);
   const [providerChoice, setProviderChoice] = useState<{ taskId: string | undefined; id: string } | null>(null);
   const retrying = useRef(false);
   // The polled snapshot also owns recovery metadata; detail can predate the failure.
@@ -97,7 +98,7 @@ export function ProblemRecognitionProgressPage() {
     ?? taskQuery.error;
 
   const retryModelSelect = (
-    <StageProviderSelect
+    <StageProviderSelect allowByok onApplyingChange={setApplyingModel}
       id="question-retry-provider"
       label={locale === "zh-CN" ? "题目准备模型" : "Question preparation model"}
       hint={locale === "zh-CN" ? "可选择继续处理或重试时使用的模型。" : "Choose the model for continuing or retrying question preparation."}
@@ -164,10 +165,10 @@ export function ProblemRecognitionProgressPage() {
       info.actionKind = "retry";
     }
     const canRetryPreparedSources = Boolean(
-      !info.retryUnavailable && failedJobId && recognitionProviderId && taskState,
+      !applyingModel && !info.retryUnavailable && failedJobId && recognitionProviderId && taskState,
     );
     const retryPreparedSources = async () => {
-      if (info.retryUnavailable || retrying.current || retryPreparation.isPending) return;
+      if (applyingModel || info.retryUnavailable || retrying.current || retryPreparation.isPending) return;
       if (!taskId || !failedJobId || !recognitionProviderId || !taskState) return;
       if (submissionUncertain && acknowledgedJobId !== failedJobId) return;
       setRetryFailure(null);

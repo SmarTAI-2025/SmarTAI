@@ -30,9 +30,10 @@ async def test_fresh_shared_wrappers_share_one_preparation_window(enabled, monke
     else:
         from backend.models import User
         from backend.state import register_user
-        monkeypatch.setattr(settings, "shared_pool_enabled", True)
-        monkeypatch.setattr(settings, "shared_pool_daily_request_limit", 500)
-        monkeypatch.setattr(settings, "shared_pool_daily_estimated_token_limit", 10000000)
+        from backend.tests.shared_pool_fixtures import seed_model
+        from backend.llm.providers import build_provider
+        monkeypatch.setattr("backend.llm.registry.build_provider", build_provider)
+        seed_model(monkeypatch)
         owner = User(id="shared-owner", username="memory-shared", role="teacher", password_hash="synthetic")
         register_user(owner)
     registry = _build_scoped_registry(owner)
@@ -45,7 +46,12 @@ async def test_fresh_shared_wrappers_share_one_preparation_window(enabled, monke
         entered.append(sum(len(m.content) for m in messages))
         await block.wait()
         return LLMResponse(json.dumps(assessment().model_dump()), self.provider_id, self.model, 1)
-    monkeypatch.setattr(FakeProvider, "ainvoke", invoke)
+    if demo:
+        monkeypatch.setattr(FakeProvider, "ainvoke", invoke)
+    else:
+        async def invoke_prepared(provider, owner_id, messages, **kwargs):
+            return await invoke(provider, messages, **kwargs)
+        monkeypatch.setattr("backend.llm.shared_weekly.invoke_weekly", invoke_prepared)
     monkeypatch.setattr(math_grading.kb_tool, "retrieve_for_grading", AsyncMock(return_value=[]))
     with math_plans_context({"q1": plan_for()}):
         tasks = [asyncio.create_task(CalculationSkill(p).grade(problem(), answer())) for p in providers]

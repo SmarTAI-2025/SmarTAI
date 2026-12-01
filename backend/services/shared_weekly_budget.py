@@ -1,10 +1,4 @@
-"""Atomic weekly USD reservations, settled only from official OpenAI usage.
-
-Prices verified 2026-11-16: developers.openai.com/api/docs/models/{model}.
-Standard/global processing, 30-minute cache writes; no hosted tools. Reasoning
-is already included in output tokens. Integer nanodollars avoid money rounding.
-Legacy daily admission is intentionally independent of this service.
-"""
+"""Reserve weekly USD balances and settle from protocol usage and frozen tariffs."""
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -13,17 +7,17 @@ from sqlalchemy import case, func, select, text
 
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.models import UserRecord
-from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKeyPool
+from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyPool
 from backend.db.session import get_session
 from backend.services.shared_keys import POOL_ID, apply_key_cost, closed_hold_id, reserve_key, settle_key
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
 
 NANO_USD = 1_000_000_000
-PRICE_VERSION = "openai-standard-20261116"
 SGT = ZoneInfo("Asia/Singapore")
-# Nanodollars per token: ordinary input, cached input, cache write, output.
-PRICES = {
+# Settlement only for pre-migration obligations without a frozen tariff.
+# New reservations always require an explicitly published model and contract.
+_HISTORICAL_SETTLEMENT_PRICES = {
     "gpt-6-luna": (100, 10, 125, 500),
     "gpt-6.1-terra": (1000, 50, 1250, 5000),
     "gpt-6.1-sol": (2000, 100, 2500, 10000),
@@ -42,15 +36,21 @@ def _number(value):
     return value
 
 
-def rates(model, input_tokens):
-    if model not in PRICES:
+def _historical_settlement_rates(model, input_tokens):
+    if model not in _HISTORICAL_SETTLEMENT_PRICES:
         raise ModelQuotaError("shared_pool_billing_unavailable")
-    price = PRICES[model]
+    price = _HISTORICAL_SETTLEMENT_PRICES[model]
     # The long-context rate applies to the entire request, not the excess.
     return tuple(p * 2 for p in price[:3]) + (price[3] * 3 // 2,) if input_tokens > 272000 else price
 
 
-def actual_charge(model, usage):
+def _charge_rates(model, inputs, tariff):
+    if tariff is None:
+        return _historical_settlement_rates(model, inputs)
+    return tuple(tariff[k] for k in ("input_rate", "cached_rate", "write_rate", "output_rate"))
+
+
+def actual_charge(model, usage, tariff=None):
     """No tokenizer/character fallback; missing or inconsistent usage is unknown."""
     if not isinstance(usage, dict) or not isinstance(usage.get("input_tokens_details"), dict):
         raise ModelQuotaError("shared_pool_usage_unavailable")
@@ -67,7 +67,7 @@ def actual_charge(model, usage):
     reasoning = _number(output_details.get("reasoning_tokens")) if isinstance(output_details, dict) else None
     if reasoning is not None and reasoning > outputs:
         raise ModelQuotaError("shared_pool_usage_unavailable")
-    ordinary_rate, cached_rate, write_rate, output_rate = rates(model, inputs)
+    ordinary_rate, cached_rate, write_rate, output_rate = _charge_rates(model, inputs, tariff)
     cost = (inputs - cached - written) * ordinary_rate + cached * cached_rate + written * write_rate + outputs * output_rate
     # Persist counters only, never arbitrary upstream metadata or content.
     facts = {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": total,
@@ -95,38 +95,46 @@ def _totals(session, owner, week):
     return int(spent), int(pending), int(requests), int(unknown), int(unknown_amount)
 
 
-def _limit(config):
+def _limit(config, now=None):
+    through = config.values.get("shared_pool_valid_through")
+    if through and (now or datetime.now(timezone.utc)).astimezone(SGT).date().isoformat() > through:
+        return 0
     return int(config.values["shared_pool_weekly_limit_cents"]) * (NANO_USD // 100)
 
 
-def reserve(owner, model, input_tokens, *, max_output_tokens=128000, now=None, key_route=None):
+def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, now=None):
     """Reserve the worst priced input and bounded output before sending."""
-    inputs = _number(input_tokens)
+    inputs = None if input_tokens is None else _number(input_tokens)
     maximum = _number(max_output_tokens)
-    if inputs > 922000 or not 16 <= maximum <= 128000:
+    if not key_route or not key_route.model_id or not key_route.tariff:
+        raise ModelQuotaError("shared_pool_billing_unavailable")
+    tariff = key_route.tariff
+    if not maximum:
         raise ModelQuotaError("shared_pool_request_too_large")
-    rate = rates(model, inputs)
-    input_hold = inputs * max(rate[:3])
+    rate = _charge_rates(model, inputs, tariff)
+    input_hold = None if inputs is None else inputs * max(rate[:3])
+    minimum = 1 if input_hold is None else max(1, input_hold + min(16, maximum) * rate[3])
     week, _ = week_window(now)
     with get_session() as session:
         try:
             _lock_owner(session, owner)
-            limit = _limit(read_business_config(session, owner))
+            limit = _limit(read_business_config(session, owner), now)
+            if limit <= 0:
+                raise ModelQuotaError("shared_pool_weekly_limit_reached")
             spent, pending, _, _, unknown_amount = _totals(session, owner, week)
             remaining = limit - spent - pending
-            maximum = min(maximum, (remaining - input_hold) // rate[3])
-            if maximum < 16:
-                if pending and limit - spent >= input_hold + 16 * rate[3]:
+            if remaining < minimum:
+                if pending and limit - spent >= minimum:
                     # Unknown holds stay reserved. Wait if ordinary in-flight
                     # calls could free enough balance without touching them.
-                    can_wait = limit - spent - unknown_amount >= input_hold + 16 * rate[3]
+                    can_wait = limit - spent - unknown_amount >= minimum
                     raise ModelQuotaError("shared_pool_budget_pending" if can_wait else "shared_pool_usage_unavailable")
                 raise ModelQuotaError("shared_pool_weekly_limit_reached")
-            maximum = reserve_key(session, key_route, input_hold, rate[3], maximum)
+            maximum, hold = reserve_key(session, key_route, input_hold, rate[3], maximum, remaining)
             charge_id = uuid4().hex
-            session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model, shared_key_id=key_route.id if key_route else None,
-                state="reserved", reserved_nano_usd=input_hold + maximum * rate[3],
-                price_version=PRICE_VERSION, created_at=(now or datetime.now(timezone.utc)).timestamp()))
+            session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model, shared_key_id=key_route.id,
+                state="reserved", reserved_nano_usd=hold,
+                tariff=tariff, price_version="platform-contract-v1", created_at=(now or datetime.now(timezone.utc)).timestamp()))
             session.commit()
             return charge_id, maximum
         except BaseException:
@@ -140,7 +148,7 @@ def _finish_after_closure(session, owner, charge_id, usage, rejected):
     session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     hold = session.get(ClosedAccountKeyHold, closed_hold_id(owner, charge_id))
     if hold:
-        cost = 0 if rejected else actual_charge(hold.model, usage)[0]
+        cost = 0 if rejected else actual_charge(hold.model, usage, hold.tariff)[0]
         apply_key_cost(session, hold.key_id, hold.reserved_nano_usd, cost)
         session.delete(hold)
 
@@ -170,10 +178,8 @@ def finish(owner, charge_id, *, usage=None, response_id=None, rejected=False, no
                 row.state = "unknown"
             else:
                 try:
-                    cost, facts = actual_charge(row.model, usage)
+                    cost, facts = actual_charge(row.model, usage, row.tariff)
                     row.cost_nano_usd, row.usage, row.state = cost, facts, "settled"
-                    if cost > row.reserved_nano_usd:
-                        error = ModelQuotaError("shared_pool_usage_unavailable")
                 except ModelQuotaError as exc:
                     row.state, error = "unknown", exc
             settle_key(session, row)
@@ -185,11 +191,50 @@ def finish(owner, charge_id, *, usage=None, response_id=None, rejected=False, no
             raise
 
 
+def current_remaining(session, owner, now=None):
+    week, _ = week_window(now)
+    spent, pending, *_ = _totals(session, owner, week)
+    return max(0, _limit(read_business_config(session, owner), now) - spent - pending)
+
+
+def check_count_eligibility(owner):
+    with get_session() as session:
+        week, _ = week_window()
+        spent, *_ = _totals(session, owner, week)
+        if spent >= _limit(read_business_config(session, owner)):
+            raise ModelQuotaError("shared_pool_weekly_limit_reached")
+
+
+def check_owner_dispatch(owner, charge_id):
+    with get_session() as session:
+        charge = session.get(Charge, charge_id)
+        week, _ = week_window()
+        user = session.get(UserRecord, owner)
+        if not user or not user.is_active or not charge or charge.owner_id != owner or charge.week != week or charge.state != "reserved":
+            raise ModelQuotaError("model_quota_owner_unavailable")
+        key = session.get(SharedKey, charge.shared_key_id)
+        if key is None or (key.limit_cents is not None and key.spent_nano_usd >= key.limit_cents * (NANO_USD // 100)):
+            from backend.services.shared_keys import RouteChanged
+            raise RouteChanged()
+        limit = _limit(read_business_config(session, owner))
+        spent, held, *_ = _totals(session, owner, week)
+        if limit <= 0 or spent >= limit or spent + held > limit:
+            raise ModelQuotaError("shared_pool_weekly_limit_reached")
+
+
 def weekly_usage(session, owner, *, config=None, now=None):
     week, resets = week_window(now)
-    limit = _limit(config or read_business_config(session, owner))
+    config = config or read_business_config(session, owner)
+    limit = _limit(config, now)
     spent, pending, requests, unknown, _ = _totals(session, owner, week)
-    return {"week": week, "timezone": "Asia/Singapore", "resets_at": resets,
-            "limit_usd": limit / NANO_USD, "spent_usd": spent / NANO_USD,
-            "reserved_usd": pending / NANO_USD, "remaining_usd": max(0, limit-spent-pending) / NANO_USD,
+    from backend.services.shared_connections import active_offers
+    balance = limit - spent - pending
+    usable = bool(active_offers(session, remaining=balance))
+    # Expiry disables access; it does not retroactively turn prior spending into debt.
+    configured_limit = int(config.values["shared_pool_weekly_limit_cents"]) * (NANO_USD // 100)
+    overdrawn = min(0, configured_limit - spent)
+    return {"available": usable, "valid_through": config.values.get("shared_pool_valid_through") or None,
+            "week": week, "timezone": "Asia/Singapore", "resets_at": resets,
+            "limit_usd": limit / NANO_USD if usable else 0, "spent_usd": spent / NANO_USD,
+            "reserved_usd": pending / NANO_USD, "remaining_usd": (balance if usable else overdrawn) / NANO_USD,
             "requests": requests, "unknown_requests": unknown}
