@@ -32,7 +32,7 @@ it("weekly mode ignores exhausted legacy counters and separates reservations fro
   mount();
   expect(await screen.findByText(/本周已用/)).toHaveTextContent("$3.12 / $5.00");
   expect(screen.getByText(/待结算预留/)).toHaveTextContent("$0.55");
-  expect(screen.getByText(/三个共享模型共用/)).toHaveTextContent("每周一新加坡时间 00:00");
+  expect(screen.getByText(/已开放模型共用额度/)).toHaveTextContent("每周一 UTC+8 00:00");
   expect(screen.queryByText(/最多一半|估算输入|共享模型日额度已用完/)).not.toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("用量尚未确认");
 });
@@ -55,4 +55,19 @@ it("reports a failed weekly refresh instead of presenting stale usage as refresh
   await userEvent.click(screen.getByRole("button",{name:"刷新用量"}));
   expect(await screen.findByRole("alert")).toHaveTextContent("刷新失败");
   expect(screen.getByText(/本周已用/)).toHaveTextContent("$1.00 / $5.00");
+});
+
+it("shows zero available funds and the inclusive end date while preserving past spending", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: {
+    shared_quota_mode: "weekly_usd", shared_pool_enabled: true,
+    shared_weekly: {
+      available: false, valid_through: "2026-11-30", limit_usd: 0, remaining_usd: 0,
+      spent_usd: 1.25, reserved_usd: 0, unknown_requests: 0, resets_at: "2026-12-07T00:00:00+08:00",
+    },
+    history: { requests: 0, request_limit: 10 },
+  } });
+  mount();
+  expect(await screen.findByText(/可用免费金额/)).toHaveTextContent("$0.00 · 有效至 2026-11-30 (UTC+8)");
+  expect(screen.getByText(/本周已用/)).toHaveTextContent("$1.25");
+  expect(screen.getByRole("status")).toHaveTextContent("当前没有可用免费额度");
 });

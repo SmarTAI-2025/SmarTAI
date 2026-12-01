@@ -808,9 +808,9 @@ function ExpertTableRow({
               ) : null}
               {expert.is_default ? <DefaultBadge locale={locale} /> : null}
             </div>
-            <p className="mt-1 truncate text-xs text-muted-foreground" title={modelSecondaryLabel(expert)}>
+            {expert.provider_type !== "platform" && <p className="mt-1 truncate text-xs text-muted-foreground" title={modelSecondaryLabel(expert)}>
               {modelSecondaryLabel(expert)}
-            </p>
+            </p>}
           </div>
         </div>
       </td>
@@ -875,9 +875,9 @@ function ExpertMobileRow(props: ExpertRowProps) {
               {expert.is_shared ? <span className="shrink-0 text-xs text-blue-700">{zh ? "平台" : "Platform"}</span> : null}
               {expert.is_default ? <DefaultBadge locale={locale} /> : null}
             </div>
-            <p className="mt-1 truncate text-xs text-muted-foreground">
+            {expert.provider_type !== "platform" && <p className="mt-1 truncate text-xs text-muted-foreground">
               {modelSecondaryLabel(expert)}
-            </p>
+            </p>}
           </div>
         </div>
         <EnabledBadge enabled={expert.enabled} locale={locale} />

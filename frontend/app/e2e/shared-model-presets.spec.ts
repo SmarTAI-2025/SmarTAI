@@ -105,7 +105,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await page.getByRole("dialog").getByRole("button", { name: zh ? "发起图像测试" : "Run image test" }).click();
     await expect(target).toContainText(zh ? "已通过" : "Passed");
     await expect(quota).toContainText("$0.02 / $5.00");
-    await expect(quota).toContainText(zh ? "每周一新加坡时间 00:00" : "Monday at 00:00 Singapore time");
+    await expect(quota).toContainText(zh ? "每周一 UTC+8 00:00" : "Monday at 00:00 UTC+8");
     await expect(row("OpenAI · gpt-6.1-terra")).toContainText(zh ? "未验证" : "Unverified");
     await row("My personal model").getByRole("button", { name: zh ? "编辑" : "Edit", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
