@@ -127,6 +127,41 @@ def test_teacher_awards_follow_the_named_condition_through_settlement(text,names
     assert saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")}) is not None
 
 
+@pytest.mark.parametrize("clauses,points", [
+    (("2 points for a line beginning Output: and reporting -2",
+      "2 points for stating the parity rule", "6 points for deriving the totals"), (2, 2, 6)),
+    (("1.5 points for finding the stationary point at 0.25",
+      ".5 points for checking the derivative at .5", "8 points for proving the minimum"), (1.5, 0.5, 8)),
+])
+def test_english_period_after_a_value_keeps_separate_teacher_awards(clauses, points):
+    row = make_row(". ".join(clauses) + ".")
+    raw = proposed()
+    raw["parts"][0]["steps"] = [
+        dict(id=f"s{i}", criterion=clause.split(" for ")[1], total_pts=value, source_quote=clause)
+        for i, (clause, value) in enumerate(zip(clauses, points))
+    ]
+    _, draft = generated_rubric(row, RubricDefinition(part_rubric=raw))
+    assert draft.plan.original_criterion == row["criterion"]
+    steps = draft.plan.part_rubric.parts[0].steps
+    assert [(s.source_quote, s.total_pts) for s in steps] == list(zip(clauses, points))
+    assert saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")})
+    raw["parts"][0]["steps"][0]["total_pts"] += 0.5
+    raw["parts"][0]["steps"][2]["total_pts"] -= 0.5
+    with pytest.raises(RubricAllocationError):
+        generated_rubric(row, RubricDefinition(part_rubric=raw))
+
+
+def test_teacher_periods_keep_decimal_points_and_numbered_headings():
+    from backend.services.math_rubric_plan import _source_clauses, _source_policies
+
+    for marker in ("1.", "1.2.", "Q1.", "Part 2."):
+        assert _source_clauses(f"{marker} Evaluate at .5 and 0.25. Show the sign.") == [
+            f"{marker} Evaluate at .5 and 0.25", "Show the sign"]
+    assert _source_clauses("Evaluate 2. + .5 exactly.") == ["Evaluate 2. + .5 exactly"]
+    assert _source_policies("2 points for obtaining -2. Minor slips, no deduction.", 2) == (
+        ["Minor slips, no deduction"], "")
+
+
 def test_quotes_cannot_swap_roles_or_spend_the_same_teacher_award_twice():
     row=make_row("列式3分、计算结果7分")
     with pytest.raises(RubricAllocationError):
