@@ -98,3 +98,22 @@ async def test_invalid_stored_policy_evidence_is_rejected_without_crashing(missi
     manifest = {"math_grading_engine_version": MATH_GRADING_ENGINE_VERSION,
                 "math_rubric_plans": {"q1": plan}}
     assert plans_from_snapshots(manifest, [], for_grading=True) == {}
+
+
+@pytest.mark.asyncio
+async def test_incremental_repair_uses_verified_discrepancy_for_its_target_only():
+    row, raw = unknown_floor()
+    provider = InitialPolicyProvider(raw, row, verdict="inconsistent")
+    targets = [{"target_id": "q1:criterion", "q_id": "q1", "target": "criterion"}]
+    feedback = {}
+    assert not await generate_missing_question_materials({"q1": row}, targets, 3, provider,
+        allow_partial=True, repair_feedback=feedback)
+    assert set(feedback) == {"q1:criterion"}
+    assert "one fifth" in feedback["q1:criterion"] and "unconditional two point floor" in feedback["q1:criterion"]
+    provider.verdict = "consistent"
+    prior = len(provider.calls)
+    result = await generate_missing_question_materials({"q1": row}, targets, 3, provider,
+        allow_partial=True, repair_feedback=feedback)
+    assert len(result) == 1 and len(provider.calls) == prior + 2
+    fresh = json.loads(provider.calls[prior][1].content.removeprefix("[Generation request]\n"))
+    assert fresh["validation_feedback"]["q1:criterion"] == feedback["q1:criterion"]

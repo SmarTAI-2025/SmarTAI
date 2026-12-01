@@ -125,3 +125,39 @@ async def test_rejected_semantics_cannot_approve_a_pooled_or_conditional_award()
     with pytest.raises(ValidationError):
         await compile_parts_draft(row, provider)
     assert any("policies_to_verify" in messages[1].content for messages in provider.calls)
+
+
+@pytest.mark.parametrize("fault", [None, "same_position", "wrong_value", "swapped"])
+def test_repeated_values_receive_separate_awards_by_position(fault):
+    row, raw, sentence = award_task("blank", ["0", "0", "1", "1"])
+    steps = raw["parts"][0]["steps"][1:]
+    for step, name, value in zip(steps, ["blank 1", "second blank", "3rd blank", "blank (4)"], [0, 0, 1, 1]):
+        step["criterion"] = f"The {name} is {value}."
+    if fault == "same_position":
+        steps[1]["criterion"] = steps[0]["criterion"]
+    elif fault == "wrong_value":
+        steps[2]["criterion"] = "The 3rd blank is 0."
+    elif fault == "swapped":
+        steps[2]["criterion"], steps[3]["criterion"] = steps[3]["criterion"], steps[2]["criterion"]
+    if fault:
+        with pytest.raises(RubricAllocationError):
+            generated_rubric(row, RubricDefinition(part_rubric=raw))
+    else:
+        _, draft = generated_rubric(row, RubricDefinition(part_rubric=raw))
+        assert [s.total_pts for s in draft.plan.part_rubric.parts[0].steps] == [4, 1.5, 1.5, 1.5, 1.5]
+        assert saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")})
+
+
+@pytest.mark.asyncio
+async def test_chinese_positional_blank_awards_allow_duplicate_answers():
+    from backend.services.rubric_drafts import compile_parts_draft
+    from backend.tests.test_teacher_policy_audit import PolicyProvider
+    row, raw, original = award_task("blank", ["0", "0", "1", "1"])
+    sentence = "四个空依次是 0, 0, 1, 1，每个正确的空 1.5 分"
+    row.update(stem="解题并依次填入四个空。", criterion="验证解法 4 分。"+sentence)
+    raw["parts"][0]["steps"][0].update(criterion="验证解法", source_quote="验证解法 4 分")
+    for n, step in enumerate(raw["parts"][0]["steps"][1:], 1):
+        step.update(criterion=f"第{n}空答案为{int(n>2)}", source_quote=sentence)
+    draft = await compile_parts_draft(row, PolicyProvider(raw))
+    assert [s.total_pts for s in draft.plan.part_rubric.parts[0].steps] == [4, 1.5, 1.5, 1.5, 1.5]
+    assert draft.plan.original_criterion == row["criterion"]

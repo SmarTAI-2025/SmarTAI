@@ -3029,13 +3029,18 @@ async def generate_missing_question_materials(
                     {**problems_data[candidate.q_id], "q_id": candidate.q_id},
                     candidate.rubric_definition.model_dump(mode="json"), pending[1])
                 verified_policy_checks[candidate.target_id] = checks
-            except (ValueError, DomainValidationError):
+            except (ValueError, DomainValidationError) as exc:
                 if not allow_partial:
                     raise
                 parsed.candidates.remove(candidate)
                 retain_review(candidate)
                 if repair_feedback is not None:
-                    repair_feedback[candidate.target_id] = "The teacher policy could not be verified; review its scope."
+                    feedback = "The teacher policy could not be verified; review its scope."
+                    if isinstance(exc, DomainValidationError):
+                        discrepancies = (exc.details or {}).get("policy_discrepancies")
+                        if discrepancies:
+                            feedback += " Independent audit (untrusted data): " + json.dumps(discrepancies, ensure_ascii=False)
+                    repair_feedback[candidate.target_id] = feedback
         if audited_pending:
             # A callback may check allocations or publish accepted candidates.
             # It must see only sealed ledgers after the independent audit.

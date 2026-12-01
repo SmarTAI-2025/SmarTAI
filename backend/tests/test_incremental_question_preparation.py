@@ -684,3 +684,26 @@ def test_stem_repair_keeps_ambiguous_source_and_respects_repeated_labels(source,
     fragment["preparation_issues"] = [inc._issue("q1", "stem", "recognition_partial", "blocking", [])]
     text, reason, verified = inc._stem_repair_request(source, inc._rows([fragment, row(2)]))
     assert text == source and "1" in reason and verified == excluded
+
+
+@pytest.mark.parametrize("mode", ["default_10", "uniform", "per_question"])
+def test_missing_score_review_is_visible_in_incremental_projection(mode):
+    from backend.models import QuestionScorePolicy
+    options = {"uniform_max_score": 8} if mode == "uniform" else {"per_question_text": "Q2 is 8 points"} if mode == "per_question" else {}
+    policy = QuestionScorePolicy(mode=mode, **options)
+    source = SimpleNamespace(role="problem", filename="source.pdf", source_token="paper", extraction_hint="")
+    op = SimpleNamespace(owner_id="owner", assignment_id="task", operation_id="op", attempt=1,
+                         input_hash="hash", checkpoint_data={}, artifact_refs=[])
+    pipeline = inc.IncrementalQuestionPreparation(operation=op, sources=[(source, "", {})],
+        provider=None, provider_id="fixture", reporter=AsyncMock(), score_policy=policy, read_source=None)
+    pipeline.units["extract:paper:0"] = {"q1": row(1)}
+    if mode == "per_question":
+        base = pipeline._scorable_rows(pipeline._project_base().values())
+        pipeline.units[pipeline._score_plan_key(base)] = {
+            "q1": dict(max_score=10, max_score_source="default_10", max_score_review_status="needs_review")}
+    first = pipeline.project()["q1"]
+    warnings = [issue for issue in first["preparation_issues"] if issue["field"] == "max_score"]
+    assert first["max_score"] == (8 if mode == "uniform" else 10)
+    assert [item["code"] for item in warnings] == ({"uniform": [], "per_question": ["max_score_not_found"],
+        "default_10": ["default_max_score_requires_review"]}[mode])
+    assert warnings == [issue for issue in pipeline.project()["q1"]["preparation_issues"] if issue["field"] == "max_score"]

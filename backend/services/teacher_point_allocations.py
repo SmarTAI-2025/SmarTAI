@@ -163,7 +163,7 @@ def _bind_ordered_award(match, scope, anchors):
     source = match["rule"]
     values = [token.strip() for token in match["values"].split(",")]
     rate = Decimal(match["rate"])
-    if (len(scope) != 1 or len(set(map(Decimal, values))) != len(values) or rate <= 0
+    if (len(scope) != 1 or rate <= 0
             or re.search(r"\b(?:if|unless|only|except|when|without|with|and|or|not)\b", match["target"], re.I)):
         raise ValueError(f"Clarify the scope and distinct targets of «{source}».")
     part, = scope
@@ -172,10 +172,29 @@ def _bind_ordered_award(match, scope, anchors):
     if len(steps) != len(values):
         raise ValueError(f"Supply one step quoting «{source}» for each of its {len(values)} listed targets.")
     targets = set(values)
+    target = match["target"].split(maxsplit=1)[1]
+    position = re.compile(r"\b" + re.escape(target) + r"\s*\(?(?:#\s*)?(\d+)\)?(?![\w.])"
+                          r"|\b(\d+)(?:st|nd|rd|th)\s+" + re.escape(target) + r"\b"
+                          r"|\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+"
+                          + re.escape(target) + r"\b", re.I)
+    ordinals = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
+    numeric_values = [Decimal(value) for value in values]
     for number, (step, value) in enumerate(zip(steps, values), 1):
         condition = f"{match['target']} ({number}) = {value}"
-        candidate_values = _STEP_VALUE.findall(step.criterion)
-        identified = (match["target"].casefold().split(maxsplit=1)[1] in step.criterion.casefold()
+        # Positions distinguish independently paid answers with the same value.
+        # Remove only the position from numeric evidence (e.g. "blank 1 = 0").
+        places = list(position.finditer(step.criterion))
+        if len(places) > 1 or (not places and numeric_values.count(Decimal(value)) > 1):
+            raise ValueError(f"Identify position {number} of the teacher's ordered list.")
+        criterion = step.criterion
+        if places:
+            place, = places
+            index = int(place[1] or place[2]) if place[1] or place[2] else ordinals.index(place[3].lower()) + 1
+            if index != number:
+                raise ValueError(f"Preserve the teacher's ordered target at position {number}.")
+            criterion = criterion[:place.start()] + criterion[place.end():]
+        candidate_values = _STEP_VALUE.findall(criterion)
+        identified = (target.casefold() in step.criterion.casefold()
                       and candidate_values and candidate_values[-1] == value
                       and set(candidate_values) & targets == {value})
         if (Decimal(str(step.total_pts)) != rate or (part.id, step.id) in anchors
