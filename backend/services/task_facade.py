@@ -3818,11 +3818,13 @@ async def run_task_submission_parsing(
                             break
                 return retained
 
+            from backend.services.submission_incremental import programming_heading_numbers
+            programming_numbers = programming_heading_numbers(problem_data)
             page_texts, incremental_tasks = {}, {}
             low_confidence_pages = {}
             async def schedule_pages(source_id, stored_file_id, source_filename, source_content_type,
                                      *, complete=False, end_page=None):
-                from backend.services.source_question_units import QUESTION_HEADING, source_question_units, source_page_groups
+                from backend.services.source_question_units import question_headings, source_question_units, source_page_groups
                 from backend.services.question_matching import question_number_aliases, resolve_question_match
                 saved_pages = page_texts.get(source_id, {})
                 number_ids = {alias: q_id for q_id, aliases in question_number_aliases(problem_data).items()
@@ -3831,7 +3833,7 @@ async def run_task_submission_parsing(
                 dispatched = incremental_tasks.setdefault(source_id, {})
                 prefix_parts, number = [], 1
                 while number in saved_pages:
-                    first_heading = QUESTION_HEADING.search(saved_pages[number])
+                    first_heading = next(iter(question_headings(saved_pages[number], programming_numbers=programming_numbers)), None)
                     if first_heading:
                         prefix_parts.append(saved_pages[number][:first_heading.start()])
                         break
@@ -3842,7 +3844,8 @@ async def run_task_submission_parsing(
                     if not complete:
                         return
                 prefix = "\n\n".join(prefix_parts).strip()
-                page_units = source_question_units(saved_pages, known_numbers=set(number_ids), number_key=number_ids.get)
+                page_units = source_question_units(saved_pages, known_numbers=set(number_ids), number_key=number_ids.get,
+                                                   programming_numbers=programming_numbers)
                 invalid = {number_ids[unit.number] for unit in page_units if unit.closure == "repeated_heading"}
                 if invalid - boundary_invalidations.get(source_id, set()):
                     boundary_invalidations.setdefault(source_id, set()).update(invalid)
@@ -3852,8 +3855,9 @@ async def run_task_submission_parsing(
                         invalidated_question_ids=sorted(boundary_invalidations[source_id]))
                 for unit in source_page_groups(saved_pages, source_complete=complete,
                                                source_end_page=end_page, numbered=False, check_opening=True,
+                                               programming_numbers=programming_numbers,
                                                number_key=number_ids.get):
-                    headings = list(QUESTION_HEADING.finditer(unit.text))
+                    headings = question_headings(unit.text, programming_numbers=programming_numbers)
                     if any(match.group("number") not in number_ids for match in headings):
                         # Ambiguous or unknown labels cannot prove an independent
                         # answer boundary. Retain the full source for matching.
