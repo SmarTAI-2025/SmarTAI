@@ -236,6 +236,9 @@ async def test_real_grading_preserves_code_awards_and_settles_test_fraction(monk
     assert result.score == 7.2 and [step.score for step in result.steps] == [4.2, 3]
     assert result.programming_evidence.generated_tests.passed == 7
     assert "7/10" in result.comment
+    messages = provider.ainvoke.await_args.args[0]
+    assert "No test reached the algorithm." not in messages[0].content
+    assert "algorithm_reached_by_tests" not in json.loads(messages[1].content)
 
 
 @pytest.mark.asyncio
