@@ -7,7 +7,7 @@ import re
 
 from backend.config import settings
 from backend.domain.code_output import (
-    CodeOutputQuestion, bind_code_output, blank_count, choice_key, choice_output_items, code_output_data,
+    CodeOutputQuestion, bind_code_output, blank_count, choice_key, choice_output_items, code_output_data, required_output_line,
     independent_output_steps, multiple_choice, ordered_blank_steps, selection_awards, stem_digest,
 )
 from backend.models import Correction, StepScore, TestCase
@@ -196,20 +196,6 @@ def grade_choices(problem, source, stdout, text, language):
     return _output_correction(problem, [(award, award == problem.max_score, description)], language, part=part)
 
 
-# An independently allocated format condition may accompany an executable
-# scalar value. Match affirmative whole criteria so examples and optional
-# formatting in nearby steps cannot become deductions.
-_SCALAR = r"[`'\"]?[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?[`'\"]?"
-_REQUIRED_LINE = re.compile(
-    r"(?:(?:\d+(?:\.\d+)?\s+points?\s+for\s+)|"
-    r"(?:(?:write|give|report|state|show)s?\s+(?:the\s+)?(?:(?:exact|correct|final|actual|printed)\s+)*"
-    rf"(?:output|value|result)(?:\s+as\s+{_SCALAR})?\s+on\s+))?"
-    r"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+"
-    r"(?P<quote>[`'\"]?)(?P<label>output:)(?P=quote)"
-    rf"(?:\s+and\s+(?:reporting|showing|giving|stating|containing)\s+{_SCALAR})?\.?", re.I,
-)
-
-
 @contextmanager
 def output_step(plan, *, correct, evidence, language, answer):
     """Bind one independent result step without letting a model allocate points."""
@@ -224,7 +210,7 @@ def output_step(plan, *, correct, evidence, language, answer):
         raise CodeOutputUnavailable()
     feedback = output_feedback(correct, language)
     step, = steps
-    requirement = _REQUIRED_LINE.fullmatch((step.source_quote or step.criterion).strip())
+    requirement = required_output_line(step.source_quote or step.criterion)
     if requirement:
         line = re.fullmatch(r"student:([1-9]\d*)", evidence)
         source_lines = answer.splitlines()

@@ -41,3 +41,33 @@ def test_omitted_markdown_heading_freezes_the_entire_original_section():
                      stem.replace("print(input())", "print(1)")):
         assert recognized_question_section(conflict, document, "Question 1") is None
     assert recognized_question_section(stem, document.replace("Question 2.", "Question 1."), "1") is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("caption", "mode", "options"), [
+    ("Output prediction - multiple choice", "choice", "\nA. 3\nB. 4"),
+    ("Output prediction – fill in", "blank", ""),
+    ("输出预测：简答题", "explanation", ""),
+])
+@pytest.mark.parametrize("candidate", [None, {"form": "choice", "code": "print(42)", "stdin": "42"}])
+async def test_explicit_printed_format_binds_the_original_even_without_a_model_copy(monkeypatch, caption, mode, options, candidate):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from backend.agents import ingest_agent
+
+    stem = f"Question 1. {caption}\nTrace the given program.\n```python\nprint(input())\n```\nInput: 3" + options
+    item = {"q_id": "q1", "number": "1", "type": "推理题", "stem": stem, "code_output_candidate": candidate}
+    invoke = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"problems": [item]})))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", invoke)
+    rows = await ingest_agent._extract_problems_call(stem, SimpleNamespace(provider_id="fixture"), partial_source=True)
+    assert invoke.await_count == 1
+    bound = rows["q1"]["code_output"]["source"]
+    assert (bound["form"], bound["code"], bound["stdin"]) == (mode, "print(input())\n", "3")
+
+
+def test_typed_source_needs_one_original_section_and_one_literal_input():
+    from backend.domain.code_output import explicitly_typed_output
+    stem = "Question 2. Output prediction: fill in\n```python\nprint(input())\n```\nInput: a"
+    for ambiguous in (stem+"\nInput: b", stem+"\n"+stem, stem.replace("fill in", "explain or fill in")):
+        assert explicitly_typed_output(ambiguous, ambiguous, "2") is None
+    assert explicitly_typed_output(stem, stem.replace("print(input())", "print(42)"), "2") is None

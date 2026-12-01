@@ -467,7 +467,7 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
         follow_through_strictness = (previous_rules.follow_through_strictness if previous_rules and previous_rules.follow_through_strictness is not None else
                                 context.get("rubric_generation_preferences", {}).get("follow_through_strictness"))
     from backend.domain.code_output import (
-        code_output_rubric_context, independent_output_steps, ordered_blank_steps, selection_awards,
+        bind_explanation_output_step, code_output_rubric_context, independent_output_steps, ordered_blank_steps, selection_awards,
     )
     output_context = code_output_rubric_context(problem)
     form = output_context.get("code_output_form")
@@ -500,6 +500,8 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
             raise RubricAllocationError("Only programming rubrics can allocate an aggregate test_suite award.")
         proposed = proposed.model_copy(update={"follow_through_strictness": follow_through_strictness})
         try:
+            if form == "explanation" and not output_steps:
+                proposed = bind_explanation_output_step(proposed)
             if multi_select:
                 part = independent_output_steps(proposed, 1, allow_output_marker=True)
                 step, = part.steps

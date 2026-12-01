@@ -749,3 +749,34 @@ def test_frozen_output_allocation_checks_the_original_teacher_quote_before_its_p
         with output_step(SimpleNamespace(part_rubric=rules, plan_id="p"), correct=True,
                          evidence=line, language="en", answer=student):
             assert _result_step.get()[3:5] == (earned, line)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("criterion", [
+    "State the correct final output on a line beginning with 'Output:'.",
+    "Provide the correct output value of -2.",
+    "写出程序的最终输出。",
+])
+async def test_unflagged_but_unambiguous_stdout_keeps_its_budget(monkeypatch, criterion):
+    stem, source = source_question("explanation")
+    question = (await recognize(monkeypatch, stem, source))["q1"]
+    payload = rubric_definition(question, "explanation").model_dump()
+    steps = payload["part_rubric"]["parts"][0]["steps"]
+    steps[1].update(code_output=False, criterion=criterion)
+    _, draft = generated_rubric(question, RubricDefinition.model_validate(payload))
+    bound = draft.plan.part_rubric.parts[0].steps
+    assert [(step.id, step.total_pts, step.code_output) for step in bound] == [
+        ("trace", 6, False), ("stdout", 4, True)]
+    assert bound[1].follow_through_pts == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("description", ["Explain why this output follows.", "Provide the correct output."])
+async def test_competing_or_ambiguous_explanation_steps_request_targeted_repair(monkeypatch, description):
+    stem, source = source_question("explanation")
+    question = (await recognize(monkeypatch, stem, source))["q1"]
+    payload = rubric_definition(question, "explanation").model_dump()
+    for step in payload["part_rubric"]["parts"][0]["steps"]:
+        step.update(code_output=False, criterion=description)
+    with pytest.raises(ValueError, match="exactly one independent final stdout step"):
+        generated_rubric(question, RubricDefinition.model_validate(payload))

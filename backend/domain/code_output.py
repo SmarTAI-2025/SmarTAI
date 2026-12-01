@@ -211,6 +211,28 @@ def recognized_question_section(stem, document, number):
     return None
 
 
+_PRINTED_OUTPUT_FORM = re.compile(
+    r"(?:output prediction|predict(?:ing)? the output|输出预测|预测输出)\s*[-–—:：·(（]\s*"
+    r"(?:(?P<choice>multiple[- ]choice|单项选择|选择题?)|(?P<blank>fill[- ]in(?: the blanks?)?|填空题?)|"
+    r"(?P<explanation>(?:short )?explanation|简答题?|简短解释))[)）]?\s*[.。]?", re.I)
+
+
+def explicitly_typed_output(stem, document, number):
+    """Bind an explicitly labelled answer format and its literals from the same source."""
+    if "```" not in stem:
+        return None
+    section = recognized_question_section(stem, document, number)
+    if not section:
+        return None
+    title = section.splitlines()[0].strip()
+    title = _RECOGNIZED_HEADING.sub("", title, count=1).strip(" \t.:：、题*#")
+    found = _PRINTED_OUTPUT_FORM.fullmatch(title)
+    if not found:
+        return None
+    descriptor = bind_recognized_code_output({"form": found.lastgroup}, stem=section, document=section, number=number)
+    return (section, descriptor) if descriptor.source else None
+
+
 def bind_recognized_code_output(candidate, *, stem, document, number, incomplete=False):
     """Recover model serialization differences only from one verbatim question."""
     bound = bind_code_output(candidate, stem=stem, document=document, incomplete=incomplete)
@@ -350,6 +372,51 @@ def code_output_form(problem):
         return None
     parsed = CodeOutputQuestion.model_validate(data)
     return parsed.source.form if parsed.source else None
+
+
+# An independently allocated format condition may accompany an executable
+# scalar value. Match affirmative whole criteria so examples and optional
+# formatting in nearby steps cannot become deductions.
+_SCALAR = r"[`'\"]?[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?[`'\"]?"
+_REQUIRED_LINE = re.compile(
+    r"(?:(?:\d+(?:\.\d+)?\s+points?\s+for\s+)|"
+    r"(?:(?:first\s+)?(?:write|give|report|state|show)s?\s+(?:the\s+)?(?:(?:exact|correct|final|actual|printed)\s+)*"
+    rf"(?:output|value|result)(?:\s+(?:as\s+)?{_SCALAR})?\s+on\s+))?"
+    r"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+"
+    r"(?P<quote>[`'\"]?)(?P<label>output:)(?P=quote)"
+    rf"(?:\s+and\s+(?:reporting|showing|giving|stating|containing)\s+{_SCALAR})?"
+    rf"(?:\s*\(e\.g\.,?\s*[`'\"]?output:\s*{_SCALAR}[`'\"]?\))?\.?", re.I,
+)
+
+
+def required_output_line(text):
+    lines = [line.strip().rstrip(".。") for line in text.splitlines() if line.strip()]
+    matches = [_REQUIRED_LINE.fullmatch(line) for line in lines]
+    if matches and all(matches) and len({m["label"] for m in matches}) == 1:
+        return matches[0]
+    return None
+
+
+_FINAL_OUTPUT_RULE = re.compile(
+    r"(?:(?:correctly\s+)?(?:report|state|give|write|provide|identify)s?\s+(?:the\s+)?)?"
+    r"(?:(?:correct|exact|actual|final|printed|program)\s+)*(?:stdout|output)(?:\s+value)?"
+    rf"(?:\s+(?:(?:of|as|is)\s+)?{_SCALAR})?\.?|"
+    r"(?:正确)?(?:给出|写出|指出)(?:程序的?)?(?:正确|实际|最终)?输出(?:值)?[。.]?", re.I)
+
+
+def bind_explanation_output_step(rules):
+    """Bind the unique result-only award, preserving all model and teacher allocations."""
+    if len(rules.parts) == 1 and len(rules.parts[0].steps) >= 2:
+        part, = rules.parts
+        candidates = [step.id for step in part.steps
+                      if (required_output_line(step.source_quote or step.criterion)
+                          or _FINAL_OUTPUT_RULE.fullmatch((step.source_quote or step.criterion).strip()))]
+        if len(candidates) == 1:
+            steps = tuple(step.model_copy(update={"code_output": True}) if step.id == candidates[0] else step
+                          for step in part.steps)
+            return rules.model_copy(update={"parts": (part.model_copy(update={"steps": steps}),)})
+    raise ValueError("Mark exactly one independent final stdout step with code_output=true. "
+                     "Keep the explanation and intermediate work in their own funded steps.")
 
 
 def independent_output_steps(rules, count, *, allow_output_marker=False):

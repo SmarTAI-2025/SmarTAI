@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from backend.config import settings
 from backend.services.submission_identity import FILENAME_STUDENT_ID, apply_filename_fallbacks, identity_filename
-from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context, recognized_question_section, stem_digest
+from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context, explicitly_typed_output, recognized_question_section, stem_digest
 from backend.models import (
     StudentSubmission,
     ProblemInfo,
@@ -530,7 +530,12 @@ async def _extract_problems_call(
     for q in parsed.problems:
         if partial_source:
             prob_dict[q.q_id]["source_incomplete"] = q.source_incomplete
-        if q.type == "推理题" and q.code_output_candidate is not None:
+        printed = (explicitly_typed_output(q.stem, text, q.number)
+                   if q.type == "推理题" and not (partial_source and q.source_incomplete) else None)
+        if printed:
+            stem, descriptor = printed
+            prob_dict[q.q_id].update(stem=stem, code_output=descriptor.model_dump(mode="json"))
+        elif q.type == "推理题" and q.code_output_candidate is not None:
             candidate = q.code_output_candidate
             incomplete = partial_source and q.source_incomplete
             # Freeze the whole uniquely matched section so a later integrity
