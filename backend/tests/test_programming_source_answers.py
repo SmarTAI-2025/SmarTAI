@@ -297,9 +297,49 @@ def test_only_matching_question_heading_can_precede_one_code_fence():
     answer = f"Q4 — Programming\n\n```python\n{code}```"
     assert _source(answer, question_number="Q4") == code
     assert _source("Q4\n" + code, question_number="Q4") == "Q4\n" + code
-    for text in (answer.replace("Q4", "Q3"), answer + "\n```python\npass\n```"):
-        with pytest.raises(ValueError, match="programming_ambiguous_code_blocks"):
-            _source(text, question_number="Q4")
+    with pytest.raises(ValueError, match="programming_question_heading_mismatch"):
+        _source(answer.replace("Q4", "Q3"), question_number="Q4")
+    with pytest.raises(ValueError, match="programming_ambiguous_code_blocks"):
+        _source(answer + "\n```python\npass\n```", question_number="Q4")
+
+
+@pytest.mark.parametrize("heading", ["Q4 — Programming", "Q4 ———— Programming", "$Q4$", "Q4 - Programming", "### Q4", "**第4题：编程题**", "Q4:"])
+@pytest.mark.parametrize("fence", ["", "```", "~~~~", "````"])
+def test_document_heading_and_fence_leave_the_submitted_code_verbatim(heading, fence):
+    from backend.services.programming_runs import _source
+    # A real syntax error in the body must survive document extraction.
+    source = "if not xs:\n    return []\n"
+    body = f"{fence}python\n{source}{fence}\n" if fence else source
+    content = f"{heading}\n{body}"
+    if heading.startswith("#") and not fence:
+        assert _source(content, question_number="4") == _source(content, question_number="3") == content
+    else:
+        assert _source(content, question_number="4") == source
+        with pytest.raises(ValueError, match="programming_(question_heading_mismatch|ambiguous_code_blocks)"):
+            _source(content, question_number="3")
+
+
+def test_separate_tilde_blocks_are_not_a_single_submission():
+    from backend.services.programming_runs import _source
+    with pytest.raises(ValueError, match="programming_ambiguous_code_blocks"):
+        _source("~~~python\na = 1\n~~~\n~~~python\nb = 2\n~~~")
+    source = 's = """example\n~~~\n"""\ndef f(x): return ~~~x\n'
+    assert _source(source, question_number="4") == source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("filename", "expected"), [("answer.py", "syntax_error"), ("answer.md", "success")])
+async def test_fenced_source_is_literal_only_in_a_source_file(filename, expected):
+    from backend.models import StudentAnswerInfo
+    from backend.tests.test_programming_run_evidence import question, case, grade
+    from backend.tools.code_interpreter import run_sandbox
+    p = question([case()])
+    text = "```python\ndef add(a, b): return a + b\n```\n"
+    answer, = source_answers(filename, text, {p.q_id: p.model_dump()}, {p.q_id})
+    evidence = await grade(p, "student", None, run_sandbox, answer=StudentAnswerInfo(**answer))
+    result, = evidence.report.results
+    assert result.exit_reason == expected
+    assert result.passed is (filename == "answer.md")
 
 
 def test_photo_of_code_can_be_reviewed_and_then_executed(client_registry, monkeypatch):

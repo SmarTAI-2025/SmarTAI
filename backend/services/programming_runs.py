@@ -197,19 +197,40 @@ def programming_run(registry, grading_setup):
         _current.reset(token)
 
 
+_ENCLOSING_FENCE = re.compile(
+    r"\s*(?P<fence>(?P<marker>`|~)(?P=marker){2,})(?P<language>python|py|c\+\+|cpp|c|java)?[ \t]*\r?\n"
+    r"(?P<source>.*?)^[ \t]*(?P=fence)(?P=marker)*[ \t]*\s*",
+    re.DOTALL | re.MULTILINE | re.IGNORECASE,
+)
+
+
 def _source(content, *, question_number=None):
-    # Remove only a single enclosing markup fence. A source file, including
-    # leading indentation or comments containing backticks, stays byte-for-byte.
+    """Remove document markup only when it identifies one answer unambiguously."""
     candidate = content
+    plain_source = content
     if question_number:
         from backend.services.teacher_score_constraints import normalize_question_number
         heading, _, body = content.lstrip().partition("\n")
-        label = re.sub(r"\s*[-–—:：]\s*(?:programming(?: question)?|编程题)\s*$", "", heading, flags=re.I)
-        if normalize_question_number(label) == normalize_question_number(question_number):
+        title = re.sub(r"^#{1,6}[ \t]+", "", heading.strip())
+        title = re.sub(r"\*\*([^*]+)\*\*", r"\1", title)
+        title = re.sub(r"^\$([^$]+)\$$", r"\1", title)
+        label = re.sub(r"\s*[-–—:：]+\s*(?:programming(?: question)?|编程题)\s*$", "", title, flags=re.I)
+        number = normalize_question_number(label)
+        # A bare Q4 may itself be a Python expression. Only a fence or an
+        # explicit document label distinguishes a heading from source.
+        # An unfenced Markdown heading is also a valid Python comment. Keep it
+        # in untagged legacy modules, including a .txt recognized as Python.
+        comment = heading.strip().startswith("#")
+        explicit = not comment and (title != heading.strip() or label != title or title.endswith((":", "：")))
+        if number == normalize_question_number(question_number):
             candidate = body
-    fenced = re.fullmatch(r"\s*```(python|py|c\+\+|cpp|c|java)?[^\S\n]*\r?\n(.*?)^[ \t]*```\s*", candidate,
-                          flags=re.DOTALL | re.MULTILINE | re.IGNORECASE)
-    language, source = fenced.groups() if fenced else (None, content)
+            if explicit:
+                plain_source = body
+        elif explicit and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", number):
+            raise ValueError("programming_question_heading_mismatch")
+    fenced = _ENCLOSING_FENCE.fullmatch(candidate)
+    language = fenced["language"] if fenced else None
+    source = fenced["source"] if fenced else plain_source
     if has_markup_fence(source, python=(language or "python").lower() in {"python", "py"}):
         raise ValueError("programming_ambiguous_code_blocks")
     return source
@@ -676,7 +697,9 @@ async def evidence_for_answer(*, problem: ProblemInfo, answer: StudentAnswerInfo
     from backend.skills.programming import _detect_language
     state = _current.get() or ProgrammingRun(provider)
     try:
-        code = _source(answer.content, question_number=problem.number if not set(answer.flag) & SOURCE_LANGUAGE_FLAGS else None)
+        code = answer.content
+        if SOURCE_LANGUAGE_FLAGS.isdisjoint(answer.flag):
+            code = _source(code, question_number=problem.number)
     except ValueError:
         return ProgrammingEvidence("unavailable", answer.content, [], reason="programming_mapping_invalid")
     if "recognition_manual_pending" in answer.flag:
