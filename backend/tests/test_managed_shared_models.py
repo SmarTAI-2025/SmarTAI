@@ -168,11 +168,12 @@ async def test_real_protocol_rotation_and_settlement(admin, monkeypatch, schedul
         assert calls[0][0] != calls[1][0]
         payload = calls[0][1]
         if provider == "gemini":
-            assert payload["generationConfig"] == {"maxOutputTokens":32768,"thinkingConfig":{"thinkingLevel":"LOW"}}
+            assert payload["generationConfig"] == {"thinkingConfig":{"thinkingLevel":"LOW"}}
         elif provider == "anthropic":
             assert payload["output_config"] == {"effort":"high"}
         else:
             assert payload["reasoning_effort"] == "high"
+            assert "max_completion_tokens" not in payload
         with session_scope() as session:
             charges = session.scalars(select(SharedModelChargeRecord)).all()
             assert {r.cost_nano_usd for r in charges} == {expected}
@@ -417,7 +418,10 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
         if request.url.path.endswith("/input_tokens"):
             assert count_status is not None
             return httpx.Response(count_status, json={"input_tokens": 1_100_000})
-        assert json.loads(request.content)["model"] == "gpt-5.2"
+        payload = json.loads(request.content)
+        assert payload["model"] == "gpt-5.2"
+        if count_status != 200:
+            assert (payload.get("max_completion_tokens") or payload.get("max_tokens")) == 256
         return httpx.Response(200, json={"model":"gpt-5.2",
             "choices":[{"message":{"content":"OK"}, "finish_reason":"stop"}],
             "usage":{"prompt_tokens":200_000,"completion_tokens":5,"total_tokens":200_005,
@@ -475,3 +479,27 @@ def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdra
         check_owner_dispatch("other", second)
     finish("other", second, rejected=True)
     assert options() == []
+
+
+@pytest.mark.asyncio
+async def test_uncounted_call_preserves_the_ordinary_output_request(admin, monkeypatch, scheduler):
+    conn, (key,) = add(admin, provider="deepseek")
+    identity = publish(admin, conn, key, model="deepseek-chat")
+    outputs = []
+
+    async def upstream(request):
+        assert request.url.path.endswith("/chat/completions")
+        body = json.loads(request.content)
+        outputs.append(body.get("max_tokens"))
+        return httpx.Response(200, json={"model":body["model"],"choices":[{"message":{"content":"OK"}}],
+            "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,
+                     "prompt_tokens_details":{"cached_tokens":0}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        async def transport(self):
+            return client
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        provider = registry().get(identity)
+        for output in (None, 128):
+            assert (await provider.ainvoke([HumanMessage(content="Q")], max_output_tokens=output)).content == "OK"
+    assert outputs == [None, 128]

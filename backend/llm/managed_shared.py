@@ -110,7 +110,7 @@ class ManagedSharedProvider(SafeRelayProvider):
         return response
 
 
-async def invoke_managed(selected, transport, owner, messages, maximum, route):
+async def invoke_managed(selected, transport, owner, messages, requested_output, route):
     from backend.llm.shared_weekly import _reserve_when_available, _UpstreamCreditExhausted
     from backend.llm.providers import ProviderRequestError
     from backend.services.submission_work_budget import wait_for_admission
@@ -120,15 +120,22 @@ async def invoke_managed(selected, transport, owner, messages, maximum, route):
     check_count_eligibility(owner)
     selected._relay_client = transport._relay_client
     inputs = await count_free_input(selected, messages, route)
+    # Use the normal operation's output request when supplied. Without a
+    # free count the provision is accounting only, never a relay parameter.
+    default_output = 4096 if selected.wire_protocol == "anthropic_messages" else 32768
+    provision = default_output if requested_output is None else requested_output
     charge_id, maximum = await wait_for_admission(_reserve_when_available(
-        selected, owner, inputs, maximum, route))
+        selected, owner, inputs, provision, route))
     selected.owner, selected.charge_id, selected.route = owner, charge_id, route
     selected.submitted = False
     # Share this immutable URL's HTTP connection pool. Credentials live only in
     # per-request headers, never the transport's defaults or registry snapshot.
     selected.activity_provider = transport
     try:
-        return await selected.ainvoke(messages, max_output_tokens=maximum)
+        output = requested_output
+        if inputs is not None and (requested_output is not None or maximum < provision):
+            output = maximum
+        return await selected.ainvoke(messages, max_output_tokens=output)
     except BaseException as exc:
         rejected = not selected.submitted or _request_definitely_rejected(exc)
         finish(owner, charge_id, rejected=rejected)

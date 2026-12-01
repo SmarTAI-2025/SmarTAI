@@ -34,7 +34,6 @@ class _UpstreamCreditExhausted(ProviderRequestError):
 async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
     if not getattr(provider.config, "shared_model_id", None):
         raise ModelQuotaError("shared_pool_billing_unavailable")
-    maximum = 32768 if max_output_tokens is None else max_output_tokens
     minimum = 1
     waiting_for_key = False
     rejected_ids = set()
@@ -58,7 +57,7 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
         selected = build_configured_provider(provider.config.model_copy(update={"api_key": route.secret}),
                                              stored=None, shared_pool=True)
         try:
-            return await invoke_managed(selected, provider, owner, messages, maximum, route)
+            return await invoke_managed(selected, provider, owner, messages, max_output_tokens, route)
         except RouteChanged as exc:
             # Only local admission can request reselection, before paid generation.
             minimum = exc.minimum
