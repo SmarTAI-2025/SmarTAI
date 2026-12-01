@@ -251,8 +251,22 @@ def source_bound_definition(definition, source, *, check_labels=True, singleton_
                 # Exact source constraint; it does not depend on the model's proposal.
                 proposal["nonblank_floor"] = {"pts": float(floors.pop())}
         from backend.services.part_rubric import RubricPart, canonical_label
-        expected_labels = [p["label"] for p in (source.get("question_structure") or {}).get("subparts", [])]
+        source_parts = (source.get("question_structure") or {}).get("subparts", [])
+        expected_labels = [part["label"] for part in source_parts]
         children = proposal.get("parts")
+        if source_parts and isinstance(children, list):
+            labels_by_id = {part["subpart_id"]: part["label"] for part in source_parts if part.get("subpart_id")}
+            children = proposal["parts"] = list(children)
+            for index, child in enumerate(children):
+                if not isinstance(child, dict) or child.get("label") not in (None, ""):
+                    continue
+                # Both fields can carry a source ID. Infer a display label only
+                # when the model identifies one destination without a conflict.
+                scoring_id = child.get("id")
+                identity = child.get("subpart_id") or scoring_id
+                if (isinstance(identity, str) and identity in labels_by_id
+                        and (not isinstance(scoring_id, str) or scoring_id not in labels_by_id or scoring_id == identity)):
+                    children[index] = {**child, "label": labels_by_id[identity]}
         if (not expected_labels and not children and (proposal.get("steps") or proposal.get("deductions"))):
             # With one known destination, part-only fields have exactly
             # one owner. Preserve every rule and validate the nested result
