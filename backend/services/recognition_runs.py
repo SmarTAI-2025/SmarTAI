@@ -37,6 +37,7 @@ from backend.services.recognition_results import RecognitionResultService
 from backend.tools.pdf_evidence import MAX_IMAGE_INPUT_BYTES, MAX_INPUT_BYTES
 
 OPERATION_TYPE = "recognition_harness_v2"
+TRUNCATED_READ_RETRY = "confirmed-visual-truncation-v1"
 _RENEWABLE_LEASE_SECONDS = 300
 _RENEWABLE_HEARTBEAT_SECONDS = 60
 
@@ -78,14 +79,19 @@ def _truncated_locator_key(row):
     return None
 
 
-def _truncated_submission_read_keys(assembly):
+def _retry_hash(key, retry_key):
+    return hashlib.sha256(f"{key}:explicit-retry:{retry_key}".encode()).hexdigest()
+
+
+def truncated_visual_read_keys(assembly):
     batch = assembly.raw.read_batch if assembly is not None else None
     if batch is None:
         return []
     return [
         record.identity.key for unit, record in zip(batch.units, batch.provenance, strict=True)
         if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
-            and record.origin == "dispatch" and record.artifact_id and not unit.submission_may_exist
+            and record.artifact_id and not unit.submission_may_exist
+            and unit.candidate.status in {"ok", "empty"} and not unit.candidate.safe_error_code
             and unit.candidate.finish_reason == "length"
             and unit.requested_output_tokens == unit.candidate.output_tokens == 4096)
     ]
@@ -302,11 +308,13 @@ class RecognitionRunService:
         caps = engine.capabilities if engine is not None else None
         hashes = [final_cache_identity(request, capabilities=caps, prompt_version=prompt_version,
                                       workflow_version=2).key for request in requests]
-        retries = {key: hashlib.sha256(f"{key}:explicit-retry:{retry_key}".encode()).hexdigest()
+        retries = {key: _retry_hash(key, retry_key)
                    for key in hashes} if retry_key is not None else {}
+        automatic = {key: _retry_hash(key, TRUNCATED_READ_RETRY) for key, req in zip(hashes, requests)
+                     if retry_key is None and req.purpose == "problems" and req.policy.enable_repair}
         rows = await run_in_threadpool(self.repository.find_operations_by_hashes,
             assignment_id=assignment_id, owner_id=authorized_owner_id, operation_type=OPERATION_TYPE,
-            input_hashes=hashes + list(retries.values()))
+            input_hashes=hashes + list(retries.values()) + list(automatic.values()))
         counts = {"patch": 0, "empty_recovery": 0}
         for request, key in zip(requests, hashes):
             row = rows.get(key)
@@ -314,6 +322,10 @@ class RecognitionRunService:
                 row = rows.get(retries[key])
             if row is None:
                 continue
+            recovered = rows.get(automatic.get(key))
+            if recovered is not None:
+                counts.setdefault("truncated_pages", []).extend(request.pages or [])
+                counts["empty_recovery"] += len((recovered.payload or {}).get("truncated_read_keys") or [])
             if request.purpose == "submissions" and request.policy.version == "submission-truncated-page-v1":
                 # Preserve a pending or completed reread's place in the same window after restart.
                 counts.setdefault("truncated_pages", []).extend(request.pages or ([1] if request.source.content_type.startswith("image/") else []))
@@ -414,15 +426,15 @@ class RecognitionRunService:
             # Preserve the failed checkpoint and its uncertain-call evidence.
             # A stable parent attempt gives one retry child; successful leaf
             # artifacts keep their original identity and can still be reused.
-            retry_hash = hashlib.sha256(f"{identity.key}:explicit-retry:{retry_key}".encode()).hexdigest()
+            retry_hash = _retry_hash(identity.key, retry_key)
             retry_payload = dict(identity_key=identity.key, binding=binding.model_dump(), retry_origin_id=row.id)
             truncated_key = _truncated_locator_key(row)
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
-            if (request.purpose == "submissions" and row.status == "needs_review"
+            if (request.purpose in {"problems", "submissions"} and row.status == "needs_review"
                     and caps is not None and caps.bounded_output_tokens):
                 restored = await self._restored(row, request, identity, status="needs_review")
-                if keys := _truncated_submission_read_keys(restored.assembly):
+                if keys := truncated_visual_read_keys(restored.assembly):
                     retry_payload["truncated_read_keys"] = keys
             row, _ = await _storage_step(run_in_threadpool(
                 self.repository.create_operation, assignment_id=assignment_id, owner_id=authorized_owner_id,

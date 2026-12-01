@@ -274,8 +274,9 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
             return QuestionSourceRead(text, summary, stored_file_id)
         timed_request = apply_source_timeout_profile(request, engine=engine, timeout_profile=timeout_profile,
                                                      total_pages=total_pages)
-        run = await service.run(
-            timed_request, content, engine=engine, prompt_version=PROMPT_VERSION, authorized_owner_id=owner_id, binding=binding,
+        from backend.services.question_source_batches import read_with_truncation_recovery
+        run = await read_with_truncation_recovery(
+            service, timed_request, content, engine=engine, prompt_version=PROMPT_VERSION, authorized_owner_id=owner_id, binding=binding,
             retry_key=retry_key, acknowledge_pending_retry=acknowledge_pending_retry,
         )
         if media_type == "application/pdf" and allow_vision and engine is not None and run.safe_error_code == "provider_vision_not_supported":

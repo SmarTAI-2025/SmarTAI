@@ -241,9 +241,9 @@ async def test_explicit_retry_reuses_successful_pages_without_replaying_on_refre
 @pytest.mark.parametrize("purpose,total_budget,retry_limit", [
     ("submissions", 32768, 8192),
     ("submissions", 6000, 6000),
-    ("problems", 32768, 4096),
+    ("problems", 32768, 8192),
 ])
-async def test_explicit_retry_spends_more_only_on_a_truncated_submission_read(
+async def test_explicit_retry_spends_more_only_on_a_truncated_visual_read(
     tmp_path, purpose, total_budget, retry_limit,
 ):
     service, req, data, engine = runner(tmp_path, pdf=True, pages=2)
@@ -270,7 +270,7 @@ async def test_explicit_retry_spends_more_only_on_a_truncated_submission_read(
     assert [(unit.page_number, unit.max_output_tokens) for unit in engine.reads] == [
         (1, 4096), (2, 4096), (2, retry_limit)]
     assert retried.assembly.raw.read_batch.provenance[0].origin == "cache_hit"
-    assert retried.assembly.document.coverage.failed_pages == ([] if purpose == "submissions" else [2])
+    assert retried.assembly.document.coverage.failed_pages == []
     assert (await service.run(req, data, **args)).operation_id == retried.operation_id
     assert len(engine.reads) == 3
 
@@ -340,3 +340,34 @@ def test_durable_budget_pending_unknown_duplicate_and_limits():
         authorize_dispatch(checkpoint, **{**args, "now": 800})
     with pytest.raises(RecognitionError):
         operation_usage(done, now=float("nan"))
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish,token_budget,expected_calls", [
+    ("length", 32768, 3), ("refused", 32768, 2), ("length", 9000, 2),
+])
+async def test_question_read_recovers_confirmed_truncation_once_and_preserves_other_pages(tmp_path, finish, token_budget, expected_calls):
+    from backend.services.question_source_batches import read_with_truncation_recovery
+
+    service, req, data, engine = runner(tmp_path, pdf=True, pages=2)
+    req = req.model_copy(update={"purpose": "problems", "policy": RecognitionPolicyV1(force_visual=True, max_patches=0, max_output_tokens=token_budget)})
+
+    async def read(unit):
+        engine.reads.append(unit)
+        bad = unit.page_number == 2 and unit.max_output_tokens == 4096
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=10,
+            status="empty" if bad else "ok", text="" if bad else f"Q{unit.page_number}. x = -2",
+            output_tokens=4096 if bad else 2, finish_reason=finish if bad else "stop")
+
+    engine.recognize = read
+    options = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id)
+    result = await read_with_truncation_recovery(service, req, data, **options)
+    assert len(engine.reads) == expected_calls
+    if expected_calls == 3:
+        assert [(x.page_number, x.max_output_tokens) for x in engine.reads] == [(1, 4096), (2, 4096), (2, 8192)]
+        assert result.assembly.document.coverage.failed_pages == []
+        assert result.current_usage.output_tokens == 4100
+        saved = await service.saved_page_extras([req], **options)
+        assert saved["empty_recovery"] == 1
+    again = await read_with_truncation_recovery(service, req, data, **options)
+    assert len(engine.reads) == expected_calls
+    assert again.current_usage.total_calls == 0
