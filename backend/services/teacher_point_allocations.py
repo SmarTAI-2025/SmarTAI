@@ -513,7 +513,9 @@ def bind_step_conditions(parts, ordinary, anchors):
                     r"必须|须|要求|只有|仅当|未|缺|漏|不得分|should|must|required|only if|without|unless",
                     condition, re.I
                 )):
-                    raise ValueError(f"{part.id}/{step.id}: quote the teacher's required condition.")
+                    raise ValueError(f"{part.id}/{step.id}: quote the teacher's required condition. "
+                                     "Use required_conditions only for a teacher rule that withholds this step’s credit. "
+                                     "Put ordinary task instructions in criterion and omit that gate.")
                 if condition in unresolved:
                     continue
                 if any(condition in values for identity, values in requirements.items() if identity != key):

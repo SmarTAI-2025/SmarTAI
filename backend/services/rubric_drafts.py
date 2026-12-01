@@ -466,6 +466,48 @@ _OPEN_PROOF_RULE = {
 }
 
 
+def _bind_question_instructions(rules, problem):
+    """Keep quoted task instructions in the step text, without creating a teacher score gate."""
+    from backend.services.math_source_evidence import match_source_quote
+    from backend.services.part_rubric import canonical_label
+
+    structure = problem.get("question_structure") or {}
+    source_parts = {canonical_label(p["label"]): p["stem"] for p in structure.get("subparts", ())}
+    shared = structure.get("shared_stem") if source_parts else problem.get("stem")
+    bound = []
+    for part in rules.parts:
+        source = (shared or "") + "\n" + source_parts.get(canonical_label(part.label, problem.get("number")), "")
+        # Only the source prose can supply an instruction. A string literal
+        # or a comment inside a displayed program cannot set scoring policy.
+        prose = re.split(r"(?m)^[ \t]*(?:```|~~~)", source)[::2]
+        steps = []
+        for step in part.steps:
+            text = step.criterion
+            remaining = []
+            for condition in step.required_conditions:
+                matches = [(chunk, m) for chunk in prose if (m := match_source_quote(chunk, condition))]
+                if len(matches) != 1:
+                    remaining.append(condition)
+                    continue
+                chunk, match = matches[0]
+                # Check the complete source line: the proposed quote might end
+                # just before the teacher states a scoring consequence.
+                line = chunk[:match.start].rsplit("\n", 1)[-1] + match.text + chunk[match.end:].split("\n", 1)[0]
+                if re.search(r"\b(?:points?|marks?|credit|scores?|deduct\w*|penalt\w*)\b|"
+                             r"得分|给分|扣分|加分|计分|零分|[\d一二三四五六七八九十]\s*分", line, re.I):
+                    remaining.append(condition)
+                    continue
+                quote = match.text
+                if not match_source_quote(text, quote):
+                    text += "\n" + quote
+            if len(remaining) < len(step.required_conditions):
+                step = type(step).model_validate({**step.model_dump(), "criterion": text,
+                                                  "required_conditions": remaining})
+            steps.append(step)
+        bound.append(part.model_copy(update={"steps": tuple(steps)}))
+    return rules.model_copy(update={"parts": tuple(bound)})
+
+
 def generated_rubric(problem: dict, definition: RubricDefinition, *, language="zh", previous_rules=None,
                      verified_policy_ids=(), verified_policy_checks=(), follow_through_strictness=None,
                      check_step_granularity=True):
@@ -498,6 +540,8 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
             raise RubricAllocationError("Only programming rubrics can allocate an aggregate test_suite award.")
         proposed = definition.part_rubric.model_copy(update={"follow_through_strictness": follow_through_strictness})
         try:
+            if not original and any(step.required_conditions for part in proposed.parts for step in part.steps):
+                proposed = _bind_question_instructions(proposed, problem)
             if multi_select:
                 part = independent_output_steps(proposed, 1, allow_output_marker=True)
                 step, = part.steps
