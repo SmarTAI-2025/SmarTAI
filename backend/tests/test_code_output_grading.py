@@ -335,6 +335,19 @@ async def grade_fixture(monkeypatch, problem, answers, *, stdout, program=PROGRA
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("stdout", "answers", "expected"), [
+    ("2 3\n", ["Question 1\n2 3", "Q1\n`2 3`", "Question 2\n2 3",
+               "Question 1\n2   3", "Question 1\n2,3", "Question 1\n"], [10, 10, 0, 0, 0, 0]),
+    ("Question 1\n2 3\n", ["Question 1\n2 3", "2 3"], [10, 0]),
+])
+async def test_only_matching_document_heading_can_prefix_the_literal_output(monkeypatch, stdout, answers, expected):
+    stem, candidate = source_question("blank")
+    question = (await recognize(monkeypatch, stem, candidate))["q1"]
+    rows, _ = await grade_fixture(monkeypatch, reviewed_problem(question, "blank"), answers, stdout=stdout)
+    assert [row.ai_score for row in rows] == expected
+
+
+@pytest.mark.asyncio
 async def test_choice_with_content_markings_and_conflicting_selection(monkeypatch):
     stem, candidate = source_question("choice")
     question = (await recognize(monkeypatch, stem, candidate))["q1"]

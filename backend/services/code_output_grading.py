@@ -132,12 +132,23 @@ def grade_blanks(problem, source, stdout, text, language):
             _require_unambiguous_legacy_rule(problem)
     except ValueError as exc:
         raise CodeOutputUnavailable() from exc
+    # Ingestion retains the question heading in the recognized answer. A program
+    # may itself print that heading, so prefer a literal match before removing it.
+    submitted = submitted_stdout(text)
+    if not compare_stdout(stdout, submitted):
+        from backend.services.source_question_units import QUESTION_HEADING
+        from backend.services.teacher_score_constraints import normalize_question_number
+        first, newline, remaining = text.lstrip().partition("\n")
+        heading = QUESTION_HEADING.fullmatch(first)
+        if (newline and heading and not heading["title"].strip()
+                and normalize_question_number(heading["number"]) == normalize_question_number(problem.number)):
+            submitted = submitted_stdout(remaining)
     if count == 1:
-        correct = bool(text.strip()) and compare_stdout(stdout, submitted_stdout(text))
+        correct = bool(submitted) and compare_stdout(stdout, submitted)
         return _output_correction(problem, [(problem.max_score if correct else 0, correct, "")], language, part=part)
 
     expected = stdout.split()
-    provided = submitted_stdout(text).split() if text.strip() else [""] * count
+    provided = submitted.split() if submitted.strip() else [""] * count
     if len(expected) != count or len(provided) != count:
         raise CodeOutputUnavailable()
     awards = []
