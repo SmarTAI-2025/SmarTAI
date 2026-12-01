@@ -484,3 +484,17 @@ def test_distinct_numbered_programs_are_bound_to_the_requested_question():
                       text + "\nprint(10)", text + "\n```python\npass\n```"):
         with pytest.raises(ValueError):
             _source(ambiguous, question_number="4")
+
+
+@pytest.mark.parametrize("body", [
+    "Q5\nQ4\n{first}",
+    "Q4\n{first}\nQ5",
+    "{first}\nQ5",
+    "Q3\nQ4\n{first}\nQ5\n{second}\n{third}",
+    "Q4\n{first}\n{second}\nQ5",
+])
+def test_orphaned_headings_do_not_bind_surrounding_code(body):
+    from backend.services.programming_runs import _source
+    blocks = {key: f"```python\nprint({i})\n```" for i, key in enumerate(("first", "second", "third"))}
+    with pytest.raises(ValueError):
+        _source(body.format(**blocks), question_number="4")

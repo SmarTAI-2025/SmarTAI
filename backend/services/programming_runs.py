@@ -225,8 +225,9 @@ def _document_program(content, question_number):
     if not blocks:
         return None
     selected, seen = [], set()
-    label, end = None, 0
+    end = 0
     for block in [*blocks, None]:
+        label = None
         outside = content[end:block.start() if block else len(content)]
         for line in outside.splitlines():
             line = line.strip()
@@ -236,6 +237,8 @@ def _document_program(content, question_number):
             number, separator, caption = re.match(r"^(.*?)(\s*[-–—:：]+\s*|$)(.*)$", title).groups()
             if _DOCUMENT_LABEL.fullmatch(number) and (
                     not caption or re.fullmatch(r"programming(?: question)?|编程题", caption, re.I)):
+                if label is not None or block is None:
+                    return None  # Every heading must belong to its own following block.
                 label = normalize_question_number(number)
                 if label in seen:
                     return None
@@ -251,7 +254,7 @@ def _document_program(content, question_number):
         if not label or label == target:
             selected.append(block)
         end = block.end()
-    if len(selected) == 1 and (len(blocks) == 1 or len(seen) == len(blocks)):
+    if len(selected) == 1:
         block, = selected
         if not has_markup_fence(block["source"], python=(block["language"] or "python").lower() in {"python", "py"}):
             return block["source"]
