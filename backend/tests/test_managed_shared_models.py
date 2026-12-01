@@ -1,0 +1,249 @@
+"""End-to-end administration, publication, dispatch and metering with a controlled upstream."""
+from datetime import datetime
+import json
+
+import httpx
+import pytest
+from langchain_core.messages import HumanMessage
+
+from backend.config import settings
+from backend.db.model_quota_models import SharedModelChargeRecord
+from backend.db.session import session_scope
+from backend.db.shared_image_repository import shared_image_evidence
+from backend.llm.managed_shared import ManagedSharedProvider, normalized_usage
+from backend.llm.registry import ExpertRegistry, SharedPoolLimitError
+from backend.services.model_quota import ModelQuotaError
+from backend.services.shared_weekly_budget import actual_charge, weekly_usage
+from backend.tests.test_admin_business_config import client, headers, save
+from backend.tests.test_admin_shared_keys import keys, PATH, change
+from backend.tests.test_provider_response_deadlines import scheduler  # noqa: F401
+
+PRICE = dict(input_rate=100, cached_rate=20, write_rate=150, output_rate=500,
+             max_input=1000, max_output=2000)
+
+
+@pytest.fixture
+def admin(keys, monkeypatch):
+    monkeypatch.setattr(settings, "shared_pool_enabled", True)
+    def view():
+        return keys.get(PATH, headers=headers()).json()
+    def write(action, **data):
+        result = change(keys, {"action": action, **data}, view()["version"])
+        assert result.status_code == 200, result.text
+        return view()
+    return view, write
+
+
+def add(admin, provider="openai", label="private", count=1):
+    view, write = admin
+    result = write("create_connection", label=label, provider_type=provider)
+    conn = next(c for c in result["connections"] if c["label"] == label)
+    ids = []
+    for i in range(count):
+        name = label + str(i)
+        state = write("add", connection_id=conn["id"], label=name, secret="synthetic-" + name, limit_cents=None)
+        ids.append(next(k["id"] for k in state["keys"] if k["label"] == name))
+    return conn["id"], ids
+
+
+def publish(admin, conn, key, model="gpt-5.2", effort=None, public="Shared model"):
+    view, write = admin
+    state = write("publish", connection_id=conn, key_id=key, model=model,
+                  public_name=public, reasoning_effort=effort, tariff=PRICE)
+    return next(m["id"] for c in state["connections"] if c["id"] == conn for m in c["models"]
+                if m["model"] == model and m["reasoning_effort"] == effort)
+
+
+def registry():
+    return ExpertRegistry(shared_owner_id="teacher")
+
+
+def options():
+    return registry().list_configs()
+
+
+def test_exact_key_offers_and_privacy(admin):
+    view, write = admin
+    conn, (first, second) = add(admin, count=2)
+    assert options() == []
+    a = publish(admin, conn, first)
+    b = publish(admin, conn, second, effort="high")
+    assert [r["provider_id"] for r in options()] == [a]
+    public = json.dumps(options())
+    for secret in ("synthetic-", "private", "api.openai.com", "gpt-5.2", "openai_chat", conn):
+        assert secret not in public
+    write("mode", mode="round_robin")
+    assert {r["provider_id"] for r in options()} == {a, b}
+    other, (third,) = add(admin, label="elsewhere")
+    c = publish(admin, other, third)
+    reg = registry()
+    assert len({shared_image_evidence("teacher", reg.get(i).config, text_probe=True).provider_type for i in (a,b,c)}) == 3
+    write("set_offer", id=first, model_id=a, enabled=False)
+    write("set_enabled", id=third, enabled=False)
+    assert [r["provider_id"] for r in options()] == [b]
+    write("remove", id=second)
+    assert options() == []
+    with session_scope() as session:
+        w = weekly_usage(session, "teacher")
+        assert w["remaining_usd"] == w["limit_usd"] == 0
+
+
+def test_multiple_models_on_one_key_and_dispatch_kill_switch(admin, monkeypatch):
+    from backend.services.shared_keys import check_dispatch_route, select_route
+
+    _, write = admin
+    connection, (key,) = add(admin)
+    first = publish(admin, connection, key, public="First")
+    second = publish(admin, connection, key, model="gpt-4.1", public="Second")
+    assert {o["provider_id"] for o in options()} == {first, second}
+    write("set_offer", id=key, model_id=second, enabled=False)
+    assert [o["provider_id"] for o in options()] == [first]
+    route = select_route(config=registry().get(first).config)
+    monkeypatch.setattr(settings, "shared_pool_enabled", False)
+    with pytest.raises(ModelQuotaError, match="shared_pool_disabled"):
+        check_dispatch_route(route)
+
+
+def test_expiry_inheritance_and_last_microsecond(admin, client):
+    conn, (key,) = add(admin)
+    publish(admin, conn, key)
+    assert save(client, {"shared_pool_valid_through":"2026-11-30"}).status_code == 200
+    def allowance(time):
+        with session_scope() as session:
+            return weekly_usage(session, "teacher", now=datetime.fromisoformat(time))["remaining_usd"]
+    assert allowance("2026-11-30T15:59:59.999999+00:00") == 5
+    assert allowance("2026-11-30T16:00:00+00:00") == 0
+    assert save(client, {"shared_pool_valid_through": ""}, user="teacher").status_code == 200
+    assert allowance("2026-12-01T00:00:00+00:00") == 5
+    assert save(client, {"shared_pool_valid_through": None}, user="teacher").status_code == 200
+    assert allowance("2026-12-01T00:00:00+00:00") == 0
+
+
+@pytest.mark.parametrize("provider,model,effort,body,expected", [
+    ("openai","gpt-5.2","high", {"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,
+                 "prompt_tokens_details":{"cached_tokens":4}}}, 3180),
+    ("anthropic","claude-sonnet-5","high", {"content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn",
+        "usage":{"input_tokens":6,"cache_read_input_tokens":4,"cache_creation_input_tokens":3,"output_tokens":5}},3630),
+    ("gemini","gemini-3.8-flash","low", {"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}],
+        "usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":4,"thoughtsTokenCount":5,
+                         "candidatesTokenCount":2,"totalTokenCount":17}},4180),
+])
+@pytest.mark.asyncio
+async def test_real_protocol_rotation_and_settlement(admin, monkeypatch, scheduler, provider, model, effort, body, expected):
+    from sqlalchemy import select
+    view, write = admin
+    conn, (a,b) = add(admin, provider=provider, count=2)
+    identity = publish(admin,conn,a,model,effort)
+    write("set_offer", id=b, model_id=identity, enabled=True)
+    write("mode", mode="round_robin")
+    calls = []
+    async def upstream(request):
+        headers = request.headers
+        calls.append((headers.get("authorization") or headers.get("x-api-key") or headers.get("x-goog-api-key"),
+                      json.loads(request.content)))
+        name = "modelVersion" if provider == "gemini" else "model"
+        return httpx.Response(200,json={**body, name:model})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        for owner in ("teacher", "other"):
+            p = ExpertRegistry(shared_owner_id=owner).get(identity)
+            response = await p.ainvoke([HumanMessage(content="hello")])
+            assert response.content == "OK" and response.model == "Shared model"
+        assert calls[0][0] != calls[1][0]
+        payload = calls[0][1]
+        if provider == "gemini":
+            assert payload["generationConfig"] == {"maxOutputTokens":2000,"thinkingConfig":{"thinkingLevel":"LOW"}}
+        elif provider == "anthropic":
+            assert payload["output_config"] == {"effort":"high"}
+        else:
+            assert payload["reasoning_effort"] == "high"
+        with session_scope() as session:
+            charges = session.scalars(select(SharedModelChargeRecord)).all()
+            assert {r.cost_nano_usd for r in charges} == {expected}
+            assert {r.shared_key_id for r in charges} == {a,b}
+        write("set_offer", id=b, model_id=identity, enabled=False)
+        write("remove", id=a)
+        with pytest.raises(SharedPoolLimitError):
+            await p.ainvoke([HumanMessage(content="stale")])
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize("usage", [{}, {"prompt_tokens":False,"completion_tokens":3,"total_tokens":3},
+                                 {"prompt_tokens":4,"completion_tokens":3,"total_tokens":6},
+                                 {"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"prompt_cache_hit_tokens":5}])
+def test_unknown_usage_is_not_free(usage):
+    with pytest.raises(ModelQuotaError):
+        facts = normalized_usage("openai_chat_completions", {"model":"m","usage":usage}, "m", PRICE)
+        actual_charge("m",facts,PRICE)
+
+
+def test_existing_environment_and_old_admin_client_can_publish_without_rekeying(admin):
+    view, write = admin
+    legacy = view()["keys"][0]
+    assert legacy["source"] == "environment" and legacy["offers"] == {}
+    assert view()["connections"][0]["endpoint_identity"] == "https://api.openai.com/v1"
+    state = write("add", secret="synthetic-old-client", label="old", limit_cents=100)
+    old = next(k for k in state["keys"] if k["label"] == "old")
+    assert legacy["connection_id"] == old["connection_id"] and not options()
+    published = publish(admin, legacy["connection_id"], old["id"])
+    assert options()[0]["provider_id"] == published
+
+
+@pytest.mark.asyncio
+async def test_oversize_or_uncertain_payment_never_resends(admin, scheduler, monkeypatch):
+    from sqlalchemy import select
+    view, write = admin
+    conn, (key, spare) = add(admin, count=2)
+    identity = publish(admin, conn, key)
+    write("set_offer", id=spare, model_id=identity, enabled=True)
+    sent = []
+    async def upstream(request):
+        sent.append(request.url.path)
+        return httpx.Response(200,json={"model":"gpt-5.2","choices":[{"message":{"content":"OK"}}]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider,"_relay_client",transport)
+        p = registry().get(identity)
+        with pytest.raises(SharedPoolLimitError,match="request_too_large"):
+            await p.ainvoke([HumanMessage(content="x"*1200)])
+        assert not sent
+        with pytest.raises(SharedPoolLimitError,match="usage_unavailable"):
+            await p.ainvoke([HumanMessage(content="test")])
+        assert len(sent) == 1
+    with session_scope() as s:
+        charge = s.scalars(select(SharedModelChargeRecord)).one()
+        assert charge.state == "unknown" and charge.cost_nano_usd is None and charge.reserved_nano_usd > 0
+
+
+def test_relay_catalogs_are_scoped_to_each_key(admin, monkeypatch):
+    from backend.api import experts
+    from backend.llm.model_discovery import ModelCatalog
+    from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
+    from backend.services.shared_keys import select_route
+    view, write = admin
+    monkeypatch.setattr(settings,"custom_provider_endpoints_enabled",True)
+    monkeypatch.setattr(experts,"resolve_public_endpoint",lambda _: None)
+    catalogs = {"access-a":[{"id":"duplicate","reasoning_efforts":["low"]}],
+                "access-b":[{"id":"duplicate","reasoning_efforts":["high"]}]}
+    monkeypatch.setattr(experts,"_discovery",lambda owner,typ,base,wire,key: ModelCatalog(catalogs[key],"ready"))
+    state = write("create_connection",provider_type="openai",label="private relay",base_url="https://openrouter.ai/api/v1")
+    conn = next(c["id"] for c in state["connections"] if c["label"]=="private relay")
+    for secret in catalogs:
+        state = write("add",connection_id=conn,label=secret,secret=secret,limit_cents=1000)
+        key = next(k["id"] for k in state["keys"] if k["label"]==secret)
+        state = write("refresh_models",connection_id=conn,key_id=key)
+        assert next(k for k in state["keys"] if k["id"]==key)["catalog"] == catalogs[secret]
+        publish(admin,conn,key,"duplicate",catalogs[secret][0]["reasoning_efforts"][0])
+    write("mode",mode="round_robin")
+    ps = registry().list_available()
+    assert len(ps)==2
+    for p in ps:
+        assert is_user_defined_provider_endpoint(p.config.provider_type,p.config.base_url,p.config.wire_protocol)
+        route = select_route(config=p.config)
+        assert catalogs[route.secret][0]["reasoning_efforts"] == [p.config.reasoning_effort]
+        _, payload = p._provider._request_parts([HumanMessage(content="OK")], max_output_tokens=256)
+        assert payload["reasoning"] == {"effort":p.config.reasoning_effort}

@@ -29,7 +29,7 @@ class SharedImageEvidence:
 
 def shared_image_fingerprint(config: ProviderConfig) -> str:
     endpoint, protocol = _route_identity(config)
-    content = json.dumps([config.provider_type, config.model, endpoint, protocol, config.api_key]).encode()
+    content = json.dumps([config.provider_type, config.model, endpoint, protocol, config.shared_evidence_revision or config.api_key]).encode()
     # Persist only an irreversible keyed identity, never the shared credential.
     return hmac.new(settings.jwt_secret.encode(), content, hashlib.sha256).hexdigest()
 
@@ -53,6 +53,8 @@ def shared_image_evidence(owner: str, config: ProviderConfig, *, create: bool = 
     slot = f"openai:{config.model}" if config.provider_type == "openai" and config.model in SHARED_OPENAI_MODELS else config.provider_type
     # Reuse the bounded evidence record in a separate namespace, so text
     # checks never replace image evidence and no credential is duplicated.
+    if config.shared_model_id:
+        slot = config.shared_model_id
     if text_probe:
         slot = "text:" + slot
     with session_scope() as session:

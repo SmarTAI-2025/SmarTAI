@@ -57,7 +57,7 @@ def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkey
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0039_merge_byok_shared_keys"]
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0040_shared_connections"]
     assert {
         "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
         "user_storage_configuration", "byok_connections", "shared_keys",
@@ -262,7 +262,7 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0039_merge_byok_shared_keys"
+        "0040_shared_connections"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")
@@ -1404,5 +1404,38 @@ def test_weekly_ledger_migration_preserves_legacy_daily_and_sol_counts(tmp_path,
             assert ("shared_model_charges" in inspect(engine).get_table_names()) == (target == "head")
             with engine.connect() as connection:
                 assert connection.execute(text("SELECT requests, estimated_input_tokens, sol_requests, sol_estimated_input_tokens FROM model_daily_usage")).one() == (7,100,3,40)
+    finally:
+        engine.dispose()
+
+
+
+def test_shared_connection_upgrade_preserves_legacy_key_and_unsettled_hold(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    url = f"sqlite:///{tmp_path / 'managed-upgrade.db'}"
+    cfg = _alembic_config(url, monkeypatch)
+    command.upgrade(cfg, "0039_merge_byok_shared_keys")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO shared_keys (id, label, position, enabled, ciphertext, nonce,
+                                         limit_cents, spent_nano_usd, held_nano_usd)
+                VALUES ('old', 'Existing', 1, true, 'old-ciphertext', 'old-nonce', 321, 12, 34)
+            """))
+            conn.execute(text("""
+                INSERT INTO closed_account_key_holds (id, key_id, model, reserved_nano_usd)
+                VALUES ('hold', 'old', 'original-model', 34)
+            """))
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            assert conn.execute(text("""
+                SELECT k.id, k.ciphertext, k.nonce, k.limit_cents, k.spent_nano_usd, k.held_nano_usd,
+                       c.provider_type, c.base_url, k.offers, h.reserved_nano_usd
+                FROM shared_keys k JOIN shared_connections c ON k.connection_id = c.id
+                JOIN closed_account_key_holds h ON h.key_id = k.id
+            """)).one() == ("old", "old-ciphertext", "old-nonce", 321, 12, 34,
+                            "openai", "https://api.openai.com/v1", None, 34)
+            assert conn.execute(text("SELECT count(*) FROM shared_models")).scalar_one() == 0
     finally:
         engine.dispose()

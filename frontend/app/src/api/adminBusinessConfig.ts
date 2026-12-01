@@ -1,6 +1,6 @@
 import { apiClient } from "./client";
 
-export type BusinessConfigKey = "shared_pool_weekly_limit_cents" | "allowed_email_domains" | "email_verification_resend_seconds" | "email_verification_hourly_email_limit" | "email_verification_hourly_ip_limit" | "unfinished_source_quota_bytes" | "knowledge_storage_quota_bytes" | "shared_pool_daily_request_limit" | "shared_pool_daily_estimated_token_limit" | "history_query_llm_daily_limit";
+export type BusinessConfigKey = "shared_pool_valid_through" | "shared_pool_weekly_limit_cents" | "allowed_email_domains" | "email_verification_resend_seconds" | "email_verification_hourly_email_limit" | "email_verification_hourly_ip_limit" | "unfinished_source_quota_bytes" | "knowledge_storage_quota_bytes" | "shared_pool_daily_request_limit" | "shared_pool_daily_estimated_token_limit" | "history_query_llm_daily_limit";
 export interface BusinessConfigField {
   effective: string | number;
   source: "user_override" | "global_override" | "settings" | "default";

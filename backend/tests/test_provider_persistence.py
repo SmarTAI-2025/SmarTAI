@@ -321,7 +321,7 @@ def test_missing_provider_master_key_never_hides_existing_byok_or_uses_shared_po
     assert "sk-shared-must-not-be-used" not in response.text
 
 
-def test_missing_provider_master_key_keeps_shared_pool_for_owner_without_byok(
+def test_missing_provider_master_key_does_not_publish_environment_key(
     monkeypatch,
 ):
     owner = "missing-master-key-no-record"
@@ -351,9 +351,7 @@ def test_missing_provider_master_key_keeps_shared_pool_for_owner_without_byok(
 
     assert response.status_code == 200
     providers = response.json()
-    assert len(providers) == 3
-    assert all(p["is_shared"] for p in providers)
-    assert {p["model"] for p in providers} == {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol"}
+    assert providers == []
     assert "sk-shared-test-only" not in response.text
 
 

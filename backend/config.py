@@ -109,15 +109,17 @@ class Settings(BaseSettings):
     history_query_llm_cooldown_seconds: float = 10.0
 
     # ─── Shared environment model pool safety ───────────────────────
-    # BYOK remains the default.  Environment keys are invisible to ordinary
-    # teachers unless this explicit kill switch is enabled.  When enabled,
-    # Weekly shared billing uses official usage; legacy daily admission remains
-    # available only through the explicit daily_estimated mode.
+    # Registered teachers can use explicitly published models with weekly billing.
+    # The retired environment presets are available only to isolated test replays.
     shared_pool_enabled: bool = False
     shared_pool_quota_mode: Literal["weekly_usd", "daily_estimated"] = "weekly_usd"
     shared_pool_weekly_limit_cents: int = Field(default=500, ge=0)
     shared_pool_daily_request_limit: int = 100
     shared_pool_daily_estimated_token_limit: int = 100_000
+
+    @property
+    def legacy_shared_daily_replay(self) -> bool:
+        return self.runtime_environment == "test" and self.shared_pool_quota_mode == "daily_estimated"
 
     # Anonymous Frontier uses its own switch and durable global
     # budget. Enabling it never enables shared fallback for registered teachers.

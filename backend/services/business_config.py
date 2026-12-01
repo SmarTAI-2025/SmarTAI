@@ -6,6 +6,7 @@ The caller's transaction is reused for quota admission and email rate checks.
 from __future__ import annotations
 
 import ipaddress
+from datetime import date
 from dataclasses import dataclass
 from typing import Any
 from sqlalchemy import literal, select, union_all
@@ -25,7 +26,8 @@ MODEL_KEYS = frozenset(("shared_pool_daily_request_limit", "shared_pool_daily_es
 DEFAULTS.update(shared_pool_daily_request_limit=100, shared_pool_daily_estimated_token_limit=100000, history_query_llm_daily_limit=20)
 DEFAULTS["shared_pool_weekly_limit_cents"] = 500
 STORAGE_KEYS = frozenset(("unfinished_source_quota_bytes", "knowledge_storage_quota_bytes"))
-USER_CONFIG_KEYS = STORAGE_KEYS | MODEL_KEYS
+DEFAULTS["shared_pool_valid_through"] = ""
+USER_CONFIG_KEYS = STORAGE_KEYS | MODEL_KEYS | {"shared_pool_valid_through"}
 BOUNDS = {
     "shared_pool_weekly_limit_cents": (0, 1000000),
     "shared_pool_daily_request_limit": (-1, 1000000),
@@ -47,6 +49,10 @@ def validate_changes(changes: dict[str, Any], *, user_scope: bool = False) -> di
     for key, value in changes.items():
         if value is None:
             result[key] = None
+        elif key == "shared_pool_valid_through":
+            if value != "" and (not isinstance(value, str) or date.fromisoformat(value).isoformat() != value):
+                raise ValueError("Use a calendar date YYYY-MM-DD")
+            result[key] = value
         elif key == "allowed_email_domains":
             result[key] = validate_domains(value)
         else:

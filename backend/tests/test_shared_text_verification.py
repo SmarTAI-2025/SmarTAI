@@ -30,6 +30,8 @@ async def test_weekly_probe_rejects_unusable_output_but_settles_real_usage(meter
     monkeypatch.setattr(settings, "openai_api_key", provider.config.api_key)
     monkeypatch.setattr(settings, "custom_provider_verification_cooldown_seconds", 0)
     provider.config.base_url = settings.openai_api_base
+    from backend.services import shared_connections
+    monkeypatch.setattr(shared_connections, "published_configs", lambda owner=None: [provider.config])
     with pytest.raises(HTTPException) as error:
         await experts.verify_provider(LUNA, OWNER, SimpleNamespace(get=lambda _:provider))
     expected = "expert_verification_" + code

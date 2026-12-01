@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Card, SectionHeader } from "@/components/ui/Card";
 
 const labels: Record<BusinessConfigKey, string> = {
+  shared_pool_valid_through: "共享额度有效至（UTC+8，含当天）",
   shared_pool_weekly_limit_cents: "共享模型每周金额（美元）",
   shared_pool_daily_request_limit: "共享模型每日请求次数",
   shared_pool_daily_estimated_token_limit: "共享模型每日估算输入 token",
@@ -34,6 +35,7 @@ function initialDraft(config: BusinessConfiguration): Draft {
   return Object.fromEntries(Object.entries(config.fields).map(([key, field]) => [key, { inherit: field.override === null, text: inputValue(key, field.override ?? field.effective) }]));
 }
 function displayValue(key: BusinessConfigKey, value: string | number) {
+  if (key === "shared_pool_valid_through") return value || "长期有效";
   if (key === "allowed_email_domains") return value === "" ? "全部拒绝" : value === "*" ? "允许全部域名" : String(value);
   if (key === "shared_pool_weekly_limit_cents") return `$${(Number(value) / 100).toFixed(2)}`;
   if (value === -1) return "无限制";
@@ -52,7 +54,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
   const retry = useRef<{ serialized: string; key: string } | null>(null);
   const userScope = snapshot.scope === "user";
   const sharedKeys: BusinessConfigKey[] = snapshot.shared_quota_mode === "weekly_usd"
-    ? ["shared_pool_weekly_limit_cents"] : ["shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit"];
+    ? ["shared_pool_weekly_limit_cents", "shared_pool_valid_through"] : ["shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit"];
   const changedKeys = (Object.keys(snapshot.fields) as BusinessConfigKey[]).filter(key => {
     if (sharedOnly && !sharedKeys.includes(key)) return false;
     const field = snapshot.fields[key]!, item = draft[key]!;
@@ -73,7 +75,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
     for (const key of changedKeys) {
       const item = draft[key]!, bounds = snapshot.fields[key]!.bounds;
       if (item.inherit) changes[key] = null;
-      else if (key === "allowed_email_domains") changes[key] = item.text;
+      else if (key === "allowed_email_domains" || key === "shared_pool_valid_through") changes[key] = item.text;
       else if (key === "shared_pool_weekly_limit_cents") {
         const cents = Math.round(Number(item.text) * 100);
         if (!/^\d+(?:\.\d{1,2})?$/.test(item.text) || !Number.isSafeInteger(cents) || (bounds && (cents < bounds[0] || cents > bounds[1]))) {
@@ -115,7 +117,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
   const modelGroup = snapshot.shared_quota_applicable === false ? {
     title: "任务 Ask 日额度", hint: "Demo 临时账号使用全平台共用的 Demo 日额度，无法单独设置共享 API 费用限额。",
     keys: ["history_query_llm_daily_limit"] as BusinessConfigKey[],
-  } : snapshot.shared_quota_mode === "weekly_usd" ? { title: "共享模型周额度", hint: "三个模型共用，每周一新加坡时间 00:00 重置。0 禁止共享调用。按 OpenAI 真实用量和官方价格结算；个人 BYOK 独立。任务 Ask 仍使用每日次数上限。", keys: ["shared_pool_weekly_limit_cents", "history_query_llm_daily_limit"] as BusinessConfigKey[] } : groups[3];
+  } : snapshot.shared_quota_mode === "weekly_usd" ? { title: "共享模型周额度", hint: "已开放模型共用周金额，每周一 UTC+8 00:00 重置。截止日全天有效，留空长期有效。金额与日期可分别覆盖或继承。", keys: ["shared_pool_weekly_limit_cents", "shared_pool_valid_through", "history_query_llm_daily_limit"] as BusinessConfigKey[] } : groups[3];
   const visibleGroups = sharedOnly ? [{ ...modelGroup, keys: sharedKeys }] : userScope ? [{ ...groups[2], title: "该用户的存储覆盖" }, modelGroup] : [...groups.slice(0, 3), modelGroup];
   return <form onSubmit={event => void submit(event)} className="space-y-5" aria-label={userScope ? "用户配额表单" : "全局配置表单"}>
     {visibleGroups.map(group => <Card key={group.title} id={!userScope ? ({ "注册规则": "registration-rules", "邮件发送限制": "mail-limits", "用户存储配额": "default-quotas", "模型日额度": "model-limits", "共享模型周额度": "model-limits" } as Record<string, string>)[group.title] : undefined} className="scroll-mt-6 space-y-5">
@@ -124,7 +126,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
         const field = snapshot.fields[key]!, item = draft[key]!, usage = snapshot.usage?.[key];
         return <div key={key} className="space-y-2 border-t pt-4">
           <label className="grid gap-2 text-sm font-medium"><span>{labels[key]}</span>
-            <input className="h-10 w-full rounded-md border bg-background px-3 font-normal disabled:bg-muted" value={item.text} disabled={item.inherit || busy} inputMode={key === "allowed_email_domains" ? "text" : key === "shared_pool_weekly_limit_cents" ? "decimal" : "numeric"} maxLength={key === "allowed_email_domains" ? 4096 : 16} onChange={e => change(key, { inherit: false, text: e.target.value })} />
+            <input type={key === "shared_pool_valid_through" ? "date" : "text"} className="h-10 w-full rounded-md border bg-background px-3 font-normal disabled:bg-muted" value={item.text} disabled={item.inherit || busy} inputMode={key === "allowed_email_domains" ? "text" : key === "shared_pool_weekly_limit_cents" ? "decimal" : "numeric"} maxLength={key === "allowed_email_domains" ? 4096 : 16} onChange={e => change(key, { inherit: false, text: e.target.value })} />
           </label>
           <p className="break-words text-sm text-muted-foreground">当前生效：{displayValue(key, field.effective)} · 来源：{sources[field.source]}</p>
           {usage && <p className="text-sm">已占用 {usage.used_bytes.toLocaleString()} 字节（含预留 {usage.reserved_bytes.toLocaleString()} 字节）{usage.used_bytes > usage.limit_bytes ? "，已超过当前配额，新增占用将被拒绝。" : "。"}</p>}

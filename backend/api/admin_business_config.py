@@ -78,7 +78,7 @@ def _view(session, owner=None):
             "model_quota_note": "UTC 00:00 重置；持久化调用准入计数，失败/中断不退回，SDK 内部重试不重复计数；估算输入 token 不代表实际 token 或费用。",
         }
         if settings.shared_pool_quota_mode == "weekly_usd":
-            result["read_only"]["model_quota_note"] = "三个共享模型共用周金额，每周一新加坡时间 00:00 重置。按 OpenAI 真实用量和官方价格结算；未知用量保留预留。旧日额度配置不在此模式中生效。任务 Ask 仍按每日次数计量。"
+            result["read_only"]["model_quota_note"] = "已开放模型共用周金额，每周一 UTC+8 00:00 重置。按上游用量和已配置单价结算，未知用量保留预留。旧日额度配置不在此模式中生效。任务 Ask 仍按每日次数计量。"
     return result
 
 

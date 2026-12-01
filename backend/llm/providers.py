@@ -456,7 +456,7 @@ class BaseProvider(ABC):
 
     @property
     def provider_id(self) -> str:
-        return f"{self.provider_type}:{self.model}"
+        return self.config.shared_model_id or f"{self.provider_type}:{self.model}"
 
     def _endpoint_breaker(self) -> _EndpointBreaker:
         key = endpoint_key(self.config)
@@ -1242,6 +1242,7 @@ def _assemble_chat_stream(body: str) -> dict[str, Any]:
     usage: dict[str, Any] = {}
     finish_reason = None
     done = False
+    model = None
     try:
         for event in re.split(r"\r?\n\r?\n", body):
             data = "\n".join(line[5:].lstrip() for line in event.splitlines() if line.startswith("data:"))
@@ -1251,6 +1252,10 @@ def _assemble_chat_stream(body: str) -> dict[str, Any]:
                 done = True
                 break
             chunk = json.loads(data)
+            if chunk.get("model"):
+                if model is not None and chunk["model"] != model:
+                    raise ValueError("inconsistent stream model")
+                model = chunk["model"]
             if chunk.get("error"):
                 raise ValueError("stream error")
             if isinstance(chunk.get("usage"), dict):
@@ -1268,7 +1273,7 @@ def _assemble_chat_stream(body: str) -> dict[str, Any]:
             raise ValueError("incomplete stream")
     except (ValueError, TypeError, AttributeError) as exc:
         raise ProviderRequestError("provider_response_invalid") from exc
-    return {"choices": [{"message": {"content": "".join(chunks)}, "finish_reason": finish_reason}], "usage": usage}
+    return {"model": model, "choices": [{"message": {"content": "".join(chunks)}, "finish_reason": finish_reason}], "usage": usage}
 
 
 class SafeRelayProvider(BaseProvider):
@@ -1554,6 +1559,9 @@ def build_provider(config: ProviderConfig) -> BaseProvider:
     """Construct a protocol adapter. Product callers use registry.build_configured_provider."""
     protocol = effective_wire_protocol(config.provider_type, config.wire_protocol)
     normalized_config = config.model_copy(update={"wire_protocol": protocol})
+    if config.shared_model_id:
+        from backend.llm.managed_shared import ManagedSharedProvider
+        return ManagedSharedProvider(normalized_config)
     if is_user_defined_provider_endpoint(
         normalized_config.provider_type,
         normalized_config.base_url,

@@ -35,6 +35,7 @@ OWNER = User(id="teacher", username="teacher")
 
 @pytest.fixture
 def presets(client, monkeypatch):
+    monkeypatch.setattr(settings, "shared_pool_quota_mode", "daily_estimated")
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
     monkeypatch.setattr(settings, "openai_api_key", "synthetic-platform-key")
     monkeypatch.setattr(settings, "openai_api_base", "https://api.openai.com/v1")
@@ -290,3 +291,21 @@ def test_migration_preserves_existing_aggregate_and_starts_subcounts_at_zero(tmp
     with engine.connect() as connection:
         assert tuple(connection.execute(text("SELECT requests,estimated_input_tokens,sol_requests,sol_estimated_input_tokens FROM model_daily_usage")).one()) == (7, 999, 0, 0)
     engine.dispose()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["production", "development"])
+async def test_old_daily_setting_cannot_expose_unpublished_models_outside_replays(presets, monkeypatch, environment):
+    old = presets.get(LUNA)
+    personal = own()
+    monkeypatch.setattr(settings, "runtime_environment", environment)
+    fresh = registries._build_scoped_registry(OWNER)
+    assert [item["provider_id"] for item in fresh.list_configs()] == [personal.id]
+    account = usage()
+    assert account["shared_pool_enabled"] is False
+    assert account["shared_weekly"]["remaining_usd"] == 0
+    with pytest.raises(registries.SharedPoolLimitError):
+        await old.ainvoke([HumanMessage(content="stale daily selection")])
+    demo = registries.shared_provider_configs(frontier_demo=True)
+    assert [config.provider_type for config in demo] == ["gemini"]

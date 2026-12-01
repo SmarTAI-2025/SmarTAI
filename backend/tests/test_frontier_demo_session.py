@@ -151,8 +151,7 @@ def test_demo_only_exposes_and_invokes_gemini_when_other_server_keys_exist(enabl
     with pytest.raises(ProviderRequestError, match="provider_auth_failed"):
         asyncio.run(provider.ainvoke([HumanMessage(content="failed request")]))
     teacher = registries._build_scoped_registry(User(id="teacher-unconfigured", username="teacher", password_hash=""))
-    assert {p.provider_type for p in teacher.list_available()} == ({"openai"} if shared_enabled else set())
-    assert teacher.count() == (3 if shared_enabled else 0)
+    assert teacher.list_available() == []  # No key/model combination was published.
 
 
 def test_demo_uses_current_tasks_with_owner_isolation_and_no_teacher_privileges(enabled):

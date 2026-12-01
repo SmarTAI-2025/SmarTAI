@@ -160,3 +160,37 @@ def test_managed_shared_key_cap_serializes_distinct_owners(pg_database):
             return 0
     with ThreadPoolExecutor(2) as executor:
         assert sorted(executor.map(attempt, ("user-a", "user-b"))) == [0, 1000]
+
+
+def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch):
+    from backend.config import settings
+    from backend.db.models import UserRecord
+    from backend.db.session import session_scope
+    from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyPool, SharedModel
+    from backend.services.shared_keys import KeyRoute, detach_unsettled_key_holds
+    from backend.services.model_quota import ModelQuotaError
+    from backend.services.shared_weekly_budget import reserve, finish
+    from backend.tests.test_shared_weekly_budget import usage
+    monkeypatch.setattr(settings, "shared_pool_enabled", True)
+    monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
+    name = "m" * 200
+    price = dict(input_rate=100,cached_rate=20,write_rate=150,output_rate=500,max_input=1000,max_output=256)
+    with session_scope() as s:
+        s.add(UserRecord(id="pg-owner",username="pg-owner",role="teacher",password_hash="unused"))
+        s.add(SharedKeyPool(id="openai",version=1))
+        s.add(SharedConnection(id="c",label="fixture",provider_type="openai",endpoint_identity="https://api.openai.com/v1",
+                               wire_protocol="openai_chat_completions"))
+        s.flush()
+        s.add(SharedModel(id="long",connection_id="c",model=name,public_name="model",tariff=price))
+        s.add(SharedKey(id="k",connection_id="c",offers={"long":True},label="key",position=0,ciphertext="unused"))
+    charge, _ = reserve("pg-owner", name, 1000, key_route=KeyRoute("k",1,"unused",price,"long"),max_output_tokens=256)
+    with session_scope() as s:
+        detach_unsettled_key_holds(s, "pg-owner")
+        s.get(SharedModel,"long").tariff = {**price,"output_rate":900}
+        s.delete(s.get(UserRecord,"pg-owner"))
+    for _ in range(2):
+        with pytest.raises(ModelQuotaError,match="owner_unavailable"):
+            finish("pg-owner", charge, usage=usage(100,10,4,3))
+    with session_scope() as s:
+        key = s.get(SharedKey,"k")
+        assert key.held_nano_usd == 0 and key.spent_nano_usd == 14830

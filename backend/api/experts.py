@@ -670,7 +670,8 @@ async def verify_provider(
                 status.HTTP_403_FORBIDDEN,
                 detail={"code": "custom_provider_endpoints_disabled"},
             )
-        _check_custom_probe_limit(current.id, "verify_text")
+        if not shared:
+            _check_custom_probe_limit(current.id, "verify_text")
 
     def persist_verification(state: str, checked_at: float, error_code: str | None = None) -> bool:
         if shared:

@@ -8,13 +8,22 @@ from sqlalchemy import func, select, text
 from backend.config import settings
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.session import session_scope
-from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyPool
+from backend.db.shared_key_models import ClosedAccountKeyHold, SharedConnection, SharedKey, SharedKeyPool, SharedModel
 from backend.security.secrets import EncryptedSecret, decrypt_secret
 from backend.services.model_quota import ModelQuotaError
 
 POOL_ID = "openai"
 ENV_ID = "environment"
+LEGACY_CONNECTION_ID = "legacy-official-openai"
 NANO_PER_CENT = 10_000_000
+
+
+def legacy_connection():
+    from backend.llm.provider_catalog import catalog_entry
+    official = catalog_entry("openai")
+    return SharedConnection(id=LEGACY_CONNECTION_ID, label="OpenAI 官方（原共享池）", provider_type="openai",
+                            endpoint_identity=official.default_base_url, wire_protocol=official.wire_protocol,
+                            base_url=official.default_base_url, cursor=0)
 
 
 def environment_key():
@@ -52,7 +61,7 @@ def pool_identity():
         pool = session.get(SharedKeyPool, POOL_ID)
         if pool is None:
             return None
-        rows = [row for row in inventory(session) if usable(row)]
+        rows = [row for row in inventory(session) if row.connection_id in (None, LEGACY_CONNECTION_ID) and usable(row)]
         if not rows or settings.shared_pool_quota_mode != "weekly_usd":
             return ""
         if len(rows) == 1 and rows[0].id == ENV_ID and rows[0].ciphertext is None:
@@ -70,6 +79,8 @@ class KeyRoute:
     id: str
     version: int
     secret: str = field(repr=False)
+    tariff: dict | None = None
+    model_id: str | None = None
 
 
 class RouteChanged(Exception):
@@ -78,27 +89,44 @@ class RouteChanged(Exception):
         self.minimum = minimum
 
 
-def select_route(minimum=1, *, rejected_ids=frozenset()):
+def select_route(minimum=1, *, rejected_ids=frozenset(), config=None):
     with session_scope() as session:
         if session.bind.dialect.name == "sqlite":
             session.execute(text("BEGIN IMMEDIATE"))
         pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
         if pool is None:
+            if config is not None:
+                raise ModelQuotaError("shared_pool_billing_unavailable")
             return None
-        configured = [row for row in inventory(session) if usable(row)]
+        connection_id, tariff, rotation = None, None, pool
+        if config is not None:
+            from backend.services.shared_connections import active_offers, allowed, minimum_charge
+            model = session.get(SharedModel, config.shared_model_id)
+            connection = session.get(SharedConnection, model.connection_id) if model else None
+            if (not connection or not allowed(connection) or
+                    (model.model, model.reasoning_effort, connection.provider_type, connection.base_url, connection.wire_protocol)
+                    != (config.model, config.reasoning_effort, config.provider_type, config.base_url, config.wire_protocol)):
+                raise ModelQuotaError("shared_pool_billing_unavailable")
+            connection_id, tariff, rotation = connection.id, model.tariff, connection
+            minimum = max(minimum, minimum_charge(tariff))
+        configured = [row for row in inventory(session) if (row.connection_id == connection_id or (config is None and row.connection_id == LEGACY_CONNECTION_ID)) and usable(row)]
+        if config is not None:
+            configured = [k for k, m, _ in active_offers(session) if m.id == config.shared_model_id]
+            if not configured and any(m.id == config.shared_model_id for _, m, _ in active_offers(session, include_pending=True)):
+                raise ModelQuotaError("shared_pool_budget_pending")
         rows = [row for row in configured if not row.upstream_exhausted and row.id not in rejected_ids]
         if configured and not rows:
             raise ModelQuotaError("provider_quota_exceeded")
         if pool.mode == "round_robin" and rows:
-            start = pool.cursor % len(rows)
+            start = rotation.cursor % len(rows)
             rows = rows[start:] + rows[:start]
         for index, row in enumerate(rows):
             balance = available(row)
             if balance is not None and balance < minimum:
                 continue
             if pool.mode == "round_robin":
-                pool.cursor = (pool.cursor + index + 1) % len(rows)
-            return KeyRoute(row.id, pool.version, credential(row))
+                rotation.cursor = (rotation.cursor + index + 1) % len(rows)
+            return KeyRoute(row.id, pool.version, credential(row), tariff, config.shared_model_id if config else None)
         # A concurrent generation may release unused funds. Unknown usage never
         # grants new capacity and must not make callers wait indefinitely.
         for row in rows:
@@ -115,6 +143,8 @@ def check_dispatch_route(route):
     # after all queue/authorization waits for both counting and generation.
     with session_scope() as session:
         pool = session.get(SharedKeyPool, POOL_ID)
+        if route and route.model_id and (not settings.shared_pool_enabled or settings.shared_pool_quota_mode != "weekly_usd"):
+            raise ModelQuotaError("shared_pool_disabled")
         if (pool.version if pool else None) != (route.version if route else None):
             raise RouteChanged()
 
@@ -132,18 +162,28 @@ def mark_upstream_exhausted(route):
             pool.version += 1
 
 
+def bounded_output(maximum, remaining, output_rate):
+    if remaining < 0:
+        return 0
+    return min(maximum, remaining // output_rate) if output_rate else maximum
+
+
 def reserve_key(session, route, input_hold, output_rate, maximum):
     pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     if pool is None and route is None:
         return maximum
     if route is None or pool is None or pool.version != route.version:
         raise RouteChanged()
+    if route.model_id:
+        from backend.services.shared_connections import active_offers
+        if not any(k.id == route.id and m.id == route.model_id for k, m, _ in active_offers(session)):
+            raise RouteChanged()
     row = session.get(SharedKey, route.id)
     if row is None or not usable(row) or row.upstream_exhausted:
         raise RouteChanged()
     balance = available(row)
     if balance is not None:
-        maximum = min(maximum, (balance - input_hold) // output_rate)
+        maximum = bounded_output(maximum, balance - input_hold, output_rate)
     if maximum < 16:
         raise RouteChanged(input_hold + 16 * output_rate)
     row.held_nano_usd += input_hold + maximum * output_rate
@@ -182,4 +222,4 @@ def detach_unsettled_key_holds(session, owner):
         Charge.owner_id == owner, Charge.state.in_(("reserved", "unknown")))
     for charge in session.scalars(charges):
         session.add(ClosedAccountKeyHold(id=closed_hold_id(owner, charge.id), key_id=charge.shared_key_id,
-                                         model=charge.model, reserved_nano_usd=charge.reserved_nano_usd))
+                                         model=charge.model, tariff=charge.tariff, reserved_nano_usd=charge.reserved_nano_usd))

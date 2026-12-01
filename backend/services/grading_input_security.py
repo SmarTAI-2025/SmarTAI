@@ -85,6 +85,8 @@ def _shared_provider_row(provider_id: str, *, frontier_demo: bool = False) -> di
         # Provider implementations use this descriptive id for environment
         # configs. Keep matching deliberately narrow; unknown ids fail closed.
         expected_ids = {f"{provider_type}:{model}", f"{provider_type}/{model}"}
+        if config.shared_model_id:
+            expected_ids = {config.shared_model_id}
         if provider_id not in expected_ids:
             continue
         return {
@@ -92,8 +94,8 @@ def _shared_provider_row(provider_id: str, *, frontier_demo: bool = False) -> di
             "provider_type": provider_type,
             "model": model,
             "base_url": config.base_url,
-            "endpoint_identity": catalog_entry(provider_type).default_base_url,
-            "wire_protocol": catalog_entry(provider_type).wire_protocol,
+            "endpoint_identity": config.endpoint_identity or catalog_entry(provider_type).default_base_url,
+            "wire_protocol": config.wire_protocol or catalog_entry(provider_type).wire_protocol,
             "secret_digest": hashlib.sha256(config.api_key.encode("utf-8")).hexdigest(),
             "scope": "shared",
         }

@@ -90,17 +90,18 @@ async def _send(route, method, **payload):
 
 
 async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
-    if (provider.provider_type != "openai" or provider.model not in PRICES or
+    managed = bool(provider.config.shared_model_id)
+    if not managed and (provider.provider_type != "openai" or provider.model not in PRICES or
             (provider.config.base_url or "https://api.openai.com/v1").rstrip("/") != "https://api.openai.com/v1"):
         raise ModelQuotaError("shared_pool_billing_unavailable")
     maximum = 128000 if max_output_tokens is None else max_output_tokens
-    payload = {"model": provider.model, "input": response_input(messages)}
+    payload = {} if managed else {"model": provider.model, "input": response_input(messages)}
     minimum = 1
     waiting_for_key = False
     rejected_ids = set()
     while True:
         try:
-            route = select_route(minimum, rejected_ids=rejected_ids)
+            route = select_route(minimum, rejected_ids=rejected_ids, **({"config": provider.config} if managed else {}))
         except ModelQuotaError as exc:
             if str(exc) != "shared_pool_budget_pending":
                 raise
@@ -119,6 +120,9 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
             selected = build_configured_provider(provider.config.model_copy(update={"api_key": route.secret}),
                                                  stored=None, shared_pool=True)
         try:
+            if managed:
+                from backend.llm.managed_shared import invoke_managed
+                return await invoke_managed(selected, provider, owner, messages, maximum, route)
             return await _invoke_route(selected, provider, owner, messages, payload, maximum, route)
         except RouteChanged as exc:
             # Only local admission can request reselection, before paid generation.

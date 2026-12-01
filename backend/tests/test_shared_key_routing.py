@@ -27,6 +27,15 @@ def managed(client, monkeypatch):
     monkeypatch.setattr(settings, "openai_api_key", "")
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
     monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
+    # Exercise guards captured by a legacy worker before migration. The new
+    # teacher registry publishes only explicit offers, covered in managed tests.
+    from backend.models import ProviderConfig
+    from backend.services import shared_connections
+    from backend.services.shared_keys import pool_identity
+    def legacy_snapshot(owner=None):
+        key = pool_identity()
+        return [ProviderConfig(provider_type="openai", model="gpt-6-luna", api_key=key)] if key else []
+    monkeypatch.setattr(shared_connections, "published_configs", legacy_snapshot)
     with session_scope() as session:
         session.add(SharedKeyPool(id="openai", mode="sequential", version=1))
         for position, identity in enumerate(("a", "b")):
@@ -197,18 +206,15 @@ async def test_admin_change_after_authorization_before_generation(managed, monke
         assert all(row.held_nano_usd == 0 for row in session.scalars(select(SharedKey)))
 
 
-def test_adopting_the_deployment_key_preserves_queued_jobs(client, monkeypatch):
-    from backend.services.grading_input_security import provider_configuration_fingerprint
+def test_adopting_deployment_key_requires_explicit_publication(client, monkeypatch):
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
     monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
     monkeypatch.setattr(settings, "openai_api_key", "test-deployment")
-    def identity():
-        return provider_configuration_fingerprint(owner_id="teacher", selected_provider_ids=["openai:gpt-6-luna"])
-    previous = identity()
+    assert not ExpertRegistry(shared_owner_id="teacher").list_available()
     with session_scope() as session:
         session.add(SharedKeyPool(id="openai", version=1, mode="round_robin"))
         session.add(SharedKey(id="environment", label="renamed", position=0, limit_cents=2, enabled=True))
-    assert identity() == previous
+    assert not ExpertRegistry(shared_owner_id="teacher").list_available()
     assert select_route().id == "environment"
 
 

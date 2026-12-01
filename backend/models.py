@@ -597,6 +597,8 @@ class ProviderConfig(BaseModel):
         description="Effective API protocol; omitted means the provider default.",
     )
     enabled: bool = True
+    shared_model_id: Optional[str] = Field(default=None, exclude=True)
+    shared_evidence_revision: Optional[str] = Field(default=None, exclude=True, repr=False)
     byok_connection_id: Optional[str] = Field(default=None, exclude=True)
     reasoning_effort: Optional[ReasoningEffort] = None
     # Evidence is not part of workflow input/fingerprints or credential exports.
