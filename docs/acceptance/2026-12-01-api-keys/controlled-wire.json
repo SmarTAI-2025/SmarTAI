@@ -1,0 +1,29 @@
+{
+  "task": "asg_2c5023996f90",
+  "calls": [
+    {
+      "stage": "questions",
+      "model": "algebra-flash",
+      "effort": "low",
+      "effort_present": true
+    },
+    {
+      "stage": "question-rubric",
+      "model": "algebra-flash",
+      "effort": "low",
+      "effort_present": true
+    },
+    {
+      "stage": "submissions",
+      "model": "algebra-flash",
+      "effort": "high",
+      "effort_present": true
+    },
+    {
+      "stage": "grading",
+      "model": "database-chat",
+      "effort": null,
+      "effort_present": false
+    }
+  ]
+}
