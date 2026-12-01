@@ -27,15 +27,16 @@ def _usage(runs, attribute):
 
 def _truncated_submission_page(run, request):
     """Only a confirmed, complete provider response can authorize a second paid read."""
-    if request.purpose != "submissions" or len(request.pages) != 1 or run.safe_error_code or not run.assembly:
+    pages = request.pages or ([1] if request.source.content_type.startswith("image/") else [])
+    if request.purpose != "submissions" or len(pages) != 1 or run.safe_error_code or not run.assembly:
         return False
     document = run.assembly.document
     batch = getattr(getattr(run.assembly, "raw", None), "read_batch", None)
     units = getattr(batch, "units", ())
-    if not document or document.coverage.failed_pages != request.pages or len(units) != 1:
+    if not document or document.coverage.failed_pages != pages or len(units) != 1:
         return False
     unit = units[0]
-    return (unit.page_numbers == request.pages and not unit.submission_may_exist
+    return (unit.page_numbers == pages and not unit.submission_may_exist
             and unit.candidate.status in {"ok", "empty"} and not unit.candidate.safe_error_code
             and unit.candidate.finish_reason == "length")
 
@@ -49,14 +50,16 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                                     allow_native_partial=False, retry_key=None, acknowledge_pending_retry=False,
                                     timeout_profile=None, allow_partial=False, on_pages=None):
     requested = request.pages or list(range(1, total_pages + 1))
-    incremental = on_pages is not None and engine is not None
+    image = request.source.content_type.startswith("image/")
+    incremental = engine is not None and (on_pages is not None or image)
     batches = [requested[offset:offset + 12] for offset in range(0, len(requested), 12)]
     runs, documents, pages = [], [], {}
     failed_pages, unprocessed_pages, page_errors, failure_codes = set(), set(), [], []
 
     panel_pages = set()
     def scoped_request(batch):
-        scoped = request.model_copy(update={"scope": "pages", "pages": batch})
+        # Preserve the operation and cache identity of an existing single-image read.
+        scoped = request if image else request.model_copy(update={"scope": "pages", "pages": batch})
         if request.purpose == "problems" and len(batch) == 1 and batch[0] in panel_pages:
             scoped = scoped.model_copy(update={"policy": scoped.policy.model_copy(update={"version": "printed-formula-panels-v2"})})
         return apply_source_timeout_profile(scoped, engine=engine, timeout_profile=timeout_profile,
@@ -68,7 +71,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         if scoped.policy.timeout_mode == "response_only":
             progress = bounded_recognition_progress(reporter)
         await progress.set_current_step("recognition_document_batch", message=(
-            f"Reading PDF pages {batch[0]}–{batch[-1]}; {len(pages)}/{len(requested)} pages completed"))
+            f"Reading source pages {batch[0]}–{batch[-1]}; {len(pages)}/{len(requested)} pages completed"))
         async def read(page_request):
             return await service.run(page_request, content, engine=engine, prompt_version=PROMPT_VERSION,
                                      authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
@@ -163,7 +166,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     while batches:
         window = batches.pop(0)
         native = False
-        if incremental and hasattr(service, "inspect_page_window"):
+        if incremental and not image and hasattr(service, "inspect_page_window"):
             native, panel_numbers = await service.inspect_page_window(scoped_request(window), content, engine=engine,
                 authorized_owner_id=request.source.owner_id, binding=binding)
             panel_pages.update(panel_numbers)
@@ -215,7 +218,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             image_quality_failure("ocr_empty_result", documents[-1] if documents else None)),
             failed_pages=sorted(failed_pages | unprocessed_pages), processed_pages=sorted(pages),
             page_diagnostics=diagnostics)
-    await reporter.set_current_step("recognition_document_complete", message=f"Read {len(pages)}/{len(requested)} requested PDF pages")
+    await reporter.set_current_step("recognition_document_complete", message=f"Read {len(pages)}/{len(requested)} requested source pages")
     unique = lambda values: list(dict.fromkeys(values))
     summary = dict(
         schema_version=1, operation_id=runs[0].operation_id,

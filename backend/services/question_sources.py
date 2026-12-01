@@ -254,18 +254,19 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
 
         if total_pages is not None and engine is None and allow_vision and route.provider is not None:
             return await read_native_question_pdf()
-        if total_pages is not None and not locate_targets:
+        submission_image = purpose == "submissions" and media_type.startswith("image/") and not locate_targets
+        if submission_image or (total_pages is not None and not locate_targets):
             try:
                 text, summary = await read_question_pdf_batches(
                     service=service, request=request, content=content, engine=engine,
-                    total_pages=total_pages, reporter=reporter, binding=binding, retry_key=retry_key,
+                    total_pages=1 if submission_image else total_pages, reporter=reporter, binding=binding, retry_key=retry_key,
                     acknowledge_pending_retry=acknowledge_pending_retry,
                     timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages,
                 )
             except RecognitionError as exc:
                 if not allow_vision and exc.code in {"visual_capability_unavailable", "ocr_empty_result"}:
                     raise RecognitionError("material_ocr_confirmation_required", **(exc.details or {})) from None
-                if exc.code != "provider_vision_not_supported" or not allow_vision or engine is None:
+                if submission_image or exc.code != "provider_vision_not_supported" or not allow_vision or engine is None:
                     raise
                 # An actual image rejection says nothing about native PDF text.
                 # Replan without vision; no second provider request is made.

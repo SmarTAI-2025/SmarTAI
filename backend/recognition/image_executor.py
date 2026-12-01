@@ -64,7 +64,8 @@ async def read_image_plan(
                     raise RecognitionError("recognition_budget_exhausted")
                 if engine.capabilities != plan.engine_capabilities:
                     raise RecognitionError("recognition_route_changed")
-                token_limit = budget.output_limit(4096)
+                token_limit = budget.output_limit(8192 if plan.purpose == "submissions"
+                                                  and plan.policy.version == "submission-truncated-page-v1" else 4096)
                 command = ImagePrepareRequest(content_type=source.content_type, region=region.as_tuple())
                 if local_reader is not None:
                     prepared = (await local_reader.read(

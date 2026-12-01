@@ -401,3 +401,45 @@ async def test_mixed_page_errors_preserve_each_pages_own_failure(top_code):
         dict(page=2, error_code="provider_content_blocked", status_code=403),
         dict(page=3, error_code="pdf_render_limit_exceeded", status_code=None),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial_text", ["", "Q1: partial"])
+async def test_submission_image_retries_confirmed_truncation_with_longer_budget(tmp_path, monkeypatch, initial_text):
+    from contextlib import asynccontextmanager
+
+    from backend.llm.request_timeouts import current_response_scope
+    from backend.recognition.models import RecognitionCandidateV1
+
+    agent, req, data, results = setup(tmp_path)
+    limits = []
+
+    async def recognize(unit):
+        limits.append(unit.max_output_tokens)
+
+        async def response():
+            truncated = unit.max_output_tokens == 4096
+            text = initial_text if truncated else "Q1. x = -2"
+            return RecognitionCandidateV1(kind="vision", provider_route_id="selected",
+                status="ok" if text else "empty", text=text, input_tokens=10,
+                output_tokens=4096 if truncated else 9, finish_reason="length" if truncated else "stop")
+        return await current_response_scope().run_response(response)
+
+    @asynccontextmanager
+    async def engine(**_):
+        yield agent.engine
+
+    agent.engine.recognize = recognize
+    monkeypatch.setattr(question_sources, "recognition_engine", engine)
+    monkeypatch.setattr(question_sources, "get_storage", lambda: results.store.storage)
+    args = dict(owner_id=req.source.owner_id, task_id=req.source.business_id, content=data,
+                filename="S01.png", content_type=req.source.content_type, stored_file_id=req.source.stored_file_id,
+                registry=None, purpose="submissions", on_pages=AsyncMock(),
+                route=StageProviderRoute(route_id="selected", kind="llm", provider=None))
+    for fresh in (True, False):
+        read = await question_sources.read_question_source(**args)
+        assert limits == [4096, 8192]
+        assert read.text == "Q1. x = -2"
+        assert read.recognition["coverage"]["processed_pages"] == [1]
+        assert len(read.recognition["operation_ids"]) == 2
+        assert read.recognition["usage"]["initial_calls"] == (2 if fresh else 0)
