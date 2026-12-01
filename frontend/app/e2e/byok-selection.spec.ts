@@ -119,9 +119,10 @@ for (const width of [1280, 390]) {
     await dialog.getByLabel(/API Base URL/).fill(relay.base_url!);
     await expect(dialog.getByLabel("Model name")).toHaveCount(0);
     await dialog.getByRole("button", { name: "Save configuration" }).click();
+    const relayCard = page.locator("article").filter({ has: page.getByRole("button", { name: /School relay/ }) });
+    await expect(relayCard).toBeVisible();
     expect(saved).toEqual([expect.objectContaining({ api_key:"synthetic-key", base_url:relay.base_url })]);
     expect(saved[0]).not.toHaveProperty("rpm");
-    const relayCard=page.locator("article").filter({has:page.getByRole("button",{name:/School relay/})});
     await relayCard.getByRole("button",{name:"Add model preset"}).click();
     const form=relayCard.locator("form");
     const model=form.getByRole("combobox",{name:"Model ID"});
