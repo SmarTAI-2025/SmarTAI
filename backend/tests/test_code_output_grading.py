@@ -41,7 +41,7 @@ def source_question(form, *, code=PROGRAM, input_quote="Input: 3", stdin="3", la
     return stem, candidate
 
 
-async def recognize(monkeypatch, source, candidate, *, partial=True, question_type="推理题"):
+async def recognize(monkeypatch, source, candidate, *, partial=True, question_type="推理题", expected_calls=1):
     reply = {"problems": [
         {"q_id": "q1", "number": "1", "type": question_type, "stem": source,
          "criterion": "", "code_output_candidate": candidate, "recognition_confidence": 1}
@@ -51,7 +51,7 @@ async def recognize(monkeypatch, source, candidate, *, partial=True, question_ty
     result = await ingest_agent._extract_problems_call(
         source, SimpleNamespace(provider_id="fixture"), partial_source=partial
     )
-    llm.assert_awaited_once()
+    assert llm.await_count == expected_calls
     for row in result.values():
         assert not row.pop("source_incomplete", False)
     return annotate_major_question_structures(result)
@@ -242,7 +242,9 @@ async def test_unverified_output_has_no_grade_or_model_fallback(monkeypatch, fai
         candidate = {}
     elif failure == "rewritten_input":
         candidate["stdin"] = "30"
-    problem = reviewed_problem((await recognize(monkeypatch, stem, candidate, partial=False))["q1"], "choice")
+    recognized = await recognize(monkeypatch, stem, candidate, partial=False,
+                                 expected_calls=2 if failure == "rewritten_input" else 1)
+    problem = reviewed_problem(recognized["q1"], "choice")
     if failure == "edited_stem":
         changed = annotate_major_question_structures({"q1": {**problem,
             "stem": stem.replace("Input: 3", "Input: 4"), "criterion": "", "rubric_draft": None}})
@@ -651,3 +653,24 @@ def test_recognized_output_recovers_only_with_one_complete_source_question_and_e
                                        stem=choices, document=choices, number="1").source is None
     duplicate = choices + "\nA. `6`"
     assert bind_recognized_code_output(chosen, stem=duplicate, document=duplicate, number="1").source is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repaired", [True, False])
+async def test_source_conflict_gets_a_real_scoped_transcription_before_review(monkeypatch, repaired):
+    stem, gold = source_question("choice")
+    conflicting = {**gold, "stdin": "different"}
+    first = {"problems": [{"q_id": "q1", "number": "1", "type": "推理题", "stem": stem, "criterion": "",
+                           "code_output_candidate": conflicting}]}
+    reply = SimpleNamespace(content=json.dumps(first))
+    reread = SimpleNamespace(content=json.dumps(gold if repaired else conflicting))
+    invoke = AsyncMock(side_effect=[reply, reread])
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", invoke)
+    rows = await ingest_agent._extract_problems_call(stem, SimpleNamespace(provider_id="fixture"), partial_source=True)
+    assert invoke.await_count == 2
+    sent = invoke.await_args_list[1].args[1]
+    assert stem in sent[-1].content
+    assert "different" not in sent[-1].content
+    assert (rows["q1"]["code_output"]["source"] is not None) is repaired
+    if repaired:
+        assert rows["q1"]["code_output"]["source"]["stdin"] == "3"

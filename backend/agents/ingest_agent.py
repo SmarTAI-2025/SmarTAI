@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from backend.config import settings
 from backend.services.submission_identity import FILENAME_STUDENT_ID, apply_filename_fallbacks, identity_filename
-from backend.domain.code_output import RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context
+from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context
 from backend.models import (
     StudentSubmission,
     ProblemInfo,
@@ -531,10 +531,32 @@ async def _extract_problems_call(
         if partial_source:
             prob_dict[q.q_id]["source_incomplete"] = q.source_incomplete
         if q.type == "推理题" and q.code_output_candidate is not None:
-            prob_dict[q.q_id]["code_output"] = bind_recognized_code_output(
-                q.code_output_candidate, stem=q.stem, document=text, number=q.number,
-                incomplete=partial_source and q.source_incomplete,
-            ).model_dump(mode="json")
+            candidate = q.code_output_candidate
+            incomplete = partial_source and q.source_incomplete
+            bound = bind_recognized_code_output(candidate, stem=q.stem, document=text,
+                                                number=q.number, incomplete=incomplete)
+            form = candidate.get("form") if isinstance(candidate, dict) else None
+            if (not bound.source and not incomplete and form in ("choice", "blank", "explanation")
+                    and bind_recognized_code_output({"form": form}, stem=q.stem, document=text, number=q.number).source):
+                # The original question is complete and executable. Ask for a fresh
+                # transcription of this question alone before routing it to review.
+                if reporter:
+                    await reporter._emit_message(f"Rechecking the printed program and input for question {q.number}")
+                messages = [SystemMessage(content=(
+                    "Transcribe one complete given-program output question. The previous transcription "
+                    "conflicted with its source. Copy the literal fenced code, language, labelled input line "
+                    "and stdin, preserving spacing. Copy all printed choice labels and their text when present. "
+                    "Use the stated answer form. Do not solve the problem. Return JSON matching this schema: "
+                    + json.dumps(CodeOutputSource.model_json_schema(), ensure_ascii=False))),
+                    HumanMessage(content=f"Answer form: {form}\n\n{q.stem}")]
+                try:
+                    response = await ainvoke_with_retry(provider, messages)
+                    fresh = extract_and_parse_json(response.content, CodeOutputSource)
+                    if fresh.form == form:
+                        bound = bind_recognized_code_output(fresh.model_dump(), stem=q.stem, document=text, number=q.number)
+                except StructuredOutputInvalidError:
+                    pass  # The unavailable descriptor retains the existing manual-review path.
+            prob_dict[q.q_id]["code_output"] = bound.model_dump(mode="json")
         if is_programming_question_type(q.type) and q.test_cases:
             # Preserve absence vs explicit empty values until validation. A
             # full model_dump would fill missing expected_output with "".
