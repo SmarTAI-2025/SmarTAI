@@ -36,7 +36,7 @@ QUALIFIED_QUESTION_HEADING = re.compile(
 # such as "# Q4" within its fenced listing is part of the submitted source.
 _PROGRAM_LABEL = re.compile(
     r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?P<bold>\*\*)?(?:question|problem|q|第)[ \t]*"
-    r"(?P<number>\d+(?:\.\d+)*)(?:题)?(?(bold)\*\*)[ \t]*(?P<title>)\r?$"
+    r"(?P<number>\d+(?:\.\d+)*)(?:题)?(?(bold)\*\*)[ \t]*(?:[:：][ \t]*(?:programming(?: question)?|编程题)?)?[ \t]*(?P<title>)\r?$"
 )
 _FENCED_LISTING = re.compile(
     r"\r?\n(?:[ \t]*\r?\n)*[ \t]{0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,})[^`~\n\r]*\r?\n"

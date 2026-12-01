@@ -11,7 +11,8 @@ from backend.tests.test_submission_incremental import _claim, _questions, _regis
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("heading,fence", [("Question 4", "```python"), ("**Question 4**", "```"),
-                                             ("# Question 4", "~~~python")])
+                                             ("# Question 4", "~~~python"), ("Q4:", "```python"),
+                                             ("Question 4: Programming", "```python")])
 async def test_completed_code_page_with_question_comment_keeps_its_answer(monkeypatch, heading, fence):
     owner, task = _seed_task()
     known = {"q1": "concept", "q4": "编程题"}
