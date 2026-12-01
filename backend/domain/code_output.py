@@ -400,7 +400,7 @@ _REQUIRED_LINE = re.compile(
     rf"(?:\s*\((?:e\.g\.|i\.e\.),?\s*[`'\"]?output:\s*{_SCALAR}[`'\"]?\))?\.?", re.I,
 )
 _EXACT_OUTPUT_LINE = re.compile(
-    rf"{_AWARD_VERB}\s+{_OUTPUT_WORD}\s+line\s+(?P<quote>[`'\"]){_LABEL}\s*"
+    rf"{_AWARD_VERB}\s+{_OUTPUT_WORD}\s+(?:line(?:\s+as)?|as)\s+(?P<quote>[`'\"]?){_LABEL}\s*"
     r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?P=quote)"
     r"(?:\s+\(the final (?:running )?(?:total|value|output) after processing [+-]?\d+\))?\.?", re.I,
 )
