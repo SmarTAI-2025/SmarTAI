@@ -124,9 +124,10 @@ def settle_test_award(output, rows, run, language):
             award.score = suite_award(step.total_pts, run.report)
             award.is_correct = award.score == step.total_pts
             award.deduction_basis = None
-            from backend.services.programming_judge_results import VERDICTS, verdict_counts
+            from backend.services.programming_judge_results import VERDICTS, verdict_summaries
             from backend.skills.programming_evidence import _failure_reason
-            award.desc = verdict_counts("AC" if case.passed else VERDICTS[_failure_reason(case)] for case in run.report.results)
+            verdicts = ("AC" if case.passed else VERDICTS[_failure_reason(case)] for case in run.report.results)
+            award.desc = verdict_summaries(verdicts)["zh" if language == "zh" else "en"]
             award.awards = _suite_case_awards(step.total_pts, run, language)
     output.steps = [awards[index] for index in sorted(awards)]
     output.score = float(sum((Decimal(str(step.score)) for step in output.steps), Decimal(0)))

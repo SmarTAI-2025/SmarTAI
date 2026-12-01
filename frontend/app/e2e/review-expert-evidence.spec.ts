@@ -251,3 +251,58 @@ for (const surface of ["teacher", "demo"]) for (const width of [390, 1440]) {
     expect(errors).toEqual([]);
   });
 }
+
+for (const locale of ["zh-CN", "en-US"]) {
+  test(`programming summaries use full language and case filters retain verdict codes in ${locale}`, async ({ page }) => {
+    const zh = locale === "zh-CN";
+    const summary = { zh: "3 个测试样例中，2 个通过，1 个答案错误。", en: "Of 3 test cases, 2 passed and 1 returned an incorrect answer." };
+    const step = { step_no: 1, desc: summary.en, programming_test_suite: true, programming_test_summary: summary, score: 2, is_correct: false };
+    const cases = [1, 4, 42].map(number => ({
+      case_number: number, case_id: String(number), title: `Case ${number}`, passed: number !== 4, visibility: "example", source: "teacher",
+      io_mode: "stdin", input: String(number), expected: "2", actual: number === 4 ? "3" : "2", stdout_truncated: false,
+      verdict: number === 4 ? "WA" : "AC", exit_reason: number === 4 ? "wrong_answer" : "success",
+    }));
+    const original = "The recursive step preserves the invariant.";
+    const vote = { ...experts[0], comment: original, score: 2, steps: [step] };
+    const correction = { ...results[0].corrections[0], score: 2, comment: original, steps: [step], expert_results: [vote],
+      programming_judge: { evidence_id: "test-receipt", total_count: cases.length, cases } };
+    await page.addInitScript(value => {
+      localStorage.setItem("smartai_locale", value);
+      localStorage.setItem("smartai_token", "synthetic-teacher-token");
+    }, locale);
+    await page.route(`${backend}/**`, route => {
+      const path = new URL(route.request().url()).pathname;
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204 });
+      if (path === "/auth/me") return route.fulfill({ json: { id: "shared-owner", username: "Synthetic teacher", role: "teacher", is_active: true } });
+      if (path === "/auth/activity") return route.fulfill({ json: { token: "synthetic-teacher-token" } });
+      if (path === `/tasks/${taskId}`) return route.fulfill({ json: task });
+      if (path.endsWith("/result")) return route.fulfill({ json: { task_id: taskId, problem_data, student_data,
+        results: [{ ...results[0], corrections: [correction] }], timestamp: 1 } });
+      if (path.endsWith("/finalization")) return route.fulfill({ json: { task_id: taskId, workflow_revision: 1,
+        final_result_version: 0, final_result_dirty: false, remaining_review_count: 0, ready_for_confirmation: true } });
+      return route.fulfill({ json: [] });
+    });
+    await page.goto(`/tasks/${taskId}/review/S1/q1`);
+    const card = page.locator('[data-question-id="q1"]');
+    const sentence = zh ? summary.zh : summary.en;
+    await expect(card.locator("ol").first()).toContainText(sentence);
+    await card.locator("summary").filter({ hasText: zh ? "查看各专家批改结果" : "View Expert Grading Details" }).click();
+    await expect(card.getByRole("tabpanel")).toContainText(original);
+    await expect(card.getByRole("tabpanel").locator("ol")).toContainText(sentence);
+    const panel = card.getByRole("region", { name: zh ? "测试样例结果" : "Test case results" });
+    const filter = panel.getByRole("combobox", { name: zh ? "判定状态" : "Verdict", exact: true });
+    const selector = panel.getByRole("combobox", { name: zh ? "选择样例" : "Select case", exact: true });
+    const number = panel.getByRole("textbox", { name: zh ? "样例序号" : "Case number" });
+    await filter.selectOption("AC");
+    await expect(selector.locator("option")).toHaveCount(2);
+    await selector.selectOption("42");
+    await expect(number).toHaveValue("42");
+    await number.fill("1"); await number.press("Enter");
+    await expect(selector).toHaveValue("1");
+    await filter.selectOption("WA");
+    await expect(selector.locator("option")).toHaveCount(1);
+    await expect(selector).toHaveValue("4");
+    await expect(panel.locator("strong")).toContainText("WA");
+    await expect(panel.locator("pre")).toHaveText(["4", "2", "3"]);
+  });
+}

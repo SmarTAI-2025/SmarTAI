@@ -5786,8 +5786,9 @@ def task_results(*, task_id: str, owner_id: str, programming_cases=None) -> dict
             "error": _grading_failure_code(run),
         }
     frozen_setup = workflow_repository.get_run_setup(run.id)
+    feedback_language = frozen_setup.setup.get("feedback_language", "en") if frozen_setup else "en"
     results = final_result_feedback(grading_repository.list_results_for_run(run.id, include_missing=True),
-        language=frozen_setup.setup.get("feedback_language", "en") if frozen_setup else "en")
+        language=feedback_language)
     judges = (teacher_judges(run.id, frozen_setup.input_manifest if frozen_setup else {}, owner_id, task_id, results)
               if programming_cases in {"example", "all"} else {})
     inherited_primary_models = _inherited_primary_models((frozen_setup.input_manifest or {}) if frozen_setup else {})
@@ -5806,7 +5807,7 @@ def task_results(*, task_id: str, owner_id: str, programming_cases=None) -> dict
             "corrections": [
                 with_teacher_judge(_serialize_correction(
                     row, primary_provider_id=inherited_primary_models.get((row.submission_revision_id, row.q_id))
-                ), judges.get(row.id), include_hidden=programming_cases == "all")
+                ), judges.get(row.id), include_hidden=programming_cases == "all", language=feedback_language)
                 for row in rows
             ],
             "student_answers": student_data.get(display_id, {}).get("stu_ans", []),

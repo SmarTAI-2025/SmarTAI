@@ -62,9 +62,9 @@ describe("programming case results", () => {
   });
 
   it("keeps the sandbox subtotal in a single row and preserves ordinary awards", () => {
-    const item = { step_no: 1, desc: "AC 1/2 · WA 1/2", score: 1, is_correct: false, deductions: [],
+    const item = { step_no: 1, desc: "Of 2 test cases, 1 passed and 1 returned an incorrect answer.", score: 1, is_correct: false, deductions: [],
       awards: [{ item_id: "first", desc: "First item", points: 1, is_correct: true }] };
     expect(scoringRows([{ ...item, programming_test_suite: true }, { ...item, step_no: 2 }]).map(row => row.desc))
-      .toEqual(["AC 1/2 · WA 1/2", "First item"]);
+      .toEqual(["Of 2 test cases, 1 passed and 1 returned an incorrect answer.", "First item"]);
   });
 });

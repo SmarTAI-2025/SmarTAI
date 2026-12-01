@@ -95,7 +95,12 @@ def test_read_model_compacts_only_verified_machine_awards_without_changing_score
     correction = {"comment": original, "steps": [step, other], "expert_results": [expert], "score": 5}
     before = deepcopy(correction)
     rendered = with_teacher_judge(correction, judge, include_hidden=True)
-    short = "AC 2/4 · WA 1/4 · CE 1/4"
+    short = "Of 4 test cases, 2 passed, 1 returned an incorrect answer, and 1 failed compilation or syntax checks."
+    chinese = "4 个测试样例中，2 个通过，1 个答案错误，1 个未通过编译或语法检查。"
+    chinese_result = with_teacher_judge(correction, judge, include_hidden=True, language="zh")
+    assert chinese_result["steps"][0]["desc"] == chinese_result["expert_results"][0]["steps"][0]["desc"] == chinese
+    assert rendered["steps"][0]["programming_test_summary"] == {"en": short, "zh": chinese}
+    assert [row["verdict"] for row in chinese_result["programming_judge"]["cases"]] == ["AC", "WA", "AC", "CE"]
     for row in [rendered, rendered["expert_results"][0]]:
         assert row["comment"] == short and row["steps"][0]["programming_test_suite"] is True
         assert row["steps"][0]["desc"] == short and row["steps"][0]["awards"] == awards

@@ -257,6 +257,7 @@ export interface SubmissionSourceOutcome {
 
 export interface StepScore {
   programming_test_suite?: boolean;
+  programming_test_summary?: { zh: string; en: string };
   step_no: number;
   part_id?: string | null;
   item_id?: string | null;
