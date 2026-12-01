@@ -61,7 +61,9 @@ def create_private_app(*, maintenance_only: bool = False) -> FastAPI:
     app.include_router(maintenance, prefix="/api")
     from backend.api.admin_business_config import router as business_config_router
     if not maintenance_only:
+        from backend.api.admin_shared_keys import router as shared_keys_router
         app.include_router(business_config_router, prefix="/api")
+        app.include_router(shared_keys_router, prefix="/api")
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS", "HEAD"], include_in_schema=False)
     def unknown_api(path: str):

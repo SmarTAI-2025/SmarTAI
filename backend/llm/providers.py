@@ -33,6 +33,8 @@ from backend.config import settings
 from backend.llm.concurrency import (
     HARD_LIMIT, get_scheduler, initial_concurrency, quota_key, request_memory,
 )
+from backend.llm.model_discovery import relay_reasoning_fields
+from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
 from backend.llm.endpoint_policy import (
     build_safe_provider_clients,
     effective_provider_base_url,
@@ -630,7 +632,7 @@ class BaseProvider(ABC):
     def _shared_cooldown_remaining(self) -> float | None:
         return get_scheduler().cooldown_remaining(quota_key(self.config, endpoint_key(self.config)))
 
-    async def _invoke_response(self, invoke, *, timeout_seconds=None):
+    async def _invoke_response(self, invoke, *, timeout_seconds=None, validate_dispatch=None):
         scope = current_response_scope()
         if scope is None:
             from backend.services.submission_work_budget import current_budget
@@ -638,6 +640,8 @@ class BaseProvider(ABC):
             if budget is not None:
                 budget.start()
             try:
+                if validate_dispatch is not None:
+                    validate_dispatch()
                 return await invoke()
             finally:
                 if budget is not None:
@@ -649,7 +653,8 @@ class BaseProvider(ABC):
 
         previous_attempts = scope.attempt_count
         try:
-            return await scope.run_response(invoke, timeout_seconds=timeout_seconds, before_request=ready)
+            return await scope.run_response(invoke, timeout_seconds=timeout_seconds, before_request=ready,
+                                            validate_dispatch=validate_dispatch)
         except Exception as exc:
             if scope.attempt_count > previous_attempts and _request_definitely_rejected(exc):
                 scope.rejected()
@@ -797,9 +802,12 @@ class GeminiProvider(BaseProvider):
 
     def _generation_kwargs(self, max_output_tokens: int | None) -> dict[str, Any]:
         _validate_output_limit(max_output_tokens)
-        return {} if max_output_tokens is None else {
-            "generation_config": {"max_output_tokens": max_output_tokens}
-        }
+        config = {}
+        if max_output_tokens is not None:
+            config["max_output_tokens"] = max_output_tokens
+        if self.config.reasoning_effort is not None:
+            config["thinking_config"] = gemini_thinking_config(self.model, self.config.reasoning_effort)
+        return {"generation_config": config} if config else {}
 
     async def ainvoke(self, messages: List[BaseMessage], *, max_output_tokens: int | None = None) -> LLMResponse:
         generation_kwargs = self._generation_kwargs(max_output_tokens)
@@ -888,6 +896,7 @@ class OpenAIProvider(BaseProvider):
             # Reasoning models reject temperature; retain their reasoning default.
             temperature=None,
             use_responses_api=False,
+            reasoning_effort=self.config.reasoning_effort,
             timeout=settings.llm_timeout,
             max_retries=0,
             api_key=self.config.api_key,
@@ -939,6 +948,7 @@ class ZhipuProvider(BaseProvider):
             max_retries=0,
             api_key=self.config.api_key,
             base_url=self.config.base_url or settings.zhipu_api_base,
+            reasoning_effort=self.config.reasoning_effort,
             http_client=http_client,
             http_async_client=http_async_client,
         )
@@ -949,10 +959,12 @@ class AnthropicProvider(BaseProvider):
 
     def _build_client_sync(self) -> Any:
         from langchain_anthropic import ChatAnthropic
+        effort = self.config.reasoning_effort
         client = ChatAnthropic(
             model=self.model,
             # Recent Claude models reject non-default sampling parameters.
             temperature=None,
+            output_config={"effort": effort} if effort is not None else None,
             timeout=settings.llm_timeout,
             max_retries=0,
             api_key=self.config.api_key,
@@ -988,7 +1000,11 @@ class _DomesticOpenAICompatibleProvider(BaseProvider):
     _default_base_url: str = ""
 
     def _generation_kwargs(self, max_output_tokens: int | None) -> dict[str, Any]:
-        return _compatible_generation_kwargs(max_output_tokens)
+        kwargs = _compatible_generation_kwargs(max_output_tokens)
+        fields = compatible_reasoning_fields(self.provider_type, self.model, self.config.reasoning_effort)
+        if fields:
+            kwargs.setdefault("extra_body", {}).update(fields)
+        return kwargs
 
     def __init__(self, config: ProviderConfig):
         super().__init__(config)
@@ -1343,6 +1359,7 @@ class SafeRelayProvider(BaseProvider):
                 payload["max_completion_tokens"] = max_output_tokens
             else:
                 payload["max_tokens"] = max_output_tokens
+        payload.update(relay_reasoning_fields(self.config))
         return headers, payload
 
     def _parse_response(self, payload: Any, duration_ms: float) -> LLMResponse:

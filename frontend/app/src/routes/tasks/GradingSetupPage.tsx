@@ -1,3 +1,5 @@
+import { useByokConnections } from "@/api/hooks/byok";
+import { ByokModelSelect } from "@/components/models/ByokModelSelect";
 import { KNOWLEDGE_SOURCE_EXTENSIONS, knowledgeUploadFormatHint, knowledgeUploadMaxBytes, sourceUploadValidationError } from "@/lib/sourceUploadPolicy";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { ManualReviewLoader } from "@/components/tasks/ManualReviewButton";
@@ -67,6 +69,8 @@ function GradingSetupPageForm() {
   const [searchParams] = useSearchParams();
   const { locale } = useI18n();
   const setupQuery = useGradingSetup(taskId);
+  const byok = useByokConnections();
+  const connections = byok.data?.filter((connection) => connection.enabled !== false);
   const saveSetup = useSaveGradingSetup();
   const appliedServerKeyRef = useRef<string | null>(null);
   const conflictServerKeyRef = useRef<string | null>(null);
@@ -81,6 +85,7 @@ function GradingSetupPageForm() {
   const [syncNoticeKey, setSyncNoticeKey] = useState<GradingSetupCopyKey | null>(null);
   const [selectionNoticeKey, setSelectionNoticeKey] = useState<GradingSetupCopyKey | null>(null);
   const [savingServerKey, setSavingServerKey] = useState<string | null>(null);
+  const [applyingModel, setApplyingModel] = useState(false);
   const isSaving = saveSetup.isPending || savingServerKey !== null;
 
   const response = setupQuery.data;
@@ -153,7 +158,7 @@ function GradingSetupPageForm() {
     : null;
   const actionDisabled = !taskId
     || !setup
-    || isSaving;
+    || applyingModel || isSaving;
 
   function updateSetup(updater: (current: GradingSetup) => GradingSetup) {
     setActionError(null);
@@ -190,6 +195,39 @@ function GradingSetupPageForm() {
     });
   }
 
+  async function addByokModel(providerId: string) {
+    const next = await setupQuery.refetch({ throwOnError: true });
+    const fresh = next.data;
+    const freshExperts = new Map(fresh?.available_experts.map((expert) => [expert.provider_id, expert]));
+    const expert = freshExperts.get(providerId);
+    if (!expert?.enabled) throw new Error("byok_model_unavailable");
+
+    setActionError(null);
+    if (initialSetupRef.current === null && fresh?.suggested_setup) {
+      initialSetupRef.current = serializeSetup(fresh.suggested_setup);
+    }
+    setSetup((current) => {
+      const nextSetup = current ?? fresh?.suggested_setup;
+      if (!nextSetup) return current;
+      const selected = nextSetup.selected_provider_ids.filter((id) => {
+        const candidate = freshExperts.get(id);
+        return candidate?.enabled && !candidate.is_shared;
+      });
+      const sameModel = selected.find((id) => {
+        const candidate = freshExperts.get(id);
+        return candidate?.byok_connection_id === expert.byok_connection_id && candidate?.model === expert.model;
+      });
+      if (!sameModel) return applyProviderSelection(nextSetup, [...selected, providerId], freshExperts);
+      const nextIds = selected.map((id) => id === sameModel ? providerId : id);
+      const weights = nextSetup.expert_weights;
+      return applyProviderSelection({
+        ...nextSetup,
+        primary_provider_id: nextSetup.primary_provider_id === sameModel ? providerId : nextSetup.primary_provider_id,
+        expert_weights: Object.fromEntries(Object.entries(weights ?? {}).map(([id, weight]) => [id === sameModel ? providerId : id, weight])),
+      }, nextIds, freshExperts);
+    });
+  }
+
   function removeMissingProvider(providerId: string) {
     setSelectionNoticeKey("invalidModelRemoved");
     updateSetup((current) => applyProviderSelection(
@@ -200,7 +238,7 @@ function GradingSetupPageForm() {
   }
 
   async function handleSubmit() {
-    if (isSaving) return;
+    if (isSaving || applyingModel) return;
     setSaveFailure(null);
     if (!taskId || !response || !setup || validationMessage || saveBlockingIssue) {
       setActionError(validationMessage ?? startBlockingMessage ?? gradingSetupText(locale, "invalidForm"));
@@ -267,7 +305,11 @@ function GradingSetupPageForm() {
         ) : setupQuery.isError ? (
           <RecoverableActionState info={classifyRecoverableError(setupQuery.error, { locale, taskId })} locale={locale} workflowRecovery={{ retry: { onClick: () => void setupQuery.refetch() }, configurationHref: backHref }} />
         ) : response && !setup ? (
-          <ModelRequiredState
+          connections?.length ? <ByokModelSelect
+            id="grading-initial-byok" locale={locale} connections={connections}
+            actionLabel={locale === "zh-CN" ? "使用所选模型" : "Use selected model"}
+            onApplyingChange={setApplyingModel} onChange={addByokModel}
+          /> : <ModelRequiredState
             locale={locale}
             setupHref={setupHref ?? `/tasks/${taskId}/grading-setup`}
             backHref={backHref}
@@ -276,7 +318,7 @@ function GradingSetupPageForm() {
         ) : response && setup ? (
           <form className="flex h-full min-h-0 flex-col" onSubmit={(event) => { event.preventDefault(); void handleSubmit(); }}>
             <fieldset
-              disabled={Boolean(saveBlockingIssue) || isSaving}
+              disabled={Boolean(saveBlockingIssue) || isSaving || applyingModel}
               className={cn("min-h-0 min-w-0 flex-1 border-0 p-0", saveBlockingIssue && "opacity-70")}
             >
               <div className="min-h-0">
@@ -293,9 +335,18 @@ function GradingSetupPageForm() {
                   <Link to={`/settings/byok?returnTo=${encodeURIComponent(setupHref ?? `/tasks/${taskId}/grading-setup`)}`} className="mb-2 inline-flex text-sm font-semibold text-primary underline underline-offset-2">
                     {gradingSetupText(locale, "configureModels")}
                   </Link>
+                  {connections?.length ? <div className="mb-3">
+                    <ByokModelSelect
+                      id="grading-byok" locale={locale} connections={connections}
+                      actionLabel={locale === "zh-CN" ? "添加或更新专家" : "Add or update expert"}
+                      onApplyingChange={setApplyingModel} onChange={addByokModel}
+                    />
+                  </div> : null}
                   <ModelSection
                     locale={locale}
-                    experts={response.available_experts}
+                    experts={response.available_experts.filter((expert) =>
+                      !connections?.length || !expert.byok_connection_id || setup.selected_provider_ids.includes(expert.provider_id),
+                    )}
                     setup={setup}
                     onToggleProvider={toggleProvider}
                     onRemoveMissingProvider={removeMissingProvider}

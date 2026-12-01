@@ -29,7 +29,11 @@ class CodeOutputQuestion(BaseModel):
 
 _FENCE = re.compile(r"^```(?P<language>[^\r\n]*)\r?\n(?P<code>.*?)^```[ \t]*(?=\r?$)", re.M | re.S)
 _LANGUAGES = {"py": "python", "python": "python", "c": "c", "cpp": "cpp", "c++": "cpp"}
-_INPUT = re.compile(r"^[ \t]*(?:sample input|given input|standard input|stdin|input|示例输入|样例输入|标准输入|输入示例|给定输入|输入)[ \t]*[:：](?:[ \t]|\r?\n)?(?P<payload>.+)\Z", re.I | re.S)
+_INPUT_LABEL = r"^[ \t]*(?:sample input|given input|standard input|stdin|input|示例输入|样例输入|标准输入|输入示例|给定输入|输入)[ \t]*[:：]"
+_INPUT = re.compile(_INPUT_LABEL + r"(?:[ \t]|\r?\n)?(?P<payload>.+)\Z", re.I | re.S)
+_INPUT_HEADER = re.compile(_INPUT_LABEL + r"[ \t]*", re.I)
+_NUMERIC_INPUT_LINE = re.compile(r"[ \t]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+                                 r"(?:[ \t]+[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)*[ \t]*")
 _INLINE_INPUT = re.compile(
     r"(?:\b(?:input (?:is|of)|stdin is)\b|(?:输入(?:是|为)))"
     r"[ \t]*(?P<payload>`[^`\r\n]+`|[+-]?\d+(?:\.\d+)?)(?=[ \t]*(?:[,，。;；?？]|$))",
@@ -158,6 +162,73 @@ def bind_code_output(candidate, *, stem, document, incomplete=False):
     elif source.choices:
         return unavailable
     return CodeOutputQuestion(stem_sha256=unavailable.stem_sha256, source=source)
+
+
+def _edited_output_parts(stem, source):
+    blocks = list(_FENCE.finditer(stem))
+    if len(blocks) != 1:
+        return None
+    block, = blocks
+    # Keep the program's position as a boundary when comparing instructions.
+    prose = stem[:block.start()] + "\n\x00program\n" + stem[block.end():]
+    lines = prose.splitlines()
+    choices = {key: _option_text(value) for key, value in _OPTION.findall(prose)}
+    inputs, instructions = [], []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if _OPTION.fullmatch(line):
+            continue
+        explicit = _INPUT.fullmatch(line)
+        if _INPUT_HEADER.fullmatch(line):
+            # Undelimited text could also be a new grading instruction.
+            # Rebind a changed multiline block only for unambiguous numeric input;
+            # unchanged arbitrary text retains its original quoted boundary.
+            start = index
+            while index < len(lines) and _NUMERIC_INPUT_LINE.fullmatch(lines[index]):
+                index += 1
+            quote = "\n".join(lines[start - 1:index])
+            if index == start:
+                old = source.input_quote.splitlines()
+                if len(old) < 2 or lines[start - 1:start - 1 + len(old)] != old:
+                    return None
+                index = start - 1 + len(old)
+                quote = source.input_quote
+            inputs.append((quote, _option_text(_INPUT.fullmatch(quote)["payload"])))
+            instructions.append("\x00input")
+        elif explicit:
+            inputs.append((line, _option_text(explicit["payload"])))
+            instructions.append("\x00input")
+        else:
+            inline = list(_INLINE_INPUT.finditer(line))
+            inputs.extend((line, _option_text(value["payload"])) for value in inline)
+            instructions.append(_INLINE_INPUT.sub(lambda m: m[0][:m.start("payload") - m.start()] + "\x00input", line))
+    if len(inputs) != 1:
+        return None
+    return block, *inputs[0], choices, "\n".join(instructions).strip()
+
+
+def rebind_edited_code_output(previous, stem, *, original_stem, display_only=False):
+    """Reuse the previous form only while its source instructions still match."""
+    unavailable = CodeOutputQuestion(stem_sha256=stem_digest(stem))
+    descriptor = CodeOutputQuestion.model_validate(previous)
+    source = descriptor.source
+    if source is None or descriptor.stem_sha256 != stem_digest(original_stem):
+        return unavailable
+    if display_only:
+        return bind_code_output(source, stem=stem, document=stem)
+    original = _edited_output_parts(original_stem, source)
+    edited = _edited_output_parts(stem, source)
+    if not original or not edited or original[1:3] != (source.input_quote, source.stdin):
+        return unavailable
+    block, quote, stdin, choices, instructions = edited
+    if instructions != original[4] or bool(choices) != (source.form == "choice"):
+        return unavailable
+    language = _LANGUAGES.get(block["language"].strip().lower(), source.language)
+    candidate = source.model_copy(update={"code": block["code"], "language": language, "stdin": stdin,
+                                          "input_quote": quote, "choices": choices})
+    return bind_code_output(candidate.model_dump(), stem=stem, document=stem)
 
 
 def code_output_data(problem):

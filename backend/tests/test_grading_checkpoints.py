@@ -30,6 +30,29 @@ def stop(case, run_id):
         expected_revision=workflows.get_live_workflow(case[0], owner_id=case[1]).workflow_revision)
 
 
+@pytest.mark.parametrize(("previous_provider", "succeeded", "total"), [("original", 1, 2), ("other", 0, 1)])
+def test_retry_model_progress_counts_only_its_own_work(case, monkeypatch, previous_provider, succeeded, total):
+    from backend.progress.grading_activity import GradingActivity
+    from backend.progress.tracker import ProgressReporter
+
+    run_id = start(case, "progress-denominator")["job_id"]
+    checkpoints, _, revisions, setup = prepare(case, run_id)
+    config = TaskGradingSetup.model_validate(setup.setup)
+    provider_id = config.selected_provider_ids[0]
+    provider = SimpleNamespace(provider_id=provider_id)
+    registry = SimpleNamespace(get=lambda key: provider)
+    completed = SimpleNamespace(student_id=revisions[0][1], q_id="q1", ai_expert_results=[
+        {"provider_id": provider_id if previous_provider == "original" else "previous-model"},
+    ])
+    monkeypatch.setattr(grades, "list_results_for_run", lambda _: [completed])
+    activity = GradingActivity(ProgressReporter(run_id, 1, 2), 2)
+
+    asyncio.run(checkpoints.seed_activity(activity, registry, config))
+
+    model, = activity.models.values()
+    assert (model["succeeded"], model["total"]) == (succeeded, total)
+
+
 @pytest.mark.parametrize("programming", [False, True])
 def test_failed_progress_only_counts_required_review_results(case, monkeypatch, programming):
     from backend.tests.test_task_grading_retry import finish

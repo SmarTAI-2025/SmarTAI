@@ -430,7 +430,7 @@ function ResultsOverview({
       <div className="mt-4 grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
         <OverviewPanel
           title={tx(locale, "学生表现预览", "Student performance preview")}
-          subtitle={tx(locale, "低得分率优先，仅显示 3 位", "Lowest score percentages first; 3 students shown")}
+          subtitle={tx(locale, "按得分率从低到高，最多显示 3 位学生", "Up to 3 students, lowest score percentages first")}
           href={`${root}/students`}
           linkLabel={tx(locale, "查看学生分析", "View students")}
         >

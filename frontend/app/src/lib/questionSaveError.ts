@@ -2,10 +2,31 @@ import { getAPIErrorCode } from "@/api/client";
 const tx = (locale: string, zh: string, en: string) => locale === "zh-CN" ? zh : en;
 
 export function questionSaveError(error: unknown, locale: string) {
-  switch (getAPIErrorCode(error)) {
+  return questionSaveErrorCode(getAPIErrorCode(error), locale);
+}
+
+export function questionSaveErrorCode(code: string | null | undefined, locale: string) {
+  switch (code) {
+    case "question_stem_required":
+      return tx(locale, "请输入题干后再保存。", "Enter the question before saving.");
+    case "question_stem_has_other_edits":
+      return tx(locale, "请先处理本题其他未保存的修改，再保存。", "Resolve other unsaved edits to this question before saving.");
+    case "programming_execution_unavailable":
+      return tx(locale, "参考代码暂时无法运行，请保留修改并重试。", "The reference code could not run. Keep your edits and retry.");
+    case "programming_cases_unavailable":
+    case "programming_case_configuration_invalid":
+    case "invalid_programming_test_cases":
+      return tx(locale, "请核对测试输入、期望结果与当前参考代码。", "Check the test input and expected result against the current reference code.");
+    case "programming_reference_conflict":
+      return tx(locale, "当前参考代码的运行结果与样例不符，请核对后保存。", "The current reference code produced a different result. Check the example before saving.");
+    case "question_preparation_wall_time_limit_reached":
+    case "provider_timeout":
+      return tx(locale, "更新标答和评分标准超时，请重试保存。", "Updating the answer and rubric timed out. Try saving again.");
     case "no_provider_configured":
     case "recognition_provider_not_enabled":
       return tx(locale, "请先在 API 设置中启用模型，解析新评分标准后再保存。", "Enable a model in API settings to interpret the updated scoring rules, then save again.");
+    case "provider_submit_uncertain":
+      return tx(locale, "上次保存的模型请求可能已计费。重新保存可能再次消耗额度。", "The interrupted save may have used model quota. Saving again may incur another charge.");
     case "provider_auth_failed":
     case "provider_permission_denied":
     case "provider_credentials_unavailable":

@@ -3,6 +3,8 @@ import { Card, SectionHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 
 const actions: Record<string, string> = {
+  shared_key_add: "添加共享 Key", shared_key_edit: "编辑共享 Key", shared_key_remove: "删除共享 Key",
+  shared_key_mode: "调整密钥调度", shared_key_set_enabled: "调整密钥启用状态", shared_key_reorder: "调整密钥顺序",
   first_admin_initialized: "初始化首位管理员",
   account_access_changed: "调整使用权限", account_role_changed: "调整管理员权限",
   user_deactivated: "禁止登录", user_reactivated: "恢复登录", sessions_revoked: "撤销全部登录",
@@ -11,7 +13,7 @@ const actions: Record<string, string> = {
   business_configuration_changed: "修改全局业务配置", user_storage_configuration_changed: "修改用户存储配额",
 };
 const fields: Record<string, string> = {
-  role: "角色", is_active: "允许登录", is_read_only: "只读", mode: "销户方式", status: "处理状态",
+  role: "角色", is_active: "允许登录", is_read_only: "只读", mode: "模式", label: "名称", limit_cents: "费用上限（美分）", enabled: "已启用", order: "排列顺序", status: "处理状态",
   version: "配置版本", overrides: "覆盖设置", allowed_email_domains: "注册邮箱域名",
   email_verification_resend_seconds: "邮件冷却（秒）", email_verification_hourly_email_limit: "每邮箱每小时次数",
   email_verification_hourly_ip_limit: "每 IP 每小时次数", unfinished_source_quota_bytes: "批改原件存储（字节）",

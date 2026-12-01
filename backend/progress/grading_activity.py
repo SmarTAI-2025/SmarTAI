@@ -142,7 +142,7 @@ class GradingActivity:
         self.total = total
         self.models = {}
 
-    def configure(self, samples):
+    def configure(self, samples, *, completed_pairs=0):
         from backend.services.execution_control import provider_key
         for provider, _ in samples:
             key = provider_key(provider)
@@ -155,7 +155,7 @@ class GradingActivity:
                     "label": (getattr(config, "display_name", None) or getattr(config, "model", None) or f"Model {len(self.models) + 1}")[:100],
                     **{name: 0 for name in COUNTS}, "completion_times": [],
                 }
-                self.models[key]["total"] = self.total * sum(provider_key(p) == key for p, _ in samples)
+                self.models[key]["total"] = (self.total - completed_pairs) * sum(provider_key(p) == key for p, _ in samples)
 
     async def transition(self, unit, state, **details):
         try:

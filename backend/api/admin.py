@@ -15,7 +15,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 
 from backend.auth import require_admin
 from backend.config import settings
@@ -33,6 +33,7 @@ from backend.analytics.admin_usage import metrics_catalog, query_usage_metrics
 from backend.models import User
 from backend.services.admin_transactions import administrator_transaction, protect_administrator
 from backend.services.email_sender import get_email_sender
+from backend.services.frontier_demo import USER_PREFIX as FRONTIER_USER_PREFIX, is_frontier_user
 from backend.services.password_reset import PasswordResetError, request_password_reset
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -79,6 +80,7 @@ class MetricsQueryRequest(BaseModel):
 
 def _user_public(record: UserRecord) -> dict[str, Any]:
     return {
+        "account_type": "demo" if is_frontier_user(record) else "registered",
         "id": record.id,
         "username": record.username,
         "email": record.email or "",
@@ -160,24 +162,49 @@ def admin_list_users(
     role: Optional[str] = None,
     is_active: Optional[bool] = None,
     search: Optional[str] = Query(default=None, max_length=128),
+    account_type: Literal["registered", "demo"] | None = None,
+    sort_by: Literal["username", "email", "role", "access", "account_type", "created_at"] = "created_at",
+    direction: Literal["asc", "desc"] = "asc",
     page: Optional[int] = Query(default=None, ge=1),
     page_size: Optional[int] = Query(default=None, ge=1, le=100),
     current: User = Depends(require_admin),
 ):
     """List users; pagination metadata is returned when page/page_size are set."""
     with session_scope() as session:
-        stmt = select(UserRecord).order_by(UserRecord.created_at, UserRecord.id)
+        # SQL form of is_frontier_user. Exact substring equality also keeps
+        # SQLite's default case-insensitive LIKE from matching lookalike IDs.
+        demo = and_(
+            func.substr(UserRecord.id, 1, len(FRONTIER_USER_PREFIX)) == FRONTIER_USER_PREFIX,
+            UserRecord.role == "teacher", UserRecord.password_hash == "",
+            (UserRecord.email.is_(None)) | (UserRecord.email == ""),
+        )
+        sort_column = {
+            "username": func.lower(UserRecord.username),
+            "email": func.lower(func.coalesce(UserRecord.email, "")),
+            "role": UserRecord.role,
+            "account_type": case((demo, 1), else_=0),
+            "access": case((UserRecord.is_active.is_(False), 2), (UserRecord.is_read_only.is_(True), 1), else_=0),
+            "created_at": UserRecord.created_at,
+        }[sort_by]
+        order = sort_column.asc() if direction == "asc" else sort_column.desc()
+        stmt = select(UserRecord).order_by(order, UserRecord.id)
         count_stmt = select(func.count()).select_from(UserRecord)
         conditions = []
         if role:
             if role not in ("teacher", "student", "admin"):
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Invalid role")
             conditions.append(UserRecord.role == role)
+        if account_type is not None:
+            conditions.append(demo if account_type == "demo" else ~demo)
         if is_active is not None:
             conditions.append(UserRecord.is_active == is_active)
         if search and search.strip():
-            term = f"%{search.strip().casefold()}%"
-            conditions.append(or_(func.lower(UserRecord.username).like(term), func.lower(func.coalesce(UserRecord.email, "")).like(term)))
+            term = search.strip().lower()
+            conditions.append(or_(
+                UserRecord.id == search.strip(),
+                func.lower(UserRecord.username).contains(term, autoescape=True),
+                func.lower(UserRecord.email).contains(term, autoescape=True),
+            ))
         if conditions:
             stmt = stmt.where(*conditions)
             count_stmt = count_stmt.where(*conditions)

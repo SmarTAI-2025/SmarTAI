@@ -4,13 +4,14 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, literal, select, update
 from sqlalchemy.exc import IntegrityError
 
-from backend.db.models import ProviderConfigRecord, ProviderPreferenceRecord, SharedProviderAdmissionRecord
+from backend.config import settings
+from backend.db.models import ByokConnectionRecord, ProviderConfigRecord, ProviderPreferenceRecord, SharedProviderAdmissionRecord, UserRecord
 from backend.db.session import session_scope
 from backend.llm.endpoint_policy import (
-    normalize_provider_endpoint,
+    is_user_defined_provider_endpoint, normalize_provider_endpoint,
 )
 from backend.llm.provider_catalog import effective_wire_protocol
 from backend.models import ProviderConfig
@@ -26,6 +27,29 @@ class StoredProviderConfig:
     verification_error_code: str | None = None
     updated_at: float | None = None
     adaptive_limits: dict | None = None
+    connection_updated_at: float | None = None
+    selection_error: str | None = None
+
+
+class CustomProviderLimitReached(RuntimeError):
+    """The owner's saved custom credentials have used all available slots."""
+
+
+def lock_provider_owner(session, owner_id):
+    # The same first write serializes concurrent registrations on SQLite and PostgreSQL.
+    session.execute(update(UserRecord).where(UserRecord.id == owner_id).values(updated_at=UserRecord.updated_at))
+
+
+def require_custom_provider_slot(session, owner_id):
+    connections = select(
+        ByokConnectionRecord.provider_type, ByokConnectionRecord.base_url, ByokConnectionRecord.wire_protocol,
+    ).where(ByokConnectionRecord.owner_id == owner_id)
+    legacy = select(
+        ProviderConfigRecord.provider_type, ProviderConfigRecord.base_url, ProviderConfigRecord.wire_protocol,
+    ).where(ProviderConfigRecord.owner_id == owner_id, ProviderConfigRecord.byok_connection_id.is_(None))
+    used = sum(is_user_defined_provider_endpoint(*row) for row in session.execute(connections.union_all(legacy)))
+    if used >= settings.custom_provider_max_per_owner:
+        raise CustomProviderLimitReached()
 
 
 class DefaultProviderReplacementRequired(RuntimeError):
@@ -75,20 +99,34 @@ def _preference(
     return preference
 
 
+def _first_enabled_route(session, owner_id: str, *, exclude: str | None = None, require: str | None = None) -> str | None:
+    from backend.db.byok_repository import model_selection_error
+
+    query = select(ProviderConfigRecord.id, ProviderConfigRecord.byok_connection_id,
+                   ProviderConfigRecord.model, ProviderConfigRecord.reasoning_effort, ProviderConfigRecord.byok_catalog_entry).where(
+        ProviderConfigRecord.owner_id == owner_id, ProviderConfigRecord.enabled.is_(True),
+    )
+    if exclude is not None:
+        query = query.where(ProviderConfigRecord.id != exclude)
+    if require is not None:
+        query = query.where(ProviderConfigRecord.id == require)
+    for route in session.execute(query.order_by(ProviderConfigRecord.created_at, ProviderConfigRecord.id)):
+        if route.byok_connection_id is None:
+            return route.id
+        connection = session.get(ByokConnectionRecord, route.byok_connection_id)
+        if connection and connection.owner_id == owner_id and not model_selection_error(
+            connection, route.model, route.reasoning_effort, bound=route.byok_catalog_entry,
+        ):
+            return route.id
+    return None
+
+
 def _set_first_default_if_missing(session, owner_id: str) -> str | None:
     preference = _preference(session, owner_id, create=True)
     assert preference is not None
     if preference.default_provider_id:
         return preference.default_provider_id
-    provider_id = session.scalar(
-        select(ProviderConfigRecord.id)
-        .where(
-            ProviderConfigRecord.owner_id == owner_id,
-            ProviderConfigRecord.enabled.is_(True),
-        )
-        .order_by(ProviderConfigRecord.created_at, ProviderConfigRecord.id)
-        .limit(1)
-    )
+    provider_id = _first_enabled_route(session, owner_id)
     if provider_id:
         preference.default_provider_id = provider_id
         preference.updated_at = time.time()
@@ -110,20 +148,13 @@ def ensure_default_provider_id(owner_id: str) -> str | None:
 def set_default_provider_id(owner_id: str, provider_id: str) -> str:
     now = time.time()
     with session_scope() as session:
-        provider = session.scalar(
-            select(ProviderConfigRecord).where(
-                ProviderConfigRecord.id == provider_id,
-                ProviderConfigRecord.owner_id == owner_id,
-                ProviderConfigRecord.enabled.is_(True),
-            )
-        )
-        if provider is None:
+        if _first_enabled_route(session, owner_id, require=provider_id) is None:
             raise DefaultProviderNotEnabled(provider_id)
         preference = _preference(session, owner_id, create=True)
         assert preference is not None
-        preference.default_provider_id = provider.id
+        preference.default_provider_id = provider_id
         preference.updated_at = now
-        return provider.id
+        return provider_id
 
 
 def _prepare_default_for_removal(
@@ -135,27 +166,26 @@ def _prepare_default_for_removal(
     preference = _preference(session, owner_id, create=False)
     if preference is None or preference.default_provider_id != provider_id:
         return
-    alternative = session.scalar(
-        select(ProviderConfigRecord.id)
-        .where(
-            ProviderConfigRecord.owner_id == owner_id,
-            ProviderConfigRecord.id != provider_id,
-            ProviderConfigRecord.enabled.is_(True),
-        )
-        .limit(1)
-    )
+    alternative = _first_enabled_route(session, owner_id, exclude=provider_id)
     if alternative is not None:
         raise DefaultProviderReplacementRequired(provider_id)
     preference.default_provider_id = None
     preference.updated_at = time.time()
 
 
-def _to_config(record: ProviderConfigRecord, master_key: str) -> ProviderConfig:
-    api_key = decrypt_secret(
-        EncryptedSecret(record.encrypted_api_key, record.nonce, record.key_version),
-        master_key=master_key,
-        associated_data=_associated_data(record.owner_id, record.id),
-    )
+def _to_config(record: ProviderConfigRecord, master_key: str, connection: ByokConnectionRecord | None) -> ProviderConfig:
+    if record.byok_connection_id is not None:
+        from backend.db.byok_repository import connection_key
+
+        if connection is None or connection.owner_id != record.owner_id:
+            raise ValueError("BYOK connection is unavailable")
+        api_key = connection_key(connection, master_key)
+    else:
+        api_key = decrypt_secret(
+            EncryptedSecret(record.encrypted_api_key, record.nonce, record.key_version),
+            master_key=master_key,
+            associated_data=_associated_data(record.owner_id, record.id),
+        )
     return ProviderConfig(
         provider_type=record.provider_type,
         api_key=api_key,
@@ -168,6 +198,8 @@ def _to_config(record: ProviderConfigRecord, master_key: str) -> ProviderConfig:
         image_checked_at=record.image_checked_at,
         image_reason=record.image_reason,
         display_name=record.display_name,
+        byok_connection_id=record.byok_connection_id,
+        reasoning_effort=record.reasoning_effort,
         max_concurrent=max(1, record.max_concurrent),
         rpm=max(0, record.rpm),
     )
@@ -182,14 +214,20 @@ def upsert_provider_config(
     now = time.time()
     endpoint_identity, wire_protocol = _route_identity(config)
     with session_scope() as session:
+        custom = is_user_defined_provider_endpoint(config.provider_type, config.base_url, wire_protocol)
+        if custom:
+            lock_provider_owner(session, owner_id)
         record = session.scalar(select(ProviderConfigRecord).where(
             ProviderConfigRecord.owner_id == owner_id,
             ProviderConfigRecord.provider_type == config.provider_type,
             ProviderConfigRecord.wire_protocol == wire_protocol,
             ProviderConfigRecord.endpoint_identity == endpoint_identity,
             ProviderConfigRecord.model == config.model,
+            ProviderConfigRecord.byok_connection_id.is_(None),
         ))
         if record is None:
+            if custom:
+                require_custom_provider_slot(session, owner_id)
             record = ProviderConfigRecord(
                 id=uuid.uuid4().hex,
                 owner_id=owner_id,
@@ -228,22 +266,32 @@ def upsert_provider_config(
         return record
 
 
+def _with_connection(owner_id: str):
+    return select(ProviderConfigRecord, ByokConnectionRecord).outerjoin(
+        ByokConnectionRecord, ByokConnectionRecord.id == ProviderConfigRecord.byok_connection_id,
+    ).where(ProviderConfigRecord.owner_id == owner_id)
+
+
+def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | None, master_key: str) -> StoredProviderConfig:
+    from backend.db.byok_repository import model_selection_error
+    return StoredProviderConfig(
+        id=record.id,
+        config=_to_config(record, master_key, connection),
+        verification_status=record.verification_status,
+        last_checked_at=record.last_checked_at,
+        verification_error_code=record.verification_error_code,
+        updated_at=record.updated_at,
+        adaptive_limits=connection.adaptive_limits if connection else record.adaptive_limits,
+        connection_updated_at=connection.updated_at if connection else None,
+        selection_error=model_selection_error(connection, record.model, record.reasoning_effort,
+                                              bound=record.byok_catalog_entry) if connection else None,
+    )
+
+
 def list_provider_configs(owner_id: str, *, master_key: str) -> list[StoredProviderConfig]:
     with session_scope() as session:
-        records = list(session.scalars(select(ProviderConfigRecord).where(
-            ProviderConfigRecord.owner_id == owner_id).order_by(ProviderConfigRecord.created_at)))
-    return [
-        StoredProviderConfig(
-            id=record.id,
-            config=_to_config(record, master_key),
-            verification_status=record.verification_status,
-            last_checked_at=record.last_checked_at,
-            verification_error_code=record.verification_error_code,
-            updated_at=record.updated_at,
-            adaptive_limits=record.adaptive_limits,
-        )
-        for record in records
-    ]
+        rows = session.execute(_with_connection(owner_id).order_by(ProviderConfigRecord.created_at)).all()
+    return [_stored(record, connection, master_key) for record, connection in rows]
 
 
 def has_provider_configs(owner_id: str) -> bool:
@@ -259,21 +307,8 @@ def has_provider_configs(owner_id: str) -> bool:
 
 def get_provider_config(owner_id: str, provider_id: str, *, master_key: str) -> StoredProviderConfig | None:
     with session_scope() as session:
-        record = session.scalar(select(ProviderConfigRecord).where(
-            ProviderConfigRecord.id == provider_id,
-            ProviderConfigRecord.owner_id == owner_id,
-        ))
-    if record is None:
-        return None
-    return StoredProviderConfig(
-        id=record.id,
-        config=_to_config(record, master_key),
-        verification_status=record.verification_status,
-        last_checked_at=record.last_checked_at,
-        verification_error_code=record.verification_error_code,
-        updated_at=record.updated_at,
-        adaptive_limits=record.adaptive_limits,
-    )
+        row = session.execute(_with_connection(owner_id).where(ProviderConfigRecord.id == provider_id)).one_or_none()
+    return _stored(*row, master_key) if row else None
 
 
 def update_provider_config(
@@ -292,12 +327,18 @@ def update_provider_config(
     now = time.time()
     endpoint_identity, wire_protocol = _route_identity(config)
     with session_scope() as session:
+        custom = is_user_defined_provider_endpoint(config.provider_type, config.base_url, wire_protocol)
+        if custom:
+            lock_provider_owner(session, owner_id)
         record = session.scalar(select(ProviderConfigRecord).where(
             ProviderConfigRecord.id == provider_id,
             ProviderConfigRecord.owner_id == owner_id,
+            ProviderConfigRecord.byok_connection_id.is_(None),
         ))
         if record is None:
             return None
+        if custom and not is_user_defined_provider_endpoint(record.provider_type, record.base_url, record.wire_protocol):
+            require_custom_provider_slot(session, owner_id)
         encrypted = encrypt_secret(
             config.api_key,
             master_key=master_key,
@@ -377,6 +418,7 @@ def set_provider_enabled(owner_id: str, provider_id: str, enabled: bool) -> bool
         record = session.scalar(select(ProviderConfigRecord).where(
             ProviderConfigRecord.id == provider_id,
             ProviderConfigRecord.owner_id == owner_id,
+            ProviderConfigRecord.byok_connection_id.is_(None),
         ))
         if record is None:
             return False
@@ -399,6 +441,7 @@ def delete_provider_config(owner_id: str, provider_id: str) -> bool:
         record = session.scalar(select(ProviderConfigRecord).where(
             ProviderConfigRecord.id == provider_id,
             ProviderConfigRecord.owner_id == owner_id,
+            ProviderConfigRecord.byok_connection_id.is_(None),
         ))
         if record is None:
             return False
@@ -417,7 +460,7 @@ def record_image_rejection(owner_id: str, provider_id: str, *, expected_updated_
 
 
 def record_adaptive_limits(owner_id: str, provider_id: str, profile: dict, *,
-                           expected_updated_at: float) -> bool:
+                           expected_updated_at: float, connection: bool = False) -> bool:
     """Owner/configuration CAS: old work cannot overwrite an edited BYOK.
 
     A learning update is not a user configuration edit and must not invalidate
@@ -427,16 +470,17 @@ def record_adaptive_limits(owner_id: str, provider_id: str, profile: dict, *,
     profile = valid_profile(profile)
     if profile is None or profile["config_version"] != expected_updated_at or profile["generation"] < 1:
         return False
+    table = ByokConnectionRecord if connection else ProviderConfigRecord
     with session_scope() as session:
-        result = session.execute(update(ProviderConfigRecord).where(
-            ProviderConfigRecord.id == provider_id,
-            ProviderConfigRecord.owner_id == owner_id,
-            ProviderConfigRecord.updated_at == expected_updated_at,
+        result = session.execute(update(table).where(
+            table.id == provider_id,
+            table.owner_id == owner_id,
+            table.updated_at == expected_updated_at,
             # Both faster and slower validated estimates may be saved, but
             # an old worker cannot overwrite a newer learning generation.
-            func.coalesce(ProviderConfigRecord.adaptive_limits["generation"].as_integer(), 0)
+            func.coalesce(table.adaptive_limits["generation"].as_integer(), 0)
                 == profile["generation"] - 1,
-        ).values(adaptive_limits=profile, updated_at=ProviderConfigRecord.updated_at))
+        ).values(adaptive_limits=profile, updated_at=table.updated_at))
         return result.rowcount == 1
 
 
@@ -484,7 +528,14 @@ def load_adaptive_states(sources: dict[str, tuple[str | None, str]]) -> dict[str
                 ProviderConfigRecord.id, ProviderConfigRecord.owner_id,
                 ProviderConfigRecord.updated_at, ProviderConfigRecord.enabled, ProviderConfigRecord.adaptive_limits,
             ).where(ProviderConfigRecord.id.in_({key for _, key in owned.values()}))).all()
+            connection_ids = {key.removeprefix("connection:") for _, key in owned.values() if key.startswith("connection:")}
+            connections = session.execute(select(
+                ByokConnectionRecord.id, ByokConnectionRecord.owner_id,
+                ByokConnectionRecord.updated_at, literal(True).label("enabled"),
+                ByokConnectionRecord.adaptive_limits,
+            ).where(ByokConnectionRecord.id.in_(connection_ids))).all() if connection_ids else []
             records = {(row.owner_id, row.id): row for row in rows}
+            records.update({(row.owner_id, f"connection:{row.id}"): row for row in connections})
             states.update({identity: {"revision": row.updated_at, "enabled": row.enabled, "profile": row.adaptive_limits}
                            for identity, source in owned.items() if (row := records.get(source)) is not None})
     return states

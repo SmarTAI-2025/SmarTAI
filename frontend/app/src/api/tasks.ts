@@ -324,7 +324,8 @@ export function updateProblem(
   qId: string,
   patch: Pick<Partial<ProblemInfo>, "number" | "type" | "stem" | "criterion" | "max_score" | "review_status" | "reference_answer" | "solution_code" | "test_cases"> & { programming_scoring?: import("@/types").ProgrammingScoringPolicy; alternative_rule_edits?: Record<string, string>; expected_workflow_revision?: number; review_fields?: import("@/types").PreparationIssue["field"][] },
 ): Promise<{ status: "ok"; q_id: string; problem: ProblemInfo; workflow_revision: number }> {
-  return putJSON(`/tasks/${taskId}/problems/${qId}`, patch);
+  // The server can compile a rubric before it confirms the new revision.
+  return putJSON(`/tasks/${taskId}/problems/${qId}`, patch, { timeout: 0 });
 }
 
 export function updateStudentAnswer(

@@ -1,3 +1,4 @@
+import type { AdminUserFilters } from "@/api/admin";
 export const authKeys = {
   me: ["auth", "me"] as const,
 };
@@ -7,6 +8,7 @@ export const taskKeys = {
   list: () => ["tasks", "list"] as const,
   history: (queryKey: string) => ["tasks", "history", queryKey] as const,
   detail: (taskId: string) => ["tasks", "detail", taskId] as const,
+  stemSaves: (taskId: string) => ["tasks", "stem-saves", taskId] as const,
   state: (taskId: string) => ["tasks", "state", taskId] as const,
   result: (taskId: string) => ["tasks", "result", taskId] as const,
   finalization: (taskId: string) => ["tasks", "finalization", taskId] as const,
@@ -64,6 +66,7 @@ export const expertKeys = {
   all: ["experts"] as const,
   list: () => ["experts", "list"] as const,
   catalog: () => ["experts", "catalog"] as const,
+  connections: () => ["experts", "connections"] as const,
   stage: () => ["experts", "stage-options"] as const,
 };
 
@@ -131,7 +134,7 @@ export const resultKeys = {
 
 export const adminKeys = {
   all: ["admin"] as const,
-  users: (filter?: { role?: string; is_active?: boolean; search?: string; page?: number; page_size?: number }) =>
+  users: (filter?: AdminUserFilters) =>
     ["admin", "users", filter ?? {}] as const,
   invites: () => ["admin", "invites"] as const,
   overview: () => ["admin", "overview"] as const,

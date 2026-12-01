@@ -46,13 +46,19 @@ def build_configured_provider(config: ProviderConfig, *, stored: StoredProviderC
     """Attach the admission identity to the same snapshot that will send the request."""
     from backend.db.provider_repository import record_adaptive_limits, record_shared_adaptive_limits
 
+    if error := getattr(stored, "selection_error", None):
+        raise ProviderRequestError(error, status_code=422)
     provider = build_provider(config)
     if stored is not None:
         owner = config.scheduling_owner
-        provider._adaptive_source = (owner, stored.id)
+        connection_id = config.byok_connection_id
+        source_id = f"connection:{connection_id}" if connection_id else stored.id
+        revision = stored.connection_updated_at if connection_id else stored.updated_at
+        provider._adaptive_source = (owner, source_id)
         provider._adaptive_binding = (
-            f"{owner}:{stored.id}", stored.adaptive_limits, stored.updated_at,
-            partial(record_adaptive_limits, owner, stored.id, expected_updated_at=stored.updated_at),
+            f"{owner}:{source_id}", stored.adaptive_limits, revision,
+            partial(record_adaptive_limits, owner, connection_id or stored.id,
+                    expected_updated_at=revision, connection=bool(connection_id)),
         )
     elif shared_pool:
         # All owners using these platform credentials share one durable estimate.
@@ -150,6 +156,11 @@ def shared_provider_configs(*, frontier_demo: bool = False) -> list[ProviderConf
     provider_types = ("gemini",) if frontier_demo else ("openai",)
     for provider_type in provider_types:
         api_key = getattr(settings, provider_type + "_api_key")
+        if not frontier_demo:
+            from backend.services.shared_keys import pool_identity
+            identity = pool_identity()
+            if identity is not None:
+                api_key = identity
         if not api_key or (provider_type == "openai" and api_key == "YOUR_API_KEY_HERE"):
             continue
         models = (getattr(settings, provider_type + "_model"),) if frontier_demo else SHARED_OPENAI_MODELS
@@ -188,6 +199,9 @@ class _GuardedSharedProvider:
         if not settings.shared_pool_enabled:
             raise SharedPoolLimitError("shared_pool_disabled")
         if settings.shared_pool_quota_mode != "daily_estimated":
+            raise SharedPoolLimitError("shared_pool_billing_unavailable")
+        from backend.services.shared_keys import pool_identity
+        if pool_identity() is not None:
             raise SharedPoolLimitError("shared_pool_billing_unavailable")
         _shared_pool_usage.consume(self._owner_id, messages, image_count=image_count,
                                    sol=self.provider_type == "openai" and self.model == "gpt-6.1-sol")
@@ -322,7 +336,14 @@ class ExpertRegistry:
         )
         if shared_pool and custom_route:
             raise ValueError("custom_provider_shared_pool_not_allowed")
-        if custom_route and not settings.custom_provider_endpoints_available:
+        selection_error = getattr(stored, "selection_error", None)
+        if selection_error:
+            # Keep the saved ID visible for replacement. Never invoke a former
+            # effort with the vendor default or send it on an incompatible route.
+            config = config.model_copy(update={"enabled": False})
+            verification_status, verification_error_code = "failed", selection_error
+            last_checked_at = None
+        if selection_error or (custom_route and not settings.custom_provider_endpoints_available):
             registry_id = provider_id or f"{config.provider_type}:{config.model}"
             with self._lock:
                 self._providers.pop(registry_id, None)
@@ -491,6 +512,8 @@ class ExpertRegistry:
                     (config.display_name or "").strip()
                     or f"{provider_label} · {config.model}"
                 )
+                if config.reasoning_effort:
+                    label += f" · {config.reasoning_effort}"
                 base_labels[provider_id] = label
                 label_key = label.casefold()
                 label_counts[label_key] = label_counts.get(label_key, 0) + 1
@@ -542,6 +565,8 @@ class ExpertRegistry:
                     "provider_id": pid,
                     "provider_type": c.provider_type,
                     "model": c.model,
+                    "byok_connection_id": c.byok_connection_id,
+                    "reasoning_effort": c.reasoning_effort,
                     "base_url": c.base_url,
                     "endpoint_identity": c.endpoint_identity,
                     "endpoint_descriptor": endpoint_descriptors[pid],
@@ -557,7 +582,7 @@ class ExpertRegistry:
                     "rpm": c.rpm,
                     "scope": "shared" if shared else "owner",
                     "is_shared": shared,
-                    "editable": not shared,
+                    "editable": not shared and c.byok_connection_id is None,
                     "supports_vision": getattr(provider, "supports_vision", None),
                     "image_capability_status": image_config.image_capability_status,
                     "image_checked_at": _iso_utc_timestamp(image_config.image_checked_at),

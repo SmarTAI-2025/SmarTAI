@@ -11,11 +11,13 @@ import { AdminAnalyticsPage } from "@/routes/admin/AdminAnalyticsPage";
 import { AdminMaintenancePage } from "@/routes/admin/AdminMaintenancePage";
 import { AdminOverviewPage } from "@/routes/admin/AdminOverviewPage";
 import { AdminUsersPage } from "@/routes/admin/AdminUsersPage";
+import { AdminUserSharedUsagePage } from "@/routes/admin/AdminUserSharedUsagePage";
 import { AdminUserDetailPage } from "@/routes/admin/AdminUserDetailPage";
 import { AdminClosurePage } from "@/routes/admin/AdminClosurePage";
 import { AdminAccountPage } from "@/routes/admin/AdminAccountPage";
 import { ForgotPasswordPage } from "@/routes/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/routes/ResetPasswordPage";
+import { AdminSharedKeysPage } from "@/routes/admin/AdminSharedKeysPage";
 import { AdminBusinessConfigPage } from "@/routes/admin/AdminBusinessConfigPage";
 import { AdminAuditPage } from "@/routes/admin/AdminAuditPage";
 import { LoginPage } from "@/routes/LoginPage";
@@ -35,8 +37,10 @@ const router = createBrowserRouter([{ element: <DraftLeaveProvider><Outlet /></D
     { path: "monitoring", element: <AdminMonitoringPage /> },
     { path: "analytics", element: <AdminAnalyticsPage /> },
     { path: "maintenance", element: <AdminMaintenancePage /> },
+    { path: "shared-keys", element: <AdminSharedKeysPage /> },
     { path: "business-config", element: <AdminBusinessConfigPage /> },
     { path: "users", element: <AdminUsersPage /> },
+    { path: "users/:userId/shared-usage", element: <AdminUserSharedUsagePage /> },
     { path: "users/:userId", element: <AdminUserDetailPage /> },
     { path: "account", element: <AdminAccountPage /> },
     { path: "closures/:closureId", element: <AdminClosurePage /> },

@@ -12,13 +12,20 @@ export interface AdminUsersPage {
   has_next: boolean;
 }
 
-export async function adminListUsers(params?: {
+export type AdminUserSort = "username" | "email" | "role" | "access" | "account_type" | "created_at";
+
+export interface AdminUserFilters {
+  account_type?: "registered" | "demo";
+  sort_by?: AdminUserSort;
+  direction?: "asc" | "desc";
   role?: string;
   is_active?: boolean;
   search?: string;
   page?: number;
   page_size?: number;
-}): Promise<AdminUser[] | AdminUsersPage> {
+}
+
+export async function adminListUsers(params?: AdminUserFilters): Promise<AdminUser[] | AdminUsersPage> {
   const { data } = await apiClient.get<AdminUser[] | AdminUsersPage>("/admin/users", { params });
   return data;
 }
