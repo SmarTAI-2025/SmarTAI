@@ -1,5 +1,6 @@
 """Uploaded material survives independent arrival, failure, and ambiguous identity."""
 import asyncio
+import json
 import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -682,3 +683,28 @@ async def test_duplicate_number_preserves_unassigned_material_in_manual_review(m
                    for i in pending["preparation_issues"])
     readiness = task_facade.grading_readiness(task_id=task, owner_id=owner)
     assert "question_manual_completion_required" in readiness["blocking_issues"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["rubric", "reference_answer"])
+@pytest.mark.parametrize("field", ["source_quote", "text_value"])
+async def test_math_delimiters_in_supplied_material_restore_the_exact_source(monkeypatch, role, field):
+    from backend.tools.structured_llm import extract_and_parse_json
+
+    body = r"Use \(\sin h\) and \[x_1=2\]."
+    _, _, _, pipeline = await material_setup(monkeypatch, [(role, body)])
+    draft = next(source[0] for source in pipeline.sources if source[0].role == role)
+    target = "criterion" if role == "rubric" else "reference_answer"
+    for quote, accepted in [
+        (body, True), (r"Use $\sin h$ and $$x_1=2$$.", True),
+        (r"Use $\sinh$ and $$x_1=2$$.", False), (r"Use $\sin h$ and $$x_1=3$$.", False),
+        (r"Use $\sin h$ and $x_1=2$.", False),
+    ]:
+        payload = json.dumps({"items": [{"number": "1", field: quote}]})
+        parsed = extract_and_parse_json(payload, inc._MaterialItems)
+        monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(parsed, None)))
+        rows, error = await pipeline._material(draft, "Question 1\n" + body)
+        if accepted:
+            assert error is None and rows["q1"][target] == body
+        else:
+            assert error is not None and not rows
