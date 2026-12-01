@@ -343,7 +343,7 @@ async def _generate_test_cases(
     try:
         result, _ = await structured_llm_call(
             provider, system_prompt=system, user_prompt=prompt,
-            output_model=TestCaseList, validate_output=validate,
+            output_model=TestCaseList, validate_output=validate, max_format_repairs=1,
         )
     except Exception as exc:
         logger.warning("Programming test generation failed; exception_type=%s", type(exc).__name__)
