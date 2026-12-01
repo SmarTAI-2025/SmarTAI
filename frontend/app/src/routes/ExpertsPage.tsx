@@ -38,7 +38,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { refreshByokConnection, removeByokConnection } from "@/api/experts";
 import { expertKeys } from "@/api/hooks/keys";
 import { useByokConnections, useSaveByokConnection } from "@/api/hooks/byok";
-import { ByokModelSelect, byokCatalogLabel, byokConnectionLabel, byokError } from "@/components/models/ByokModelSelect";
+import { ApiKeyCard } from "@/components/models/ApiKeyCard";
+import { byokCatalogLabel, byokConnectionLabel, byokError } from "@/components/models/ByokModelSelect";
 import { LibraryDialog } from "@/components/knowledge-base/LibraryDialog";
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { ProviderIcon } from "@/components/models/ProviderIcon";
@@ -103,7 +104,8 @@ export function ExpertsPage() {
   const catalogQuery = useProviderCatalog();
   const connectionsQuery = useByokConnections();
   const saveConnection = useSaveByokConnection();
-  const [newConnectionId, setNewConnectionId] = useState<string>();
+  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
+  const [editPreset, setEditPreset] = useState<ExpertConfig>();
   const queryClient = useQueryClient();
   const refreshConnection = useMutation({
     mutationFn: refreshByokConnection,
@@ -139,7 +141,9 @@ export function ExpertsPage() {
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 
-  const experts = sortByProvider(expertsQuery.data ?? []);
+  const allExperts = sortByProvider(expertsQuery.data ?? []);
+  const experts = allExperts.filter(e => !e.byok_connection_id || e.byok_saved_preset !== false);
+  const loose = experts.filter(e => !e.byok_connection_id);
   const enabledCount = experts.filter((expert) => expert.enabled).length;
   const verifiedCount = experts.filter(
     (expert) => expert.verification_status === "verified",
@@ -167,11 +171,11 @@ export function ExpertsPage() {
           request: {
             provider_type: value.provider, api_key: value.apiKey,
             base_url: value.baseUrl || null, wire_protocol: value.wireProtocol,
-            display_name: value.displayName || null, rpm: value.rpm,
+            display_name: value.displayName || null,
           },
         });
-        setNewConnectionId(saved.id);
-        toast.success(zh ? "BYOK 连接已保存" : "BYOK connection saved", {
+        setExpandedKeys(keys => [...new Set([...keys, saved.id])]);
+        toast.success(zh ? "API 密钥已保存" : "API key saved", {
           description: byokCatalogLabel(saved.catalog_status, locale),
         });
       } else {
@@ -209,7 +213,7 @@ export function ExpertsPage() {
   }
 
   async function handleToggle(expert: ExpertConfig) {
-    if (expert.editable === false) {
+    if (expert.editable === false && !expert.byok_connection_id) {
       toast.info(zh ? "平台托管模型为只读配置。" : "Platform-managed models are read-only.");
       return;
     }
@@ -287,6 +291,81 @@ export function ExpertsPage() {
     }
   }
 
+  function renderModels(rows: ExpertConfig[]) {
+    return (
+<>
+            <div className="hidden overflow-x-auto sm:block">
+              <table className="w-full min-w-[980px] table-fixed border-collapse text-left text-sm">
+                <colgroup>
+                  <col className="w-[28%]" />
+                  <col className="w-[9%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[13%]" />
+                  <col className="w-[18%]" />
+                </colgroup>
+                <thead className="h-10 bg-slate-50 text-xs text-slate-500 dark:bg-slate-900/45 dark:text-slate-400">
+                  <tr>
+                    <th className="px-5 align-middle font-medium">
+                      {zh ? "服务商与模型" : "Provider & model"}
+                    </th>
+                    <th className="px-3 text-center align-middle font-medium">
+                      {zh ? "配置状态" : "Configuration"}
+                    </th>
+                    <th className="px-3 text-center align-middle font-medium">
+                      {zh ? "文本测试" : "Text test"}
+                    </th>
+                    <th className="px-3 text-center align-middle font-medium">
+                      {zh ? "图像测试" : "Image test"}
+                    </th>
+                    <th className="px-3 text-center align-middle font-medium">
+                      {zh ? "调用限制" : "Limits"}
+                    </th>
+                    <th className="px-5 text-center align-middle font-medium">
+                      {zh ? "操作" : "Actions"}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((expert) => (
+                    <ExpertTableRow
+                      key={expert.provider_id}
+                      expert={expert}
+                      locale={locale}
+                      disabled={controlsPending}
+                      verificationDisabled={controlsPending || verificationPending}
+                      onEdit={() => expert.byok_connection_id ? setEditPreset(expert) : setEditor({ mode: "edit", expert })}
+                      onToggle={() => void handleToggle(expert)}
+                      onVerify={() => setConfirmation({ kind: "verify", expert })}
+                      onVerifyImage={() => setConfirmation({ kind: "verifyImage", expert })}
+                      onSetDefault={() => void handleSetDefault(expert)}
+                      onDelete={() => setConfirmation({ kind: "delete", expert })}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="divide-y sm:hidden">
+              {rows.map((expert) => (
+                <ExpertMobileRow
+                  key={expert.provider_id}
+                  expert={expert}
+                  locale={locale}
+                  disabled={controlsPending}
+                  verificationDisabled={controlsPending || verificationPending}
+                  onEdit={() => expert.byok_connection_id ? setEditPreset(expert) : setEditor({ mode: "edit", expert })}
+                  onToggle={() => void handleToggle(expert)}
+                  onVerify={() => setConfirmation({ kind: "verify", expert })}
+                  onVerifyImage={() => setConfirmation({ kind: "verifyImage", expert })}
+                  onSetDefault={() => void handleSetDefault(expert)}
+                  onDelete={() => setConfirmation({ kind: "delete", expert })}
+                />
+              ))}
+            </div>
+          </>
+    );
+  }
+
   return (
     <div className="grid min-w-0 grid-cols-1 gap-5">
       <header className="flex flex-col gap-4 border-b pb-4 sm:flex-row sm:items-end sm:justify-between">
@@ -317,7 +396,7 @@ export function ExpertsPage() {
             onClick={() => setEditor({ mode: "add" })}
           >
             <Plus aria-hidden="true" size={16} />
-            {zh ? "添加模型配置" : "Add configuration"}
+            {zh ? "添加 API 密钥" : "Add API key"}
           </Button>
         </div>
       </header>
@@ -352,48 +431,28 @@ export function ExpertsPage() {
         />
       </section>
 
-      {connectionsQuery.isError ? <InlineError message={zh ? "暂时无法读取 BYOK 连接。" : "BYOK connections could not be loaded."} /> : null}
-      {connectionsQuery.data?.length ? (
-        <section className="grid gap-3 rounded-[10px] border bg-card p-4">
-          <h2 className="text-[15px] font-semibold">{zh ? "BYOK 连接" : "BYOK connections"}</h2>
-          {connectionsQuery.data.map((connection) => <div key={connection.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b pb-2">
-            <div className="min-w-0">
-              <p className="break-all text-sm font-medium">{byokConnectionLabel(connection)}</p>
-              <p className="break-all text-xs text-muted-foreground">{connection.endpoint_identity} · {byokCatalogLabel(connection.catalog_status, locale)}{connection.models.length ? ` · ${connection.models.length}` : ""}</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="secondary" disabled={controlsPending} onClick={async () => {
-                setConnectionError(null);
-                try { await refreshConnection.mutateAsync(connection.id); }
-                catch (error) { setConnectionError(byokError(error, locale)); }
-              }}>{zh ? "刷新模型" : "Refresh models"}</Button>
-              <Button type="button" variant="secondary" disabled={controlsPending} onClick={() => setEditor({ mode: "connection", connection })}>{zh ? "编辑连接" : "Edit connection"}</Button>
-              <Button type="button" variant="secondary" disabled={controlsPending} onClick={() => setConfirmConnection(connection)}>{zh ? "删除连接" : "Delete connection"}</Button>
-            </div>
-          </div>)}
-          {connectionError ? <InlineError message={connectionError} /> : null}
-          <ByokModelSelect
-            key={newConnectionId}
-            id="byok-default-model"
-            locale={locale}
-            initialConnection={newConnectionId}
-            connections={connectionsQuery.data}
-            experts={experts.filter((expert) => Boolean(expert.byok_connection_id))}
-            value={newConnectionId ? "" : experts.find((expert) => expert.is_default && expert.byok_connection_id)?.provider_id}
-            disabled={controlsPending}
-            actionLabel={zh ? "设为默认模型" : "Set as default model"}
-            onChange={async (providerId) => {
-              await setDefaultExpert.mutateAsync(providerId);
-              setNewConnectionId(undefined);
-              if (recovery) chooseReturnModel(providerId);
-              toast.success(zh ? "默认模型已更新" : "Default model updated");
-            }}
-          />
-        </section>
-      ) : null}
+      {connectionsQuery.isError && <InlineError message={zh ? "暂时无法读取个人密钥。" : "Could not load personal API keys."} />}
+      <section className="min-w-0 overflow-hidden rounded-[10px] border bg-card">
+        <h2 className="px-4 py-3.5 text-[15px] font-semibold">{zh ? "我的 API 密钥" : "My API keys"}</h2>
+        {connectionsQuery.data?.map(key => {
+          const rows = allExperts.filter(e => e.byok_connection_id === key.id);
+          const presets = rows.filter(e => e.byok_saved_preset !== false);
+          return <ApiKeyCard key={key.id} connection={key} experts={rows} locale={locale}
+            expanded={expandedKeys.includes(key.id) || Boolean(targetId && rows.some(e => e.provider_id === targetId))}
+            disabled={controlsPending} onToggle={() => setExpandedKeys(keys => keys.includes(key.id)
+              ? keys.filter(k => k !== key.id) : [...keys, key.id])}
+            onEdit={() => setEditor({mode:"connection",connection:key})} onDelete={() => setConfirmConnection(key)}
+            editPreset={editPreset?.byok_connection_id === key.id ? editPreset : undefined} onCloseEdit={()=>setEditPreset(undefined)}
+            onRefresh={async () => {setConnectionError(null); try {await refreshConnection.mutateAsync(key.id);}
+              catch (error) {setConnectionError(byokError(error,locale));}}}>
+            {presets.length > 0 && renderModels(presets)}
+          </ApiKeyCard>;
+        })}
+        {connectionError && <InlineError message={connectionError}/>}
+      </section>
 
       {confirmConnection ? <LibraryDialog
-        title={zh ? "删除 BYOK 连接" : "Delete BYOK connection"}
+        title={zh ? "删除 API 密钥" : "Delete API key"}
         description={byokConnectionLabel(confirmConnection)}
         closeLabel={zh ? "关闭" : "Close"}
         onClose={() => setConfirmConnection(null)}
@@ -410,7 +469,7 @@ export function ExpertsPage() {
 
       <BaiduOCRSettings locale={locale} />
 
-      <section className="overflow-hidden rounded-[10px] border bg-card">
+      {(loose.length > 0 || expertsQuery.isError || expertsQuery.isLoading || !connectionsQuery.data?.length) && <section className="overflow-hidden rounded-[10px] border bg-card">
         <div className="flex items-center justify-between gap-3 border-b px-4 py-3.5 sm:px-5">
           <div>
             <h2 className="text-[15px] font-semibold">
@@ -462,79 +521,8 @@ export function ExpertsPage() {
             />
           </div>
         ) : null}
-        {experts.length > 0 ? (
-          <>
-            <div className="hidden overflow-x-auto sm:block">
-              <table className="w-full min-w-[980px] table-fixed border-collapse text-left text-sm">
-                <colgroup>
-                  <col className="w-[28%]" />
-                  <col className="w-[9%]" />
-                  <col className="w-[16%]" />
-                  <col className="w-[16%]" />
-                  <col className="w-[13%]" />
-                  <col className="w-[18%]" />
-                </colgroup>
-                <thead className="h-10 bg-slate-50 text-xs text-slate-500 dark:bg-slate-900/45 dark:text-slate-400">
-                  <tr>
-                    <th className="px-5 align-middle font-medium">
-                      {zh ? "服务商与模型" : "Provider & model"}
-                    </th>
-                    <th className="px-3 text-center align-middle font-medium">
-                      {zh ? "配置状态" : "Configuration"}
-                    </th>
-                    <th className="px-3 text-center align-middle font-medium">
-                      {zh ? "文本测试" : "Text test"}
-                    </th>
-                    <th className="px-3 text-center align-middle font-medium">
-                      {zh ? "图像测试" : "Image test"}
-                    </th>
-                    <th className="px-3 text-center align-middle font-medium">
-                      {zh ? "调用限制" : "Limits"}
-                    </th>
-                    <th className="px-5 text-center align-middle font-medium">
-                      {zh ? "操作" : "Actions"}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {experts.map((expert) => (
-                    <ExpertTableRow
-                      key={expert.provider_id}
-                      expert={expert}
-                      locale={locale}
-                      disabled={controlsPending}
-                      verificationDisabled={controlsPending || verificationPending}
-                      onEdit={() => setEditor({ mode: "edit", expert })}
-                      onToggle={() => void handleToggle(expert)}
-                      onVerify={() => setConfirmation({ kind: "verify", expert })}
-                      onVerifyImage={() => setConfirmation({ kind: "verifyImage", expert })}
-                      onSetDefault={() => void handleSetDefault(expert)}
-                      onDelete={() => setConfirmation({ kind: "delete", expert })}
-                    />
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="divide-y sm:hidden">
-              {experts.map((expert) => (
-                <ExpertMobileRow
-                  key={expert.provider_id}
-                  expert={expert}
-                  locale={locale}
-                  disabled={controlsPending}
-                  verificationDisabled={controlsPending || verificationPending}
-                  onEdit={() => setEditor({ mode: "edit", expert })}
-                  onToggle={() => void handleToggle(expert)}
-                  onVerify={() => setConfirmation({ kind: "verify", expert })}
-                  onVerifyImage={() => setConfirmation({ kind: "verifyImage", expert })}
-                  onSetDefault={() => void handleSetDefault(expert)}
-                  onDelete={() => setConfirmation({ kind: "delete", expert })}
-                />
-              ))}
-            </div>
-          </>
-        ) : null}
-      </section>
+        {loose.length > 0 && renderModels(loose)}
+      </section>}
 
       <ModelQuotaCard />
       <OfficialProviderLinks
@@ -827,7 +815,7 @@ function ExpertTableRow({
       <td className="px-3 text-center align-middle text-xs text-muted-foreground">
         <span className="block">RPM {expert.rpm > 0 ? expert.rpm : "—"}</span>
         <span className="mt-1 block">
-          {zh ? "并发自动" : "Automatic concurrency"}
+          {expert.concurrency_limit ? (zh ? "最大并发 " : "Max concurrency ") + expert.concurrency_limit : (zh ? "并发自动" : "Automatic concurrency")}
         </span>
       </td>
       <td className="px-5 align-middle">
@@ -890,7 +878,7 @@ function ExpertMobileRow(props: ExpertRowProps) {
       </div>
       <div className="text-xs text-muted-foreground">
         <span>
-          RPM {expert.rpm > 0 ? expert.rpm : "—"} · {zh ? "并发自动" : "Automatic concurrency"}
+          RPM {expert.rpm > 0 ? expert.rpm : "—"} · {expert.concurrency_limit ? (zh ? "最大并发 " : "Max concurrency ") + expert.concurrency_limit : (zh ? "并发自动" : "Automatic concurrency")}
         </span>
       </div>
       <ExpertActions {...props} />
@@ -910,10 +898,7 @@ function ExpertActions({
   onDelete,
 }: ExpertRowProps) {
   const zh = locale === "zh-CN";
-  if (expert.byok_connection_id) {
-    return <span className="block text-center text-xs text-muted-foreground">{zh ? "通过 BYOK 连接管理" : "Managed by BYOK connection"}</span>;
-  }
-  if (expert.editable === false) {
+  if (expert.editable === false && !expert.byok_connection_id) {
     return (
       <div className="flex min-w-0 flex-col items-center gap-1 text-center">
         <span className="inline-flex rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950/50 dark:text-blue-200">
@@ -1202,7 +1187,7 @@ function ExpertEditorDialog({
   );
   const [rpm, setRpm] = useState(
     target.mode === "edit" && target.expert.rpm > 0 ? String(target.expert.rpm)
-      : target.mode === "connection" && target.connection.rpm > 0 ? String(target.connection.rpm) : "",
+      : "",
   );
   const [formError, setFormError] = useState<string | null>(null);
   const credentialProtection = useDraftProtection({ scope: "credential:expert", value: { provider, apiKey, model, baseUrl, wireProtocol, displayName, rpm }, secret: true, busy: pending, onRestore: (draft) => { setProvider(draft.provider); setApiKey(draft.apiKey); setModel(draft.model); setBaseUrl(draft.baseUrl); setWireProtocol(draft.wireProtocol); setDisplayName(draft.displayName); setRpm(draft.rpm); } });
@@ -1278,7 +1263,7 @@ function ExpertEditorDialog({
       title={
         target.mode === "add"
           ? zh
-            ? "添加模型配置"
+            ? "添加 API 密钥"
             : "Add model configuration"
           : zh
             ? "编辑模型配置"
@@ -1329,11 +1314,11 @@ function ExpertEditorDialog({
             </select>
           </Field>
           <Field
-            label={zh ? "配置名称（可选）" : "Configuration name (optional)"}
+            label={target.mode === "edit" ? (zh ? "配置名称（可选）" : "Configuration name (optional)") : (zh ? "密钥名称" : "Key name")}
             hint={
               target.mode === "edit"
                 ? zh ? "留空时显示服务商和模型。" : "Defaults to the provider and model."
-                : zh ? "留空时显示接口地址。" : "Defaults to the API address."
+                : zh ? "留空时显示服务商名称。" : "Defaults to the provider name."
             }
           >
             <Input
@@ -1411,7 +1396,7 @@ function ExpertEditorDialog({
             onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
           >
             <summary className="cursor-pointer text-sm font-semibold">
-              {zh ? "高级设置" : "Advanced settings"}
+              {zh ? "接入协议" : "Connection protocol"}
             </summary>
             <div className="mt-3">
               <Field
@@ -1443,7 +1428,7 @@ function ExpertEditorDialog({
             </div>
           </details>
         ) : null}
-        <div className="grid gap-4 sm:grid-cols-2">
+        {target.mode === "edit" && <div className="grid gap-4 sm:grid-cols-2">
           <Field
             label="RPM"
             hint={zh ? "有厂商额度时填写；留空或填 0，系统会自动调整并复用发送速度。" : "Enter the provider's limit if known; otherwise leave blank or enter 0 to automatically adjust and reuse a sending pace."}
@@ -1469,7 +1454,7 @@ function ExpertEditorDialog({
                 : "The system remembers a stable sending interval and concurrency, adjusting after repeated rate limits."}
             </p>
           </div>
-        </div>
+        </div>}
         {formError ? <InlineError message={formError} /> : null}
       </form>
     </LibraryDialog>

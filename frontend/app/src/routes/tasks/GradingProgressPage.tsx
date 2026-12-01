@@ -36,6 +36,7 @@ export function GradingProgressPage() {
   const { locale } = useI18n();
   const taskQuery = useTask(taskId);
   const progressQuery = useTaskProgress(taskId);
+  const [applyingModel, setApplyingModel] = useState(false);
   const [providerChoice, setProviderChoice] = useState<{ taskId: string | undefined; id: string } | null>(null);
   const intent = useGradingIntent();
   const [manualBusy, setManualBusy] = useState(false);
@@ -53,7 +54,7 @@ export function GradingProgressPage() {
   const expertsQuery = useStageProviders(!taskId || readFailed || status === "error" || status === "grading_paused");
   const retryProviderId = providerChoice?.taskId === taskId ? providerChoice?.id : undefined;
   const retryExperts = (expertsQuery.data ?? []).filter((expert) => expert.enabled && expert.provider_kind !== "ocr");
-  const retryProviderUnavailable = Boolean(retryProviderId && !retryExperts.some((expert) => expert.provider_id === retryProviderId));
+  const retryProviderUnavailable = applyingModel || Boolean(retryProviderId && !retryExperts.some((expert) => expert.provider_id === retryProviderId));
   const completedView = hasTaskCompletedGrading(status);
 
   const queue = useMemo(
@@ -136,7 +137,7 @@ export function GradingProgressPage() {
     : null;
 
   const retryModelSelect = (
-    <StageProviderSelect
+    <StageProviderSelect allowByok onApplyingChange={setApplyingModel}
       id="grading-retry-provider"
       label={locale === "zh-CN" ? "重试批改模型" : "Grading retry model"}
       hint={locale === "zh-CN"

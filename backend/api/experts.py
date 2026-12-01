@@ -208,7 +208,6 @@ def _validated_api_key(api_key: str) -> str:
 
 class ByokConnectionSettings(BaseModel):
     display_name: str | None = Field(default=None, max_length=120)
-    rpm: int = Field(default=0, ge=0, le=10_000)
 
 
 class CreateByokConnection(ByokConnectionSettings):
@@ -225,6 +224,10 @@ class EditByokConnection(ByokConnectionSettings):
 class ByokModelChoice(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     reasoning_effort: ReasoningEffort | None = None
+    save_preset: bool = False
+    rpm: int | None = Field(default=None, ge=0, le=10_000)
+    concurrency_limit: int | None = Field(default=None, ge=0, le=50)
+    name: str | None = Field(default=None, max_length=120)
 
 
 def _connection_view(record):
@@ -233,7 +236,7 @@ def _connection_view(record):
         "id": record.id, "provider_type": record.provider_type,
         "base_url": record.base_url, "endpoint_identity": record.endpoint_identity,
         "wire_protocol": record.wire_protocol, "display_name": record.display_name,
-        "rpm": record.rpm, "models": byok_repository.current_catalog(record), "catalog_status": record.catalog_status,
+        "models": byok_repository.current_catalog(record), "catalog_status": record.catalog_status,
         "unavailable_model_ids": excluded,
         "manual_model_efforts": {
             model: levels for model, levels in manual_model_efforts(
@@ -292,7 +295,7 @@ def add_byok_connection(request: CreateByokConnection, current: User = Depends(r
         record = byok_repository.create_connection(
             current.id, provider_type=request.provider_type, base_url=base_url, endpoint_identity=identity,
             protocol=protocol, display_name=(request.display_name or "").strip() or None,
-            rpm=request.rpm, api_key=key, master_key=master_key, catalog=catalog,
+            rpm=0, api_key=key, master_key=master_key, catalog=catalog,
         )
     except CustomProviderLimitReached as exc:
         raise HTTPException(409, detail={"code": "custom_provider_limit_reached"}) from exc
@@ -318,7 +321,7 @@ def edit_byok_connection(connection_id: str, request: EditByokConnection, curren
     record = _require_connection(current.id, connection_id)
     return _save_connection(
         record, new_key=_validated_api_key(request.api_key or "") or None,
-        display_name=(request.display_name or "").strip() or None, rpm=request.rpm,
+        display_name=(request.display_name or "").strip() or None, rpm=0,
     )
 
 
@@ -351,7 +354,10 @@ def choose_byok_model(connection_id: str, request: ByokModelChoice, current: Use
     if not valid_model_id(model):
         raise HTTPException(422, detail={"code": "byok_model_invalid"})
     try:
-        provider_id = byok_repository.bind_model(current.id, connection_id, model, request.reasoning_effort)
+        provider_id = byok_repository.bind_model(current.id, connection_id, model, request.reasoning_effort,
+                                               save_preset=request.save_preset, name=request.name,
+                                               rpm=request.rpm if request.save_preset else None,
+                                               concurrency_limit=request.concurrency_limit if request.save_preset else None)
     except LookupError:
         raise HTTPException(404, detail={"code": "byok_connection_not_found"}) from None
     except ValueError as exc:

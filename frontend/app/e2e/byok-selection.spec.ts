@@ -75,11 +75,12 @@ for (const width of [1280, 390]) {
         const choice = request.postDataJSON();
         const id = `bound-${choices.length}`;
         choices.push(choice);
-        if (id === "bound-3") await new Promise<void>(resolve => { finishGradingBind = resolve; });
+        if (!choice.save_preset && choice.reasoning_effort === "low") await new Promise<void>(resolve => { finishGradingBind = resolve; });
         const connection = connections.find(row => path.includes(`/${row.id}/`))!;
         experts.push({
           provider_id: id, provider_type: connection.provider_type, model: choice.model, byok_connection_id: connection.id,
-          reasoning_effort: choice.reasoning_effort, max_concurrent: 1, rpm: 12, enabled: true, scope: "owner",
+          reasoning_effort: choice.reasoning_effort, byok_saved_preset: Boolean(choice.save_preset),
+          configured_display_name: choice.name, display_name: choice.name || choice.model, max_concurrent: 1, rpm: choice.rpm || 0, enabled: true, scope: "owner",
         });
         return json({ provider_id: id });
       }
@@ -110,88 +111,61 @@ for (const width of [1280, 390]) {
     });
 
     await page.goto("/settings/byok");
-    await expect(page.getByRole("heading", { name: "BYOK connections" })).toBeVisible();
-    await page.getByRole("button", { name: "Add configuration" }).click();
+    await expect(page.getByRole("heading", { name: "My API keys" })).toBeVisible();
+    await page.getByRole("button", { name: "Add API key" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("combobox", { name: "Provider", exact: true }).selectOption("openai");
     await dialog.getByLabel(/API key/).fill("synthetic-key");
     await dialog.getByLabel(/API Base URL/).fill(relay.base_url!);
     await expect(dialog.getByLabel("Model name")).toHaveCount(0);
     await dialog.getByRole("button", { name: "Save configuration" }).click();
-    await expect(page.getByRole("combobox", { name: "BYOK connection" })).toHaveValue("connection:relay");
-    expect(saved).toEqual([expect.objectContaining({ api_key: "synthetic-key", base_url: relay.base_url })]);
-    expect(saved[0]).not.toHaveProperty("model");
-
-    const model = page.getByRole("combobox", { name: "Model ID" });
-    const effort = page.getByRole("combobox", { name: "Reasoning effort" });
-    await expect(effort).toBeDisabled();
+    expect(saved).toEqual([expect.objectContaining({ api_key:"synthetic-key", base_url:relay.base_url })]);
+    expect(saved[0]).not.toHaveProperty("rpm");
+    const relayCard=page.locator("article").filter({has:page.getByRole("button",{name:/School relay/})});
+    await relayCard.getByRole("button",{name:"Add model preset"}).click();
+    const form=relayCard.locator("form");
+    const model=form.getByRole("combobox",{name:"Model ID"});
+    const effort=form.getByRole("combobox",{name:"Reasoning effort"});
     await model.selectOption(longModel);
-    await expect(effort.locator("option")).toHaveText(["Provider default", "Low", "High"]);
+    await expect(effort.locator("option")).toHaveText(["Provider default","Low","High"]);
     await effort.selectOption("high");
-    await page.getByRole("button", { name: "Set as default model" }).click();
-    await expect.poll(() => defaultModel).toBe("bound-0");
-    expect(choices[0]).toEqual({ model: longModel, reasoning_effort: "high" });
-
-    await model.selectOption("anthropic/relay-unknown");
-    await expect(effort).toBeDisabled();
-    await expect(effort).toHaveValue("");
-    await page.getByRole("button", { name: "Set as default model" }).click();
-    await expect.poll(() => defaultModel).toBe("bound-1");
-    expect(choices[1]).toEqual({ model: "anthropic/relay-unknown", reasoning_effort: null });
-
-    await page.getByRole("combobox", { name: "BYOK connection" }).selectOption("connection:manual");
-    await page.getByRole("textbox", { name: "Model ID" }).fill("organization/manual-model");
-    await expect(effort).toBeDisabled();
-    await page.getByRole("button", { name: "Set as default model" }).click();
-    await expect.poll(() => defaultModel).toBe("bound-2");
-    expect(choices[2]).toEqual({ model: "organization/manual-model", reasoning_effort: null });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    expect(pageErrors).toEqual([]);
-    await page.screenshot({ path: testInfo.outputPath("byok-selection.png") });
-
+    await form.getByLabel("Preset name").fill("School algebra");
+    await form.getByLabel("RPM").fill("18");
+    await form.getByLabel("Maximum concurrency").fill("3");
+    await form.getByRole("button",{name:"Add preset"}).click();
+    await expect.poll(()=>choices[0]).toMatchObject({model:longModel,reasoning_effort:"high",save_preset:true,name:"School algebra",rpm:18,concurrency_limit:3});
+    expect(defaultModel).toBe("");
+    await relayCard.getByRole("button",{name:"Set default"}).filter({visible:true}).click();
+    await expect.poll(()=>defaultModel).toBe("bound-0");
+    await expect(relayCard.getByText("School algebra").first()).toBeVisible();
+    await page.screenshot({path:testInfo.outputPath("key-model-presets.png")});
+    const officialCard=page.locator("article").filter({has:page.getByRole("button",{name:/MiniMax.*presets/})});
+    await officialCard.getByRole("button",{name:/MiniMax.*presets/}).click();
+    await officialCard.getByRole("button",{name:"Add model preset"}).click();
+    await officialCard.getByRole("combobox",{name:"Model ID"}).selectOption("MiniMax-M3");
+    await expect(officialCard.getByRole("combobox",{name:"Reasoning effort"}).locator("option")).toHaveText(["Provider default","Off"]);
+    await officialCard.getByRole("button",{name:"Enter ID"}).click();
+    await officialCard.getByRole("textbox",{name:"Model ID"}).fill("fixture-no-text-output");
+    await expect(officialCard.getByRole("alert")).toBeVisible();
+    await officialCard.getByRole("textbox",{name:"Model ID"}).fill("MiniMax-M3.1-Flash");
+    await expect(officialCard.getByRole("combobox",{name:"Reasoning effort"}).locator("option")).toHaveText(["Provider default","Low","Medium","High","Extra high","Maximum"]);
+    await officialCard.getByRole("combobox",{name:"Reasoning effort"}).selectOption("max");
+    await officialCard.getByRole("button",{name:"Add preset"}).click();
+    await expect.poll(()=>choices[1]).toMatchObject({model:"MiniMax-M3.1-Flash",reasoning_effort:"max"});
     await page.goto("/tasks/byok-fixture/grading-setup");
-    await page.getByRole("combobox", { name: "BYOK connection" }).selectOption("connection:relay");
-    await page.getByRole("combobox", { name: "Model ID" }).selectOption(longModel);
-    await page.getByRole("combobox", { name: "Reasoning effort" }).selectOption("low");
-    await page.getByRole("button", { name: "Add or update expert" }).click();
-    await expect.poll(() => choices[3]).toEqual({ model: longModel, reasoning_effort: "low" });
-    await expect(page.getByRole("button", { name: "Save & Review Grading" })).toBeDisabled();
-    expect(gradingSelection).toBeFalsy();
+    const picker=page.locator("#grading-byok").locator("xpath=ancestor::fieldset[1]");
+    await picker.getByRole("combobox",{name:"Select by"}).selectOption("preset");
+    await picker.getByRole("combobox",{name:"Preset name"}).selectOption("bound-0");
+    await expect(picker.getByRole("combobox",{name:"Model ID"})).toHaveValue(longModel);
+    await expect(picker.getByRole("combobox",{name:"Reasoning effort"})).toHaveValue("high");
+    await picker.getByRole("combobox",{name:"Reasoning effort"}).selectOption("low");
+    await expect.poll(()=>choices[2]).toMatchObject({model:longModel,reasoning_effort:"low"});
+    await expect(page.getByRole("button",{name:"Save & Review Grading"})).toBeDisabled();
     finishGradingBind!();
-    await expect(page.getByRole("checkbox", { name: new RegExp(longModel) })).toBeChecked();
-    await page.getByRole("button", { name: "Save & Review Grading" }).click();
-    await expect.poll(() => gradingSelection).toMatchObject({
-      selected_provider_ids: ["bound-2", "bound-3"], primary_provider_id: "bound-2",
-    });
+    await expect(page.getByRole("button",{name:"Save & Review Grading"})).toBeEnabled();
+    await page.getByRole("button",{name:"Save & Review Grading"}).click();
+    await expect.poll(()=>gradingSelection).toMatchObject({selected_provider_ids:["bound-2"],primary_provider_id:"bound-2"});
     expect(pageErrors).toEqual([]);
-
-    await page.goto("/settings/byok");
-    await page.getByRole("combobox", { name: "BYOK connection" }).selectOption("connection:official");
-    await model.selectOption("MiniMax-M3");
-    await expect(effort.locator("option")).toHaveText(["Provider default", "Off"]);
-    await effort.selectOption("none");
-    await page.getByRole("button", { name: "Enter ID" }).click();
-    const input = page.getByRole("textbox", { name: "Model ID" });
-    await input.fill("fixture-no-text-output");
-    await expect(page.getByText("This model is unavailable in this catalog.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Set as default model" })).toBeDisabled();
-    await input.fill("MiniMax-M3.1-Flash");
-    await expect(effort.locator("option")).toHaveText(["Provider default", "Low", "Medium", "High", "Extra high", "Maximum"]);
-    await effort.selectOption("max");
-    await page.getByRole("button", { name: "Set as default model" }).click();
-    await expect.poll(() => defaultModel).toBe("bound-4");
-    await page.reload();
-    await expect(input).toHaveValue("MiniMax-M3.1-Flash");
-    await expect(effort).toHaveValue("max");
-    await effort.selectOption("");
-    await page.getByRole("button", { name: "Set as default model" }).click();
-    await expect.poll(() => defaultModel).toBe("bound-5");
-    expect(choices[5]).toEqual({ model: "MiniMax-M3.1-Flash", reasoning_effort: null });
-    await input.fill("MiniMax-M3.1-Future");
-    await expect(effort).toHaveValue("");
-    await expect(effort).toBeDisabled();
-    await page.getByRole("button", { name: "Choose from catalog" }).click();
-    await expect(model).toBeVisible();
-    expect(pageErrors).toEqual([]);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   });
 }

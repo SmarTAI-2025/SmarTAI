@@ -482,7 +482,7 @@ class BaseProvider(ABC):
             limit = get_scheduler().limit(quota_key(self.config, endpoint_key(self.config)), rpm)
         except RuntimeError:
             limit = initial_concurrency(rpm)
-        return min(HARD_LIMIT, limit, max(1, int(settings.max_concurrent_llm_per_provider)))
+        return min(self.config.concurrency_limit or HARD_LIMIT, limit, max(1, int(settings.max_concurrent_llm_per_provider)))
 
     @asynccontextmanager
     async def _call_capacity(self, messages: List[BaseMessage], *, response_timeout: float | None = None):
@@ -516,6 +516,7 @@ class BaseProvider(ABC):
                 lease = scheduler.lease(
                     key=quota_key(self.config, endpoint_key(self.config)),
                     rpm=max(0, int(self.config.rpm or 0)),
+                    model_limit=self.config.concurrency_limit,
                     owner=self.config.scheduling_owner or "anonymous",
                     endpoint=endpoint_key(self.config),
                     endpoint_limit=min(HARD_LIMIT, max(1, int(settings.max_concurrent_llm_per_endpoint)),

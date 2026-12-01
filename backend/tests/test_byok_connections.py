@@ -78,9 +78,11 @@ def test_catalog_connects_once_and_materializes_owner_scoped_model_and_effort(mo
               for provider_id in (explicit, default, second)]
     assert [item.config.reasoning_effort for item in loaded] == ["high", None, None]
     assert {item.config.api_key for item in loaded} == {"synthetic-connection-key"}
-    assert len({quota_key(item.config, endpoint_key(item.config)) for item in loaded}) == 1
-    source = load_adaptive_states({"group": (owner, f"connection:{connection_id}")})["group"]
-    assert source["enabled"] and source["revision"] == loaded[0].connection_updated_at
+    quota_groups = [quota_key(item.config, endpoint_key(item.config)) for item in loaded]
+    assert quota_groups[0] == quota_groups[1] != quota_groups[2]
+    assert loaded[0].model_limit_id == loaded[1].model_limit_id != loaded[2].model_limit_id
+    source = load_adaptive_states({"group": (owner, f"model:{loaded[0].model_limit_id}")})["group"]
+    assert source["enabled"] and source["revision"] == loaded[0].model_limit_updated_at
     fingerprint = provider_configuration_fingerprint(owner_id=owner, selected_provider_ids=[explicit])
     assert fingerprint != provider_configuration_fingerprint(owner_id=owner, selected_provider_ids=[default])
 

@@ -600,6 +600,8 @@ class ProviderConfig(BaseModel):
     shared_model_id: Optional[str] = Field(default=None, exclude=True)
     shared_evidence_revision: Optional[str] = Field(default=None, exclude=True, repr=False)
     byok_connection_id: Optional[str] = Field(default=None, exclude=True)
+    byok_saved_preset: bool = Field(default=True, exclude=True)
+    concurrency_limit: int = Field(default=0, ge=0, le=50, exclude=True)
     reasoning_effort: Optional[ReasoningEffort] = None
     # Evidence is not part of workflow input/fingerprints or credential exports.
     image_capability_status: Literal["unverified", "passed", "unsupported", "inconclusive"] = Field(default="unverified", exclude=True)

@@ -78,9 +78,7 @@ def target_concurrency(rpm: int, seconds: float) -> int:
 def quota_key(config: Any, endpoint: str) -> str:
     # This digest stays in memory and is never logged or returned to clients.
     # The same credential/model used by different task registries shares RPM.
-    connection = getattr(config, "byok_connection_id", None)
-    route = f"connection:{connection}" if connection else str(config.model)
-    value = "\0".join((endpoint, str(config.provider_type), route, str(config.api_key)))
+    value = "\0".join((endpoint, str(config.provider_type), str(config.model), str(config.api_key)))
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -205,11 +203,13 @@ class _Waiter:
     future: asyncio.Future
     order: int
     ready: Any = None
+    model_limit: int = 0
 
 
 class _Lease:
-    def __init__(self, scheduler: "ModelScheduler", waiter: _Waiter, host: Any):
+    def __init__(self, scheduler: "ModelScheduler", waiter: _Waiter, host: Any, model_slot=None):
         self.scheduler, self.waiter, self.host = scheduler, waiter, host
+        self.model_slot = model_slot
         self.released = False
 
     def release(self) -> None:
@@ -222,6 +222,8 @@ class _Lease:
         scheduler.budgets[self.waiter.key].active -= 1
         scheduler._forget_request(self.waiter.key, self.waiter.rpm)
         scheduler.endpoints[self.waiter.endpoint] -= 1
+        if self.model_slot is not None:
+            self.model_slot.release()
         self.host.release()
         scheduler.wake.set()
 
@@ -516,7 +518,7 @@ class ModelScheduler:
         return 0
 
     async def acquire(self, *, key: str, rpm: int, owner: str, endpoint: str,
-                      endpoint_limit: int, memory: int, ready=None) -> _Lease:
+                      endpoint_limit: int, memory: int, ready=None, model_limit: int = 0) -> _Lease:
         self.budget(key, rpm)
         self.budgets[key].requests[rpm] += 1
         future = asyncio.get_running_loop().create_future()
@@ -527,7 +529,7 @@ class ModelScheduler:
         if ticket.order is None:
             ticket.order = next(_sequence)
         waiter = _Waiter(key, rpm, owner, endpoint, min(HARD_LIMIT, max(1, endpoint_limit)),
-                         memory, future, ticket.order, ready)
+                         memory, future, ticket.order, ready, model_limit)
         insort_right(self.queue, waiter, key=lambda item: item.order)
         self.wake.set()
         if self.pump is None or self.pump.done():
@@ -555,6 +557,8 @@ class ModelScheduler:
             return False
         budget = self.budgets[waiter.key]
         if now < budget.blocked_until:
+            return False
+        if waiter.model_limit and budget.active >= waiter.model_limit:
             return False
         if budget.active >= budget.limit or self.endpoints.get(waiter.endpoint, 0) >= waiter.endpoint_limit:
             return False
@@ -590,6 +594,7 @@ class ModelScheduler:
                 if host is None:
                     return False
             budget = self.budgets[candidate.key]
+            model_slot = None
             try:
                 if limit == 1 and not (_small_request_fits(self.memory_reader(), candidate.memory)
                                        and self.pressure_clear()):
@@ -597,11 +602,20 @@ class ModelScheduler:
                     host.release()
                     continue
                 try_start = getattr(self.host_capacity, "try_start", None)
+                if candidate.model_limit:
+                    model_slot = self.host_capacity.try_acquire_model(candidate.key, candidate.model_limit)
+                    if model_slot is None:
+                        host.release()
+                        continue
                 allowed = try_start is None or try_start(candidate.key, budget.rpm, min_interval=budget.interval)
             except Exception:
+                if model_slot is not None:
+                    model_slot.release()
                 host.release()
                 raise
             if not allowed:
+                if model_slot is not None:
+                    model_slot.release()
                 host.release()
                 continue
             self.queue.remove(candidate)
@@ -611,7 +625,7 @@ class ModelScheduler:
             self.active += 1
             self.memory_active += candidate.memory
             self.endpoints[candidate.endpoint] = self.endpoints.get(candidate.endpoint, 0) + 1
-            candidate.future.set_result(_Lease(self, candidate, host))
+            candidate.future.set_result(_Lease(self, candidate, host, model_slot))
             return True
         return False
 

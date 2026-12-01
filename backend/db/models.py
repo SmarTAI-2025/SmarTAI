@@ -278,12 +278,27 @@ class ByokConnectionRecord(Base):
     encrypted_api_key: Mapped[str] = mapped_column(Text, nullable=False)
     nonce: Mapped[str] = mapped_column(String(128), nullable=False)
     key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    credential_provider_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     rpm: Mapped[int] = mapped_column(Integer, nullable=False)
     models: Mapped[list[dict]] = mapped_column(JSON, nullable=False)
     catalog_status: Mapped[str] = mapped_column(String(32), nullable=False)
     catalog_revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     adaptive_limits: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
+
+
+class ByokModelLimit(Base):
+    __tablename__ = "byok_model_limits"
+    __table_args__ = (UniqueConstraint("connection_id", "model", name="uq_byok_limit_model"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("byok_connections.id", ondelete="CASCADE"), nullable=False)
+    model: Mapped[str] = mapped_column(String(255), nullable=False)
+    rpm: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    concurrency_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    adaptive_limits: Mapped[dict | None] = mapped_column(JSON)
     updated_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
 
 
@@ -312,6 +327,7 @@ class ProviderConfigRecord(Base):
     )
     reasoning_effort: Mapped[str | None] = mapped_column(String(16))
     byok_catalog_entry: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    byok_saved_preset: Mapped[bool] = mapped_column(default=True, server_default=text("true"), nullable=False)
     route_variant: Mapped[str] = mapped_column(String(96), nullable=False, server_default="legacy")
     encrypted_api_key: Mapped[str | None] = mapped_column(Text)
     nonce: Mapped[str | None] = mapped_column(String(128))

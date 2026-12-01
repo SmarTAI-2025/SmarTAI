@@ -1,3 +1,4 @@
+import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { canSaveSourceToLibrary, librarySourceFormatHint, MAX_SOURCE_UPLOAD_BYTES, sourceUploadExtensions, sourceUploadFormatHint, sourceUploadValidationError } from "@/lib/sourceUploadPolicy";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { taskInputVersion } from "@/lib/editorVersions";
@@ -76,7 +77,9 @@ function QuestionMaterialImportPageForm() {
   const [preparedStatus, setPreparedStatus] = useState<"checking" | "ready" | "unavailable">("ready");
   const [preparedNotice, setPreparedNotice] = useState<string | null>(null);
   const [referenceAttempt, setReferenceAttempt] = useState(0);
-  const sourceSignature = JSON.stringify([sourceMode, selectedMaterial?.material_id, selectedFile && [selectedFile.name, selectedFile.size, selectedFile.type, selectedFile.lastModified], targets, structureMode, extractionHint, saveToLibrary, enableMaterialOcr]);
+  const [materialModel, setMaterialModel] = useState("");
+  const [applyingModel, setApplyingModel] = useState(false);
+  const sourceSignature = JSON.stringify([sourceMode, selectedMaterial?.material_id, selectedFile && [selectedFile.name, selectedFile.size, selectedFile.type, selectedFile.lastModified], targets, structureMode, extractionHint, saveToLibrary, enableMaterialOcr, materialModel]);
   useEffect(() => {
     if (!prepared || !taskId || prepared.signature !== sourceSignature) { setPreparedStatus("ready"); return; }
     let cancelled = false;
@@ -112,7 +115,7 @@ function QuestionMaterialImportPageForm() {
   const isSubmitting = preflightImport.isPending || startImport.isPending;
   const isDirty = hasUserChanges;
 
-  const localDraft = useDraftProtection({ scope: `material-import:${taskId}`, value: { targets, sourceMode, scope, librarySearch, selectedMaterial, selectedFile, saveToLibrary, enableMaterialOcr, structureMode, extractionHint, prepared }, version: taskInputVersion(taskQuery.data, "material-import"), enabled: taskQuery.isSuccess, busy: isSubmitting, onRestore: (draft) => { setTargets(draft.targets); setSourceMode(draft.sourceMode); setScope(draft.scope); setLibrarySearch(draft.librarySearch); setSelectedMaterial(draft.selectedMaterial); setSelectedFile(draft.selectedFile); setSaveToLibrary(draft.saveToLibrary); setEnableMaterialOcr(draft.enableMaterialOcr); setStructureMode(draft.structureMode); setExtractionHint(draft.extractionHint); setPrepared(draft.prepared); setHasUserChanges(true); } });
+  const localDraft = useDraftProtection({ scope: `material-import:${taskId}`, value: { targets, sourceMode, scope, librarySearch, selectedMaterial, selectedFile, saveToLibrary, enableMaterialOcr, structureMode, extractionHint, prepared, materialModel }, version: taskInputVersion(taskQuery.data, "material-import"), enabled: taskQuery.isSuccess, busy: isSubmitting, onRestore: (draft) => { setMaterialModel(draft.materialModel ?? ""); setTargets(draft.targets); setSourceMode(draft.sourceMode); setScope(draft.scope); setLibrarySearch(draft.librarySearch); setSelectedMaterial(draft.selectedMaterial); setSelectedFile(draft.selectedFile); setSaveToLibrary(draft.saveToLibrary); setEnableMaterialOcr(draft.enableMaterialOcr); setStructureMode(draft.structureMode); setExtractionHint(draft.extractionHint); setPrepared(draft.prepared); setHasUserChanges(true); } });
   const references = useProblemDraftReferences(taskId, sourceMode === "library" && selectedMaterial ? [{ ...createSourceDraft("problem"), id: "material-import", sourceMode: "library", libraryMaterial: selectedMaterial }] : [], () => {});
   const referenceError = !references.blocked ? null : references.status("material-import") === "missing"
     ? (locale === "zh-CN" ? "资料库文件已删除或不可访问，请重新选择资料来源。" : "The library file was deleted or is inaccessible. Choose a source again.")
@@ -132,7 +135,7 @@ function QuestionMaterialImportPageForm() {
       : (expertsQuery.isSuccess && enabledExperts.length === 0) || expertsQuery.isError
         ? materialImportText(locale, "modelRequired")
         : null;
-  const actionDisabled = isSubmitting
+  const actionDisabled = applyingModel || isSubmitting
     || taskQuery.isLoading
     || expertsQuery.isLoading
     || Boolean(gateMessage)
@@ -212,6 +215,7 @@ function QuestionMaterialImportPageForm() {
         extractionHint: structureMode === "extract_from_source" ? extractionHint : "",
         saveToLibrary: sourceMode === "upload" && saveToLibrary && canSaveToLibrary,
         enableMaterialOcr,
+        ...(materialModel && { recognitionProviderId: materialModel, parserProviderId: materialModel }),
       });
       if (!localDraft.isCurrent()) return;
       setPrepared({ token: preflight.source_token, signature: sourceSignature });
@@ -368,6 +372,11 @@ function QuestionMaterialImportPageForm() {
           </section>
         </fieldset>
 
+        <StageProviderSelect allowByok allowEmpty id="material-import-model" locale={locale}
+          label={locale==="zh-CN"?"资料解析模型":"Material parsing model"} hint=""
+          placeholder={locale==="zh-CN"?"当前默认模型":"Current default model"} value={materialModel}
+          experts={enabledExperts} disabled={isSubmitting} onApplyingChange={setApplyingModel}
+          onChange={id=>{setMaterialModel(id);markChanged();}} />
         <div className="mt-5 flex min-h-10 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           {targets.includes("rubric") || targets.includes("tests") ? (
             <label className="flex items-center gap-2 text-xs">
@@ -387,7 +396,7 @@ function QuestionMaterialImportPageForm() {
           </p>
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || applyingModel}
             title={actionDisabled ? actionMessage ?? undefined : undefined}
             aria-describedby="material-import-action-message"
             className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-[8px] bg-primary px-4 text-[15px] font-semibold leading-[19px] text-primary-foreground outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-[230px]"

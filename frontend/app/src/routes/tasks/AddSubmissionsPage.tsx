@@ -411,7 +411,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
           )}
           experts={enabledExperts}
           value={recognitionProviderId}
-          disabled={isPending || expertsQuery.isLoading}
+          disabled={parseSubmissions.isPending || expertsQuery.isLoading}
           locale={locale}
           onChange={(providerId) => {
             setRecognitionProviderId(providerId);

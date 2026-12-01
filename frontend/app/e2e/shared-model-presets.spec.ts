@@ -110,7 +110,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await row("My personal model").getByRole("button", { name: zh ? "编辑" : "Edit", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }).click();
-    await page.getByRole("button", { name: zh ? "添加模型配置" : "Add configuration", exact: true }).click();
+    await page.getByRole("button", { name: zh ? "添加 API 密钥" : "Add API key", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }).click();
     await target.scrollIntoViewIfNeeded();

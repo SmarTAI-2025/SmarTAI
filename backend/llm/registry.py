@@ -51,14 +51,14 @@ def build_configured_provider(config: ProviderConfig, *, stored: StoredProviderC
     provider = build_provider(config)
     if stored is not None:
         owner = config.scheduling_owner
-        connection_id = config.byok_connection_id
-        source_id = f"connection:{connection_id}" if connection_id else stored.id
-        revision = stored.connection_updated_at if connection_id else stored.updated_at
+        limit_id = stored.model_limit_id
+        source_id = f"model:{limit_id}" if limit_id else stored.id
+        revision = stored.model_limit_updated_at if limit_id else stored.updated_at
         provider._adaptive_source = (owner, source_id)
         provider._adaptive_binding = (
             f"{owner}:{source_id}", stored.adaptive_limits, revision,
-            partial(record_adaptive_limits, owner, connection_id or stored.id,
-                    expected_updated_at=revision, connection=bool(connection_id)),
+            partial(record_adaptive_limits, owner, limit_id or stored.id,
+                    expected_updated_at=revision, model_limit=bool(limit_id)),
         )
     elif shared_pool:
         # All owners using these platform credentials share one durable estimate.
@@ -528,6 +528,8 @@ class ExpertRegistry:
                     "provider_type": c.provider_type,
                     "model": c.model,
                     "byok_connection_id": c.byok_connection_id,
+                    "byok_saved_preset": c.byok_saved_preset,
+                    "concurrency_limit": c.concurrency_limit,
                     "reasoning_effort": c.reasoning_effort,
                     "base_url": c.base_url,
                     "endpoint_identity": c.endpoint_identity,

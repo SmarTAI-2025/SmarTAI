@@ -147,7 +147,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
   it("shows official endpoints and the requested provider order without a model field", async () => {
     hookState.catalog.find((item) => item.provider_type === "openai")!.default_model = "gpt-6-luna";
     const user = userEvent.setup(); renderPage();
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     const dialog = screen.getByRole("dialog");
     const provider = within(dialog).getByRole("combobox", { name: "服务商" });
     expect(within(provider).getAllByRole("option").map((item) => (item as HTMLOptionElement).value))
@@ -173,7 +173,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     ["minimax", "MiniMax-M3", "https://api.minimax.cn/v1"],
   ])("saves %s with its official endpoint without testing automatically", async (providerType, _model, baseUrl) => {
     const user = userEvent.setup(); renderPage();
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     const dialog = screen.getByRole("dialog");
     await user.selectOptions(within(dialog).getByLabelText("服务商"), providerType);
     expect(within(dialog).queryByLabelText("模型名称")).not.toBeInTheDocument();
@@ -311,7 +311,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     expect(rows.filter(row => within(row).queryByRole("button", { name: "Edit" }))).toHaveLength(1);
     expect(screen.getByRole("region", { name: "Daily model allowance" })).toHaveTextContent("8 / 100");
     expect(screen.getByRole("region", { name: "Daily model allowance" })).toHaveTextContent("3 / 50");
-    await user.click(screen.getByRole("button", { name: "Add configuration" }));
+    await user.click(screen.getByRole("button", { name: "Add API key" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
@@ -320,7 +320,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     renderPage();
     expect(screen.getByText("Google Gemini")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     expect(screen.getByLabelText("服务商")).toHaveDisplayValue("DeepSeek");
     const baseUrl = screen.getByLabelText(/API Base URL/);
     expect(baseUrl).toHaveValue("https://api.deepseek.com/v1");
@@ -346,35 +346,16 @@ describe("ExpertsPage editable vendor Base URL", () => {
     expect(window.localStorage.getItem("sk-secret-value")).toBeNull();
   });
 
-  it("saves blank RPM without a manual concurrency limit", async () => {
-    const user = userEvent.setup();
-    renderPage();
-
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
-    expect(screen.getByLabelText(/^RPM/)).toHaveValue(null);
+  it("keeps model limits out of the API key form and request", async () => {
+    const user = userEvent.setup(); renderPage();
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
+    expect(screen.queryByLabelText(/^RPM/)).not.toBeInTheDocument();
     expect(screen.queryByRole("spinbutton", { name: /并发/ })).not.toBeInTheDocument();
-    expect(screen.getByText("自动")).toBeInTheDocument();
-
-    await user.type(screen.getByLabelText(/^API key/), "sk-test-only");
+    await user.type(screen.getByLabelText(/^API key/), "synthetic-test-key");
     await user.click(screen.getByRole("button", { name: "保存配置" }));
-
     await waitFor(() => expect(addExpert).toHaveBeenCalledTimes(1));
-    expect(addExpert.mock.calls[0]?.[0].request).toMatchObject({ rpm: 0 });
-    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("max_concurrent");
-  });
-
-  it("lets the backend derive concurrency when saving RPM 10", async () => {
-    const user = userEvent.setup();
-    renderPage();
-
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
-    await user.type(screen.getByLabelText(/^API key/), "sk-test-only");
-    await user.type(screen.getByLabelText(/^RPM/), "10");
-    await user.click(screen.getByRole("button", { name: "保存配置" }));
-
-    await waitFor(() => expect(addExpert).toHaveBeenCalledTimes(1));
-    expect(addExpert.mock.calls[0]?.[0].request).toMatchObject({ rpm: 10 });
-    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("max_concurrent");
+    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("rpm");
+    expect(addExpert.mock.calls[0]?.[0].request).not.toHaveProperty("concurrency_limit");
   });
 
   it("updates an existing configuration without resubmitting its legacy concurrency", async () => {
@@ -401,7 +382,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     await user.selectOptions(screen.getByLabelText("服务商"), "anthropic");
     expect(screen.getByLabelText(/API Base URL/)).toHaveValue("https://api.anthropic.com");
     expect(screen.getByLabelText(/API Base URL/)).toBeEnabled();
@@ -417,13 +398,13 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
     await user.selectOptions(screen.getByLabelText("服务商"), "anthropic");
     expect(screen.queryByLabelText("模型名称")).not.toBeInTheDocument();
     await user.type(screen.getByLabelText(/^API key/), "sk-relay-secret");
     await user.clear(screen.getByLabelText(/API Base URL/));
     await user.type(screen.getByLabelText(/API Base URL/), "https://relay.example.com/v1");
-    await user.click(screen.getByText("高级设置"));
+    await user.click(screen.getByText("接入协议"));
     await user.selectOptions(screen.getByLabelText(/API 协议/), "openai_chat_completions");
     await user.click(screen.getByRole("button", { name: "保存配置" }));
 
@@ -474,7 +455,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(screen.getByRole("button", { name: "添加模型配置" }));
+    await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));
 
     expect(screen.getByLabelText(/API Base URL/)).toBeDisabled();
     expect(screen.getByLabelText(/API Base URL/)).toHaveValue("https://api.deepseek.com/v1");
@@ -579,7 +560,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     window.localStorage.setItem("smartai_locale", locale);
     const user = userEvent.setup();
     renderPage();
-    await user.click(screen.getByRole("button", { name: locale === "zh-CN" ? "添加模型配置" : "Add configuration" }));
+    await user.click(screen.getByRole("button", { name: locale === "zh-CN" ? "添加 API 密钥" : "Add API key" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/\/v1.*\/chat\/completions/)).toBeInTheDocument();
   });
