@@ -269,3 +269,99 @@ async def test_unavailable_runner_preserves_independent_generated_material(monke
     ], 10, provider, allow_partial=True, repair_feedback=feedback)
     assert [item.target for item in result] == ["reference_answer"]
     assert "unavailable" in feedback["q1:test_cases"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_partial", [False, True])
+@pytest.mark.parametrize("extra_source", [False, True])
+async def test_only_requested_criterion_owns_rubric_when_code_and_cases_are_generated(allow_partial, extra_source):
+    problem = source()
+    del problem["solution_code"]
+    owner = definition()
+    unrelated = definition()
+    unrelated_steps = unrelated["part_rubric"]["parts"][0]["steps"]
+    unrelated_steps[0]["total_pts"], unrelated_steps[1]["total_pts"] = 1, 9
+    if extra_source:
+        # The R7 input candidate also attached per-step source keys.
+        unrelated_steps[0]["source"] = "ai"
+    code = "def square(x): return x*x"
+    rows = [
+        {"target_id": "q1:criterion", "rubric_definition": owner},
+        {"target_id": "q1:solution_code", "text_value": code, "rubric_definition": unrelated},
+        {"target_id": "q1:test_cases", "test_cases": [c.model_dump() for c in inputs()],
+         "rubric_definition": unrelated},
+    ]
+    targets = [{"q_id": "q1", "target": name, "target_id": "q1:" + name}
+               for name in ("criterion", "solution_code", "test_cases")]
+    provider = SimpleNamespace(provider_id="synthetic", ainvoke=AsyncMock(return_value=LLMResponse(
+        content=json.dumps({"candidates": rows}), provider="synthetic", model="synthetic", duration_ms=1)))
+    feedback = {}
+    result = await generate_missing_question_materials({"q1": problem}, targets, 10, provider,
+        allow_partial=allow_partial, repair_feedback=feedback)
+    assert not feedback
+    rubric, implementation, test_inputs = result
+    steps = rubric.rubric_draft["plan"]["part_rubric"]["parts"][0]["steps"]
+    assert [step["total_pts"] for step in steps if step.get("test_suite")] == [6]
+    assert implementation.text_value == code
+    assert [c.expected_return for c in test_inputs.test_cases] == [str(i * i) for i in range(10)]
+    assert all(c.rubric_draft is None and c.rubric_definition is None for c in (implementation, test_inputs))
+    provider.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_programming_target_ownership_still_validates_requested_fields_and_identity():
+    problem = source()
+    del problem["solution_code"]
+    bad = definition()
+    bad["part_rubric"]["parts"][0]["steps"][0]["total_pts"] = 7
+    rows = [
+        {"target_id": "q1:criterion", "rubric_definition": bad},
+        {"target_id": "q1:solution_code", "target": "reference_answer", "text_value": "def square(x): return x*x",
+         "rubric_definition": bad},
+        {"target_id": "q1:test_cases", "test_cases": [{"function_args": [1, 2]}], "rubric_definition": bad},
+    ]
+    targets = [{"q_id": "q1", "target": name, "target_id": "q1:" + name}
+               for name in ("criterion", "solution_code", "test_cases")]
+    provider = SimpleNamespace(provider_id="synthetic", ainvoke=AsyncMock(return_value=LLMResponse(
+        content=json.dumps({"candidates": rows}), provider="synthetic", model="synthetic", duration_ms=1)))
+    feedback = {}
+    assert not await generate_missing_question_materials({"q1": problem}, targets, 10, provider,
+        allow_partial=True, repair_feedback=feedback)
+    assert "step budgets total 11" in feedback["q1:criterion"]
+    assert "target_id, q_id and target" in feedback["q1:solution_code"]
+    assert "Test case 1: The test arguments do not match the required signature" in feedback["q1:test_cases"]
+    provider.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra_source", [False, True])
+async def test_durable_preparation_publishes_the_requested_rubric_and_verified_inputs(monkeypatch, extra_source):
+    from backend.agents import incremental_question_preparation as inc
+    from backend.tests.test_incremental_question_preparation import persisted, setup
+    from backend.tests.test_question_material_format_repair import Provider
+
+    problem = source(reference_answer="Multiply the input by itself.")
+    code = problem.pop("solution_code")
+    actual = definition()
+    unrelated = definition()
+    steps = unrelated["part_rubric"]["parts"][0]["steps"]
+    steps[0]["total_pts"], steps[1]["total_pts"] = 1, 9
+    if extra_source:
+        steps[0]["source"] = "ai"
+    reply = json.dumps({"candidates": [
+        {"target_id": "q1:criterion", "rubric_definition": actual},
+        {"target_id": "q1:solution_code", "text_value": code},
+        {"target_id": "q1:test_cases", "test_cases": [c.model_dump() for c in inputs()],
+         "rubric_definition": unrelated},
+    ]})
+
+    owner, _, operation, pipeline = await setup(monkeypatch)
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([problem])))
+    pipeline.provider = Provider([reply] * 3)
+    await pipeline.run()
+    _, rows = persisted(owner, operation)
+    current = rows["q1"]
+    assert len(pipeline.provider.calls) == 1
+    assert current["solution_code"] == code and len(current["test_cases"]) == 10
+    saved_steps = current["rubric_draft"]["plan"]["part_rubric"]["parts"][0]["steps"]
+    assert [(step["id"], step["total_pts"]) for step in saved_steps] == [("tests", 6), ("code", 4)]

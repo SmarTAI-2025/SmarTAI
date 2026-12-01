@@ -2724,6 +2724,10 @@ async def generate_missing_question_materials(
         # by a provider still fail the identity check in validate_targets.
         item.setdefault("q_id", target["q_id"])
         item.setdefault("target", target["target"])
+        if target["target"] in {"solution_code", "test_cases"}:
+            # These fields supply executable material. A sibling's scoring proposal
+            # must neither invalidate their contents nor become their saved rubric.
+            item.pop("rubric_definition", None)
         if target["target"] == "test_cases" and isinstance(item.get("test_cases"), list):
             stem = problems_data[target["q_id"]].get("stem") or ""
             if required_function_name(stem) and has_function_only_contract(stem, []):
