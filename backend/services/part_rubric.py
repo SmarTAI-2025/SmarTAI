@@ -759,9 +759,10 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
                 )
     check_response_obligation(problem.get("stem", ""), teacher, rubric.parts)
     from backend.services.teacher_point_allocations import validate_teacher_point_items
-    anchors = validate_teacher_point_items(rubric, ordinary)
+    allocation_policies = []
+    anchors = validate_teacher_point_items(rubric, ordinary, allocation_policies=allocation_policies)
     teacher_follow_through = set()
-    capped_rules = verify_teacher_numbers(teacher, rubric, maximum, anchors=anchors,
+    capped_rules = verify_teacher_numbers(teacher, rubric, maximum, anchors=anchors, allocation_policies=allocation_policies,
                                          verified_policy_ids=verified_policy_ids,
                                          follow_through_targets=teacher_follow_through, verified_policy_checks=verified_policy_checks)
     gaps = list(rubric.teacher_gaps) if teacher else []
@@ -1299,7 +1300,7 @@ def _mixed_source_has_unparsed_text(ordinary, rubric, anchors):
     return False
 
 
-def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, verified_policy_ids=(), follow_through_targets=None, verified_policy_checks=()):
+def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, allocation_policies=(), verified_policy_ids=(), follow_through_targets=None, verified_policy_checks=()):
     """Verify unambiguous teacher constraints within the part named by the source."""
     from backend.services.question_structure import _allocation_marker_pattern
 
@@ -1309,7 +1310,7 @@ def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, verified_p
     )
     from backend.services.math_source_evidence import match_source_quote
 
-    pending = []
+    pending = list(allocation_policies)
     approved_scopes = set()
 
     def issue(kind, quote, candidates):
@@ -1340,7 +1341,7 @@ def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, verified_p
 
 
     if anchors is None:
-        anchors = validate_teacher_point_items(rubric, ordinary)
+        anchors = validate_teacher_point_items(rubric, ordinary, allocation_policies=pending)
     # Incomplete mode instructions may contain no numeric allocation to bind.
     # Detect a possible mismatch for semantic review, never infer authorization
     # from keywords (negations and per-part scope belong to the verifier).

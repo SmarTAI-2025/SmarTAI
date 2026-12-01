@@ -70,5 +70,58 @@ def test_ordered_award_requires_the_complete_unambiguous_teacher_list(fault):
         row["criterion"] = row["criterion"].replace(sentence, replacement)
         for step in steps[1:]:
             step["source_quote"] = replacement
-    with pytest.raises(RubricAllocationError):
-        generated_rubric(row, RubricDefinition(part_rubric=raw))
+    if fault == "conditional":
+        # Conditional per-item prose needs an independent interpretation before it can be frozen.
+        from backend.services.teacher_point_allocations import TeacherPolicyUnresolved
+        with pytest.raises(TeacherPolicyUnresolved) as unresolved:
+            generated_rubric(row, RubricDefinition(part_rubric=raw))
+        assert [issue["type"] for issue in unresolved.value.issues] == ["per_item_allocation"]
+    else:
+        with pytest.raises(RubricAllocationError):
+            generated_rubric(row, RubricDefinition(part_rubric=raw))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question_type", ["计算题", "推理题", "概念题", "其他"])
+@pytest.mark.parametrize("sentence", [
+    "Give four coordinates 1.5 points apiece",
+    "四个坐标各计1.5分",
+])
+async def test_teacher_can_phrase_a_distributive_award_in_either_language(question_type, sentence):
+    from backend.services.rubric_drafts import bind_draft, compile_parts_draft, saved_draft
+    from backend.tests.test_teacher_policy_audit import PolicyProvider
+
+    row, raw, original = award_task("coordinate", ["2", "1", "4", "3"])
+    row.update(type=question_type, stem="Report the four coordinates of v.",
+               reference_answer="The four coordinates are 2, 1, 4, 3.")
+    row["criterion"] = row["criterion"].replace(original, sentence)
+    for step in raw["parts"][0]["steps"][1:]:
+        step["source_quote"] = sentence
+    provider = PolicyProvider(raw)
+    draft = await compile_parts_draft(row, provider)
+    assert len(provider.calls) == 2
+    assert draft.plan.original_criterion == row["criterion"]
+    assert [step.total_pts for step in draft.plan.part_rubric.parts[0].steps] == [4, 1.5, 1.5, 1.5, 1.5]
+    assert draft.semantic_policy_checks[0]["source_quote"] == sentence
+    assert saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")})
+    assert bind_draft(draft, row).part_rubric.total_pts == 10
+    tampered = draft.model_dump(mode="json")
+    tampered["plan"]["part_rubric"]["parts"][0]["steps"][1]["criterion"] = "an unrelated target"
+    assert not saved_draft({**row, "rubric_draft": tampered})
+
+
+@pytest.mark.asyncio
+async def test_rejected_semantics_cannot_approve_a_pooled_or_conditional_award():
+    from backend.domain.errors import ValidationError
+    from backend.services.rubric_drafts import compile_parts_draft
+    from backend.tests.test_teacher_policy_audit import PolicyProvider
+
+    row, raw, original = award_task("coordinate", ["2", "1", "4", "3"])
+    sentence = "Give the four coordinates 1.5 points each only if all are correct"
+    row["criterion"] = row["criterion"].replace(original, sentence)
+    for step in raw["parts"][0]["steps"][1:]:
+        step["source_quote"] = sentence
+    provider = PolicyProvider(raw, verdict="inconsistent")
+    with pytest.raises(ValidationError):
+        await compile_parts_draft(row, provider)
+    assert any("policies_to_verify" in messages[1].content for messages in provider.calls)

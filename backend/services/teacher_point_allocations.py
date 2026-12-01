@@ -248,7 +248,35 @@ def _allocation_clauses(text, labels):
         yield normalized[start:], normalized[start:]
 
 
-def validate_teacher_point_items(rules, ordinary):
+def _distributive_policy(rules, ordinary, quoted, rate):
+    """A shared unit rate can represent individual awards. Audit their meaning once."""
+    if (len(quoted) < 2 or len({p.id for p, _ in quoted}) != 1
+            or any(Decimal(str(item.total_pts)) != rate for _, item in quoted)
+            or len({_words(item.criterion) for _, item in quoted}) != len(quoted)):
+        return None
+    quotes = {item.source_quote.strip() for _, item in quoted}
+    if len(quotes) != 1:
+        return None
+    span = match_source_quote(ordinary, quotes.pop())
+    if not span or not re.search(r"\b(?:each|every|per|apiece|individually)\b|每|各|逐|分别", span.text, re.I):
+        return None
+    from backend.services.math_rubric_plan import _AMOUNT, _scoring_numeric_text
+
+    if len(_AMOUNT.findall(_scoring_numeric_text(span.text))) != 1:
+        return None
+    # A free-standing "each" does not establish how many answers earn credit.
+    # The reviewer must verify the enumerated or stated targets and every condition.
+    evidence = span.text + "\n" + rules.stem
+    if not re.search(r"\b(?:both|two|three|four|five|six|seven|eight|nine|ten)\b|"
+                     r"(?<![.\d])[2-9]\d*(?![.\d])|[两二三四五六七八九十]\s*[个项种步处]|[、]", evidence, re.I):
+        return None
+    targets = [{"part_id": part.id, "step_id": item.id, "criterion": item.criterion,
+                "total_pts": item.total_pts, "part_total_pts": part.total_pts}
+               for part, item in quoted]
+    return teacher_policy_issue("per_item_allocation", span.text, targets)
+
+
+def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None):
     from backend.services.part_rubric import PER_PART_POINTS
     from backend.services.math_rubric_plan import (
         _AMOUNT, _DEDUCTION, _FLOOR_RULE, _amount_value, _score_context_clause, _scoring_numeric_text,
@@ -367,6 +395,18 @@ def validate_teacher_point_items(rules, ordinary):
             # specific allocation, not an entire sentence containing other awards.
             if all(match_source_quote(source_clause, it.source_quote) for _, it in quoted):
                 group = quoted
+        if (not deduction and len(quoted) > 1 and expected > 0
+                and (policy := _distributive_policy(rules, ordinary, quoted, expected))):
+            if allocation_policies is None:
+                raise TeacherPolicyUnresolved([policy])
+            if policy not in allocation_policies:
+                allocation_policies.append(policy)
+            for part, item in quoted:
+                identity = (part.id, item.id)
+                if identity in anchors and anchors[identity][1] != policy["source_quote"]:
+                    raise ValueError(f"Conflicting teacher allocations for {part.id}/{item.id}.")
+                anchors[identity] = (item.criterion, policy["source_quote"])
+            continue
         if group:
             actual = sum((Decimal(str(it.total_pts)) for _, it in group), Decimal(0))
             if actual != expected:
@@ -490,9 +530,10 @@ def teacher_awards_match(rules, *, verified_policy_ids=(), verified_policy_check
             return False
     try:
         ordinary = ordinary_criterion(rules.teacher_rubric or "")
-        anchors = validate_teacher_point_items(rules, ordinary)
+        allocation_policies = []
+        anchors = validate_teacher_point_items(rules, ordinary, allocation_policies=allocation_policies)
         verify_teacher_numbers(rules.teacher_rubric or "", rules, rules.total_pts,
-                               anchors=anchors, verified_policy_ids=verified_policy_ids, verified_policy_checks=verified_policy_checks)
+                               anchors=anchors, allocation_policies=allocation_policies, verified_policy_ids=verified_policy_ids, verified_policy_checks=verified_policy_checks)
         conditions, gaps = bind_step_conditions(rules.parts, ordinary, anchors)
         if any(step.required_conditions != conditions.get((part.id, step.id), ())
                for part in rules.parts for step in part.steps) or set(gaps) - set(rules.teacher_gaps):
