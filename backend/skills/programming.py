@@ -416,9 +416,16 @@ class ProgrammingSkill(GradingSkill):
                         "compile_error", "link_error", "syntax_error", "target_function_missing", "signature_mismatch",
                     }
                 )
+                template = _TEMPLATE
                 if implementation_unreached:
                     data["case_examples"] = examples[:1]
                     data["algorithm_reached_by_tests"] = False
+                    template += (
+                        "\nNo test reached the algorithm. Assess each separately funded code item from the "
+                        "submitted statements and identify the evidence for its award. A fragment can contain "
+                        "a valid guard, transformation or calculation. Apply any explicit teacher rule making "
+                        "successful execution a prerequisite for credit."
+                    )
 
                 def validate_awards(output):
                     settle_test_award(output, frozen_steps, run, self.language)
@@ -429,7 +436,7 @@ class ProgrammingSkill(GradingSkill):
                     await self.reporter.substep(unit, "llm_grade")
                 result, raw = await structured_llm_call(
                     self.provider, system_prompt=build_system_prompt(
-                        _TEMPLATE + f"\nThe authoritative maximum for this question is {problem.max_score:g}. "
+                        template + f"\nThe authoritative maximum for this question is {problem.max_score:g}. "
                         "Set max_score to that maximum. All step awards must fit within it.",
                         self.language, self.grading_setup,
                     ),
