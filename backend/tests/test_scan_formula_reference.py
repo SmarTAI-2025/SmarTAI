@@ -531,3 +531,115 @@ def test_changed_script_survives_a_merged_expression_elsewhere_in_an_aligned_lis
                                r"2.7 排列：$1,a,b,c,d,x_2,y_2,e,f$") is None
     assert conflicting_heading(whole, r"2.7 排列：$b,c,d,x_n,y^2,e$") is None
     assert conflicting_heading(r"2.7 排列：$1,x^2,a,b,f$", r"2.7 排列：$1,p,q,r^3,t,f$") is None
+
+
+@pytest.mark.parametrize(("first", "second", "expected"), [
+    (r"\log_2 n", r"\log_2^2 n", True),
+    (r"v_i^k", r"v_i", True),
+    (r"n/\log_2 n", r"n/\log_2 2", True),
+    (r"\log_2(n)", r"\log_2 n", False),
+    (r"v_i^k", r"v^k_i", False),
+    (r"\log_{2}n", r"\log_2 n", False),
+    (r"x^{2i}", r"x^{2j}", True),
+])
+def test_script_presence_on_the_same_atom(first, second, expected):
+    def section(term):
+        return "4.7  Compare: $a,b," + term + ",c,d$"
+    assert bool(conflicting_heading(section(first), section(second))) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["agrees", "third_read", "unknown", "budget", "window_limit", "token_limit"])
+async def test_recheck_uses_the_disputed_source_panel_and_preserves_raw_neighbours(decision):
+    import io
+    import pymupdf
+    from PIL import Image
+    from backend.agents.recognition_agent import RecognitionAgent
+    from backend.recognition.runtime import RecognitionCapacity
+    from backend.services.question_sources import attach_recognition_review
+    from backend.skills.recognition_reader import faithful_repair_prompt
+    from backend.tests.test_recognition_agent import Engine, request
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=640)
+        for box in [(25, 20, 350, 260), (25, 290, 350, 330)]:
+            buf = io.BytesIO()
+            Image.new("RGB", (600, 80), color="#333333").save(buf, format="PNG")
+            page.insert_image(box, stream=buf.getvalue(), keep_proportion=False)
+        data = pdf.tobytes()
+
+    prefix = "Header\n3.1 Preserve:  a  +  b\n\n4.7② Compare: "
+    original = r"$a,b,v_i,c,d$"
+    corrected = r"$a,b,v_i^k,c,d$"
+    suffix = "\nDo not omit this condition.\n4.8 Code:\nif x:\n    y()\n"
+    whole = prefix + original + suffix
+    panel = "4.7② Compare: " + corrected
+    class Reader(Engine):
+        def __init__(self):
+            super().__init__()
+            self.caps = self.caps.model_copy(update={"semantic_repair": True, "response_recheck": True})
+            self.rechecks = []
+
+        async def recognize(self, unit):
+            self.reads.append(unit)
+            return self.candidate(whole if unit.region == NormalizedRegionV1() else panel)
+
+        async def repair(self, unit):
+            self.rechecks.append(unit)
+            assert unit.region == self.reads[1].region != NormalizedRegionV1()
+            assert unit.payload == self.reads[1].payload
+            assert unit.max_output_tokens == (94 if decision == "token_limit" else 6144)
+            prompt = faithful_repair_prompt(unit)
+            assert "Do not omit this condition." not in prompt and "if x:" not in prompt
+            return self.candidate({"agrees": corrected, "third_read": r"$a,b,v_i^j,c,d$",
+                                   "unknown": "[unclear]", "token_limit": "[unclear]"}[decision])
+
+    reader = Reader()
+    policy = RecognitionPolicyV1(version="printed-formula-panels-v3", max_patches=0 if decision == "budget" else 1,
+                                 max_output_tokens=96 if decision == "token_limit" else 32768)
+    async def reserve(kind):
+        assert kind == "patch"
+        return decision != "window_limit"
+
+    result = await RecognitionAgent(reader, capacity=RecognitionCapacity(), repair_admission=reserve).recognize(
+        request(data, scope="pages", pages=[1], policy=policy), data,
+        authorized_owner_id="owner", prompt_version="faithful-reader-v3")
+    assert len(reader.reads) == 2 and len(reader.rechecks) == (0 if decision in {"budget", "window_limit"} else 1)
+    assert result.document.final_markdown == (prefix + corrected + suffix if decision == "agrees" else whole)
+    page, = result.document.pages
+    assert page.formula_conflicts == ["4.7"] and page.spans[0].confidence == "low"
+    if decision == "window_limit":
+        assert "repair_patch_limit" in result.repair_execution.stop_codes
+    if decision not in {"budget", "window_limit"}:
+        assert page.spans[0].patch.status == ("applied" if decision == "agrees" else "still_unknown")
+    rows = {"qa": {"number": "4.7"}, "qb": {"number": "4.8"}}
+    attach_recognition_review(rows, [{"recognition": {"operation_id": "capture", "formula_conflicts": page.formula_conflicts}}])
+    assert any(i["details"]["reason"] == "conflicting_printed_formula" for i in rows["qa"]["preparation_issues"])
+    assert not rows["qb"].get("preparation_issues")
+
+
+@pytest.mark.parametrize("danger", [
+    r"$a,b,x_i^2,c+d$",
+    r"$a,b,x_i^2,c-d$" + "\nA new instruction.",
+    r"$a,b,x_i^2,c.d$",
+    r"$a,b,x_i^2,c^d$",
+    r"$a,b,x_i^2,c$ $-d$",
+    r"$a,b,x_i^2,c$.$-d$",
+])
+def test_an_unwitnessed_operator_decimal_or_extra_prose_cannot_replace_source(danger):
+    from backend.recognition.formula_panel import confirmed_formula_list
+    before = r"2.7 Constants: $a,b,x_i,c-d$"
+    crop = r"2.7 Constants: $a,b,x_i^2,c-d$"
+    assert confirmed_formula_list(before, crop, "2.7", danger) is None
+
+
+def test_only_one_locatable_math_list_may_be_spliced():
+    from backend.recognition.formula_panel import confirmed_formula_list
+    crop = r"2.7 Compare: $a,x_i^2,c$"
+    observed = r"$a,x_i^2,c$"
+    for source in (
+        r"2.7 First $a,b,c$. Now consider $a,x_i,c$",
+        r"2.7 Values: $a,x_i,c$" + "\n" + r"2.7 Other values: $a,b,c$",
+        r"3.7 Values: $a,x_i,c$",
+    ):
+        assert confirmed_formula_list(source, crop, "2.7", observed) is None

@@ -349,11 +349,14 @@ def recognition_page_render(page: PdfDetailPage, region: Region, purpose: str) -
     return PdfRenderRequest(page_number=page.page_number, region=region, scale=scale)
 
 
-def whole_page_render_size(width_points: float, height_points: float, *, scale: float = 2) -> tuple[int, int]:
+def whole_page_render_size(width_points: float, height_points: float, *, scale: float = 2,
+                           region: Region = (0, 0, 1, 1)) -> tuple[int, int]:
     """Match MuPDF's pixel rounding without opening or parsing any document."""
     from pymupdf import Matrix, Rect
 
-    bounds = (Rect(0, 0, width_points, height_points) * Matrix(scale, scale)).irect
+    x0, y0, x1, y1 = region
+    clip = Rect(x0 * width_points, y0 * height_points, x1 * width_points, y1 * height_points)
+    bounds = (clip * Matrix(scale, scale)).irect
     return bounds.width, bounds.height
 
 

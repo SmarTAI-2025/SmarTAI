@@ -137,12 +137,16 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
             from backend.recognition.formula_panel import conflicting_heading
             for panel in panels:
                 if panel.page_numbers == [number] and not _failed(panel):
-                    label = conflicting_heading(unit.candidate.text, panel.candidate.text)
+                    label = conflicting_heading(unit.candidate.text, panel.candidate.text,
+                        compare_layout=raw.execution_policy.version == "printed-formula-panels-v3")
                     if label and label not in conflicts:
                         conflicts.append(label)
-        if conflicts and spans and raw.execution_policy.version == "printed-formula-panels-v2":
+        if conflicts and spans and raw.execution_policy.version in {"printed-formula-panels-v2", "printed-formula-panels-v3"}:
             spans[0] = spans[0].model_copy(update={"issues": list(dict.fromkeys([
                 *spans[0].issues, "conflicting_printed_formula"]))[:32]})
+            if raw.execution_policy.version == "printed-formula-panels-v3":
+                spans[0] = spans[0].model_copy(update={"confidence": "low", "confidence_reasons":
+                    list(dict.fromkeys([*spans[0].confidence_reasons, "conflicting_printed_formula"]))[:32]})
         page = RecognitionPageV1(
             formula_conflicts=conflicts,
             page_index=number - 1, page_number=number, **geometry, native_text=detail.native_text,

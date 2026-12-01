@@ -102,16 +102,33 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
         return None, "repair_no_actionable_issue"
     if any(len(text) > 6000 for text in (native, candidate.text, span.final_text)):
         return None, "repair_context_too_large"
+    region = unit.region
+    comparisons = []
+    if "conflicting_printed_formula" in span.issues:
+        panels = [other for other in initial.raw.read_batch.units
+                  if other.page_numbers == [number] and other.region != NormalizedRegionV1()
+                  and other.candidate.status == "ok" and not other.candidate.safe_error_code
+                  and len(other.candidate.text) <= 6000]
+        if initial.raw.execution_policy.version == "printed-formula-panels-v3":
+            if len(page.formula_conflicts) != 1 or span.final_text != candidate.text:
+                return None, "repair_formula_region_unaligned"
+            from backend.recognition.formula_panel import conflicting_heading, formula_list_at
+            label, = page.formula_conflicts
+            matches = [other for other in panels
+                       if conflicting_heading(candidate.text, other.candidate.text) == label
+                       and formula_list_at(other.candidate.text, label)]
+            if len(matches) != 1 or not formula_list_at(candidate.text, label):
+                return None, "repair_formula_region_unaligned"
+            region = matches[0].region
+            panels = matches
+        comparisons = [other.candidate.text for other in panels[:2]]
     try:
         context = RepairContextV1(
             purpose=initial.raw.request.purpose, span_id=span.span_id, page_number=number,
-            region=unit.region, native_text=native, visual_text=candidate.text, before_text=span.final_text,
+            region=region, native_text=native, visual_text=candidate.text, before_text=span.final_text,
             issue_codes=list(span.issues),
             **({"formula_headings": page.formula_conflicts,
-                "formula_comparisons": [other.candidate.text for other in initial.raw.read_batch.units
-                    if other.page_numbers == [number] and other.region != NormalizedRegionV1()
-                    and other.candidate.status == "ok" and not other.candidate.safe_error_code
-                    and len(other.candidate.text) <= 6000][:2]}
+                "formula_comparisons": comparisons}
                if "conflicting_printed_formula" in span.issues else {}),
         )
     except (ValidationError, ValueError):

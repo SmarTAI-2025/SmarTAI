@@ -18,6 +18,8 @@ from backend.recognition.models import (
     Code, EvidenceModel, NormalizedRegionV1, Purpose, RecognitionCandidateV1,
 )
 
+DEFAULT_REPAIR_TOKENS = 2048
+FORMULA_PANEL_REPAIR_TOKENS = 6144
 MAX_RESPONSE_CHARS = 8000
 MAX_RESPONSE_BYTES = 32 * 1024
 REPAIR_PROMPT_VERSION = "faithful-region-recheck-v2"
@@ -37,6 +39,15 @@ class RepairContextV1(EvidenceModel):
     issue_codes: list[Code] = Field(default_factory=list, max_length=32)
     formula_headings: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
     formula_comparisons: list[Annotated[str, Field(max_length=6000)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
+
+    @property
+    def localized_formula(self):
+        return (self.purpose == "problems" and self.region != NormalizedRegionV1()
+                and len(self.formula_headings) == 1 and len(self.formula_comparisons) == 1)
+
+    @property
+    def output_token_limit(self):
+        return FORMULA_PANEL_REPAIR_TOKENS if self.localized_formula else DEFAULT_REPAIR_TOKENS
 
     @model_validator(mode="after")
     def preserve_source_context(self):
@@ -108,6 +119,15 @@ def _interpret(candidate: RecognitionCandidateV1, context: RepairContextV1) -> _
     if len(candidate.text) > MAX_RESPONSE_CHARS or size > MAX_RESPONSE_BYTES:
         return _rejected(context, "invalid", "repair_response_too_large")
     text = candidate.text.strip()
+    if context.localized_formula:
+        from backend.recognition.formula_panel import confirmed_formula_list
+        final = confirmed_formula_list(context.before_text, context.formula_comparisons[0],
+                                       context.formula_headings[0], text)
+        if final is None or len(final) > MAX_RESPONSE_CHARS:
+            return _Parsed("ok", "still_unknown", "", context.before_text, "",
+                           ["repair_still_unknown", "repair_fidelity_unverified"])
+        return _Parsed("ok", "replace", final, final, "Independent reading of the same printed formula list.",
+                       ["repair_fidelity_unverified", "repair_requires_review"])
     fence = _JSON_FENCE.fullmatch(text)
     if fence:
         text = fence.group("body")
