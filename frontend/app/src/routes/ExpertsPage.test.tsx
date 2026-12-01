@@ -68,9 +68,9 @@ vi.mock("@/api/hooks/byok", () => ({
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   queryClient.setQueryData(["model-quota"], {
-    shared_pool_enabled: true, resets_at: "2026-11-17T00:00:00Z",
-    shared: { requests: 8, request_limit: 100, estimated_input_tokens: 6000, estimated_token_limit: 100000 },
-    shared_sol: { requests: 3, request_limit: 50, estimated_input_tokens: 2000, estimated_token_limit: 50000 },
+    shared_pool_enabled: true, shared_quota_mode: "weekly_usd",
+    shared_weekly: { available: true, limit_usd: 2, spent_usd: 0.5, reserved_usd: 0, remaining_usd: 1.5,
+      resets_at: "2026-11-23T00:00:00+08:00", unknown_requests: 0 },
     history: { requests: 0, request_limit: 10 },
   });
   return render(
@@ -295,11 +295,11 @@ describe("ExpertsPage editable vendor Base URL", () => {
     }
   });
 
-  it("shows three shared presets beside editable personal BYOK and one total with Sol's half allowance", async () => {
+  it("shows published models beside editable personal BYOK and their shared weekly allowance", async () => {
     window.localStorage.setItem("smartai_locale", "en-US");
     hookState.experts = [
-      ...["gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol"].map(model => ({
-        provider_id: "openai:" + model, provider_type: "openai", model,
+      ...["Classroom A", "Classroom B", "Classroom C"].map((model, index) => ({
+        provider_id: "sm_" + String(index).padStart(24, "0"), provider_type: "platform", model,
         enabled: true, editable: false, is_shared: true, rpm: 0, max_concurrent: 1,
       })),
       { provider_id: "pc-own", provider_type: "openai", model: "gpt-6.1-sol",
@@ -309,8 +309,8 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows).toHaveLength(4);
     expect(rows.filter(row => within(row).queryByRole("button", { name: "Edit" }))).toHaveLength(1);
-    expect(screen.getByRole("region", { name: "Daily model allowance" })).toHaveTextContent("8 / 100");
-    expect(screen.getByRole("region", { name: "Daily model allowance" })).toHaveTextContent("3 / 50");
+    expect(screen.getByRole("region", { name: "Weekly shared allowance" })).toHaveTextContent("$0.50 / $2.00");
+    expect(screen.getByRole("region", { name: "Weekly shared allowance" })).toHaveTextContent("$1.50");
     await user.click(screen.getByRole("button", { name: "Add API key" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
