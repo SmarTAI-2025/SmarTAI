@@ -1280,7 +1280,6 @@ async def structured_llm_call(
     output_model: Type[T],
     use_native_structured_output: bool = True,
     validate_output: Callable[[T], None] | None = None,
-    max_format_repairs: int | None = None,
 ) -> tuple[T, LLMResponse]:
     """
     Single entry point for all structured LLM calls.
@@ -1310,20 +1309,16 @@ async def structured_llm_call(
     with llm_attempt_budget():
         raw_response = await _ainvoke_with_retry(provider, messages)
         parsed, raw_response = await parse_with_format_repair(
-            provider, messages, raw_response, output_model, validate_output=validate_output, max_format_repairs=max_format_repairs)
+            provider, messages, raw_response, output_model, validate_output=validate_output)
     return parsed, raw_response
 
 
-async def parse_with_format_repair(provider, messages, raw_response, output_model, *, invoke=None,
-                                   validate_output: Callable[[T], None] | None = None, max_format_repairs: int | None = None):
+async def parse_with_format_repair(provider, messages, raw_response, output_model, *, invoke=None, validate_output: Callable[[T], None] | None = None):
     """Regenerate from original evidence, using the latest actionable validation error."""
     from dataclasses import replace
     from backend.progress.recognition_activity import report_provider_state
 
     budget = _attempt_budget.get()
-    repair_limit = _retry_limit() - 1
-    if max_format_repairs is not None:
-        repair_limit = min(repair_limit, max_format_repairs)
     previous_errors = set()
     while True:
         try:
@@ -1336,7 +1331,7 @@ async def parse_with_format_repair(provider, messages, raw_response, output_mode
             # Let a changed diagnosis use the remaining call budget. Repeating the same
             # feedback or invoking an unmetered callback must never create a retry loop.
             if ((budget is not None and budget.used >= _retry_limit())
-                    or len(previous_errors) >= repair_limit
+                    or len(previous_errors) >= _retry_limit() - 1
                     or (previous_errors and (not context or context in previous_errors))):
                 raise
             previous_errors.add(context)

@@ -505,3 +505,19 @@ async def test_scalar_outliers_get_distinct_in_domain_neighbors_before_reference
     assert [c.function_args[0] for c in ev.cases] == [3, 1, 2, 6, 11, 12, 10]
     assert audit["original_inputs"][0]["function_args"] == [0] and audit["original_inputs"][-1]["function_args"] == [100]
     assert ev.report.total_count == 7 and ev.report.passed_count == 0 and provider.ainvoke.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_json_format_retry_and_input_domain_correction_can_both_succeed():
+    p = problem("Implement f(n): n is a list of nonnegative integers. Return n.",
+                solution_code="def f(n): return n")
+    malformed = response({"bad": "shape"})
+    provider = fixed_provider(malformed, response({"single_arguments": [[1], [-4], [9]]}),
+                              response({"single_arguments": [[2]]}))
+    with programming_run(None, None):
+        run = await evidence_for_answer(problem=p, answer=StudentAnswerInfo(q_id="q1", number="1",
+            type="programming", content="def f(n): return n"), student_id="s", task_id="t",
+            provider=provider, reporter=None, generate=programming._generate_test_cases, execute=programming.run_sandbox)
+    assert run.report and run.report.passed_count == 3
+    assert [case.function_args for case in run.cases] == [[[1]], [[2]], [[9]]]
+    assert provider.ainvoke.await_count == 3
