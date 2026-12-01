@@ -164,6 +164,69 @@ def bind_code_output(candidate, *, stem, document, incomplete=False):
     return CodeOutputQuestion(stem_sha256=unavailable.stem_sha256, source=source)
 
 
+_RECOGNIZED_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:question\s*|problem\s*|q\s*|第\s*)"
+    r"(\d+(?:\.\d+)*)(?=[ \t.:：、题*]|$)", re.I | re.M)
+
+
+def _verbatim_question(stem, document, number):
+    """A whole standalone input or the unique, complete numbered source section."""
+    stem, document = stem.strip("\r\n"), document.strip("\r\n")
+    headings = list(_RECOGNIZED_HEADING.finditer(document))
+    if not headings:
+        return document == stem
+    label = re.fullmatch(r"(?:question\s*|q\s*|第\s*)?(\d+(?:\.\d+)*)(?:题)?", str(number), re.I)
+    indexes = [i for i, heading in enumerate(headings) if label and heading[1] == label[1]]
+    if len(indexes) != 1:
+        return False
+    i, = indexes
+    end = headings[i + 1].start() if i + 1 < len(headings) else len(document)
+    return document[headings[i].start():end].strip("\r\n") == stem
+
+
+def bind_recognized_code_output(candidate, *, stem, document, number, incomplete=False):
+    """Recover model serialization differences only from one verbatim question."""
+    bound = bind_code_output(candidate, stem=stem, document=document, incomplete=incomplete)
+    if bound.source or incomplete or not isinstance(candidate, dict):
+        return bound
+    form = candidate.get("form")
+    if form not in ("choice", "blank", "explanation") or not _verbatim_question(stem, document, number):
+        return bound
+    blocks = list(_FENCE.finditer(stem))
+    if len(blocks) != 1:
+        return bound
+    block, = blocks
+    language = _LANGUAGES.get(block["language"].strip().lower())
+    code = block["code"]
+    if not language or candidate.get("language", language) != language:
+        return bound
+    if candidate.get("code", code) not in (code, code.removesuffix("\n")):
+        return bound
+
+    prose = stem[:block.start()] + stem[block.end():]
+    inputs = [(line, _INPUT.fullmatch(line)) for line in prose.splitlines()
+              if _INPUT_HEADER.fullmatch(line) or _INPUT.fullmatch(line)]
+    if len(inputs) != 1 or _INLINE_INPUT.search(prose):
+        return bound
+    quote, explicit = inputs[0]
+    if not explicit:
+        return bound
+    stdin = _option_text(explicit["payload"])
+    # A model may quote inline Markdown or append a read-line terminator.
+    # Use exactly the bytes in the labelled source, including internal spaces.
+    plain_quote = quote[:explicit.start("payload")] + stdin
+    if candidate.get("input_quote", quote) not in (quote, plain_quote):
+        return bound
+    if candidate.get("stdin", stdin) not in (stdin, stdin + "\n"):
+        return bound
+
+    choices = {label: _option_text(value) for label, value in _OPTION.findall(prose)}
+    if bool(choices) != (form == "choice") or candidate.get("choices", choices) not in ({}, choices):
+        return bound
+    exact = dict(form=form, language=language, code=code, stdin=stdin, input_quote=quote, choices=choices)
+    return bind_code_output(exact, stem=stem, document=document)
+
+
 def _edited_output_parts(stem, source):
     blocks = list(_FENCE.finditer(stem))
     if len(blocks) != 1:

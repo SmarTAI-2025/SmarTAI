@@ -575,3 +575,49 @@ async def test_four_blanks_follow_order_and_ignore_answer_line_wrapping(monkeypa
     assert [(step["item_id"], step["score"]) for step in rows[1].ai_steps] == [
         ("blank1", 1), ("blank2", 0), ("blank3", 3), ("blank4", 4),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["choice", "blank", "explanation"])
+async def test_recognition_retains_source_line_endings_and_markdown_delimiters(monkeypatch, form):
+    stem, candidate = source_question(form, input_quote="Input: `3`")
+    model = {**candidate, "code": candidate["code"].rstrip("\n"), "input_quote": "Input: 3", "stdin": "3\n"}
+    recognized = (await recognize(monkeypatch, stem, model))["q1"]["code_output"]
+    assert recognized["source"] == candidate
+
+
+def test_recognized_output_recovers_only_with_one_complete_source_question_and_explicit_form():
+    from backend.domain.code_output import bind_recognized_code_output
+
+    bare_stem, source = source_question("blank", input_quote="Input: `3`")
+    stem = "**Question 2. Output prediction**\n" + bare_stem
+    doc = "**Question 1. Other work**\nExplain.\n\n" + stem + "\n\n**Question 3. Next**\nExplain."
+    candidate = {**source, "stdin": "3\n", "input_quote": "Input: 3"}
+    def bound(c=candidate, s=stem, d=doc, n="2", partial=False):
+        return bind_recognized_code_output(c, stem=s, document=d, number=n, incomplete=partial).source
+
+    assert bound().model_dump() == source
+    assert bound({"form": "blank"}).model_dump() == source
+    assert bound({}) is None
+    assert bound({**candidate, "form": "unknown"}) is None
+    assert bound({**candidate, "form": "choice"}) is None
+    assert bound({**candidate, "code": "print(0)"}) is None
+    assert bound({**candidate, "stdin": "4"}) is None
+    assert bound({**candidate, "stdin": " 3"}) is None
+    assert bound({**candidate, "input_quote": "Input: 4"}) is None
+    assert bound({**candidate, "language": "cpp"}) is None
+    assert bound({**candidate, "choices": {"A": "0"}}) is None
+    assert bound(n="1") is None
+    assert bound(d=doc + "\n" + stem) is None
+    assert bound(d=doc.replace("Input: `3`", "Input: 3")) is None
+    assert bound(d=doc.replace("Input: `3`", "Input: `3`\nInput: 9")) is None
+    assert bound(s=stem+"\nInput: 9", d=stem+"\nInput: 9") is None
+    assert bound(s=stem+"\n```python\nprint(9)\n```", d=stem+"\n```python\nprint(9)\n```") is None
+    assert bound(partial=True) is None
+
+    choices, chosen = source_question("choice", input_quote="Input: `3`")
+    chosen["input_quote"] = "Input: 3"
+    assert bind_recognized_code_output({**chosen, "choices": {"A": "7", "B": "6"}},
+                                       stem=choices, document=choices, number="1").source is None
+    duplicate = choices + "\nA. `6`"
+    assert bind_recognized_code_output(chosen, stem=duplicate, document=duplicate, number="1").source is None

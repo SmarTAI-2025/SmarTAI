@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from backend.config import settings
 from backend.services.submission_identity import apply_filename_fallbacks, identity_filename
-from backend.domain.code_output import RUBRIC_INSTRUCTION, bind_code_output, code_output_rubric_context
+from backend.domain.code_output import RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context
 from backend.models import (
     StudentSubmission,
     ProblemInfo,
@@ -531,8 +531,9 @@ async def _extract_problems_call(
         if partial_source:
             prob_dict[q.q_id]["source_incomplete"] = q.source_incomplete
         if q.type == "推理题" and q.code_output_candidate is not None:
-            prob_dict[q.q_id]["code_output"] = bind_code_output(
-                q.code_output_candidate, stem=q.stem, document=text, incomplete=partial_source and q.source_incomplete,
+            prob_dict[q.q_id]["code_output"] = bind_recognized_code_output(
+                q.code_output_candidate, stem=q.stem, document=text, number=q.number,
+                incomplete=partial_source and q.source_incomplete,
             ).model_dump(mode="json")
         if is_programming_question_type(q.type) and q.test_cases:
             # Preserve absence vs explicit empty values until validation. A
