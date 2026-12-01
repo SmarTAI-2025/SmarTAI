@@ -3531,6 +3531,11 @@ async def run_task_submission_parsing(
             from backend.services.submission_output_spacing import output_spacing_questions, restore_output_lines
             output_targets = output_spacing_questions(questions, aliases)
             source_output_lines = {}
+            from backend.services.submission_program_literals import (
+                program_page_evidence, python_answer_targets, restore_program_literals,
+            )
+            literal_targets = python_answer_targets(questions, aliases)
+            verified_program_pages = {}
             programming_questions = {
                 aliases[q.q_id][0]: (
                     "python" if re.search(r"^\s*```(?:python|py)[ \t]*$|\b(?:write|implement|code)\b[^.\n]{0,60}\bin Python\b",
@@ -3591,6 +3596,7 @@ async def run_task_submission_parsing(
                         allow_partial=True,
                         media_slot_timeout_seconds=None,
                         programming_questions=programming_questions,
+                        **({"include_program_native": True} if literal_targets else {}),
                         **({"output_targets": output_targets} if output_targets else {}),
                         on_pages=lambda pages: on_saved_pages(raw, stored_file_id, pages),
                     )
@@ -3887,6 +3893,9 @@ async def run_task_submission_parsing(
                 if output_targets:
                     source_output_lines.setdefault(source_id, {}).update(
                         {p["page_number"]: p["output_lines"] for p in pages if p.get("output_lines")})
+                if literal_targets:
+                    proofs = await program_page_evidence(raw, pages, literal_targets, reporter)
+                    verified_program_pages.setdefault(source_id, {}).update(proofs)
                 confidence = low_confidence_pages.setdefault(source_id, set())
                 for page in pages:
                     if page.get("low_confidence_content"):
@@ -3932,6 +3941,8 @@ async def run_task_submission_parsing(
                     {q_id: problem_data[q_id] for q_id in problem_data if q_id in targets})
                 if complete and source_output_lines.get(source.source_id):
                     restore_output_lines(result.student, source_output_lines[source.source_id], output_targets)
+                if complete and verified_program_pages.get(source.source_id):
+                    restore_program_literals(result.student, verified_program_pages[source.source_id], literal_targets)
                 result = _merge_submission_retry_answers(result, partials.get(source.source_id), targets, questions)
                 invalid = boundary_invalidations.get(source.source_id, set())
                 result = invalidate_answer_units(result, invalid)

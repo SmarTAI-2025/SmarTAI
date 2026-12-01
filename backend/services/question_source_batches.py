@@ -8,8 +8,10 @@ from backend.services.recognition_timeouts import apply_source_timeout_profile
 from backend.skills.recognition_reader import PROMPT_VERSION
 
 
-def saved_page_evidence(page, *, output_targets=None):
+def saved_page_evidence(page, *, output_targets=None, include_program_native=False):
     extra = {}
+    if include_program_native and getattr(page, "geometry_unit", None) == "points":
+        extra["native_program_page"] = page.native_text
     if output_targets:
         from backend.services.submission_output_spacing import page_output_lines
         extra["output_lines"] = page_output_lines(page, output_targets)
@@ -51,7 +53,8 @@ def _longer_submission_read(request):
 
 async def read_question_pdf_batches(*, service, request, content, engine, total_pages, reporter, binding=None,
                                     allow_native_partial=False, retry_key=None, acknowledge_pending_retry=False,
-                                    timeout_profile=None, allow_partial=False, on_pages=None, output_targets=None):
+                                    timeout_profile=None, allow_partial=False, on_pages=None, output_targets=None,
+                                    include_program_native=False):
     requested = request.pages or list(range(1, total_pages + 1))
     incremental = on_pages is not None and engine is not None
     batches = [requested[offset:offset + 12] for offset in range(0, len(requested), 12)]
@@ -114,7 +117,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         for page in document.pages:
             if page.page_number in document.coverage.processed_pages:
                 pages[page.page_number] = page
-                ready.append(saved_page_evidence(page, output_targets=output_targets))
+                ready.append(saved_page_evidence(page, output_targets=output_targets, include_program_native=include_program_native))
         if ready and on_pages is not None:
             # service.run has already persisted and verified these page results.
             # A page completion is deliberately not a question-boundary claim.

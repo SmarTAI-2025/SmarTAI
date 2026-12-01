@@ -53,10 +53,13 @@ class PdfIndexRequest(EvidenceModel):
 
 class PdfPagesRequest(EvidenceModel):
     operation: Literal["detail", "export_pages"] = "detail"
+    verify_program_text: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     pages: list[PageNumber] = Field(min_length=1, max_length=24)
 
     @model_validator(mode="after")
     def ordered_pages(self):
+        if self.verify_program_text and (self.operation != "detail" or len(self.pages) != 1):
+            raise ValueError("Program text verification requires one detail page.")
         if self.pages != sorted(set(self.pages)):
             raise ValueError("pages must be unique and ascending")
         return self
@@ -137,6 +140,7 @@ class PdfIndexPage(EvidenceModel):
 
 
 class PdfDetailPage(PdfIndexPage):
+    verified_program_lines: list[Annotated[str, Field(max_length=180)]] = Field(default_factory=list, max_length=180, exclude_if=lambda value: not value)
     page_index: int = Field(ge=0, le=9999)
     native_size_raster: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     native_text: str = Field(max_length=500_000)
