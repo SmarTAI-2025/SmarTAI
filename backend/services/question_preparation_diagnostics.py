@@ -40,6 +40,31 @@ def current_programming_test_issues(issues, problem, q_id):
     return current
 
 
+def formula_conflict_rows(rows, conflicts):
+    """Locate each page-level formula warning without flattening a printed circled suffix."""
+    if not conflicts:
+        return set()
+    from backend.services.teacher_score_constraints import normalize_question_number
+
+    candidates = {}
+    for key, row in rows.items():
+        labels = set()
+        flattened = set()
+        for field in ("number", "source_display_number"):
+            raw = str(row.get(field) or "").strip()
+            printed = re.fullmatch(r"([0-9]+(?:\s*[.．]\s*[0-9]+)+)\s*[①-⑳]", raw)
+            if printed:
+                label = normalize_question_number(re.sub(r"\s+", "", printed[1]))
+                labels.add(label)
+                # The same row may also carry an NFKC-flattened display alias.
+                flattened.add(normalize_question_number(raw))
+            elif raw:
+                labels.add(normalize_question_number(raw))
+        for label in (labels - flattened).intersection(conflicts):
+            candidates.setdefault(label, set()).add(key)
+    return {next(iter(keys)) for keys in candidates.values() if len(keys) == 1}
+
+
 def normalize_formula_issue(issue):
     """A transcription disagreement is not evidence of missing source content."""
     if (issue.get("details") or {}).get("reason") != "conflicting_printed_formula":

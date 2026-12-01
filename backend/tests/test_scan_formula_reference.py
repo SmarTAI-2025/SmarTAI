@@ -273,8 +273,9 @@ def test_formula_summary_binds_to_the_disputed_number_and_is_idempotent():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("printed_number", ["1.10", "1.10②", "1．10②"])
 async def test_formula_disagreement_warns_without_skipping_question_materials(
-    monkeypatch,
+    monkeypatch, printed_number,
 ):
     from unittest.mock import AsyncMock
     from backend.agents import incremental_question_preparation as inc
@@ -287,7 +288,7 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
     from backend.domain.errors import ValidationError
 
     page_text = (
-        "Question 1.10\nOrder the functions.\nQuestion 1.12\nJudge these statements."
+        f"{printed_number} Order the functions.\n1.12 Judge these statements."
     )
     owner, _, op, pipeline = await setup(monkeypatch, text=page_text)
 
@@ -311,7 +312,7 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
     monkeypatch.setattr(
         inc,
         "_extract_problems_call",
-        AsyncMock(return_value=inc._rows([row("1.10"), row("1.12")])),
+        AsyncMock(return_value=inc._rows([row(printed_number), row("1.12")])),
     )
     attempted = []
 
@@ -325,12 +326,12 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
     await pipeline.run()
     _, rows = persisted(owner, op)
     by_number = {r["number"]: r for r in rows.values()}
-    assert sorted(attempted) == ["1.10", "1.12"]
-    assert by_number["1.12"]["criterion"] and by_number["1.10"]["criterion"]
+    assert set(attempted) == {printed_number, "1.12"}
+    assert by_number["1.12"]["criterion"] and by_number[printed_number]["criterion"]
     assert any(
         i["details"].get("reason") == "conflicting_printed_formula"
         and i["severity"] == "warning" and i["code"] == "recognition_needs_review"
-        for i in by_number["1.10"]["preparation_issues"]
+        for i in by_number[printed_number]["preparation_issues"]
     )
     progress = await pipeline.reporter.snapshot()
     assert progress.total_questions == 2
@@ -643,3 +644,25 @@ def test_only_one_locatable_math_list_may_be_spliced():
         r"3.7 Values: $a,x_i,c$",
     ):
         assert confirmed_formula_list(source, crop, "2.7", observed) is None
+
+
+@pytest.mark.parametrize("target, expected", [("1.10", ["circle"]), ("1.102", ["digits"])])
+def test_printed_circle_does_not_change_a_decimal_question_identity(target, expected):
+    from backend.services.question_sources import attach_recognition_review
+    rows = {"circle": {"number": "1.10②"}, "digits": {"number": "1.102"}}
+    attach_recognition_review(rows, [{"recognition": {"operation_id": "scan", "formula_conflicts": [target]}}])
+    assert [key for key, row in rows.items() if row.get("preparation_issues")] == expected
+    assert [row["number"] for row in rows.values()] == ["1.10②", "1.102"]
+
+
+@pytest.mark.parametrize("rows, target, expected", [
+    ({"a": {"number": "1.10①"}, "b": {"number": "1.10②"}}, "1.10", []),
+    ({"a": {"number": "1.10②"}}, "1.102", []),
+    ({"a": {"number": "1.102", "source_display_number": "1.10②"}}, "1.102", []),
+    ({"a": {"number": "1.102", "source_display_number": "1.10②"}}, "1.10", ["a"]),
+    ({"a": {"number": "1.102"}}, "1.10", []),
+])
+def test_ambiguous_or_unwitnessed_printed_labels_do_not_acquire_formula_warnings(rows, target, expected):
+    from backend.services.question_sources import attach_recognition_review
+    attach_recognition_review(rows, [{"recognition": {"operation_id": "scan", "formula_conflicts": [target]}}])
+    assert [key for key, row in rows.items() if row.get("preparation_issues")] == expected
