@@ -598,6 +598,7 @@ class ProviderConfig(BaseModel):
     )
     enabled: bool = True
     shared_model_id: Optional[str] = Field(default=None, exclude=True)
+    shared_pool_revision: Optional[int] = Field(default=None, exclude=True, repr=False)
     shared_evidence_revision: Optional[str] = Field(default=None, exclude=True, repr=False)
     byok_connection_id: Optional[str] = Field(default=None, exclude=True)
     byok_saved_preset: bool = Field(default=True, exclude=True)

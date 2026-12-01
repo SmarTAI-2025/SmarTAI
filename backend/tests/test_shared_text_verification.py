@@ -3,6 +3,7 @@ import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -49,6 +50,7 @@ async def test_latest_started_probe_wins_after_default_cooldown(presets, monkeyp
         if (index == 1) == newer_fails:
             raise ProviderRequestError("provider_auth_failed", status_code=401)
         return LLMResponse("OK", self.provider_id, self.model, 1)
+    monkeypatch.setattr("backend.llm.shared_token_count.count_free_input", AsyncMock(return_value=1))
     monkeypatch.setattr(ManagedSharedProvider, "ainvoke", respond)
     tasks = [asyncio.create_task(experts.verify_provider(presets, OWNER, _build_scoped_registry(OWNER)))]
     try:

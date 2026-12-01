@@ -83,6 +83,8 @@ def published_configs(owner=None):
     from backend.services.shared_weekly_budget import current_remaining
     with session_scope() as session:
         remaining = current_remaining(session, owner) if owner else None
+        from backend.services.shared_keys import POOL_ID
+        pool = session.get(SharedKeyPool, POOL_ID)
         offers = active_offers(session, remaining=remaining)
         generations = defaultdict(list)
         for key, model, _ in offers:
@@ -97,5 +99,5 @@ def published_configs(owner=None):
             configs[model.id] = ProviderConfig(provider_type=connection.provider_type, base_url=connection.base_url,
                 endpoint_identity=connection.endpoint_identity, wire_protocol=connection.wire_protocol,
                 model=model.model, reasoning_effort=model.reasoning_effort, shared_model_id=model.id,
-                api_key="managed-route-" + model.id, shared_evidence_revision=fingerprint, display_name=model.public_name)
+                api_key="managed-route-" + model.id, shared_evidence_revision=fingerprint, shared_pool_revision=pool.version, display_name=model.public_name)
         return list(configs.values())

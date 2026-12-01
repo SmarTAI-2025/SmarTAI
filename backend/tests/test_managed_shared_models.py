@@ -395,13 +395,14 @@ async def test_delete_after_send_erases_secret_and_settles_exactly_once(admin, s
         assert s.scalars(select(SharedModelChargeRecord)).one().cost_nano_usd == 700
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("count_status", [200, 404, None])
-async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatch, scheduler, count_status):
+@pytest.mark.parametrize(("count_status", "probe"), [(200, "text"), (404, "text"), (None, "text"), (None, "image")])
+async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatch, scheduler, count_status, probe):
     from backend.db.shared_key_models import SharedKey
     from backend.services.shared_keys import available
 
     # The native counter can refuse an unaffordable input before generation.
     # DeepSeek and a model without a count operation can finish the final call.
+    monkeypatch.setattr(settings, "custom_provider_verification_cooldown_seconds", 0)
     provider = "deepseek" if count_status is None else "openai"
     _, write = admin
     conn, (key,) = add(admin, provider=provider)
@@ -436,7 +437,12 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
             write("edit", id=key, label="fixture", limit_cents=100)
             assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"
             return
-        assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"
+        from backend.api import experts
+        from backend.models import User
+        owner = User(id="teacher", username="teacher")
+        verify = experts.verify_provider_image if probe == "image" else experts.verify_provider
+        result = await verify(model_id, owner, registry())
+        assert result["provider_id"] == model_id
         assert len(paths) == (1 if count_status is None else 2)
         with session_scope() as session:
             balance = weekly_usage(session, "teacher")

@@ -639,6 +639,25 @@ def update_provider(
     }
 
 
+def _shared_probe_still_current(current, provider_id, config, snapshot):
+    from backend.db.session import session_scope
+    from backend.db.shared_key_models import SharedKeyPool
+    from backend.db.shared_image_repository import shared_image_fingerprint
+    from backend.services.shared_keys import POOL_ID
+
+    if snapshot is None:
+        return False
+    # A paid probe can exhaust the user's or key's balance and disappear
+    # from the picker. Its result still belongs to the configuration it tested.
+    with session_scope() as db:
+        pool = db.get(SharedKeyPool, POOL_ID)
+        if pool is not None and config.shared_pool_revision == pool.version:
+            return True
+    latest = _build_scoped_registry(current).get(provider_id)
+    return bool(latest and getattr(latest, "is_shared_pool", False)
+                and shared_image_fingerprint(latest.config) == snapshot.fingerprint)
+
+
 @router.post("/{provider_id}/verify")
 async def verify_provider(
     provider_id: str,
@@ -684,10 +703,8 @@ async def verify_provider(
 
     def persist_verification(state: str, checked_at: float, error_code: str | None = None) -> bool:
         if shared:
-            from backend.db.shared_image_repository import shared_image_fingerprint, set_shared_image_evidence
-            latest = _build_scoped_registry(current).get(provider_id)
-            if not (shared_snapshot and latest and getattr(latest, "is_shared_pool", False)
-                    and shared_image_fingerprint(latest.config) == shared_snapshot.fingerprint):
+            from backend.db.shared_image_repository import set_shared_image_evidence
+            if not _shared_probe_still_current(current, provider_id, config, shared_snapshot):
                 return False
             if not set_shared_image_evidence(current.id, shared_snapshot, status=state,
                     checked_at=checked_at, reason=error_code, text_probe=True):
@@ -811,11 +828,8 @@ async def verify_provider_image(
             reason = _verification_error_code(exc)
     checked_at = time.time()
     if shared:
-        from backend.db.shared_image_repository import shared_image_fingerprint, set_shared_image_evidence
-        latest_registry = _build_scoped_registry(current)
-        latest = latest_registry.get(provider_id)
-        saved = bool(shared_snapshot and latest and getattr(latest, "is_shared_pool", False)
-            and shared_image_fingerprint(latest.config) == shared_snapshot.fingerprint
+        from backend.db.shared_image_repository import set_shared_image_evidence
+        saved = bool(_shared_probe_still_current(current, provider_id, provider.config, shared_snapshot)
             and set_shared_image_evidence(current.id, shared_snapshot,
                                          status=state, checked_at=checked_at, reason=reason))
     else:
