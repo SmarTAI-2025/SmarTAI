@@ -45,10 +45,19 @@ function PresetForm({connection,experts,locale,existing,onRefresh,onClose}:Pick<
   const zh=locale==="zh-CN";
   const [choice,setChoice]=useState<ModelChoice>({model:existing?.model??"",effort:existing?.reasoning_effort??""});
   const [name,setName]=useState(existing?.configured_display_name??"");
-  const [rpm,setRpm]=useState(existing?.rpm?String(existing.rpm):"");
-  const [limit,setLimit]=useState(existing?.concurrency_limit?String(existing.concurrency_limit):"");
+  const [rpm,setRpm]=useState<string | null>(existing?.rpm?String(existing.rpm):"");
+  const [limit,setLimit]=useState<string | null>(existing?.concurrency_limit?String(existing.concurrency_limit):"");
   const [error,setError]=useState("");
   const bind=useBindByokModel();
+  const limits = [
+    { id: "rpm", label: "RPM", value: rpm, setValue: setRpm, max: 10000 },
+    { id: "concurrency", label: zh ? "最大并发" : "Maximum concurrency", value: limit, setValue: setLimit, max: 50 },
+  ].map(field => ({
+    ...field,
+    invalid: field.value !== "" && (field.value === null || !/^\d+$/.test(field.value) ||
+      Number(field.value) < 1 || Number(field.value) > field.max),
+  }));
+  const invalidLimits = limits.some(field => field.invalid);
   function pick(next:ModelChoice) {
     if(next.model!==choice.model) {
       const known=experts.find(e=>e.model===next.model);
@@ -58,6 +67,7 @@ function PresetForm({connection,experts,locale,existing,onRefresh,onClose}:Pick<
   }
   return <form className="model-fields mb-3 grid gap-3 rounded-lg border bg-card p-3 sm:grid-cols-2 lg:grid-cols-3"
     onSubmit={async e=>{e.preventDefault();setError("");
+      if (invalidLimits) return;
       try {await bind.mutateAsync({connectionId:connection.id,model:choice.model.trim(),effort:choice.effort||null,
         preset:{name,rpm:Number(rpm),concurrencyLimit:Number(limit)}});onClose();}
       catch(cause){setError(byokError(cause,locale));}
@@ -66,15 +76,30 @@ function PresetForm({connection,experts,locale,existing,onRefresh,onClose}:Pick<
       value={name} placeholder={zh?"选填，例如「代数精批」":"Optional, e.g. Algebra grading"} onChange={e=>setName(e.target.value)} /></label>
     {existing ? <div className="self-end rounded-md border bg-muted/30 px-3 py-2 text-sm sm:col-span-2">{existing.model} · {existing.reasoning_effort ?? (zh?"服务商默认":"Provider default")}</div>
       : <ModelFields connection={connection} choice={choice} experts={experts} locale={locale} onChoose={pick} onRefresh={onRefresh}/>}
-    <label className="grid gap-1 text-xs">RPM<input className={inputClass} type="number" min={1} max={10000} step={1} placeholder={zh?"自动":"Automatic"}
-      value={rpm} onChange={e=>setRpm(e.target.value)} /></label>
-    <label className="grid gap-1 text-xs">{zh?"最大并发":"Maximum concurrency"}<input className={inputClass} type="number" min={1} max={50} step={1}
-      placeholder={zh?"自动":"Automatic"} value={limit} onChange={e=>setLimit(e.target.value)} /></label>
+    {limits.map(({ id, label, value, setValue, max, invalid }) => {
+      const inputId = `model-limit-${connection.id}-${id}`;
+      return <div key={id} className="grid gap-1">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <label htmlFor={inputId}>{label}</label>
+          <span id={inputId + "-hint"} className={`text-xs ${invalid ? "text-danger" : "text-muted-foreground"}`}>
+            {zh ? `${invalid ? "请输入 " : ""}1–${max} 的整数`
+              : `${invalid ? "Enter a whole number" : "Whole numbers"} from 1 to ${max}`}
+          </span>
+        </div>
+        <input id={inputId} className={inputClass} type="number" min={1} max={max} step={1} inputMode="numeric"
+          placeholder={zh ? "自动" : "Automatic"} value={value ?? ""} aria-invalid={invalid}
+          aria-describedby={inputId + "-hint"} onInput={e => {
+            const input = e.currentTarget;
+            // An unfinished number (e.g. "-") and an empty field both expose an empty value.
+            setValue(input.validity.badInput ? null : input.value);
+          }}/>
+      </div>;
+    })}
     <p className="self-end text-xs leading-5 text-muted-foreground">{zh?"同一模型的各档推理强度共用这两个上限。留空即可自动调节。":"These limits apply at every reasoning level. Leave either field blank to adjust it automatically."}</p>
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     <div className="col-span-full flex justify-end gap-2">
       <button type="button" className={smallButton} onClick={onClose}>{zh?"取消":"Cancel"}</button>
-      <button type="submit" disabled={bind.isPending || !choice.model.trim() || Boolean(connection.unavailable_model_ids?.includes(choice.model.trim()))} className="rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">
+      <button type="submit" disabled={invalidLimits || bind.isPending || !choice.model.trim() || Boolean(connection.unavailable_model_ids?.includes(choice.model.trim()))} className="rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">
         {existing?(zh?"保存配置":"Save preset"):(zh?"添加配置":"Add preset")}</button>
     </div>
   </form>;
