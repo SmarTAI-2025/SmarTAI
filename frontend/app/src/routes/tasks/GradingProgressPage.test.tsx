@@ -5,6 +5,8 @@ import { APIError } from "@/api/client";
 import { GradingProgressPage } from "./GradingProgressPage";
 
 let taskStatus = "grading";
+vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+
 vi.mock("@/api/tasks", async importOriginal => ({ ...await importOriginal<typeof import("@/api/tasks")>(), continueTaskRun: vi.fn() }));
 const { continueTaskRun } = await import("@/api/tasks");
 

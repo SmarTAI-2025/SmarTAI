@@ -11,6 +11,8 @@ let snapshot: Partial<TaskStateSnapshot> | undefined;
 let progress: Partial<JobProgress> | null;
 const manuallyComplete = vi.fn();
 const retryRecognition = vi.fn();
+vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+
 vi.mock("@/api/hooks/tasks", () => ({
   useTask: () => ({ data: detail, refetch: vi.fn() }),
   useRetrySubmissionRecognition: () => ({ isPending: false, mutateAsync: retryRecognition }),
