@@ -2,7 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getAPIErrorCode } from "@/api/client";
 import { useBindByokModel } from "@/api/hooks/byok";
-import { modelDisplayName } from "@/lib/modelPresentation";
+import { modelDisplayName, providerDisplayName } from "@/lib/modelPresentation";
 import type { ByokConnection, ExpertConfig, ReasoningEffort } from "@/types";
 
 type Locale = "zh-CN" | "en-US";
@@ -10,7 +10,7 @@ type Locale = "zh-CN" | "en-US";
 const selectStyle = "h-10 w-full min-w-0 rounded-md border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60";
 
 export function byokConnectionLabel(connection: ByokConnection) {
-  return connection.display_name || (connection.provider_type === "openai" ? "OpenAI" : connection.provider_type);
+  return connection.display_name || providerDisplayName(connection.provider_type);
 }
 
 export function byokError(error: unknown, locale: Locale) {

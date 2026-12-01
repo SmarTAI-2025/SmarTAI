@@ -74,7 +74,7 @@ function PresetForm({connection,experts,locale,existing,onRefresh,onClose}:Pick<
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     <div className="col-span-full flex justify-end gap-2">
       <button type="button" className={smallButton} onClick={onClose}>{zh?"取消":"Cancel"}</button>
-      <button type="submit" disabled={bind.isPending||!choice.model.trim()} className="rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">
+      <button type="submit" disabled={bind.isPending || !choice.model.trim() || Boolean(connection.unavailable_model_ids?.includes(choice.model.trim()))} className="rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">
         {existing?(zh?"保存配置":"Save preset"):(zh?"添加配置":"Add preset")}</button>
     </div>
   </form>;

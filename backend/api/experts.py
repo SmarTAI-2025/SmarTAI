@@ -414,7 +414,10 @@ def add_key(
             status.HTTP_409_CONFLICT,
             detail={"code": "expert_provider_conflict"},
         ) from exc
-    provider_id = registry.register(config, provider_id=record.id, stored=record)
+    stored = get_provider_config(current.id, record.id, master_key=settings.provider_encryption_key)
+    if stored is None:
+        raise HTTPException(404, detail="Provider not found")
+    provider_id = registry.register(stored.config, provider_id=stored.id, stored=stored)
     return {
         "status": "success",
         "provider_id": provider_id,

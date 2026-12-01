@@ -513,7 +513,7 @@ export function ExpertsPage() {
               title={zh ? "还没有模型配置" : "No model configurations yet"}
               description={
                 connectionsQuery.data?.length
-                  ? zh ? "选择一个模型设为默认后，可以在此运行文本和图像测试。" : "Set a default model to run text and image tests here."
+                  ? zh ? "展开密钥并添加模型配置，即可测试文本和视觉能力。" : "Expand an API key and add a model preset to test text and image support."
                   : zh
                   ? "添加自己的 API key 后，模型才会出现在任务配置中。"
                   : "Add your own API key to make a model available in task setup."

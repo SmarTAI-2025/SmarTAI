@@ -114,8 +114,13 @@ def _first_enabled_route(session, owner_id: str, *, exclude: str | None = None, 
         query = query.where(ProviderConfigRecord.id == require)
     for route in session.execute(query.order_by(ProviderConfigRecord.created_at, ProviderConfigRecord.id)):
         if route.byok_connection_id is None:
-            return route.id
-        connection = session.get(ByokConnectionRecord, route.byok_connection_id)
+            connection = session.scalar(select(ByokConnectionRecord).where(
+                ByokConnectionRecord.owner_id == owner_id, ByokConnectionRecord.credential_provider_id == route.id,
+            ))
+            if connection is None:
+                return route.id
+        else:
+            connection = session.get(ByokConnectionRecord, route.byok_connection_id)
         if connection and connection.owner_id == owner_id and not model_selection_error(
             connection, route.model, route.reasoning_effort, bound=route.byok_catalog_entry,
         ):

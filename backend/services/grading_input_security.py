@@ -5,6 +5,7 @@ import hashlib
 import json
 
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 
 from backend.config import settings
 from backend.db.models import ByokConnectionRecord, ProviderConfigRecord
@@ -28,21 +29,26 @@ def provider_configuration_fingerprint(
     from backend.state import get_user_store
     demo_owner = is_frontier_user(get_user_store().get(owner_id))
     with session_scope() as session:
+        credential_source = aliased(ProviderConfigRecord)
         records = session.execute(
-            select(ProviderConfigRecord, ByokConnectionRecord).outerjoin(
-                ByokConnectionRecord, ByokConnectionRecord.id == ProviderConfigRecord.byok_connection_id,
+            select(ProviderConfigRecord, ByokConnectionRecord, credential_source).outerjoin(
+                ByokConnectionRecord, (ByokConnectionRecord.id == ProviderConfigRecord.byok_connection_id)
+                & (ByokConnectionRecord.owner_id == ProviderConfigRecord.owner_id),
+            ).outerjoin(
+                credential_source, (credential_source.id == ByokConnectionRecord.credential_provider_id)
+                & (credential_source.owner_id == ProviderConfigRecord.owner_id),
             ).where(
                 ProviderConfigRecord.owner_id == owner_id,
                 ProviderConfigRecord.id.in_(selected),
             )
         ).all() if selected else []
-    by_id = {record.id: (record, connection) for record, connection in records}
+    by_id = {record.id: (record, connection, source) for record, connection, source in records}
     rows: list[dict] = []
     for provider_id in selected:
         bound = by_id.get(provider_id)
         if bound is not None:
-            record, connection = bound
-            credential = connection or record
+            record, connection, source = bound
+            credential = source or connection or record
             secret_digest = hashlib.sha256(
                 f"{credential.encrypted_api_key}:{credential.nonce}".encode("utf-8")
             ).hexdigest()

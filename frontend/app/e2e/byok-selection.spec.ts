@@ -137,7 +137,7 @@ for (const width of [1280, 390]) {
     expect(defaultModel).toBe("");
     await relayCard.getByRole("button",{name:"Set default"}).filter({visible:true}).click();
     await expect.poll(()=>defaultModel).toBe("bound-0");
-    await expect(relayCard.getByText("School algebra").first()).toBeVisible();
+    await expect(relayCard.getByText("School algebra").filter({visible:true})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath("key-model-presets.png")});
     const officialCard=page.locator("article").filter({has:page.getByRole("button",{name:/MiniMax.*presets/})});
     await officialCard.getByRole("button",{name:/MiniMax.*presets/}).click();

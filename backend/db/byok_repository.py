@@ -279,7 +279,7 @@ def bind_model(owner_id: str, connection_id: str, model: str, effort: str | None
             if not existing.enabled:
                 if save_preset and not existing.byok_saved_preset and existing.id == record.credential_provider_id:
                     existing.enabled = True
-                else:
+                elif not (save_preset and existing.byok_saved_preset):
                     raise ValueError("byok_model_disabled")
             if save_preset:
                 existing.byok_saved_preset = True

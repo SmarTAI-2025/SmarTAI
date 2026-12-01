@@ -83,6 +83,15 @@ def test_catalog_connects_once_and_materializes_owner_scoped_model_and_effort(mo
     assert loaded[0].model_limit_id == loaded[1].model_limit_id != loaded[2].model_limit_id
     source = load_adaptive_states({"group": (owner, f"model:{loaded[0].model_limit_id}")})["group"]
     assert source["enabled"] and source["revision"] == loaded[0].model_limit_updated_at
+    for rpm, concurrency in ((18, 3), (0, 2), (17, 0), (0, 0)):
+        response = client.post(endpoint, headers=headers, json={
+            "model": "gpt-5.4", "reasoning_effort": "high", "save_preset": True,
+            "name": "Algebra", "rpm": rpm, "concurrency_limit": concurrency,
+        })
+        assert response.status_code == 200 and response.json()["provider_id"] == explicit
+        for route, expected in ((explicit, (rpm, concurrency)), (default, (rpm, concurrency)), (second, (0, 0))):
+            config = get_provider_config(owner, route, master_key=settings.provider_encryption_key).config
+            assert (config.rpm, config.concurrency_limit) == expected
     fingerprint = provider_configuration_fingerprint(owner_id=owner, selected_provider_ids=[explicit])
     assert fingerprint != provider_configuration_fingerprint(owner_id=owner, selected_provider_ids=[default])
 
@@ -417,3 +426,43 @@ def test_bound_account_evidence_survives_eviction_from_a_bounded_selector(monkey
     for model, route in routes.items():
         assert get_provider_config(owner, route, master_key=settings.provider_encryption_key).selection_error == "byok_model_not_listed"
         assert client.post(f"{path}/model", headers=headers, json={"model": model}).status_code == 422
+
+
+def test_migrated_personal_key_rotates_all_presets_and_preserves_source_credential(monkeypatch):
+    client = TestClient(app)
+    owner = "migrated-key-owner"
+    headers = _teacher(owner)
+    first = client.post("/experts/keys", headers=headers, json={
+        "provider_type": "openai", "api_key": "synthetic-initial", "model": "gpt-4.1",
+    }).json()["provider_id"]
+    catalog = [{"id": model, "reasoning_efforts": []} for model in ("gpt-4.1", "gpt-5.4")]
+    monkeypatch.setattr(experts, "discover_models", lambda *_: ModelCatalog(catalog, "ready"))
+    # Layout produced by 0042, referencing the original encrypted row.
+    with session_scope() as session:
+        source = session.get(ProviderConfigRecord, first)
+        session.add(ByokConnectionRecord(
+            id="referenced-key", owner_id=owner, provider_type=source.provider_type, base_url=source.base_url,
+            endpoint_identity=source.endpoint_identity, wire_protocol=source.wire_protocol,
+            encrypted_api_key="", nonce="", key_version=1, rpm=0, models=catalog,
+            catalog_status="ready", credential_provider_id=first,
+        ))
+    url = "/experts/connections/referenced-key"
+    other = client.post(url + "/model", headers=headers, json={"model": "gpt-5.4", "save_preset": True})
+    assert other.status_code == 200
+    second = other.json()["provider_id"]
+
+    def fingerprints():
+        return [provider_configuration_fingerprint(owner_id=owner, selected_provider_ids=[route])
+                for route in (first, second)]
+
+    old = fingerprints()
+    rotated = client.put(url, headers=headers, json={"api_key": "synthetic-replacement"})
+    assert rotated.status_code == 200
+    assert all(before != after for before, after in zip(old, fingerprints(), strict=True))
+    for route in (first, second):
+        stored = get_provider_config(owner, route, master_key=settings.provider_encryption_key)
+        assert stored.config.api_key == "synthetic-replacement"
+    from backend.db.provider_repository import delete_provider_config, set_default_provider_id
+    set_default_provider_id(owner, second)
+    assert delete_provider_config(owner, first)
+    assert get_provider_config(owner, second, master_key=settings.provider_encryption_key).config.api_key == "synthetic-replacement"
