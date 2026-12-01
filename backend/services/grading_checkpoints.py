@@ -188,15 +188,18 @@ class GradingCheckpoints:
         from backend.progress.grading_activity import public_models
         providers = {key: registry.get(key) for key in setup.selected_provider_ids}
         sample_count = setup.multi_sample_n if len(providers) == 1 else 1
+        completed_results = repository.list_results_for_run(self.run_id)
+        # Completed results keep their original experts when a retry switches models.
         observer.configure([(provider, index) for provider in providers.values()
-                            for index in range(sample_count)])
+                            for index in range(sample_count)], completed_pairs=len(completed_results))
         completed_pairs = set()
-        for result in repository.list_results_for_run(self.run_id):
+        for result in completed_results:
             completed_pairs.add((result.student_id, result.q_id))
             for expert in result.ai_expert_results:
                 provider = providers.get(expert.get("provider_id"))
                 if provider is not None:
                     model = observer.models[provider_key(provider)]
+                    model["total"] += 1
                     kind = expert.get("error_kind")
                     model["cancelled" if kind == "operation_cancelled" else "failed" if kind else "succeeded"] += 1
         from backend.agents.multi_expert import _is_successful_expert

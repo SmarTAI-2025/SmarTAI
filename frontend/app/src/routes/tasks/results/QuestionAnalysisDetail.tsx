@@ -204,9 +204,9 @@ export function QuestionAnalysisDetail({
         <div className="flex flex-wrap items-end justify-between gap-3 border-b px-4 py-3">
           <div>
             <h3 className="text-[14px] font-bold text-foreground">{tx(locale, "学生表现摘要", "Student performance preview")}</h3>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">{tx(locale, "得分率从低到高只显示 5 位；完整答案进入学生详情。", "Lowest score percentages first; only 5 students are shown. Open a student's details to view the full response.")}</p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">{tx(locale, "按得分率从低到高，最多显示 5 位学生。可在学生详情查看完整作答。", "Up to 5 students, lowest score percentages first. Open a student's details to view the full response.")}</p>
           </div>
-          <span className="text-[10px] text-muted-foreground">{tx(locale, `共 ${question.entries.length} 位`, `${question.entries.length} students`)}</span>
+          <span className="text-[10px] text-muted-foreground">{tx(locale, `共 ${question.entries.length} 位`, `${question.entries.length} ${question.entries.length === 1 ? "student" : "students"}`)}</span>
         </div>
         {studentPreview.length ? (
           <div className="divide-y">
