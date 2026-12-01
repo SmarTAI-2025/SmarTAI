@@ -751,7 +751,7 @@ async def task_state(task_id: str, current: User = Depends(require_teacher)):
 @router.get("/{task_id}/result")
 def task_result(task_id: str, current: User = Depends(require_teacher)):
     return _domain(lambda: task_facade.task_results(task_id=task_id, owner_id=current.id,
-        programming_cases="all" if current.auth_scope == "user" else "example"))
+        programming_cases="all" if getattr(current, "auth_scope", None) == "user" else "example"))
 
 
 @router.get("/{task_id}/grading/activity")
