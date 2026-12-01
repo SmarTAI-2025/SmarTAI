@@ -1,6 +1,5 @@
 """Recover a printed Python string only where the PDF verifies the complete answer."""
 
-import ast
 import io
 import re
 import tokenize
@@ -56,10 +55,12 @@ def _tokens(code):
     if len(code) > _MAX_CODE:
         return []
     try:
-        ast.parse(code)
-        return [
+        tokens = [
             t for t in tokenize.generate_tokens(io.StringIO(code).readline) if t.type not in _IGNORED
         ]
+        # Student syntax errors are part of the submission. An ambiguous token
+        # boundary still prevents the single-glyph comparison.
+        return [] if any(t.type == tokenize.ERRORTOKEN for t in tokens) else tokens
     except (SyntaxError, ValueError, tokenize.TokenError, RecursionError):
         return []
 

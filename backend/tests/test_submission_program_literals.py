@@ -62,7 +62,12 @@ async def pages(raw, shown):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "original,seen",
-    [(NATIVE, VISUAL), (VISUAL, NATIVE), (NATIVE.replace("a-b", "O"), VISUAL.replace("a_b", "0"))],
+    [
+        (NATIVE, VISUAL), (VISUAL, NATIVE),
+        (NATIVE.replace("a-b", "O"), VISUAL.replace("a_b", "0")),
+        # The visible string is independent of the missing colon in both reads.
+        (NATIVE.replace("label():", "label()"), VISUAL.replace("label():", "label()")),
+    ],
 )
 async def test_uploaded_pdf_restores_only_a_printed_literal(original, seen):
     raw = RawUploadSource("work.pdf", pdf(original), "application/pdf")
@@ -174,6 +179,8 @@ async def test_durable_pdf_parse_saves_corrected_program(monkeypatch):
     "original, seen",
     [
         ('return "a-b" + "c-d"', 'return "a_b" + "c_d"'),
+        (NATIVE.replace("label():", "label()"), VISUAL),
+        (NATIVE + "\nother = 'unclosed", VISUAL + "\nother = 'unclosed"),
         ("value = 1", "value = 2"),
         ('def f():\n    return "a-b"', 'def f():\n    return\n    "a_b"'),
         ("x = f'a-b'", "x = f'a_b'"),
