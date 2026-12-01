@@ -19,7 +19,7 @@ export function CaseNumberPicker({ locale, options, value, onChange }: {
     <label htmlFor={id}>{zh ? "样例序号" : "Case number"}</label>
     <div className="relative flex h-9 w-24 items-center rounded-md border bg-card text-sm text-foreground focus-within:ring-2 focus-within:ring-ring">
       <input id={id} type="text" inputMode="numeric" autoComplete="off"
-        className="h-full min-w-0 flex-1 rounded-l-md bg-transparent pl-3 outline-none"
+        className="h-full min-w-0 flex-1 rounded-l-md bg-transparent pl-3"
         value={draft ?? String(value)} onFocus={event => event.currentTarget.select()} onBlur={() => setDraft(null)}
         onChange={event => {
           const text = event.target.value;
