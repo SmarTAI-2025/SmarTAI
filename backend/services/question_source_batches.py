@@ -27,9 +27,9 @@ def _usage(runs, attribute):
 
 
 async def read_with_truncation_recovery(service, request, content, *, reserve_recovery=None, **options):
-    """Recover a confirmed short question read once, preserving the original usage and evidence."""
+    """Recover a confirmed truncated question or reference read once, preserving the original usage and evidence."""
     run = await service.run(request, content, **options)
-    if (request.purpose != "problems" or options.get("retry_key") or not request.policy.enable_repair
+    if (request.purpose not in {"problems", "reference"} or options.get("retry_key") or not request.policy.enable_repair
             or run.status != "needs_review" or run.safe_error_code or not run.assembly
             or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
         return run
