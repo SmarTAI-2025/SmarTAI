@@ -16,7 +16,7 @@ export interface SharedKey {
 export type WireProtocol = "openai_chat_completions" | "anthropic_messages" | "gemini_generate_content";
 export interface Tariff {
   input_rate: number; cached_rate: number; write_rate: number; output_rate: number;
-  max_input: number; max_output: number; served_model?: string | null;
+  served_model?: string | null;
 }
 export interface PlatformModel {
   id: string; model: string; public_name: string; reasoning_effort: string | null; tariff: Tariff;

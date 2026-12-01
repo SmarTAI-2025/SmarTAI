@@ -47,7 +47,6 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
     const fields = new FormData(e.currentTarget);
     const tariff: Tariff = {
       input_rate: 0, cached_rate: 0, write_rate: 0, output_rate: 0,
-      max_input: Number(fields.get("max_input")), max_output: Number(fields.get("max_output")),
       served_model: String(fields.get("served_model")).trim() || null,
     };
     for (const [name] of rates) tariff[name] = Math.round(Number(fields.get(name)) * 1000);
@@ -67,9 +66,6 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
     <p className="text-sm text-muted-foreground">按此部署合同填写每百万 token 的美元单价，各上下文长度和缓存写入时长须适用同一组价格。价格适用于此连接的同一模型及档位。</p>
     <div className="grid gap-3 sm:grid-cols-2">{rates.map(([name, label]) => <label key={name}>{label}（USD/百万）
       <Input required name={name} type="number" min="0" max="10000" step="0.001" defaultValue={existing ? existing.tariff[name] / 1000 : ""}/></label>)}</div>
-    <label>上游强制输入上限（token）<Input required name="max_input" type="number" min="1" max="10000000" defaultValue={existing?.tariff.max_input} /></label>
-    <label>单次输出上限（token）<Input required name="max_output" type="number" min="16" max="32768" defaultValue={existing?.tariff.max_output} /></label>
-    <p className="text-sm text-muted-foreground">请填写上游真实强制的输入上限并核实合同单价。平台按此上限预留，还会拒绝输入字节数（含图片编码）超过该数值的请求。</p>
     <div className="flex gap-2"><Button type="submit" disabled={busy}>保存并开放</Button><Button variant="secondary" disabled={busy} onClick={cancel}>取消</Button></div>
   </form></Card>;
 }

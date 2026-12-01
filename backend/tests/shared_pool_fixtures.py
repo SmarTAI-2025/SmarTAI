@@ -14,7 +14,7 @@ def seed_model(monkeypatch, *, model="fixture", public="Published model", price=
     monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
     monkeypatch.setattr(settings, "provider_encryption_key", "synthetic-platform-test-master-secret")
     if price is None:
-        price = dict(input_rate=100, cached_rate=10, write_rate=125, output_rate=500, max_input=1000, max_output=32768)
+        price = dict(input_rate=100, cached_rate=10, write_rate=125, output_rate=500)
     identity = "sm_" + uuid4().hex[:24]
     key_id = uuid4().hex
     with session_scope() as s:

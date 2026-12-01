@@ -16,7 +16,7 @@ export interface BusinessConfiguration {
   global_version: number;
   fields: Partial<Record<BusinessConfigKey, BusinessConfigField>>;
   usage?: Partial<Record<BusinessConfigKey, { used_bytes: number; limit_bytes: number; available_bytes: number; reserved_bytes: number }>>;
-  model_usage?: { shared_weekly?: { available: boolean; spent_usd: number; reserved_usd: number; limit_usd: number; resets_at: string }; day: string; timezone: string; resets_at: string; history: { requests: number } };
+  model_usage?: { shared_weekly?: { available: boolean; spent_usd: number; reserved_usd: number; remaining_usd?: number; limit_usd: number; resets_at: string }; day: string; timezone: string; resets_at: string; history: { requests: number } };
   read_only?: {
     shared_pool_weekly_limit_cents?: number;
     email_verification_expiry_seconds: number;

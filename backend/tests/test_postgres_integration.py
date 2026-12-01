@@ -1620,7 +1620,7 @@ def test_weekly_shared_budget_reservations_and_settlements_are_atomic(pg_databas
     monkeypatch.setattr(settings,"shared_pool_weekly_limit_cents",500)
     owner=_seed_user("teacher")
     from backend.tests.shared_pool_fixtures import seed_model
-    _, route = seed_model(monkeypatch, price=dict(input_rate=0,cached_rate=0,write_rate=0,output_rate=100000,max_input=1000,max_output=10000))
+    _, route = seed_model(monkeypatch, price=dict(input_rate=0,cached_rate=0,write_rate=0,output_rate=100000))
     def admit(_):
         try:return reserve(owner,"fixture",1000,key_route=route,max_output_tokens=10000)[0]
         except ModelQuotaError:return None
@@ -1647,7 +1647,7 @@ def test_weekly_unknown_hold_does_not_block_waiting_for_live_reservations(pg_dat
     monkeypatch.setattr(settings, 'shared_pool_weekly_limit_cents', 500)
     owner = _seed_user('teacher')
     from backend.tests.shared_pool_fixtures import seed_model
-    _, route = seed_model(monkeypatch, price=dict(input_rate=0,cached_rate=0,write_rate=0,output_rate=100000,max_input=1000,max_output=10000))
+    _, route = seed_model(monkeypatch, price=dict(input_rate=0,cached_rate=0,write_rate=0,output_rate=100000))
     unknown, _ = reserve(owner,"fixture",1000,key_route=route, max_output_tokens=16)
     finish(owner, unknown)
     held = [reserve(owner,"fixture",1000,key_route=route, max_output_tokens=10000)[0] for _ in range(5)]

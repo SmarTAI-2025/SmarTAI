@@ -71,3 +71,14 @@ it("shows zero available funds and the inclusive end date while preserving past 
   expect(screen.getByText(/本周已用/)).toHaveTextContent("$1.25");
   expect(screen.getByRole("status")).toHaveTextContent("当前没有可用免费额度");
 });
+
+it("keeps a settled overdraft visible after sharing stops", async () => {
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: {
+    shared_quota_mode: "weekly_usd", shared_pool_enabled: true,
+    shared_weekly: {available:false, limit_usd:0, remaining_usd:-0.0100025, spent_usd:0.0200025,
+      reserved_usd:0, unknown_requests:0, resets_at:"2026-12-07T00:00:00+08:00"},
+  }});
+  mount();
+  expect(await screen.findByText(/本周结算余额/)).toHaveTextContent(/-.*0\.0100025/);
+  expect(screen.getByText(/可用免费金额/)).toHaveTextContent("$0.00");
+});

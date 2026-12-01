@@ -154,7 +154,7 @@ def test_managed_shared_key_cap_serializes_distinct_owners(pg_database, monkeypa
             session.add(UserRecord(id=owner, username=owner, role="teacher", password_hash="unused"))
     from backend.tests.shared_pool_fixtures import seed_model
     _, route = seed_model(monkeypatch, limit=1,
-        price=dict(input_rate=0, cached_rate=0, write_rate=0, output_rate=10000, max_input=1000, max_output=32768))
+        price=dict(input_rate=0, cached_rate=0, write_rate=0, output_rate=10000))
     def attempt(owner):
         try:
             return reserve(owner, "fixture", 1000, key_route=route)[1]
@@ -176,7 +176,7 @@ def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch):
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
     monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
     name = "m" * 200
-    price = dict(input_rate=100,cached_rate=20,write_rate=150,output_rate=500,max_input=1000,max_output=256)
+    price = dict(input_rate=100,cached_rate=20,write_rate=150,output_rate=500)
     with session_scope() as s:
         s.add(UserRecord(id="pg-owner",username="pg-owner",role="teacher",password_hash="unused"))
         s.add(SharedKeyPool(id="platform",version=1))

@@ -59,7 +59,7 @@ def select_route(minimum=1, *, config, rejected_ids=frozenset()):
         if session.bind.dialect.name == "sqlite":
             session.execute(text("BEGIN IMMEDIATE"))
         pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
-        from backend.services.shared_connections import active_offers, allowed, minimum_charge
+        from backend.services.shared_connections import active_offers, allowed
         if not pool or not config.shared_model_id:
             raise ModelQuotaError("shared_pool_billing_unavailable")
         model = session.get(SharedModel, config.shared_model_id)
@@ -69,9 +69,8 @@ def select_route(minimum=1, *, config, rejected_ids=frozenset()):
                 != (config.model, config.reasoning_effort, config.provider_type, config.base_url, config.wire_protocol)):
             raise ModelQuotaError("shared_pool_billing_unavailable")
         tariff, rotation = model.tariff, connection
-        minimum = max(minimum, minimum_charge(tariff))
-        configured = [k for k, m, _ in active_offers(session) if m.id == model.id]
-        if not configured and any(m.id == model.id for _, m, _ in active_offers(session, include_pending=True)):
+        configured = [k for k, m, _ in active_offers(session, minimum=minimum) if m.id == model.id]
+        if not configured and any(m.id == model.id for _, m, _ in active_offers(session, include_pending=True, minimum=minimum)):
             raise ModelQuotaError("shared_pool_budget_pending")
         rows = [row for row in configured if not row.upstream_exhausted and row.id not in rejected_ids]
         if configured and not rows:
@@ -127,24 +126,34 @@ def bounded_output(maximum, remaining, output_rate):
     return min(maximum, remaining // output_rate) if output_rate else maximum
 
 
-def reserve_key(session, route, input_hold, output_rate, maximum):
+def reserve_key(session, route, input_hold, output_rate, maximum, owner_remaining):
     pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     if route is None or pool is None or pool.version != route.version:
         raise RouteChanged()
     from backend.services.shared_connections import active_offers
+    minimum = 1 if input_hold is None else max(1, input_hold + min(16, maximum) * output_rate)
     if not any(k.id == route.id and m.id == route.model_id and m.tariff == route.tariff
-               for k, m, _ in active_offers(session)):
-        raise RouteChanged()
+               for k, m, _ in active_offers(session, minimum=minimum)):
+        raise RouteChanged(minimum)
     row = session.get(SharedKey, route.id)
     if row is None or not usable(row) or row.upstream_exhausted:
         raise RouteChanged()
     balance = available(row)
-    if balance is not None:
-        maximum = bounded_output(maximum, balance - input_hold, output_rate)
-    if maximum < 16:
-        raise RouteChanged(input_hold + 16 * output_rate)
-    row.held_nano_usd += input_hold + maximum * output_rate
-    return maximum
+    available_funds = owner_remaining if balance is None else min(owner_remaining, balance)
+    if input_hold is None:
+        # Without a free count, admit on a positive balance. Reserve the
+        # affordable output provision; the actual bill can exceed this hold.
+        if available_funds <= 0:
+            raise RouteChanged()
+        hold = min(available_funds, max(1, maximum * output_rate))
+    else:
+        minimum_output = min(16, maximum)
+        maximum = bounded_output(maximum, available_funds - input_hold, output_rate)
+        if maximum < minimum_output:
+            raise RouteChanged(input_hold + minimum_output * output_rate)
+        hold = input_hold + maximum * output_rate
+    row.held_nano_usd += hold
+    return maximum, hold
 
 
 def settle_key(session, charge):

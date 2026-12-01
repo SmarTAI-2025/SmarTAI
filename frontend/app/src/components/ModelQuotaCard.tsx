@@ -25,7 +25,8 @@ export function ModelQuotaCard() {
     {quota.isPending ? <p role="status">{zh ? "读取用量中…" : "Loading usage…"}</p> : !w ? <p role="alert">{zh ? "暂时无法读取周额度，请重试。" : "Weekly allowance unavailable; please retry."}</p> : <>
       <p className="text-sm">{zh ? "本周已用" : "Spent this week"}：{dollars(w.spent_usd)}{w.available && ` / ${dollars(w.limit_usd)}`}</p>
       <p className="text-sm text-muted-foreground">{zh ? "已开放模型共用额度，每周一 UTC+8 00:00 重置。" : "Available models share one allowance. Resets Monday at 00:00 UTC+8."}</p>
-      <p className="text-sm">{zh ? "可用免费金额" : "Available free allowance"}：{dollars(w.available ? w.remaining_usd : 0)}{w.valid_through && ` · ${zh ? "有效至" : "Valid through"} ${w.valid_through} (UTC+8)`}</p>
+      <p className="text-sm">{zh ? "可用免费金额" : "Available free allowance"}：{dollars(Math.max(0, w.available ? w.remaining_usd : 0))}{w.valid_through && ` · ${zh ? "有效至" : "Valid through"} ${w.valid_through} (UTC+8)`}</p>
+      {w.remaining_usd < 0 && <p role="status" className="text-sm text-amber-700">{zh ? "本周结算余额" : "Weekly balance after settlement"} · {new Intl.NumberFormat(locale, { style: "currency", currency: "USD", maximumFractionDigits: 9 }).format(w.remaining_usd)}</p>}
       {!w.available && <p role="status" className="text-sm">{zh ? "当前没有可用免费额度。" : "No free allowance is currently available."}</p>}
       {w.reserved_usd > 0 && <p className="text-sm">{zh ? "待结算预留" : "Reserved pending settlement"}：{dollars(w.reserved_usd)}</p>}
       {w.unknown_requests > 0 && <p role="status" className="text-sm text-amber-700">{zh ? "部分调用用量尚未确认，预留金额暂未释放。" : "Some calls have unconfirmed usage; their reservations remain held."}</p>}

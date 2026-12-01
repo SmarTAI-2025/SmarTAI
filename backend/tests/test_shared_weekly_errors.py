@@ -55,7 +55,7 @@ async def test_source_preflight_reports_weekly_quota_as_429_without_generation(c
     from backend.llm.registry import ExpertRegistry
     from backend.db.business_config_models import BusinessConfigRecord
     from backend.db.session import session_scope
-    config, _ = seed_model(monkeypatch, price=dict(max_input=500000, max_output=32768, input_rate=1, cached_rate=1, write_rate=1, output_rate=1))
+    config, _ = seed_model(monkeypatch, price=dict(input_rate=1, cached_rate=1, write_rate=1, output_rate=1))
     owner, task = _seed_task()
     provider = ExpertRegistry(shared_owner_id=owner).get(config.shared_model_id)
     with session_scope() as session:

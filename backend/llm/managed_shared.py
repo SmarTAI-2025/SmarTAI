@@ -1,8 +1,6 @@
 """Meter a selected platform deployment using the same three BYOK wire formats."""
 import asyncio
 
-import httpx
-
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
 from backend.llm.providers import (
@@ -11,10 +9,6 @@ from backend.llm.providers import (
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_keys import check_dispatch_route
 from backend.services.shared_weekly_budget import check_owner_dispatch, finish
-
-
-# Transport limit on one complete outbound JSON body, including base64 images.
-MAX_SHARED_REQUEST_BYTES = 32 * 1024 * 1024
 
 
 def _integer(value):
@@ -109,8 +103,6 @@ class ManagedSharedProvider(SafeRelayProvider):
 
     def _parse_response(self, payload, duration_ms):
         usage = normalized_usage(self.wire_protocol, payload, self.model, self.route.tariff)
-        if usage["input_tokens"] > self.route.tariff["max_input"] or usage["output_tokens"] > self.output_ceiling:
-            raise ModelQuotaError("shared_pool_usage_unavailable")
         finish(self.owner, self.charge_id, usage=usage, response_id=payload.get("id") or payload.get("responseId"))
         response = super()._parse_response(payload, duration_ms)
         response.model = self.config.display_name
@@ -123,19 +115,17 @@ async def invoke_managed(selected, transport, owner, messages, maximum, route):
     from backend.llm.providers import ProviderRequestError
     from backend.services.submission_work_budget import wait_for_admission
 
-    maximum = min(maximum, route.tariff["max_output"])
-    # Use the HTTP client's serializer so model metadata and image bytes count too.
-    _, payload = selected._request_parts(messages, max_output_tokens=maximum)
-    if len(httpx.Request("POST", selected._target_url, json=payload).content) > MAX_SHARED_REQUEST_BYTES:
-        raise ModelQuotaError("shared_pool_request_too_large")
+    from backend.llm.shared_token_count import count_free_input
+    from backend.services.shared_weekly_budget import check_count_eligibility
+    check_count_eligibility(owner)
+    selected._relay_client = transport._relay_client
+    inputs = await count_free_input(selected, messages, route)
     charge_id, maximum = await wait_for_admission(_reserve_when_available(
-        selected, owner, route.tariff["max_input"], maximum, route))
+        selected, owner, inputs, maximum, route))
     selected.owner, selected.charge_id, selected.route = owner, charge_id, route
-    selected.output_ceiling = maximum
     selected.submitted = False
     # Share this immutable URL's HTTP connection pool. Credentials live only in
     # per-request headers, never the transport's defaults or registry snapshot.
-    selected._relay_client = transport._relay_client
     selected.activity_provider = transport
     try:
         return await selected.ainvoke(messages, max_output_tokens=maximum)

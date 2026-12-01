@@ -22,8 +22,7 @@ from backend.tests.test_admin_business_config import client, headers, save
 from backend.tests.test_admin_shared_keys import keys, PATH, change
 from backend.tests.test_provider_response_deadlines import scheduler  # noqa: F401
 
-PRICE = dict(input_rate=100, cached_rate=20, write_rate=150, output_rate=500,
-             max_input=1000, max_output=2000)
+PRICE = dict(input_rate=100, cached_rate=20, write_rate=150, output_rate=500)
 
 
 @pytest.fixture
@@ -141,8 +140,18 @@ async def test_real_protocol_rotation_and_settlement(admin, monkeypatch, schedul
     identity = publish(admin,conn,a,model,effort)
     write("set_offer", id=b, model_id=identity, enabled=True)
     write("mode", mode="round_robin")
-    calls = []
+    calls, counts = [], []
     async def upstream(request):
+        if request.url.path.endswith(("/input_tokens", "/count_tokens", ":countTokens")):
+            payload = json.loads(request.content)
+            if provider == "openai":
+                assert payload["input"] == [{"role":"user","content":"hello"}]
+            elif provider == "anthropic":
+                assert payload["messages"][0]["content"][0]["text"] == "hello" and "max_tokens" not in payload
+            else:
+                assert payload["generateContentRequest"]["contents"][0]["parts"] == [{"text":"hello"}]
+            counts.append(request.url.path)
+            return httpx.Response(200, json={"totalTokens" if provider == "gemini" else "input_tokens": 10})
         headers = request.headers
         calls.append((headers.get("authorization") or headers.get("x-api-key") or headers.get("x-goog-api-key"),
                       json.loads(request.content)))
@@ -159,7 +168,7 @@ async def test_real_protocol_rotation_and_settlement(admin, monkeypatch, schedul
         assert calls[0][0] != calls[1][0]
         payload = calls[0][1]
         if provider == "gemini":
-            assert payload["generationConfig"] == {"maxOutputTokens":2000,"thinkingConfig":{"thinkingLevel":"LOW"}}
+            assert payload["generationConfig"] == {"maxOutputTokens":32768,"thinkingConfig":{"thinkingLevel":"LOW"}}
         elif provider == "anthropic":
             assert payload["output_config"] == {"effort":"high"}
         else:
@@ -172,7 +181,7 @@ async def test_real_protocol_rotation_and_settlement(admin, monkeypatch, schedul
         write("remove", id=a)
         with pytest.raises(SharedPoolLimitError):
             await p.ainvoke([HumanMessage(content="stale")])
-        assert len(calls) == 2
+        assert len(counts) == len(calls) == 2
 
 
 @pytest.mark.parametrize("usage", [{}, {"prompt_tokens":False,"completion_tokens":3,"total_tokens":3},
@@ -207,6 +216,8 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch):
     write("set_offer", id=spare, model_id=identity, enabled=True)
     sent = []
     async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            return httpx.Response(200, json={"input_tokens": 2})
         sent.append(request.url.path)
         return httpx.Response(200,json={"model":"gpt-5.2","choices":[{"message":{"content":"OK"}}]})
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
@@ -223,12 +234,12 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_shared_vision_uses_separate_wire_size_and_token_bounds(admin, scheduler, monkeypatch):
+async def test_shared_vision_does_not_treat_image_bytes_as_input_tokens(admin, scheduler, monkeypatch):
     from sqlalchemy import select
 
     _, write = admin
     conn, (key,) = add(admin)
-    tariff = {**PRICE, "max_input": 128_000}
+    tariff = PRICE
     state = write("publish", connection_id=conn, key_id=key, model="gpt-5.2",
                   public_name="Shared vision", reasoning_effort=None, tariff=tariff)
     model_id = state["connections"][0]["models"][0]["id"]
@@ -239,6 +250,10 @@ async def test_shared_vision_uses_separate_wire_size_and_token_bounds(admin, sch
     sent = []
 
     async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            blocks = json.loads(request.content)["input"][0]["content"]
+            assert any(b.get("image_url", "").startswith("data:image/jpeg;base64,") for b in blocks)
+            return httpx.Response(200, json={"input_tokens": 512})
         sent.append(len(request.content))
         payload = json.loads(request.content)
         blocks = payload["messages"][0]["content"]
@@ -261,19 +276,13 @@ async def test_shared_vision_uses_separate_wire_size_and_token_bounds(admin, sch
 
         assert (await send()).content == "OK"
         wire_size, = sent
-        assert wire_size > tariff["max_input"]
-        monkeypatch.setattr("backend.llm.managed_shared.MAX_SHARED_REQUEST_BYTES", wire_size)
-        assert (await send()).content == "OK"
-        monkeypatch.setattr("backend.llm.managed_shared.MAX_SHARED_REQUEST_BYTES", wire_size - 1)
-        with pytest.raises(SharedPoolLimitError, match="request_too_large"):
-            await send()
-        assert sent == [wire_size, wire_size]
+        assert wire_size > 128_000
 
     with session_scope() as db:
         charges = db.scalars(select(SharedModelChargeRecord)).all()
-        assert len(charges) == 2
+        assert len(charges) == 1
         assert all(c.state == "settled" and c.usage["input_tokens"] == 512 for c in charges)
-        assert all(c.reserved_nano_usd == 128_000 * 150 + 32 * 500 for c in charges)
+        assert all(c.reserved_nano_usd == 512 * 150 + 32 * 500 for c in charges)
 
 
 def test_relay_catalogs_are_scoped_to_each_key(admin, monkeypatch):
@@ -322,6 +331,8 @@ async def test_only_confirmed_credit_exhaustion_uses_next_key(admin, scheduler, 
     keys = []
 
     async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            return httpx.Response(200, json={"input_tokens": 2})
         keys.append(request.headers["authorization"])
         if len(keys) == 1:
             return httpx.Response(status, json={"error": {"code":code}})
@@ -356,6 +367,8 @@ async def test_delete_after_send_erases_secret_and_settles_exactly_once(admin, s
     identity = publish(admin, conn, key)
     started, released = asyncio.Event(), asyncio.Event()
     async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            return httpx.Response(200, json={"input_tokens": 1})
         started.set()
         await released.wait()
         return httpx.Response(200, json={"model":"gpt-5.2", "choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],
@@ -380,3 +393,79 @@ async def test_delete_after_send_erases_secret_and_settles_exactly_once(admin, s
         detached = s.get(SharedKey, key)
         assert detached.spent_nano_usd == 700 and detached.held_nano_usd == 0
         assert s.scalars(select(SharedModelChargeRecord)).one().cost_nano_usd == 700
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count_status", [200, 404, None])
+async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatch, scheduler, count_status):
+    from backend.db.shared_key_models import SharedKey
+    from backend.services.shared_keys import available
+
+    # The native counter can refuse an unaffordable input before generation.
+    # DeepSeek and a model without a count operation can finish the final call.
+    provider = "deepseek" if count_status is None else "openai"
+    _, write = admin
+    conn, (key,) = add(admin, provider=provider)
+    write("edit", id=key, label="fixture", limit_cents=1)
+    model_id = publish(admin, conn, key)
+    assert save(client, {"shared_pool_weekly_limit_cents": 1}).status_code == 200
+    wrapper = registry().get(model_id)
+    paths = []
+
+    async def upstream(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/input_tokens"):
+            assert count_status is not None
+            return httpx.Response(count_status, json={"input_tokens": 1_100_000})
+        assert json.loads(request.content)["model"] == "gpt-5.2"
+        return httpx.Response(200, json={"model":"gpt-5.2",
+            "choices":[{"message":{"content":"OK"}, "finish_reason":"stop"}],
+            "usage":{"prompt_tokens":200_000,"completion_tokens":5,"total_tokens":200_005,
+                     "prompt_tokens_details":{"cached_tokens":0}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        if count_status == 200:
+            with pytest.raises(SharedPoolLimitError, match="weekly_limit_reached"):
+                await wrapper.ainvoke([HumanMessage(content="Q")])
+            assert paths == ["/v1/responses/input_tokens"]
+            # The same count above main's historic 922,000 threshold passes
+            # as soon as both monetary balances can afford it.
+            assert save(client, {"shared_pool_weekly_limit_cents":100}).status_code == 200
+            write("edit", id=key, label="fixture", limit_cents=100)
+            assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"
+            return
+        assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"
+        assert len(paths) == (1 if count_status is None else 2)
+        with session_scope() as session:
+            balance = weekly_usage(session, "teacher")
+            assert not balance["available"] and balance["remaining_usd"] == pytest.approx(-0.0100025)
+            assert balance["spent_usd"] == pytest.approx(0.0200025)
+            assert available(session.get(SharedKey, key)) == -10_002_500
+        assert options() == []
+        prior = paths.copy()
+        with pytest.raises(SharedPoolLimitError):
+            await wrapper.ainvoke([HumanMessage(content="next")])
+        assert paths == prior
+
+def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdraws(admin, client):
+    from backend.services.shared_keys import RouteChanged, select_route
+    from backend.services.shared_weekly_budget import reserve, finish, check_owner_dispatch
+    from backend.tests.test_shared_weekly_budget import usage
+
+    _, write = admin
+    conn, (key,) = add(admin)
+    write("edit", id=key, label="shared", limit_cents=1)
+    identity = publish(admin, conn, key)
+    route = select_route(config=registry().get(identity).config)
+    first, _ = reserve("teacher", "gpt-5.2", None, max_output_tokens=32, key_route=route)
+    second, _ = reserve("other", "gpt-5.2", None, max_output_tokens=32, key_route=route)
+    check_owner_dispatch("teacher", first)
+    paid = usage(200_000, 5, 0, 0)
+    finish("teacher", first, usage=paid)
+    finish("teacher", first, usage=paid)
+    with pytest.raises(RouteChanged):
+        check_owner_dispatch("other", second)
+    finish("other", second, rejected=True)
+    assert options() == []

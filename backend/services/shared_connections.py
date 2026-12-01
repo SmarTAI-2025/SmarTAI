@@ -23,9 +23,6 @@ class ModelTariff(BaseModel):
     cached_rate: int = Field(ge=0, le=10_000_000)
     write_rate: int = Field(ge=0, le=10_000_000)
     output_rate: int = Field(ge=0, le=10_000_000)
-    # An upstream-enforced bound permits reservation before token counts exist.
-    max_input: int = Field(ge=1, le=10_000_000)
-    max_output: int = Field(ge=16, le=32768)
 
 
 @dataclass(frozen=True)
@@ -47,12 +44,7 @@ def allowed(connection):
         connection.provider_type, connection.base_url, connection.wire_protocol)
 
 
-def minimum_charge(tariff):
-    input_rate = max(tariff[k] for k in ("input_rate", "cached_rate", "write_rate"))
-    return tariff["max_input"] * input_rate + 16 * tariff["output_rate"]
-
-
-def active_offers(session, *, remaining=None, include_pending=False):
+def active_offers(session, *, remaining=None, include_pending=False, minimum=1):
     """Ordered eligible (key, model, destination) tuples for display and admission."""
     from backend.services.shared_keys import POOL_ID, available, inventory, usable
     pool = session.get(SharedKeyPool, POOL_ID)
@@ -79,14 +71,12 @@ def active_offers(session, *, remaining=None, include_pending=False):
             if connection.id != key.connection_id or byok_repository.model_selection_error(
                     catalog_for(key, connection), model.model, model.reasoning_effort):
                 continue
-            minimum = minimum_charge(model.tariff)
-            if balance is not None and (balance <= 0 or balance < minimum):
+            if balance is not None and balance < minimum:
                 continue
             result.append((key, model, connection))
         if result and pool.mode == "sequential":
             break
-    return [(k, m, c) for k, m, c in result if remaining is None or
-            (remaining > 0 and remaining >= minimum_charge(m.tariff))]
+    return result if remaining is None or remaining > 0 else []
 
 
 def published_configs(owner=None):
