@@ -64,7 +64,34 @@ async def test_audit_cannot_approve_unfaithful_or_uncertain_rule(verdict):
     provider = PolicyProvider(raw, verdict=verdict)
     with pytest.raises(ValidationError, match="could not be verified"):
         await compile_parts_draft(row, provider)
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == (3 if verdict == "inconsistent" else 2)
+
+
+@pytest.mark.asyncio
+async def test_fresh_compilation_uses_specific_audit_feedback_and_verifies_new_ledger():
+    row, corrected = unknown_floor()
+    rejected = deepcopy(corrected)
+    rejected["nonblank_floor"] = {"pts": 0}
+
+    class CorrectingProvider(PolicyProvider):
+        async def ainvoke(self, messages, **kwargs):
+            request = json.loads(messages[1].content)
+            if len(self.calls) == 2:
+                feedback = request.pop("policy_discrepancies")
+                assert feedback == [{"source_quote": row["criterion"],
+                                     "reason": "The one fifth rule requires an unconditional two point floor."}]
+                assert request == json.loads(self.calls[0][1].content)
+                self.candidate = corrected
+                self.verdict = "consistent"
+            return await super().ainvoke(messages, **kwargs)
+
+    provider = CorrectingProvider(rejected, verdict="inconsistent")
+    frozen = await compile_parts_draft(row, provider)
+    assert len(provider.calls) == 4
+    checked = json.loads(provider.calls[-1][1].content)["candidate"]
+    assert checked["part_rubric"]["nonblank_floor"] == {"pts": 2}
+    assert frozen.plan.part_rubric.nonblank_floor.resolve(10) == 2
+    assert saved_draft({**row, "rubric_draft": frozen.model_dump(mode="json")})
 
 
 @pytest.mark.asyncio

@@ -66,7 +66,7 @@ async def test_omitted_model_output_cannot_be_saved_when_audit_rejects(clause, v
     provider = PolicyProvider(raw, verdict=verdict)
     with pytest.raises(ValidationError, match='could not be verified'):
         await compile_parts_draft(row, provider)
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == (3 if verdict == "inconsistent" else 2)
     assert saved_draft(row) is None
 
 
@@ -155,7 +155,7 @@ LIVE = json.loads((Path(__file__).parent / 'fixtures/part_rubrics/'
 async def test_historical_gemini_audit_response_still_reloads_and_settles(case):
     class AuditReplay(Provider):
         async def ainvoke(self, messages, **kwargs):
-            if self.calls:
+            if len(self.calls) == 1:
                 # The new schema additionally requests exact teacher field scope.
                 # This historical response still validates its original source/values;
                 # it is not evidence of a fresh model call on the new prompt.
@@ -165,8 +165,13 @@ async def test_historical_gemini_audit_response_still_reloads_and_settles(case):
 
             return await super().ainvoke(messages, **kwargs)
 
-    provider = AuditReplay([json.dumps({'part_rubric': case['constructed_candidate']}, ensure_ascii=False),
-                            case['audit_response']])
+    original = json.dumps({'part_rubric': case['constructed_candidate']}, ensure_ascii=False)
+    # The historical capture has two responses. Replay its rejected proposal
+    # on the new correction call to check that old evidence cannot certify it.
+    responses = [original, case['audit_response']]
+    if case['case'] == 'omitted_follow_through':
+        responses.append(original)
+    provider = AuditReplay(responses)
     row = case['question']
     if case['case'] == 'omitted_follow_through':
         with pytest.raises(ValidationError, match='could not be verified'):
@@ -185,4 +190,4 @@ async def test_historical_gemini_audit_response_still_reloads_and_settles(case):
             ])
         score, rows = settle_parts(rules, [decision], 'x=4\ny=2x=8', row['stem'])
         assert score == 4 and [r.score for r in rows] == [0, 4]
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == len(responses)

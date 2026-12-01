@@ -155,7 +155,7 @@ def test_failed_semantic_audit_keeps_source_structure_and_version_atomic(monkeyp
     with pytest.raises(ValidationError, match="could not be verified"):
         task_facade.update_problem(**args, patch={"criterion": old.criterion + "非空作答最低分按满分的五分之一计算"})
     new = record(args)
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == 3
     assert (new.version, new.stem, new.criterion, new.source) == (old.version, old.stem, old.criterion, old.source)
 
 

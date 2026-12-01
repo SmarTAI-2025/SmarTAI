@@ -1154,8 +1154,11 @@ async def audit_teacher_policies(provider, problem, candidate, unresolved):
                                 "candidate": candidate}, ensure_ascii=False),
         output_model=_PolicyAudit, validate_output=validate_audit)
     if any(check.verdict != "consistent" for check in audit.checks):
+        discrepancies = [{"source_quote": check.source_quote, "reason": check.reason}
+                         for check in audit.checks if check.verdict == "inconsistent"]
         raise ValidationError("The teacher policy could not be verified. Review this question's rubric.",
-                              code="invalid_structured_rubric")
+                              code="invalid_structured_rubric",
+                              details={"policy_discrepancies": discrepancies} if discrepancies else None)
     sealed = []
     for check in audit.checks:
         data = check.model_dump(exclude={"follow_through_target_ids"})
@@ -1313,7 +1316,22 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
                     request["validation_feedback"] = context_error
                     await compile_request()
             except TeacherPolicyUnresolved as exc:
-                await audit_policy_scope(exc)
+                try:
+                    await audit_policy_scope(exc)
+                except ValidationError as rejected:
+                    feedback = (rejected.details or {}).get("policy_discrepancies")
+                    if not feedback:
+                        raise
+                    # Start from the original teacher input. An audit of a rejected
+                    # proposal cannot certify a replacement, even for the same policy.
+                    rejected_candidate = pending_candidate
+                    request["policy_discrepancies"] = feedback
+                    try:
+                        await compile_request()
+                    except TeacherPolicyUnresolved as revised:
+                        if pending_candidate == rejected_candidate:
+                            raise rejected from revised
+                        await audit_policy_scope(revised)
     except StructuredOutputInvalidError as exc:
         from backend.services.rubric_review import review_extraction
         extraction = review_extraction(pending_candidate.root if pending_candidate else None, problem)
