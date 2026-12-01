@@ -204,10 +204,68 @@ _ENCLOSING_FENCE = re.compile(
 )
 
 
+_DOCUMENT_BLOCK = re.compile(
+    r"^[ \t]*(?P<fence>(?P<marker>`|~)(?P=marker){2,})(?P<language>python|py|c\+\+|cpp|c|java)?[ \t]*\r?\n"
+    r"(?P<source>.*?)^[ \t]*(?P=fence)(?P=marker)*[ \t]*(?=\r?$)", re.I | re.M | re.S)
+_DOCUMENT_RULE = re.compile(r"(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})")
+_DOCUMENT_LABEL = re.compile(r"(?:question\s*|problem\s*|q\s*|第\s*)[\d一二三四五六七八九十百零〇两]+(?:\.\d+)*\s*题?", re.I)
+_SOURCE_CAPTION = re.compile(
+    r"(?:my |the |here(?: is|'s) (?:my |the )?|below is (?:my |the )?)?"
+    r"(?:submitted |python |final )?(?:answer|implementation|solution|source code|code)(?: (?:is|as) (?:below|follows))?"
+    r"|(?:以下|下面|这是|我的|提交的)*(?:是|为)?(?:我的|本题的)?(?:Python\s*)?(?:代码|作答|程序|实现|解答|答案)(?:如下)?",
+    re.I)
+
+
+def _document_program(content, question_number):
+    """Select complete fenced source only if all surrounding lines are document text."""
+    from backend.services.teacher_score_constraints import normalize_question_number
+
+    target = normalize_question_number(question_number)
+    blocks = list(_DOCUMENT_BLOCK.finditer(content))
+    if not blocks:
+        return None
+    selected, seen = [], set()
+    label, end = None, 0
+    for block in [*blocks, None]:
+        outside = content[end:block.start() if block else len(content)]
+        for line in outside.splitlines():
+            line = line.strip()
+            if not line or _DOCUMENT_RULE.fullmatch(line):
+                continue
+            title = re.sub(r"^#{1,6}[ \t]+", "", line).strip("*$ ")
+            number, separator, caption = re.match(r"^(.*?)(\s*[-–—:：]+\s*|$)(.*)$", title).groups()
+            if _DOCUMENT_LABEL.fullmatch(number) and (
+                    not caption or re.fullmatch(r"programming(?: question)?|编程题", caption, re.I)):
+                label = normalize_question_number(number)
+                if label in seen:
+                    return None
+                seen.add(label)
+                continue
+            if _SOURCE_CAPTION.fullmatch(title.strip("：:。.！! ")):
+                continue
+            return None
+        if block is None:
+            break
+        if label is None and len(blocks) > 1:
+            return None
+        if not label or label == target:
+            selected.append(block)
+        end = block.end()
+    if len(selected) == 1 and (len(blocks) == 1 or len(seen) == len(blocks)):
+        block, = selected
+        if not has_markup_fence(block["source"], python=(block["language"] or "python").lower() in {"python", "py"}):
+            return block["source"]
+    return None
+
+
 def _source(content, *, question_number=None):
     """Remove document markup only when it identifies one answer unambiguously."""
     candidate = content
     plain_source = content
+    if question_number and has_markup_fence(content):
+        selected = _document_program(content, question_number)
+        if selected is not None:
+            return selected
     if question_number:
         from backend.services.teacher_score_constraints import normalize_question_number
         heading, _, body = content.lstrip().partition("\n")

@@ -463,3 +463,24 @@ def test_real_pdf_disguised_as_source_fails_only_its_own_archive_member(monkeypa
     assert results["S1_Alice.py"].outcome.matched_answer_count == 1
     assert results["S2_Bob.py"].outcome.stable_error_code == "submission_source_content_type_mismatch"
     assert results["S2_Bob.py"].outcome.matched_answer_count == 0
+
+
+@pytest.mark.parametrize("intro", ["", "Here is my solution:", "我的代码如下：", "### Implementation"])
+def test_same_question_fence_survives_document_separators_and_captions(intro):
+    from backend.services.programming_runs import _source
+    code = "import math\n\ndef softmax(xs):\n    return xs  \n"
+    document = f"Q4 - Programming\n\n---\n{intro}\n\n```python\n{code}```\n* * *"
+    assert _source(document, question_number="4") == code
+
+
+def test_distinct_numbered_programs_are_bound_to_the_requested_question():
+    from backend.services.programming_runs import _source
+    first = "def f(): return 1\n"
+    second = "return 2\n"
+    text = f"Q3 — Programming\n```py\n{first}```\n---\n**第4题：编程题**\n~~~python\n{second}~~~"
+    assert _source(text, question_number="4") == second
+    assert _source(text, question_number="3") == first
+    for ambiguous in (text.replace("第4题", "第3题"), text.replace("Q3 — Programming", ""),
+                      text + "\nprint(10)", text + "\n```python\npass\n```"):
+        with pytest.raises(ValueError):
+            _source(ambiguous, question_number="4")
