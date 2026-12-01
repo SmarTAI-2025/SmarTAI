@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -47,6 +48,40 @@ class ProgrammingGradingOutput(GradingModelOutput):
     comment: str = ""
     logs: str | None = ""
     boundary_case: object = None  # Optional diagnostic; malformed proposals never invalidate a score.
+
+
+class _UnsubstantiatedCodeZero(StructuredOutputInvalidError):
+    def __init__(self, output, items):
+        super().__init__("Independent source awards need checkable evidence.")
+        self.output, self.items = output, items
+        self.repair_context = json.dumps({
+            "items_missing_evidence_for_zero": list(items),
+            "required": "Reassess each funded source criterion. If it is met, award its points. "
+                        "For each remaining zero, explain the specific missing or incorrect implementation and "
+                        "supply deduction_basis.source_quote copied verbatim from the submitted source. "
+                        "When a frozen compilation prerequisite governs the zero, explain that rule.",
+        })
+
+
+def _check_unreached_zero(output, rows, source, rubric):
+    if output.score != 0:
+        return
+    missing = {}
+    for (_, criterion), award in zip(rows, output.steps, strict=True):
+        if criterion.test_suite:
+            continue
+        basis = award.deduction_basis
+        quote = basis.get("source_quote") if isinstance(basis, dict) else None
+        rule_quote = basis.get("rubric_quote") if isinstance(basis, dict) else None
+        false_rule = bool(rule_quote) and (not isinstance(rule_quote, str) or not any(
+            rule_quote in text for text in (rubric, criterion.criterion, criterion.source_quote or "")))
+        description = re.sub(r"[\W_]+", "", award.desc).casefold()
+        label = re.sub(r"[\W_]+", "", criterion.criterion).casefold()
+        if (not description or description == label or false_rule or not isinstance(quote, str)
+                or not quote.strip() or len(quote) > 180 or quote not in source):
+            missing[award.step_no] = criterion.criterion
+    if missing:
+        raise _UnsubstantiatedCodeZero(output, missing)
 
 
 MAX_LLM_GENERATED_CASES = 8
@@ -424,26 +459,46 @@ class ProgrammingSkill(GradingSkill):
                         "\nNo test reached the algorithm. Assess each separately funded code item from the "
                         "submitted statements and identify the evidence for its award. A fragment can contain "
                         "a valid guard, transformation or calculation. Apply any explicit teacher rule making "
-                        "successful execution a prerequisite for credit."
+                        "successful execution a prerequisite for credit. If all code items earn zero, explain each "
+                        "deduction using the submitted statements and set deduction_basis.source_quote on each "
+                        "code item to an exact source excerpt (up to 180 characters). A rubric title alone "
+                        "does not explain a deduction. For a separate execution prerequisite, also cite its "
+                        "exact frozen wording in deduction_basis.rubric_quote."
                     )
 
                 def validate_awards(output):
                     settle_test_award(output, frozen_steps, run, self.language)
                     _validate_awards(output, problem.max_score)
+                    if implementation_unreached:
+                        _check_unreached_zero(output, frozen_steps, run.code, problem.criterion or "")
                 if chunks:
                     data["textbook_reference"] = kb_tool.context_text(chunks)
                 if self.reporter and unit:
                     await self.reporter.substep(unit, "llm_grade")
-                result, raw = await structured_llm_call(
-                    self.provider, system_prompt=build_system_prompt(
-                        template + f"\nThe authoritative maximum for this question is {problem.max_score:g}. "
-                        "Set max_score to that maximum. All step awards must fit within it.",
-                        self.language, self.grading_setup,
-                    ),
-                    user_prompt=json.dumps(data, ensure_ascii=False),
-                    output_model=ProgrammingGradingOutput,
-                    validate_output=validate_awards,
-                )
+                try:
+                    result, raw = await structured_llm_call(
+                        self.provider, system_prompt=build_system_prompt(
+                            template + f"\nThe authoritative maximum for this question is {problem.max_score:g}. "
+                            "Set max_score to that maximum. All step awards must fit within it.",
+                            self.language, self.grading_setup,
+                        ),
+                        user_prompt=json.dumps(data, ensure_ascii=False),
+                        output_model=ProgrammingGradingOutput,
+                        validate_output=validate_awards,
+                    )
+                except _UnsubstantiatedCodeZero as exc:
+                    # The bounded model repair did not establish the code deductions. Keep the
+                    # sandbox result and the proposed total available for a teacher decision.
+                    result, raw = exc.output, None
+                    evidence.score_status, evidence.requires_human_review = "provisional", True
+                    evidence.partial_check = {"status": "confirmed", "kind": "unsubstantiated_code_zero",
+                                              "step_numbers": list(exc.items), "issues": []}
+                    note = ("本项零分缺少可核对的源码扣分依据，请教师复核。" if self.language == "zh"
+                            else "The source evidence does not establish this zero. Teacher review is required.")
+                    for step in result.steps:
+                        if step.step_no in exc.items:
+                            step.desc = f"{exc.items[step.step_no]} · {note}"
+                    evidence.safe_summary += " " + note
                 # A second, freely generated summary can contradict a validated
                 # award and the executed cases. Present the same rubric judgments
                 # in the summary and detail views when the provider supplied them.
@@ -476,7 +531,7 @@ class ProgrammingSkill(GradingSkill):
                 vote = normalize_expert_result(ExpertResult(
                     provider=self.provider.provider_id, score=result.score, max_score=result.max_score,
                     confidence=result.confidence, comment=f"{comment}\n\n{evidence.safe_summary}",
-                    steps=result.steps, raw_output=raw.content, duration_ms=raw.duration_ms,
+                    steps=result.steps, raw_output=raw.content if raw else None, duration_ms=raw.duration_ms if raw else None,
                     programming_evidence=evidence, knowledge_citations=kb_tool.citations(chunks),
                 ), problem.max_score)
                 from backend.services.programming_partial_review import record_deduction_basis

@@ -163,7 +163,7 @@ def record_deduction_basis(vote, awards, run, problem):
 def review_inputs(correction, student_id):
     if not 0 < correction.score < correction.max_score:
         return None
-    votes = [vote for vote in correction.expert_results if not vote.error_kind and vote.programming_evidence
+    votes = [vote for vote in correction.expert_results if not vote.error_kind and vote.score > 0 and vote.programming_evidence
              and vote.programming_evidence.partial_check]
     if not votes:
         return None
