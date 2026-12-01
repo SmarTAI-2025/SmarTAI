@@ -7,6 +7,7 @@ export interface ModelPresentationSource {
   resolved_display_name?: string | null;
   endpoint_descriptor?: string | null;
   is_shared?: boolean;
+  reasoning_effort?: string | null;
 }
 
 const OPAQUE_PROVIDER_LABEL = /^(?:[a-f0-9]{24,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|(?:cfg|config|provider)[_-][a-z0-9_-]{12,})$/i;
@@ -41,10 +42,8 @@ export function hasFriendlyModelName(expert: ModelPresentationSource): boolean {
 }
 
 export function modelDisplayName(expert: ModelPresentationSource): string {
-  // Normalize older cached labels too; personal BYOK keeps its own name.
-  if (expert.is_shared && expert.provider_type === "openai"
-      && ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol"].includes(expert.model)) {
-    return `OpenAI · ${expert.model}`;
+  if (expert.is_shared && expert.provider_type === "platform") {
+    return expert.reasoning_effort ? `${expert.model} · ${expert.reasoning_effort}` : expert.model;
   }
   const resolved = expert.resolved_display_name?.trim();
   if (resolved) return resolved;
@@ -53,6 +52,7 @@ export function modelDisplayName(expert: ModelPresentationSource): string {
 }
 
 export function modelSecondaryLabel(expert: ModelPresentationSource): string {
+  if (expert.is_shared && expert.provider_type === "platform") return "";
   const provider = providerDisplayName(expert.provider_type);
   const model = expert.model.trim();
   const endpoint = expert.endpoint_descriptor?.trim();
