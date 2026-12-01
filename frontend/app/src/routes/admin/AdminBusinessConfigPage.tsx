@@ -133,7 +133,7 @@ export function ConfigEditor({ initial, reload, onDirty, onSaved, sharedOnly = f
       })}
       {group.title === "邮件发送限制" && <p className="text-xs text-muted-foreground">新邮件采用新冷却时间；已发注册邮件保留已有冷却截止时间。验证链接有效期：{snapshot.read_only?.email_verification_expiry_seconds ?? 1800} 秒（只读）。管理员协助找回密码也受上述限制。</p>}
     </Card>)}
-    {snapshot.shared_quota_mode === "weekly_usd" && snapshot.model_usage?.shared_weekly && <Card className="text-sm space-y-2"><h2 className="font-semibold">本周共享用量</h2><p>已用 ${formatSharedUsd(snapshot.model_usage.shared_weekly.spent_usd)} / ${snapshot.model_usage.shared_weekly.limit_usd.toFixed(2)}；待结算预留 ${formatSharedUsd(snapshot.model_usage.shared_weekly.reserved_usd)}。</p><p>下次重置：{snapshot.model_usage.shared_weekly.resets_at}</p></Card>}
+    {snapshot.shared_quota_mode === "weekly_usd" && snapshot.model_usage?.shared_weekly && <Card className="text-sm space-y-2"><h2 className="font-semibold">本周共享用量</h2><p>已用 ${formatSharedUsd(snapshot.model_usage.shared_weekly.spent_usd)}{snapshot.model_usage.shared_weekly.available && ` / $${snapshot.model_usage.shared_weekly.limit_usd.toFixed(2)}`}；待结算预留 ${formatSharedUsd(snapshot.model_usage.shared_weekly.reserved_usd)}。</p><p>下次重置：{snapshot.model_usage.shared_weekly.resets_at}</p></Card>}
     <Card className="space-y-3">
       <label className="grid gap-2 text-sm">修改原因<input className="h-10 rounded-md border bg-background px-3" maxLength={80} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} placeholder="填写本次调整原因，记录到审计日志" /></label>
       {dirty && <p role="status" className="text-sm text-amber-700">有未保存的修改。</p>}
