@@ -1,6 +1,7 @@
 """Meter a selected platform deployment using the same three BYOK wire formats."""
 import asyncio
-import json
+
+import httpx
 
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
@@ -10,6 +11,10 @@ from backend.llm.providers import (
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_keys import check_dispatch_route
 from backend.services.shared_weekly_budget import check_owner_dispatch, finish
+
+
+# Transport limit on one complete outbound JSON body, including base64 images.
+MAX_SHARED_REQUEST_BYTES = 32 * 1024 * 1024
 
 
 def _integer(value):
@@ -119,12 +124,9 @@ async def invoke_managed(selected, transport, owner, messages, maximum, route):
     from backend.services.submission_work_budget import wait_for_admission
 
     maximum = min(maximum, route.tariff["max_output"])
-    # No universal countTokens method exists across these protocols. Alongside
-    # the upstream hard cap, reject oversized serialized inputs locally. Include
-    # vision blocks and message framing; never bill this byte check as tokens.
+    # Use the HTTP client's serializer so model metadata and image bytes count too.
     _, payload = selected._request_parts(messages, max_output_tokens=maximum)
-    input_fields = {k: payload[k] for k in ("messages", "contents", "system", "systemInstruction") if k in payload}
-    if len(json.dumps(input_fields, ensure_ascii=False, separators=(",", ":")).encode()) > route.tariff["max_input"]:
+    if len(httpx.Request("POST", selected._target_url, json=payload).content) > MAX_SHARED_REQUEST_BYTES:
         raise ModelQuotaError("shared_pool_request_too_large")
     charge_id, maximum = await wait_for_admission(_reserve_when_available(
         selected, owner, route.tariff["max_input"], maximum, route))

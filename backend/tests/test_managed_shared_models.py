@@ -1,16 +1,20 @@
 """End-to-end administration, publication, dispatch and metering with a controlled upstream."""
 from datetime import datetime
+from io import BytesIO
+from random import Random
 import json
 
 import httpx
 import pytest
 from langchain_core.messages import HumanMessage
+from PIL import Image
 
 from backend.config import settings
 from backend.db.model_quota_models import SharedModelChargeRecord
 from backend.db.session import session_scope
 from backend.db.shared_image_repository import shared_image_evidence
 from backend.llm.managed_shared import ManagedSharedProvider, normalized_usage
+from backend.llm.providers import VisionImage
 from backend.llm.registry import ExpertRegistry, SharedPoolLimitError
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import actual_charge, weekly_usage
@@ -195,7 +199,7 @@ def test_retired_environment_and_old_requests_never_create_models(admin, keys, m
 
 
 @pytest.mark.asyncio
-async def test_oversize_or_uncertain_payment_never_resends(admin, scheduler, monkeypatch):
+async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch):
     from sqlalchemy import select
     view, write = admin
     conn, (key, spare) = add(admin, count=2)
@@ -210,15 +214,66 @@ async def test_oversize_or_uncertain_payment_never_resends(admin, scheduler, mon
             return http
         monkeypatch.setattr(ManagedSharedProvider,"_relay_client",transport)
         p = registry().get(identity)
-        with pytest.raises(SharedPoolLimitError,match="request_too_large"):
-            await p.ainvoke([HumanMessage(content="x"*1200)])
-        assert not sent
         with pytest.raises(SharedPoolLimitError,match="usage_unavailable"):
             await p.ainvoke([HumanMessage(content="test")])
         assert len(sent) == 1
     with session_scope() as s:
         charge = s.scalars(select(SharedModelChargeRecord)).one()
         assert charge.state == "unknown" and charge.cost_nano_usd is None and charge.reserved_nano_usd > 0
+
+
+@pytest.mark.asyncio
+async def test_shared_vision_uses_separate_wire_size_and_token_bounds(admin, scheduler, monkeypatch):
+    from sqlalchemy import select
+
+    _, write = admin
+    conn, (key,) = add(admin)
+    tariff = {**PRICE, "max_input": 128_000}
+    state = write("publish", connection_id=conn, key_id=key, model="gpt-5.2",
+                  public_name="Shared vision", reasoning_effort=None, tariff=tariff)
+    model_id = state["connections"][0]["models"][0]["id"]
+    image = Image.frombytes("RGB", (512, 512), Random(4).randbytes(512 * 512 * 3))
+    jpeg = BytesIO()
+    image.save(jpeg, "JPEG", quality=85)
+    assert len(jpeg.getvalue()) > 150 * 1024
+    sent = []
+
+    async def upstream(request):
+        sent.append(len(request.content))
+        payload = json.loads(request.content)
+        blocks = payload["messages"][0]["content"]
+        assert any(block.get("image_url", {}).get("url", "").startswith("data:image/jpeg;base64,") for block in blocks)
+        return httpx.Response(200, json={
+            "model": "gpt-5.2", "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 512, "completion_tokens": 5, "total_tokens": 517,
+                      "prompt_tokens_details": {"cached_tokens": 0}},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        async def transport(self):
+            return client
+
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        provider = registry().get(model_id)
+        images = [VisionImage(jpeg.getvalue(), "image/jpeg")]
+        async def send():
+            return await provider.ainvoke_vision("Read this page.", images, max_output_tokens=32)
+
+        assert (await send()).content == "OK"
+        wire_size, = sent
+        assert wire_size > tariff["max_input"]
+        monkeypatch.setattr("backend.llm.managed_shared.MAX_SHARED_REQUEST_BYTES", wire_size)
+        assert (await send()).content == "OK"
+        monkeypatch.setattr("backend.llm.managed_shared.MAX_SHARED_REQUEST_BYTES", wire_size - 1)
+        with pytest.raises(SharedPoolLimitError, match="request_too_large"):
+            await send()
+        assert sent == [wire_size, wire_size]
+
+    with session_scope() as db:
+        charges = db.scalars(select(SharedModelChargeRecord)).all()
+        assert len(charges) == 2
+        assert all(c.state == "settled" and c.usage["input_tokens"] == 512 for c in charges)
+        assert all(c.reserved_nano_usd == 128_000 * 150 + 32 * 500 for c in charges)
 
 
 def test_relay_catalogs_are_scoped_to_each_key(admin, monkeypatch):
