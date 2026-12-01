@@ -20,6 +20,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
       base_url: "https://api.openai.com/v1", endpoint_descriptor: "api.openai.com/v1",
       is_shared: false, scope: "owner", editable: true, is_default: true, verification_status: "unverified" }];
     let probes = 0;
+    let published = true;
     await page.setViewportSize({ width, height: 1000 });
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -34,7 +35,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
         "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" } });
       if (path === "/auth/me") return json({ id: "shared-test", username: "Synthetic teacher", role: "teacher", is_active: true, auth_scope: "user" });
       if (path === "/auth/activity") return json({ token: "synthetic-teacher-token" });
-      if (path === "/experts/available" || path === "/experts/stage-options") return json(all);
+      if (path === "/experts/available" || path === "/experts/stage-options") return json(published ? all : all.filter(model => !model.is_shared));
       if (path === "/experts/catalog" || path === "/experts/connections") return json([]);
       if (path === "/experts/quota") return json({
         shared_quota_mode: "weekly_usd",
@@ -65,6 +66,12 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await expect(page).toHaveURL(/\/settings\/byok/);
     await expect(page).toHaveTitle(/SmarTAI/i);
     await expect(page.getByRole("heading", { name: zh ? "模型与 BYOK" : "Models & BYOK" })).toBeVisible();
+    const shared = page.getByRole("region", { name: zh ? "免费共享模型" : "Free shared models" });
+    const keys = page.getByRole("region", { name: zh ? "我的 API 密钥" : "My API keys" });
+    await expect(shared).toBeVisible();
+    await expect(keys.locator("summary").filter({ hasText: "Unlimited-OCR" })).toBeVisible();
+    await expect(keys.getByText("Classroom B", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: zh ? "模型配置" : "Model configurations", exact: true })).toHaveCount(0);
     const quota = page.getByRole("region", { name: zh ? "共享模型周额度" : "Weekly shared allowance" });
     await expect(quota).toContainText("$0.00 / $5.00");
     const row = (name: string) => width >= 640
@@ -126,6 +133,15 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await page.screenshot({ path: testInfo.outputPath("short-stage-options.png") });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await expect(page.locator("vite-error-overlay")).toHaveCount(0);
+    published = false;
+    await shared.getByRole("button", { name: zh ? "刷新" : "Refresh", exact: true }).click();
+    await expect(shared.getByRole("status")).toHaveText(zh
+      ? "暂时没有可用的免费共享模型，敬请期待后续活动。"
+      : "No free shared models are available right now. Stay tuned for upcoming events.");
+    await expect(keys.getByText("My personal model", { exact: true }).filter({ visible: true })).toBeVisible();
+    published = true;
+    await shared.getByRole("button", { name: zh ? "刷新" : "Refresh", exact: true }).click();
+    await expect(target).toBeVisible();
     expect(errors).toEqual([]);
   });
 }

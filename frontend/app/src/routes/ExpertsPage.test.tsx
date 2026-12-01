@@ -158,6 +158,20 @@ describe("ExpertsPage editable vendor Base URL", () => {
     expect(addExpert).not.toHaveBeenCalled();
   });
 
+  it.each(["zh-CN", "en-US"])("shows the event message only when no free shared model is available in %s", locale => {
+    window.localStorage.setItem("smartai_locale", locale);
+    const zh = locale === "zh-CN";
+    hookState.experts = [];
+    renderPage();
+    const shared = screen.getByRole("region", { name: zh ? "免费共享模型" : "Free shared models" });
+    expect(within(shared).getByRole("status").textContent).toBe(zh
+      ? "暂时没有可用的免费共享模型，敬请期待后续活动。"
+      : "No free shared models are available right now. Stay tuned for upcoming events.");
+    const keys = screen.getByRole("region", { name: zh ? "我的 API 密钥" : "My API keys" });
+    expect(shared.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(keys).getByText(zh ? "百度 Unlimited-OCR" : "Baidu Unlimited-OCR")).toBeVisible();
+  });
+
   it("orders official links consistently and includes the Baidu OCR console and API documentation", () => {
     renderPage();
     const section = screen.getByRole("heading", { name: "服务商官方入口" }).closest("section")!;
@@ -250,7 +264,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
       verification_error_code: status === "failed" ? "expert_verification_auth_failed" : null,
     })));
     renderPage();
-    const rows = screen.getAllByRole("row").slice(1);
+    const rows = screen.getAllByRole("row").filter(row => within(row).queryAllByRole("cell").length > 0);
     for (let index = 0; index < states.length; index++) {
       const shared = rows.find(row => within(row).queryByText(zh ? "平台" : "Platform") && row.textContent?.includes(`model-${index}`))!;
       const personal = rows.find(row => within(row).queryByRole("button", { name: zh ? "编辑" : "Edit" }) && row.textContent?.includes(`model-${index}`))!;
@@ -306,7 +320,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
         display_name: "My Sol", enabled: true, editable: true, is_shared: false, rpm: 0, max_concurrent: 1 },
     ];
     const user = userEvent.setup(); renderPage();
-    const rows = screen.getAllByRole("row").slice(1);
+    const rows = screen.getAllByRole("row").filter(row => within(row).queryAllByRole("cell").length > 0);
     expect(rows).toHaveLength(4);
     expect(rows.filter(row => within(row).queryByRole("button", { name: "Edit" }))).toHaveLength(1);
     expect(screen.getByRole("region", { name: "Weekly shared allowance" })).toHaveTextContent("$0.50 / $2.00");
@@ -465,6 +479,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
+    await user.click(within(screen.getByRole("region", { name: "我的 API 密钥" })).getByText("百度 Unlimited-OCR"));
     await user.type(screen.getByLabelText("API Key"), "fake-baidu-ak");
     await user.type(screen.getByLabelText("Secret Key"), "fake-baidu-sk");
     await user.click(screen.getByRole("button", { name: "保存凭据" }));
@@ -598,6 +613,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const user = userEvent.setup();
     renderPage();
 
+    await user.click(within(screen.getByRole("region", { name: "我的 API 密钥" })).getByText("百度 Unlimited-OCR"));
     expect(screen.queryByText("ocr-record-1")).not.toBeInTheDocument();
     expect(screen.getByText("已保存")).toBeInTheDocument();
     expect(screen.getByText("API Key / Secret Key 已验证")).toBeInTheDocument();

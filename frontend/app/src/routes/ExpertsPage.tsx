@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ScanText,
   ExternalLink,
   Loader2,
   Pencil,
@@ -44,7 +46,6 @@ import { LibraryDialog } from "@/components/knowledge-base/LibraryDialog";
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { ProviderIcon } from "@/components/models/ProviderIcon";
 import { Button } from "@/components/ui/Button";
-import { EmptyState } from "@/components/ui/EmptyState";
 import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -95,12 +96,16 @@ interface ExpertFormValue {
   rpm: number;
 }
 
+function isSharedModel(expert: ExpertConfig) {
+  return expert.is_shared || expert.scope === "shared" || expert.provider_type === "platform";
+}
+
 export function ExpertsPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
-  const expertsQuery = useExperts();
+  const expertsQuery = useExperts(true, 15_000);
   const catalogQuery = useProviderCatalog();
   const connectionsQuery = useByokConnections();
   const saveConnection = useSaveByokConnection();
@@ -143,7 +148,8 @@ export function ExpertsPage() {
 
   const allExperts = sortByProvider(expertsQuery.data ?? []);
   const experts = allExperts.filter(e => !e.byok_connection_id || e.byok_saved_preset !== false);
-  const loose = experts.filter(e => !e.byok_connection_id);
+  const sharedModels = experts.filter(e => isSharedModel(e) && e.enabled);
+  const standalonePersonalModels = experts.filter(e => !isSharedModel(e) && !e.byok_connection_id);
   const enabledCount = experts.filter((expert) => expert.enabled).length;
   const verifiedCount = experts.filter(
     (expert) => expert.verification_status === "verified",
@@ -213,7 +219,7 @@ export function ExpertsPage() {
   }
 
   async function handleToggle(expert: ExpertConfig) {
-    if (expert.editable === false && !expert.byok_connection_id) {
+    if (isSharedModel(expert) || (expert.editable === false && !expert.byok_connection_id)) {
       toast.info(zh ? "平台托管模型为只读配置。" : "Platform-managed models are read-only.");
       return;
     }
@@ -291,7 +297,7 @@ export function ExpertsPage() {
     }
   }
 
-  function renderModels(rows: ExpertConfig[]) {
+  function renderModels(rows: ExpertConfig[], shared = false) {
     return (
 <>
             <div className="hidden overflow-x-auto sm:block">
@@ -307,7 +313,7 @@ export function ExpertsPage() {
                 <thead className="h-10 bg-slate-50 text-xs text-slate-500 dark:bg-slate-900/45 dark:text-slate-400">
                   <tr>
                     <th className="px-5 align-middle font-medium">
-                      {zh ? "服务商与模型" : "Provider & model"}
+                      {shared ? (zh ? "模型" : "Model") : (zh ? "服务商与模型" : "Provider & model")}
                     </th>
                     <th className="px-3 text-center align-middle font-medium">
                       {zh ? "配置状态" : "Configuration"}
@@ -375,8 +381,8 @@ export function ExpertsPage() {
           </h1>
           <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">
             {zh
-              ? "管理模型配置，测试文本连通性与视觉能力。"
-              : "Manage model configurations and test text connectivity and vision capability."}
+              ? "查看免费共享模型，或添加自己的 API 密钥。"
+              : "Browse free shared models or add your own API keys."}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -403,7 +409,7 @@ export function ExpertsPage() {
 
       {recovery && returnTo ? <div className="mb-5 rounded-lg border bg-card p-4">
         <p className="mb-3 text-sm">{zh ? "验证或选择模型后，返回上传页面并主动点击原有下一步识别。暂存的文件和填写内容会恢复。" : "After verifying or choosing a model, return and click the original recognition action. Saved files and fields will be restored."}</p>
-        <StageProviderSelect id="recovery-model" label={zh ? "继续识别所用模型" : "Model for continuing"} experts={experts.filter(e => e.enabled)} hint={zh ? "保留最新选择，返回后不自动识别。" : "Keeps your latest selection; no automatic recognition."} locale={locale} value={returnModel} onChange={chooseReturnModel} disabled={controlsPending} />
+        <StageProviderSelect id="recovery-model" label={zh ? "继续识别所用模型" : "Model for continuing"} experts={allExperts.filter(e => e.enabled)} hint={zh ? "保留最新选择，返回后不自动识别。" : "Keeps your latest selection; no automatic recognition."} locale={locale} value={returnModel} onChange={chooseReturnModel} disabled={controlsPending} />
       </div> : null}
       <section
         aria-label={zh ? "模型配置概览" : "Model configuration overview"}
@@ -431,11 +437,34 @@ export function ExpertsPage() {
         />
       </section>
 
-      {connectionsQuery.isError && <InlineError message={zh ? "暂时无法读取个人密钥。" : "Could not load personal API keys."} />}
-      <section className="min-w-0 overflow-hidden rounded-[10px] border bg-card">
-        <h2 className="px-4 py-3.5 text-[15px] font-semibold">{zh ? "我的 API 密钥" : "My API keys"}</h2>
+      <section aria-labelledby="free-shared-models" className="min-w-0 overflow-hidden rounded-[10px] border bg-card">
+        <div className="flex items-center justify-between gap-3 border-b px-4 py-3.5">
+          <h2 id="free-shared-models" className="text-xl font-semibold">{zh ? "免费共享模型" : "Free shared models"}</h2>
+          <button type="button" className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-muted-foreground hover:bg-muted"
+            disabled={expertsQuery.isFetching}
+            onClick={() => {
+              void expertsQuery.refetch();
+              void queryClient.invalidateQueries({ queryKey: ["model-quota"] });
+            }}>
+            <RefreshCw size={14} aria-hidden="true" className={expertsQuery.isFetching ? "animate-spin" : undefined} />
+            {zh ? "刷新" : "Refresh"}
+          </button>
+        </div>
+        {expertsQuery.isError ? (
+          <div className="p-4"><InlineError message={safeExpertError(expertsQuery.error, locale)} /></div>
+        ) : expertsQuery.isLoading ? (
+          <p role="status" className="p-4 text-sm text-muted-foreground">{zh ? "正在加载共享模型…" : "Loading shared models…"}</p>
+        ) : sharedModels.length ? renderModels(sharedModels, true) : (
+          <p role="status" className="px-4 py-6 text-sm text-muted-foreground">
+            {zh ? "暂时没有可用的免费共享模型，敬请期待后续活动。" : "No free shared models are available right now. Stay tuned for upcoming events."}
+          </p>
+        )}
+      </section>
+      <section aria-labelledby="my-api-keys" className="min-w-0 overflow-hidden rounded-[10px] border bg-card">
+        <h2 id="my-api-keys" className="px-4 py-3.5 text-xl font-semibold">{zh ? "我的 API 密钥" : "My API keys"}</h2>
+        {connectionsQuery.isError && <InlineError message={zh ? "暂时无法读取个人密钥。" : "Could not load your API keys."} />}
         {connectionsQuery.data?.map(key => {
-          const rows = allExperts.filter(e => e.byok_connection_id === key.id);
+          const rows = allExperts.filter(e => !isSharedModel(e) && e.byok_connection_id === key.id);
           const presets = rows.filter(e => e.byok_saved_preset !== false);
           return <ApiKeyCard key={key.id} connection={key} experts={rows} locale={locale}
             expanded={expandedKeys.includes(key.id) || Boolean(targetId && rows.some(e => e.provider_id === targetId))}
@@ -448,7 +477,16 @@ export function ExpertsPage() {
             {presets.length > 0 && renderModels(presets)}
           </ApiKeyCard>;
         })}
+        {standalonePersonalModels.length > 0 && renderModels(standalonePersonalModels)}
         {connectionError && <InlineError message={connectionError}/>}
+        <details className="group border-t">
+          <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
+            <ScanText aria-hidden="true" size={20} className="text-primary" />
+            <span className="grow text-lg font-semibold">{zh ? "百度 Unlimited-OCR" : "Baidu Unlimited-OCR"}</span>
+            <ChevronDown aria-hidden="true" size={16} className="group-open:rotate-180" />
+          </summary>
+          <BaiduOCRSettings locale={locale} />
+        </details>
       </section>
 
       {confirmConnection ? <LibraryDialog
@@ -466,63 +504,6 @@ export function ExpertsPage() {
           }}>{zh ? "确认删除" : "Delete connection"}</Button>
         </>}
       ><p className="text-sm">{zh ? "此连接下的模型将无法继续调用。" : "Models from this connection will no longer be available."}</p></LibraryDialog> : null}
-
-      <BaiduOCRSettings locale={locale} />
-
-      {(loose.length > 0 || expertsQuery.isError || expertsQuery.isLoading || !connectionsQuery.data?.length) && <section className="overflow-hidden rounded-[10px] border bg-card">
-        <div className="flex items-center justify-between gap-3 border-b px-4 py-3.5 sm:px-5">
-          <div>
-            <h2 className="text-[15px] font-semibold">
-              {zh ? "模型配置" : "Model configurations"}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {zh
-                ? "保存并启用后即可使用，测试为可选项。"
-                : "Save and enable to use this model. Testing is optional."}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-            onClick={() => void expertsQuery.refetch()}
-            disabled={expertsQuery.isFetching}
-          >
-            <RefreshCw
-              aria-hidden="true"
-              size={14}
-              className={expertsQuery.isFetching ? "animate-spin" : undefined}
-            />
-            {zh ? "刷新" : "Refresh"}
-          </button>
-        </div>
-
-        {expertsQuery.isLoading ? (
-          <div className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 aria-hidden="true" className="animate-spin" size={17} />
-            {zh ? "正在读取模型配置…" : "Loading model configurations…"}
-          </div>
-        ) : null}
-        {expertsQuery.isError ? (
-          <div className="m-4">
-            <InlineError message={safeExpertError(expertsQuery.error, locale)} />
-          </div>
-        ) : null}
-        {!expertsQuery.isLoading && !expertsQuery.isError && experts.length === 0 ? (
-          <div className="p-4">
-            <EmptyState
-              title={zh ? "还没有模型配置" : "No model configurations yet"}
-              description={
-                connectionsQuery.data?.length
-                  ? zh ? "展开密钥并添加模型配置，即可测试文本和视觉能力。" : "Expand an API key and add a model preset to test text and image support."
-                  : zh
-                  ? "添加自己的 API key 后，模型才会出现在任务配置中。"
-                  : "Add your own API key to make a model available in task setup."
-              }
-            />
-          </div>
-        ) : null}
-        {loose.length > 0 && renderModels(loose)}
-      </section>}
 
       <ModelQuotaCard />
       <OfficialProviderLinks
@@ -645,12 +626,9 @@ function BaiduOCRSettings({ locale }: { locale: "zh-CN" | "en-US" }) {
         : zh ? "尚未配置" : "Not configured";
 
   return (
-    <section className="rounded-[10px] border bg-card px-4 py-4 sm:px-5" aria-labelledby="baidu-ocr-settings-title">
+    <section className="model-fields bg-muted/15 px-4 pb-4 pt-2 sm:px-5" aria-label={zh ? "百度 OCR 凭据" : "Baidu OCR credentials"}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 id="baidu-ocr-settings-title" className="text-[15px] font-semibold">
-            {zh ? "百度文档解析（Unlimited-OCR）" : "Baidu Document Parsing (Unlimited-OCR)"}
-          </h2>
           <p className="mt-1 max-w-3xl text-xs leading-5 text-muted-foreground">
             {zh
               ? "使用你自己的百度 OCR 凭据识别题目与作答，仅供当前账号使用。"
@@ -785,7 +763,7 @@ function ExpertTableRow({
     <tr className="h-[76px] border-t first:border-t-0">
       <td className="max-w-[330px] px-5 align-middle">
         <div className="flex min-w-0 items-center gap-3">
-          <ProviderIcon providerType={expert.provider_type} />
+          <ProviderIcon providerType={isSharedModel(expert) ? "platform" : expert.provider_type} />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="truncate font-semibold">{modelDisplayName(expert)}</span>
@@ -796,7 +774,7 @@ function ExpertTableRow({
               ) : null}
               {expert.is_default ? <DefaultBadge locale={locale} /> : null}
             </div>
-            {expert.provider_type !== "platform" && <p className="mt-1 truncate text-xs text-muted-foreground" title={modelSecondaryLabel(expert)}>
+            {!isSharedModel(expert) && <p className="mt-1 truncate text-xs text-muted-foreground" title={modelSecondaryLabel(expert)}>
               {modelSecondaryLabel(expert)}
             </p>}
           </div>
@@ -856,14 +834,14 @@ function ExpertMobileRow(props: ExpertRowProps) {
     <article className="grid min-w-0 grid-cols-1 gap-3 px-4 py-4">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          <ProviderIcon providerType={expert.provider_type} />
+          <ProviderIcon providerType={isSharedModel(expert) ? "platform" : expert.provider_type} />
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-2">
               <p className="truncate font-semibold">{modelDisplayName(expert)}</p>
               {expert.is_shared ? <span className="shrink-0 text-xs text-blue-700">{zh ? "平台" : "Platform"}</span> : null}
               {expert.is_default ? <DefaultBadge locale={locale} /> : null}
             </div>
-            {expert.provider_type !== "platform" && <p className="mt-1 truncate text-xs text-muted-foreground">
+            {!isSharedModel(expert) && <p className="mt-1 truncate text-xs text-muted-foreground">
               {modelSecondaryLabel(expert)}
             </p>}
           </div>
@@ -898,7 +876,7 @@ function ExpertActions({
   onDelete,
 }: ExpertRowProps) {
   const zh = locale === "zh-CN";
-  if (expert.editable === false && !expert.byok_connection_id) {
+  if (isSharedModel(expert) || (expert.editable === false && !expert.byok_connection_id)) {
     return (
       <div className="flex min-w-0 flex-col items-center gap-1 text-center">
         <span className="inline-flex rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950/50 dark:text-blue-200">
@@ -1292,7 +1270,7 @@ function ExpertEditorDialog({
         </>
       }
     >
-      <form id="expert-editor-form" className="grid gap-4" onSubmit={handleSubmit}>
+      <form id="expert-editor-form" className="model-fields grid gap-4" onSubmit={handleSubmit}>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label={zh ? "服务商" : "Provider"}>
             <select

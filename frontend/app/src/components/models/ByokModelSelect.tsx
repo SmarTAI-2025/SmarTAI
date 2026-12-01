@@ -39,7 +39,7 @@ export function byokCatalogLabel(status: ByokConnection["catalog_status"], local
     case "partial":
       return zh ? "目录不完整，可手填模型 ID" : "Partial catalog. You can enter a model ID.";
     case "denied":
-      return zh ? "目录访问被拒绝，请检查 Key 或手填模型 ID" : "Catalog access denied. Check the key or enter a model ID.";
+      return zh ? "无法读取模型列表。请检查密钥，或输入模型 ID。" : "Access denied. Check your key or enter a model ID.";
     case "timeout":
       return zh ? "目录查询超时，可手填模型 ID" : "Catalog request timed out. You can enter a model ID.";
     case "rate_limited":
@@ -78,7 +78,7 @@ export function ModelFields({ connection, choice, experts, locale, onChoose, onR
   return <>
     <div className="min-w-0">
       <div className="mb-1 flex items-center justify-between text-xs">
-        <span>{zh ? "模型 ID" : "Model ID"}</span>
+        <span className="model-field-label">{zh ? "模型 ID" : "Model ID"}</span>
         {onRefresh && <button type="button" onClick={onRefresh} className="inline-flex items-center gap-1 text-primary">
           <RefreshCw size={12} aria-hidden />{zh ? "刷新" : "Refresh"}</button>}
       </div>
@@ -95,7 +95,7 @@ export function ModelFields({ connection, choice, experts, locale, onChoose, onR
       {invalid && <span role="alert" className="text-xs text-danger">{zh ? "此模型已不在可用目录中。" : "Model unavailable in this catalog."}</span>}
       {canType && connection.models.length > 0 && <button type="button" className="mt-1 text-xs text-primary underline"
         onClick={() => onChoose({model:"", effort:"", manual:!manual},false)}>
-        {manual ? (zh ? "从目录选择" : "Choose from catalog") : (zh ? "手填 ID" : "Enter ID")}</button>}
+        {manual ? (zh ? "从目录选择" : "Choose from catalog") : (zh ? "输入模型 ID" : "Enter ID")}</button>}
     </div>
     <label className="grid min-w-0 content-start gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}
       <select className={selectStyle} value={choice.effort} disabled={!model || !options.length || invalid}
@@ -180,7 +180,7 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     }
     void apply();
   }
-  return <div className="min-w-0">
+  return <div className="model-fields min-w-0">
     <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
       <label className="grid min-w-0 gap-1 text-xs">{zh ? "选择方式" : "Select by"}
         <select className={selectStyle} value={draft.mode} onChange={e => change({...initialSelection(),mode:e.target.value as Selection["mode"]})}>

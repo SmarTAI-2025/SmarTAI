@@ -13,6 +13,8 @@ export function ModelQuotaCard() {
     queryKey: ["model-quota"],
     queryFn: async () => (await apiClient.get<Usage>("/experts/quota")).data,
     retry: false,
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: "always",
   });
   const q = quota.data;
   const w = q?.shared_quota_mode === "weekly_usd" ? q.shared_weekly : undefined;
