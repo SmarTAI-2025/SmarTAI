@@ -2572,8 +2572,10 @@ async def generate_missing_question_materials(
             )
     # Give the generator the same explicit entry that will validate its output.
     test_questions = {target["q_id"] for target in target_rows if target["target"] == "test_cases"}
+    from backend.services.programming_reference_inputs import TEST_INPUT_COVERAGE
     for row in problem_context:
         if row["q_id"] in test_questions:
+            row["test_input_coverage"] = TEST_INPUT_COVERAGE
             row["required_function_name"] = required_function_name(row["stem"])
     request_context = {
         "requested_targets": target_rows,

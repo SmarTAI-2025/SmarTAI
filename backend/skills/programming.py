@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from backend.llm.providers import BaseProvider
 from backend.models import ExpertResult, GradingModelOutput, ProblemInfo, StepScore, StudentAnswerInfo, TestCase
 from backend.services.grading_scores import round_ai_score
-from backend.services.programming_reference_inputs import NewTestInput
+from backend.services.programming_reference_inputs import TEST_INPUT_COVERAGE, NewTestInput
 from backend.services.programming_test_contract import has_single_required_argument, required_function_name
 from backend.skills.base import (
     GradingSkill, build_system_prompt, classify_skill_error,
@@ -294,6 +294,7 @@ async def _generate_test_cases(
             'the grader runs the independently provided reference to determine the expected values. '
             'Never use student code, modify the problem domain, or generate a script.'
         )
+    system += " " + TEST_INPUT_COVERAGE
     prompt = json.dumps({**_teacher_material(problem, for_generation=True), "required_function_name": entry}, ensure_ascii=False)
 
     original_inputs = []

@@ -8,6 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from backend.models import TestCase
 
 
+TEST_INPUT_COVERAGE = (
+    "For each behavior the problem explicitly distinguishes, choose a legal input on which a plausible "
+    "incorrect implementation would give a different result. For order-sensitive tasks, include multiple "
+    "eligible values whose input order differs from sorted order, when the input domain permits it."
+)
+
+
 class NewTestInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     input: str | None = Field(default=None, max_length=8192)
