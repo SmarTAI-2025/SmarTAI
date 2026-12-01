@@ -26,7 +26,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from backend.config import settings
-from backend.services.submission_identity import apply_filename_fallbacks, identity_filename
+from backend.services.submission_identity import FILENAME_STUDENT_ID, apply_filename_fallbacks, identity_filename
 from backend.domain.code_output import RUBRIC_INSTRUCTION, bind_code_output, code_output_rubric_context
 from backend.models import (
     StudentSubmission,
@@ -1314,7 +1314,6 @@ _OCR_STUDENT_NAME = re.compile(_OCR_FIELD_START + r"(?:姓名" + _OCR_FIELD_SEPA
                                + _OCR_FIELD_VALUE, re.I | re.M)
 _OCR_NAME_BEFORE_ID = re.compile(r"(?m)^[ \t]*(?P<value>[\u3400-\u9fff]{2,4})[ \t]*[,，][ \t]*学号(?=[:： \t])")
 _OCR_UNREADABLE_IDENTITY = re.compile(r"\[(?:unclear|unreadable|illegible|无法辨认)\]", re.I)
-_FILENAME_STUDENT_ID = re.compile(r"(?:\d{1,20}|(?:[a-z]|stu|student|id)\d{1,20}|[a-z]{2,4}\d{5,20})", re.I)
 _GENERIC_SUBMISSION_LABEL = re.compile(r"(?:作业|提交|答案|练习|homework|submission|work|answer)s?\d*", re.I)
 
 
@@ -1345,10 +1344,10 @@ def _ocr_identity_candidate(text: str, filename: str) -> tuple[str, str, bool]:
     stem = PurePath(filename).stem
     parts = [] if _is_date_only_stem(stem) else re.split(r"[_\s-]+", stem, maxsplit=1)
     student_id = student_name = ""
-    if parts and _FILENAME_STUDENT_ID.fullmatch(parts[0]):
+    if parts and FILENAME_STUDENT_ID.fullmatch(parts[0]):
         student_id = parts[0]
         student_name = parts[1].split("_", 1)[0].strip() if len(parts) == 2 else ""
-    elif len(parts) == 2 and _FILENAME_STUDENT_ID.fullmatch(parts[1]):
+    elif len(parts) == 2 and FILENAME_STUDENT_ID.fullmatch(parts[1]):
         student_id, student_name = parts[1], parts[0]
     if len(student_name) > 160 or _GENERIC_SUBMISSION_LABEL.fullmatch(student_name):
         student_name = ""

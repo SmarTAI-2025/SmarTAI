@@ -1,5 +1,8 @@
 """Per-field identity fallbacks for a source-backed submission."""
+import re
 from pathlib import PurePosixPath
+
+FILENAME_STUDENT_ID = re.compile(r"(?:\d{1,20}|(?:[a-z]|stu|student|id)\d{1,20}|[a-z]{2,4}\d{5,20})", re.I)
 
 
 def identity_filename(filename: str | None) -> str:

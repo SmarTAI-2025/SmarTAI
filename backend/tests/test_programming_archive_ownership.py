@@ -184,3 +184,21 @@ async def test_distinct_unverified_file_or_folder_labels_keep_separate_candidate
     assert set(task["student_data"]) == labels
     assert all(row["identity_status"] == "needs_review" for row in task["student_data"].values())
     assert {row["source_filename"] for row in task["student_data"].values()} == set(paths)
+
+
+@pytest.mark.asyncio
+async def test_programming_archive_uses_named_filename_identity_for_project_ownership(monkeypatch):
+    files = ["T01_Alex/T01_Alex_Q4.py", "T01_Alex/T01_Alex_Q5.py", "AB12345_Bo/main.py"]
+    _, _, _, task = await batch(monkeypatch, [(path, CODE) for path in files])
+    assert {r["file_name"]: r["reason_code"] for r in task["submission_sources"]} == {
+        files[0]: PROJECT, files[1]: PROJECT, files[2]: None}
+    assert not task["student_data"]
+
+
+def test_question_folder_alone_cannot_identify_the_owner_of_an_anonymous_program():
+    from backend.services.submission_archive_ownership import archive_layout
+
+    path = "Q4/main.py"
+    owners, uncertain, blocked = archive_layout([path], {path}, [], programming=True)
+    assert path in uncertain and not blocked
+    assert not owners.get(path) or not owners[path].name
