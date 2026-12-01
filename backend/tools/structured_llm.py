@@ -381,8 +381,15 @@ def _fix_incomplete_json(json_str: str) -> str:
     return fixed
 
 
+# Markup and quoted literals in expression positions are source, even inside
+# a generic text field. A final apostrophe in ordinary mathematics is also data.
+_CODE_SPAN = r"```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`"
+_QUOTED_LITERAL = (
+    r"(?:\b(?i:select|like|then|else)[ \t]+|[=+,(\[][ \t]*)(?:[rRbBuUfF]{1,2})?"
+    r"""(?:"(?:\\.|""|[^"\\\n])*"|'(?:\\.|''|[^'\\\n])*')"""
+)
 _PROTECTED_MARKDOWN_RE = re.compile(
-    r"(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+\$)"
+    rf"({_CODE_SPAN}|\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+\$|{_QUOTED_LITERAL})"
 )
 _LEADING_MATH_RE = re.compile(
     r"^\\(?:int|sum|prod|lim|frac|dfrac|tfrac|sqrt|ker|operatorname|lVert|Vert)(?![A-Za-z])"
@@ -436,8 +443,6 @@ def format_math_and_quotes(text: str) -> str:
     if _SOURCE_CODE_START_RE.match(text):
         return text
     text = _normalize_overescaped_markdown(text)
-    # Strip literal quotes hallucinated by LLM
-    text = text.strip('"').strip("'")
     return _wrap_bare_latex(text)
 
 
@@ -450,7 +455,7 @@ def _normalize_overescaped_markdown(text: str) -> str:
     This pass is deliberately narrow: it only decodes separator-shaped newlines
     and a fixed allowlist of TeX commands. Code/test fields never call it.
     """
-    parts = re.split(r"(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s]*)", text)
+    parts = re.split(rf"({_CODE_SPAN}|{_QUOTED_LITERAL}|(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s]*)", text)
     return "".join(part if index % 2 else _normalize_prose_escapes(part)
                    for index, part in enumerate(parts))
 
@@ -497,8 +502,8 @@ def _wrap_bare_latex(text: str) -> str:
     """
     parts = _PROTECTED_MARKDOWN_RE.split(text)
     return "".join(
-        part if not part or part.startswith(("$", "`")) else _wrap_bare_latex_segment(part)
-        for part in parts
+        part if index % 2 or not part or part.startswith(("$", "`")) else _wrap_bare_latex_segment(part)
+        for index, part in enumerate(parts)
     )
 
 
@@ -538,8 +543,8 @@ def _wrap_bare_latex_line(line: str) -> str:
     )
     inline_parts = _PROTECTED_MARKDOWN_RE.split(core)
     normalized = "".join(
-        part if not part or part.startswith(("$", "`")) else _LATEX_ATOM_RE.sub(lambda match: f"${match.group(0)}$", part)
-        for part in inline_parts
+        part if index % 2 or not part or part.startswith(("$", "`")) else _LATEX_ATOM_RE.sub(lambda match: f"${match.group(0)}$", part)
+        for index, part in enumerate(inline_parts)
     )
     return f"{leading}{normalized}{trailing}{newline}"
 
@@ -557,10 +562,14 @@ _CODE_FIELD_NAMES = frozenset(
         *_SOURCE_CODE_FIELD_NAMES,
         "input",
         "expected_output",
+        "stdin",
         "expected_return",
     }
 )
-_VERBATIM_EVIDENCE_FIELD_NAMES = frozenset({"quote", "context_quote", "source_quote"})
+_VERBATIM_EVIDENCE_FIELD_NAMES = frozenset({
+    "quote", "context_quote", "source_quote", "origin_quote", "target_quote", "student_quote",
+    "error_policy_source_quote", "error_source", "evidence", "teacher_rubric", "input_quote",
+})
 
 
 def normalize_code_line_breaks(text: str) -> str:
@@ -640,8 +649,15 @@ def _escaped_code_line_break_end(text: str, index: int) -> Optional[int]:
     return newline_marker + 1 if newline_marker < len(text) and text[newline_marker] == "n" else None
 
 
+def _literal_container(field_name: str | None, *, mapping: bool) -> bool:
+    # Choice maps are printed outputs; lists named choices may be model reasoning.
+    return field_name in {"function_args", "function_kwargs"} or (field_name == "choices" and mapping)
+
+
 def _clean_strings(data: Any, field_name: Optional[str] = None) -> Any:
-    """Recursively clean strings in dicts/lists: strip literal quotes, format math."""
+    """Format display prose while leaving literal source and evidence untouched."""
+    if _literal_container(field_name, mapping=isinstance(data, dict)):
+        return data
     if isinstance(data, dict):
         return {
             k: _clean_strings(
@@ -662,6 +678,13 @@ def _clean_strings(data: Any, field_name: Optional[str] = None) -> Any:
 
 _JSON_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
 _JSON_KEY_SEPARATOR_RE = re.compile(r"\s*:")
+_TRAILING_JSON_COMMA = re.compile(_JSON_STRING_RE.pattern + r"|,(?=\s*[}\]])", re.DOTALL)
+
+
+def _remove_trailing_json_commas(source: str) -> str:
+    return _TRAILING_JSON_COMMA.sub(lambda match: "" if match[0] == "," else match[0], source)
+
+
 _RAW_MATH_SPAN_RE = re.compile(
     r"(?<!`)(?P<code_ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=code_ticks)`*|~~~[\s\S]*?~~~|"
     r"\$\$[\s\S]*?\$\$|(?<!\\)\$(?!\$)[^$]*\$|"
@@ -677,24 +700,29 @@ _JSON_TEX_COLLISION_RE = re.compile(
 )
 
 
-def _code_candidate_text_offsets(source: str) -> set[int]:
-    """Locate code candidate values before JSON decoding, regardless of key order.
+def _literal_value_offsets(source: str) -> set[int]:
+    """Locate code and nested runtime values before any prose escape repair.
 
     Only string tokens and container boundaries are needed here. Leave syntax
     validation to json.loads; braces inside strings never change the scope.
     """
-    stack: list[dict | None] = []
+    stack: list[dict] = []
     offsets: set[int] = set()
     for match in re.finditer(_JSON_STRING_RE.pattern + r"|[{}\[\]]", source, re.DOTALL):
         token = match[0]
         if token in {"{", "["}:
-            stack.append({"key": None, "is_code": False, "texts": []} if token == "{" else None)
+            parent = stack[-1] if stack else {}
+            literal = parent.get("literal") or _literal_container(parent.get("key"), mapping=token == "{")
+            stack.append({"key": None, "literal": literal, "is_code": False, "texts": []})
         elif token in {"}", "]"}:
             scope = stack.pop() if stack else None
             if scope is not None and scope["is_code"]:
                 offsets.update(scope["texts"])
-        elif stack and stack[-1] is not None:
+        elif stack:
             scope = stack[-1]
+            if scope["literal"]:
+                offsets.add(match.start())
+                continue
             try:
                 if _JSON_KEY_SEPARATOR_RE.match(source, match.end()):
                     scope["key"] = json.loads(token)
@@ -719,7 +747,7 @@ def _protect_json_math_escapes(source: str) -> str:
     untouched, so malformed Unicode cannot be disguised as successful text.
     """
     field_name = ""
-    code_text_offsets = _code_candidate_text_offsets(source)
+    literal_offsets = _literal_value_offsets(source)
 
     def repair_token(match: re.Match) -> str:
         nonlocal field_name
@@ -733,7 +761,7 @@ def _protect_json_math_escapes(source: str) -> str:
         if (
             field_name in _CODE_FIELD_NAMES
             or field_name in _VERBATIM_EVIDENCE_FIELD_NAMES
-            or match.start() in code_text_offsets
+            or match.start() in literal_offsets
             or _SOURCE_CODE_START_RE.match(token[1:-1])
         ):
             return token
@@ -948,6 +976,33 @@ def _normalize_markdown_json_keys(source: str) -> str:
     return "".join(result)
 
 
+def _unwrap_quoted_literal_fields(data, errors):
+    """Recover paired presentation quotes only where the schema rejected a closed enum."""
+    if not errors or any(error["type"] != "literal_error" for error in errors):
+        return False
+    replacements = []
+    for error in errors:
+        parent = data
+        path = error["loc"]
+        if not path:
+            return False
+        try:
+            for key in path[:-1]:
+                parent = parent[key]
+            if not isinstance(parent, (dict, list)):
+                return False
+            key = path[-1]
+            value = parent[key]
+        except (KeyError, IndexError, TypeError):
+            return False  # A union validator's synthetic branch path is not a source field.
+        if not isinstance(value, str) or len(value) < 2 or value[0] not in {"'", '"'} or value[-1] != value[0]:
+            return False
+        replacements.append((parent, key, value[1:-1]))
+    for parent, key, unwrapped in replacements:
+        parent[key] = unwrapped
+    return True
+
+
 def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool = False) -> T:
     """
     Robustly extract JSON from LLM text output and validate against a Pydantic model.
@@ -955,8 +1010,12 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
     LaTeX-style backslashes inside string values, literal newlines inside strings,
     AND trailing duplicate close braces (e.g. ``{"a": "b"}}``).
     """
-    # 1. Strip markdown code fences if present
-    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw.strip(), flags=re.MULTILINE)
+    # Only an enclosing response fence is transport markup. Internal fences
+    # are often the literal Markdown of a transcribed student program.
+    cleaned = raw.strip()
+    wrapped = re.fullmatch(r"```(?:json)?([\s\S]*)```", cleaned, re.I)
+    if wrapped:
+        cleaned = wrapped[1].strip()
 
     if require_complete:
         # A verification verdict must be an intact value; never complete an
@@ -994,7 +1053,7 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
         ("latex+newlines", lambda s: _normalize_inline_newlines(_escape_latex_backslashes(s))),
         ("duplicate_separator", lambda s: _collapse_duplicate_json_colons(
             _normalize_inline_newlines(_escape_latex_backslashes(s)))),
-        ("remove_trailing_commas", lambda s: re.sub(r",(\s*[}\]])", r"\1", s)),
+        ("remove_trailing_commas", lambda s: _remove_trailing_json_commas(_normalize_inline_newlines(s))),
         ("fix_incomplete", lambda s: _fix_incomplete_json(
             _normalize_inline_newlines(_escape_latex_backslashes(s)))),
     ]:
@@ -1005,6 +1064,11 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
             return model.model_validate(cleaned_dict)
         except ValidationError as e:
             errors = e.errors(include_input=False, include_context=False, include_url=False)
+            if _unwrap_quoted_literal_fields(cleaned_dict, errors):
+                try:
+                    return model.model_validate(cleaned_dict)
+                except ValidationError:
+                    pass
             if field_errors is None:
                 # Keep diagnostics for the first decodable object, before later
                 # recovery transforms can change the reported field positions.
