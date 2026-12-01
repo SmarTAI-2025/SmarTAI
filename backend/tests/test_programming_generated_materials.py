@@ -239,6 +239,39 @@ async def test_real_grading_preserves_code_awards_and_settles_test_fraction(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language,points,rule", [
+    ("en", 0, "Correct algorithm in the submitted source"),
+    ("zh", 2, "Correct algorithm in the submitted source"),
+    ("en", 0, "Award zero for the entire submission when it fails to compile."),
+])
+async def test_only_independent_rubric_items_are_assessed_from_a_nonexecuting_fragment(language, points, rule):
+    row, rules = source(), definition()
+    rules["part_rubric"]["parts"][0]["steps"][1]["criterion"] = rule
+    criterion, draft = generated_rubric(row, RubricDefinition.model_validate(rules))
+    row.update(criterion=criterion, test_cases=await resolve_generated_outputs(row, inputs()),
+               rubric_draft=draft.model_dump(mode="json"), ai_completion_provenance={"criterion": {"source_kind": "ai_generated"}})
+    problem = ProblemInfo.model_validate(row)
+    problem._math_rubric_source = {"presentation": row}
+    code_item = draft.plan.part_rubric.parts[0].steps[1]
+    prediction = dict(steps=[
+        dict(step_no=1, score=6, max_points=6, is_correct=True, desc="Predicted all passing"),
+        dict(step_no=2, score=points, max_points=4, is_correct=False, desc=code_item.criterion)],
+        max_score=10, confidence=.9)
+    provider = SimpleNamespace(provider_id="synthetic", ainvoke=AsyncMock(return_value=LLMResponse(
+        content=json.dumps(prediction), provider="synthetic", model="synthetic", duration_ms=1)))
+    answer = StudentAnswerInfo(q_id="q1", number="1", type="编程题", content="return x*x")
+    result = await ProgrammingSkill(provider, language=language).grade(problem, answer)
+
+    assert result.score == points and result.programming_evidence.failure_counts == {"syntax_error": 10}
+    assert [step.score for step in result.steps] == [0, points]
+    messages = provider.ainvoke.await_args.args[0]
+    request = json.loads(messages[1].content)
+    assert request["algorithm_reached_by_tests"] is False and len(request["case_examples"]) == 1
+    assert request["frozen_scoring_items"][1]["criterion"] == rule
+    assert "explicit teacher rule" in messages[0].content
+
+
+@pytest.mark.asyncio
 async def test_new_test_rubric_cannot_fall_back_to_model_predicted_outputs(monkeypatch):
     row = source()
     criterion, draft = generated_rubric(row, RubricDefinition.model_validate(definition()))

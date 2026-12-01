@@ -405,6 +405,21 @@ class ProgrammingSkill(GradingSkill):
                 frozen_steps = frozen_programming_steps(problem)
                 if frozen_steps:
                     data["frozen_scoring_items"] = grading_steps(frozen_steps, run)
+                # No example observed the algorithm in this case. Keep the test subtotal,
+                # and ask for a source-based judgment on separately funded criteria.
+                implementation_unreached = (
+                    any(not step.test_suite and step.total_pts > 0 for _, step in frozen_steps)
+                    and run.status == "executed"
+                    and evidence.teacher_tests.passed + evidence.generated_tests.passed == 0
+                    and bool(evidence.failure_counts)
+                    and set(evidence.failure_counts) <= {
+                        "compile_error", "link_error", "syntax_error", "target_function_missing", "signature_mismatch",
+                    }
+                )
+                if implementation_unreached:
+                    data["case_examples"] = examples[:1]
+                    data["algorithm_reached_by_tests"] = False
+
                 def validate_awards(output):
                     settle_test_award(output, frozen_steps, run, self.language)
                     _validate_awards(output, problem.max_score)
