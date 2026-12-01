@@ -15,9 +15,8 @@ Current status: merged into `main` under `frontend/app`.
 - Backend remains FastAPI. This app calls the existing REST APIs directly.
 
 The public build rejects imports of dormant teacher/student/admin workspaces
-and test fixtures. Retired precomputed demo documents are preserved outside
-`public/` in `test-fixtures/retired-frontier-demo/`; the live demo only serves
-the raw assets declared by `public/frontier-demo/manifest.json`.
+and test fixtures. The live demo serves the current raw assets listed in
+`public/frontier-demo/manifest.json`. Replaced submissions use content-versioned URLs.
 
 See:
 

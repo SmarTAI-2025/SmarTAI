@@ -1,5 +1,6 @@
 export const QUESTION_FIXTURE = "/frontier-demo/live/question_source.pdf";
-export const SUBMISSION_FIXTURE = "/frontier-demo/live/submissions_raw.zip";
+export const SUBMISSION_FIXTURE = "/frontier-demo/live/submissions_raw.7be83b50d2c5.zip";
+export const HANDWRITTEN_FIXTURE = "/frontier-demo/live/DEMO-002_handwritten_raw.79111dba3cec.png";
 export const DEMO_SCORE_POLICY = "Q1: 5 points; Q2: 8 points; Q3: 7 points; Q4: 10 points.";
 const FIXTURE_MANIFEST = "/frontier-demo/manifest.json";
 export const demoLockedText = (locale: string) => locale === "zh-CN"
