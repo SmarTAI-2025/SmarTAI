@@ -3528,6 +3528,9 @@ async def run_task_submission_parsing(
             source_states = {}
             from backend.services.question_matching import question_number_aliases
             aliases = question_number_aliases(problem_data)
+            from backend.services.submission_output_spacing import output_spacing_questions, restore_output_lines
+            output_targets = output_spacing_questions(questions, aliases)
+            source_output_lines = {}
             programming_questions = {
                 aliases[q.q_id][0]: (
                     "python" if re.search(r"^\s*```(?:python|py)[ \t]*$|\b(?:write|implement|code)\b[^.\n]{0,60}\bin Python\b",
@@ -3588,6 +3591,7 @@ async def run_task_submission_parsing(
                         allow_partial=True,
                         media_slot_timeout_seconds=None,
                         programming_questions=programming_questions,
+                        **({"output_targets": output_targets} if output_targets else {}),
                         on_pages=lambda pages: on_saved_pages(raw, stored_file_id, pages),
                     )
                 except DomainError as exc:
@@ -3880,6 +3884,9 @@ async def run_task_submission_parsing(
 
             async def on_saved_pages(raw, stored_file_id, pages):
                 source_id = source_contexts[(stored_file_id, raw.filename)]
+                if output_targets:
+                    source_output_lines.setdefault(source_id, {}).update(
+                        {p["page_number"]: p["output_lines"] for p in pages if p.get("output_lines")})
                 confidence = low_confidence_pages.setdefault(source_id, set())
                 for page in pages:
                     if page.get("low_confidence_content"):
@@ -3923,6 +3930,8 @@ async def run_task_submission_parsing(
                     await asyncio.gather(*unit_tasks, return_exceptions=True)
                 result = merge_source_answer_units(values, source,
                     {q_id: problem_data[q_id] for q_id in problem_data if q_id in targets})
+                if complete and source_output_lines.get(source.source_id):
+                    restore_output_lines(result.student, source_output_lines[source.source_id], output_targets)
                 result = _merge_submission_retry_answers(result, partials.get(source.source_id), targets, questions)
                 invalid = boundary_invalidations.get(source.source_id, set())
                 result = invalidate_answer_units(result, invalid)

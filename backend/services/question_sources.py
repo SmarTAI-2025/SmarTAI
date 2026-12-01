@@ -166,7 +166,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                                extraction_hint="", options=None, purpose="problems", reporter=None, text_reader=None,
                                allow_vision=None, binding=None, retry_key=None, acknowledge_pending_retry=False,
                                timeout_profile=None, execution_scope=None, allow_partial=False, on_pages=None,
-                               media_slot_timeout_seconds: float | None = 10, programming_questions=None):
+                               media_slot_timeout_seconds: float | None = 10, programming_questions=None, output_targets=None):
     from backend.services.source_files import persist_problem_source
 
     scope = question_recognition_options(options, extraction_hint=extraction_hint)
@@ -248,7 +248,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                 service=service, request=native_request, content=content, engine=None,
                 total_pages=total_pages, reporter=reporter, binding=binding, allow_native_partial=True,
                 retry_key=retry_key, acknowledge_pending_retry=acknowledge_pending_retry,
-                timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages,
+                timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages, output_targets=output_targets,
             )
             return QuestionSourceRead(text, summary, stored_file_id)
 
@@ -260,7 +260,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                     service=service, request=request, content=content, engine=engine,
                     total_pages=total_pages, reporter=reporter, binding=binding, retry_key=retry_key,
                     acknowledge_pending_retry=acknowledge_pending_retry,
-                    timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages,
+                    timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages, output_targets=output_targets,
                 )
             except RecognitionError as exc:
                 if not allow_vision and exc.code in {"visual_capability_unavailable", "ocr_empty_result"}:
@@ -299,7 +299,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
     # an apparently unanswered question in the structure parser.
     coverage = document.coverage
     if on_pages is not None:
-        ready = [saved_page_evidence(page) for page in document.pages if page.page_number in coverage.processed_pages]
+        ready = [saved_page_evidence(page, output_targets=output_targets) for page in document.pages if page.page_number in coverage.processed_pages]
         if ready:
             await on_pages(ready)
     incomplete = bool(coverage.failed_pages or coverage.unprocessed_pages or coverage.missing_targets)
