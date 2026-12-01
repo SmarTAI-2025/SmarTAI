@@ -500,8 +500,6 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
             raise RubricAllocationError("Only programming rubrics can allocate an aggregate test_suite award.")
         proposed = proposed.model_copy(update={"follow_through_strictness": follow_through_strictness})
         try:
-            if form == "explanation" and not output_steps:
-                proposed = bind_explanation_output_step(proposed)
             if multi_select:
                 part = independent_output_steps(proposed, 1, allow_output_marker=True)
                 step, = part.steps
@@ -511,6 +509,8 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
                 # awards. A subset award is not a second funded step.
                 step = step.model_copy(update={"criterion": rule, "code_output": True})
                 proposed = proposed.model_copy(update={"parts": (part.model_copy(update={"steps": (step,)}),)})
+            elif form == "explanation" and not output_steps:
+                proposed = bind_explanation_output_step(proposed)
             rules = bind_parts(proposed, {**problem, "criterion_source": context["criterion_source"]},
                                previous=previous_rules, language=language, verified_policy_ids=verified_policy_ids,
                                verified_policy_checks=verified_policy_checks)
