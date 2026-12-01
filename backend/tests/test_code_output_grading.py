@@ -691,3 +691,61 @@ def test_conflicting_answer_claim_and_literal_dollars_are_preserved():
     with pytest.raises(CodeOutputUnavailable):
         explanation_stdout("It prints 3. It prints 4.", "3\n")
     assert explanation_stdout("Output: $-2$", "$-2$\n")[0] == "$-2$"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("criterion, earned", [
+    ("a line beginning Output: and reporting 7", False),
+    ("Writes the exact final output as `7` on a line beginning `Output:`.", False),
+    ("Report the printed output value.", True),
+    ("A line beginning Output: is optional.", True),
+])
+async def test_earned_output_value_obeys_explicit_frozen_line_format(monkeypatch, criterion, earned):
+    stem, candidate = source_question("explanation")
+    parsed = (await recognize(monkeypatch, stem, candidate))["q1"]
+    definition = rubric_definition(parsed, "explanation")
+    step = definition.part_rubric.parts[0].steps[-1]
+    changed = step.model_copy(update={"criterion": criterion})
+    part = definition.part_rubric.parts[0]
+    updated = part.model_copy(update={"steps": (*part.steps[:-1], changed)})
+    rules = definition.part_rubric.model_copy(update={"parts": (updated,)})
+    question = await generate_problem(monkeypatch, {"q1": parsed}, "explanation",
+                                      definition=definition.model_copy(update={"part_rubric": rules}))
+    answers = ["It prints 7. Multiplication gives 6.", "Output: $7$\nMultiplication gives 6."]
+    owner, task, provider = task_with_problem(question, answers)
+    stub_oci(monkeypatch)
+    stub_process_grading(monkeypatch)
+    run_id = start(owner, task)
+    await grading_runs.process_run(run_id=run_id, worker_id="format",
+        registry=registry_for(SimpleNamespace(provider_id=provider.id, model="fixture")))
+    rows = grading_repository.list_results_for_run(run_id)
+    assert sorted(r.ai_score for r in rows) == ([6, 10] if not earned else [10, 10])
+    if not earned:
+        missing = next(r for r in rows if r.ai_score == 6)
+        output = next(s for s in missing.ai_steps if s["item_id"] == "stdout")
+        assert "Output:" in output["desc"] and output["score"] == 0
+
+
+def test_frozen_output_allocation_checks_the_original_teacher_quote_before_its_paraphrase():
+    from backend.services.code_output_answers import explanation_stdout
+    from backend.services.code_output_grading import _result_step, output_step
+    from backend.services.part_rubric import PartRubric
+
+    student = "Question 3\nIt prints -2. I subtract the odd values and add the even values."
+    value, line = explanation_stdout(student, "-2\n", question_number="3")
+    assert value == "-2" and line == "student:2"
+    for source_quote, earned in [
+        ("2 points for a line beginning Output: and reporting -2", False),
+        ("2 points for reporting -2, with or without a label.", True),
+    ]:
+        rules = PartRubric.model_validate({
+            "id": "q3", "label": "3", "stem": "Trace the given program.", "total_pts": 10,
+            "parts": [{"id": "p1", "total_pts": 10, "steps": [
+                {"id": "output", "code_output": True, "criterion": "Report the value.",
+                 "source_quote": source_quote, "total_pts": 2},
+                {"id": "explanation", "criterion": "Trace the loop.", "total_pts": 8},
+            ], "alternative": {"deduct_per_error": 1}}],
+        })
+        with output_step(SimpleNamespace(part_rubric=rules, plan_id="p"), correct=True,
+                         evidence=line, language="en", answer=student):
+            assert _result_step.get()[3:5] == (earned, line)

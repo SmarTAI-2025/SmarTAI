@@ -196,8 +196,22 @@ def grade_choices(problem, source, stdout, text, language):
     return _output_correction(problem, [(award, award == problem.max_score, description)], language, part=part)
 
 
+# An independently allocated format condition may accompany an executable
+# scalar value. Match affirmative whole criteria so examples and optional
+# formatting in nearby steps cannot become deductions.
+_SCALAR = r"[`'\"]?[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?[`'\"]?"
+_REQUIRED_LINE = re.compile(
+    r"(?:(?:\d+(?:\.\d+)?\s+points?\s+for\s+)|"
+    r"(?:(?:write|give|report|state|show)s?\s+(?:the\s+)?(?:(?:exact|correct|final|actual|printed)\s+)*"
+    rf"(?:output|value|result)(?:\s+as\s+{_SCALAR})?\s+on\s+))?"
+    r"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+"
+    r"(?P<quote>[`'\"]?)(?P<label>output:)(?P=quote)"
+    rf"(?:\s+and\s+(?:reporting|showing|giving|stating|containing)\s+{_SCALAR})?\.?", re.I,
+)
+
+
 @contextmanager
-def output_step(plan, *, correct, evidence, language):
+def output_step(plan, *, correct, evidence, language, answer):
     """Bind one independent result step without letting a model allocate points."""
     rules = plan.part_rubric
     if rules is None or len(rules.parts) != 1 or rules.nonblank_floor.resolve(rules.total_pts):
@@ -208,8 +222,20 @@ def output_step(plan, *, correct, evidence, language):
             or steps[0].required_conditions or steps[0].follow_through_pts
             or part.alternative.source_quote or part.alternative.field_sources):
         raise CodeOutputUnavailable()
-    token = _result_step.set((plan.plan_id, part.id, steps[0].id, correct, evidence,
-                              output_feedback(correct, language)))
+    feedback = output_feedback(correct, language)
+    step, = steps
+    requirement = _REQUIRED_LINE.fullmatch((step.source_quote or step.criterion).strip())
+    if requirement:
+        line = re.fullmatch(r"student:([1-9]\d*)", evidence)
+        source_lines = answer.splitlines()
+        if not line or int(line[1]) > len(source_lines):
+            raise CodeOutputUnavailable()
+        label = requirement["label"]
+        if not source_lines[int(line[1]) - 1].startswith(label):
+            correct = False
+            feedback = (f"评分标准要求写出输出值的该行以 `{label}` 开头。" if language == "zh" else
+                        f"The scoring rule requires the reported value on a line beginning with `{label}`.")
+    token = _result_step.set((plan.plan_id, part.id, step.id, correct, evidence, feedback))
     try:
         yield
     finally:
