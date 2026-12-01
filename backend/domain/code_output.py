@@ -169,19 +169,37 @@ _RECOGNIZED_HEADING = re.compile(
     r"(\d+(?:\.\d+)*)(?=[ \t.:：、题*]|$)", re.I | re.M)
 
 
-def _verbatim_question(stem, document, number):
-    """A whole standalone input or the unique, complete numbered source section."""
+def recognized_question_section(stem, document, number):
+    """Identify the original section without normalizing any executable evidence."""
     stem, document = stem.strip("\r\n"), document.strip("\r\n")
-    headings = list(_RECOGNIZED_HEADING.finditer(document))
+    # A heading-looking comment in a program belongs to the program.
+    masked = _FENCE.sub(lambda m: " " * len(m[0]), document)
+    headings = list(_RECOGNIZED_HEADING.finditer(masked))
     if not headings:
-        return document == stem
-    label = re.fullmatch(r"(?:question\s*|q\s*|第\s*)?(\d+(?:\.\d+)*)(?:题)?", str(number), re.I)
+        return document if document == stem else None
+    label = re.fullmatch(r"(?:question\s*|problem\s*|q\s*|第\s*)?(\d+(?:\.\d+)*)(?:题)?", str(number), re.I)
     indexes = [i for i, heading in enumerate(headings) if label and heading[1] == label[1]]
     if len(indexes) != 1:
-        return False
+        return None
     i, = indexes
     end = headings[i + 1].start() if i + 1 < len(headings) else len(document)
-    return document[headings[i].start():end].strip("\r\n") == stem
+    section = document[headings[i].start():end].strip("\r\n")
+    if section == stem:
+        return section
+
+    def displayed(text):
+        heading = _RECOGNIZED_HEADING.match(text)
+        if heading and heading[1] == label[1]:
+            text = text[heading.end():].lstrip(" \t.:：、题*")
+        # Ignore presentation only when comparing complete sections. Always
+        # bind the program, choices and input against the original below.
+        pieces, start = [], 0
+        for block in _FENCE.finditer(text):
+            pieces.extend((re.sub(r" {2}(?=\r?$)", "", text[start:block.start()], flags=re.M), block[0]))
+            start = block.end()
+        pieces.append(re.sub(r" {2}(?=\r?$)", "", text[start:], flags=re.M))
+        return "".join(pieces).strip("\r\n")
+    return section if displayed(section) == displayed(stem) else None
 
 
 def bind_recognized_code_output(candidate, *, stem, document, number, incomplete=False):
@@ -190,9 +208,10 @@ def bind_recognized_code_output(candidate, *, stem, document, number, incomplete
     if bound.source or incomplete or not isinstance(candidate, dict):
         return bound
     form = candidate.get("form")
-    if form not in ("choice", "blank", "explanation") or not _verbatim_question(stem, document, number):
+    section = recognized_question_section(stem, document, number)
+    if form not in ("choice", "blank", "explanation") or section is None:
         return bound
-    blocks = list(_FENCE.finditer(stem))
+    blocks = list(_FENCE.finditer(section))
     if len(blocks) != 1:
         return bound
     block, = blocks
@@ -203,7 +222,7 @@ def bind_recognized_code_output(candidate, *, stem, document, number, incomplete
     if candidate.get("code", code) not in (code, code.removesuffix("\n")):
         return bound
 
-    prose = stem[:block.start()] + stem[block.end():]
+    prose = section[:block.start()] + section[block.end():]
     inputs = [(line, _INPUT.fullmatch(line)) for line in prose.splitlines()
               if _INPUT_HEADER.fullmatch(line) or _INPUT.fullmatch(line)]
     if len(inputs) != 1 or _INLINE_INPUT.search(prose):
@@ -215,16 +234,22 @@ def bind_recognized_code_output(candidate, *, stem, document, number, incomplete
     # A model may quote inline Markdown or append a read-line terminator.
     # Use exactly the bytes in the labelled source, including internal spaces.
     plain_quote = quote[:explicit.start("payload")] + stdin
-    if candidate.get("input_quote", quote) not in (quote, plain_quote):
+    quotes, values = {quote, plain_quote}, {stdin, stdin + "\n"}
+    # Numeric input followed by a Markdown hard break may be transcribed
+    # without its two layout spaces. Retain the original bytes for execution.
+    if stdin.endswith("  ") and _NUMERIC_INPUT_LINE.fullmatch(stdin):
+        quotes.add(quote[:-2])
+        values.update((stdin[:-2], stdin[:-2] + "\n"))
+    if candidate.get("input_quote", quote) not in quotes:
         return bound
-    if candidate.get("stdin", stdin) not in (stdin, stdin + "\n"):
+    if candidate.get("stdin", stdin) not in values:
         return bound
 
     choices = {label: _option_text(value) for label, value in _OPTION.findall(prose)}
     if bool(choices) != (form == "choice") or candidate.get("choices", choices) not in ({}, choices):
         return bound
     exact = dict(form=form, language=language, code=code, stdin=stdin, input_quote=quote, choices=choices)
-    return bind_code_output(exact, stem=stem, document=document)
+    return bind_code_output(exact, stem=stem, document=section)
 
 
 def _edited_output_parts(stem, source):
