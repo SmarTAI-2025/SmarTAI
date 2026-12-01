@@ -22,3 +22,22 @@ def test_recover_complete_numbered_output_question_with_markdown_layout(prefix):
                      doc.replace("A. `x  `", "A. `x `"), doc.replace("What is printed?", "Choose all answers."),
                      doc.replace("Question 2.", "Question 1.")):
         assert bind_recognized_code_output(candidate, stem=stem, document=conflict, number="Q1").source is None
+
+
+def test_omitted_markdown_heading_freezes_the_entire_original_section():
+    body = "Choose one option.\n```python\nprint(input())\n```\nInput: 3  4  \nA. 3\nB. 4"
+    original = "## Question 1. Output prediction - multiple choice\n" + body
+    document = original + "\n\n## Question 2. A different question"
+    stem = body.replace("4  \nA.", "4\nA.")
+    source = recognized_question_section(stem, document, "Question 1")
+    assert source == original
+    descriptor = bind_recognized_code_output(
+        {"form": "choice", "stdin": "3  4"}, stem=source, document=document, number="Question 1",
+    )
+    assert descriptor.source.stdin == "3  4  "
+    assert bind_code_output(descriptor.source, stem=source, document=source) == descriptor
+    for conflict in ("## Question 2. Output prediction\n" + stem, stem.replace("3  4", "3 4"),
+                     stem.replace("Choose one option.", "Choose both."),
+                     stem.replace("print(input())", "print(1)")):
+        assert recognized_question_section(conflict, document, "Question 1") is None
+    assert recognized_question_section(stem, document.replace("Question 2.", "Question 1."), "1") is None

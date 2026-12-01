@@ -199,7 +199,16 @@ def recognized_question_section(stem, document, number):
             start = block.end()
         pieces.append(re.sub(r" {2}(?=\r?$)", "", text[start:], flags=re.M))
         return "".join(pieces).strip("\r\n")
-    return section if displayed(section) == displayed(stem) else None
+    extracted = displayed(stem)
+    if displayed(section) == extracted:
+        return section
+    # A reader may omit a Markdown title while copying the complete exercise below it.
+    # Freeze the original title too, including any instructions it carries.
+    title, _, body = section.partition("\n")
+    if (title.lstrip().startswith("#") and not _RECOGNIZED_HEADING.match(stem)
+            and body and displayed(body) == extracted):
+        return section
+    return None
 
 
 def bind_recognized_code_output(candidate, *, stem, document, number, incomplete=False):
