@@ -666,3 +666,115 @@ def test_ambiguous_or_unwitnessed_printed_labels_do_not_acquire_formula_warnings
     from backend.services.question_sources import attach_recognition_review
     attach_recognition_review(rows, [{"recognition": {"operation_id": "scan", "formula_conflicts": [target]}}])
     assert [key for key, row in rows.items() if row.get("preparation_issues")] == expected
+
+
+@pytest.mark.parametrize("separator", [r",\ ", r",\,", r",\;", r",\!"])
+def test_tex_spacing_cannot_hide_an_exponent_conflict_in_the_source_list(separator):
+    whole = r"4.7 Compare: \(x^7\), \(x^{1/3}\), \(a_2\), \(b^4\), \(c\), \(d\)"
+    terms = ["x^7", "x^{2/3}", "a_2", "b^4", "c", "d"]
+    crop = "4.7 Compare: " + r"\(" + separator.join(terms) + r"\)"
+    assert conflicting_heading(whole, crop) == "4.7"
+    assert conflicting_heading(whole.replace("1/3", "2/3"), crop) is None
+    assert conflicting_heading(whole, crop.replace("4.7", "4.70")) is None
+
+
+def test_explicit_tex_spacing_preserves_other_commands_and_decimal_operators():
+    from backend.recognition.formula_panel import _items
+    source = r"$-1.5,\ 2 + 3,\ x\neq y,\ \frac{1}{2},\ x \\ y$"
+    terms = _items(source, explicit_tex_spacing=True)
+    assert terms == ["-1.5", "2+3", r"x\neq y", r"\frac12", r"x\\y"]
+    assert _items(r"$0,\ n^2,\ 3,\ 4$") != _items(r"$0,n^2,3,4$")
+
+
+@pytest.mark.parametrize("command,argument", [("sin", "h"), ("tan", "h"), ("log", "a"), ("max", "x")])
+@pytest.mark.parametrize("layout", [" ", r"\,", r"\quad "])
+def test_printed_formula_adoption_preserves_tex_control_word_boundaries(command, argument, layout):
+    from backend.recognition.formula_panel import confirmed_formula_list
+    divided = "\\" + command + layout + argument
+    merged = "\\" + command + argument
+    whole = r"2.7 Compare: $a,b,x_i," + divided + ",c$"
+    crop = r"2.7 Compare: $a,b,x_i^2," + merged + ",c$"
+    fresh = r"$a,b,x_{i}^{2}," + "\\" + command + "   " + argument + ",c$"
+    assert confirmed_formula_list(whole, crop, "2.7", fresh) is None
+    assert confirmed_formula_list(whole, crop, "2.7", fresh.replace(command + "   " + argument, command + argument)) == crop
+
+
+def test_script_braces_cannot_change_the_extent_of_a_control_word():
+    from backend.recognition.formula_panel import confirmed_formula_list
+    whole = r"2.7 Compare: $a,x_i,\sin h_{i},c,d$"
+    crop = r"2.7 Compare: $a,x_i^2,\sinh_{i},c,d$"
+    assert confirmed_formula_list(whole, crop, "2.7", r"$a,x_i^2,\sin h_i,c,d$") is None
+
+
+@pytest.mark.parametrize("reading,adopt", [
+    (r"$a,b,x_{i}^{2},\sin h,c$", False),
+    (r"$a,\, b,\; x_{i}^{2},\sinh , c$", True),
+    (r"$ a , b , x_i^2, \sin   h , c$", False),
+    (r"$a,b,x_i^2,\text{not equal},c$", False),
+    (r"$a,b,x_i^2,\operatorname{sin h},c$", False),
+])
+@pytest.mark.asyncio
+async def test_three_independent_formula_reads_write_only_a_wholly_confirmed_candidate(reading, adopt):
+    import io
+    import pymupdf
+    from PIL import Image
+    from backend.agents.recognition_agent import RecognitionAgent
+    from backend.recognition.runtime import RecognitionCapacity
+    from backend.tests.test_recognition_agent import Engine, request
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=640)
+        for box in [(25, 20, 350, 260), (25, 290, 350, 330)]:
+            buf = io.BytesIO()
+            Image.new("RGB", (600, 80), color="#333333").save(buf, format="PNG")
+            page.insert_image(box, stream=buf.getvalue(), keep_proportion=False)
+        data = pdf.tobytes()
+
+    prefix = "3.1 Preserve:  a  +  b\n4.7 Compare: "
+    suffix = "\n4.8 Code:\nif x:\n    print('a  b')"
+    before_term, alternate_term = r"\sin h", r"\sinh"
+    if r"\text{" in reading:
+        before_term, alternate_term = r"\text{not equal}", r"\text{notequal}"
+    elif r"\operatorname{" in reading:
+        before_term, alternate_term = r"\operatorname{sin h}", r"\operatorname{sinh}"
+    original = "$a,b,x_i," + before_term + ",c$"
+    alternative = "$a,b,x_i^2," + alternate_term + ",c$"
+    class Reader(Engine):
+        async def recognize(self, unit):
+            self.reads.append(unit)
+            return self.candidate(prefix + original + suffix if unit.region == NormalizedRegionV1()
+                                  else "4.7 Compare: " + alternative)
+        async def repair(self, unit):
+            self.reads.append(unit)
+            assert unit.region == self.reads[1].region != NormalizedRegionV1()
+            return self.candidate(reading)
+
+    reader = Reader()
+    reader.caps = reader.caps.model_copy(update={"semantic_repair": True, "response_recheck": True})
+    result = await RecognitionAgent(reader, capacity=RecognitionCapacity()).recognize(
+        request(data, scope="pages", pages=[1], policy=RecognitionPolicyV1(version="printed-formula-panels-v4")), data,
+        authorized_owner_id="owner", prompt_version="faithful-reader-v3")
+    assert len(reader.reads) == 3
+    document = result.model_dump(mode="json")["document"]
+    assert document["final_markdown"].encode() == (prefix + (alternative if adopt else original) + suffix).encode()
+    page, = document["pages"]
+    assert page["formula_conflicts"] == ["4.7"]
+    assert page["spans"][0]["patch"]["status"] == ("applied" if adopt else "still_unknown")
+
+
+@pytest.mark.parametrize("first,second", [
+    (r"\text{not equal}", r"\text{notequal}"),
+    (r"\operatorname{sin h}", r"\operatorname{sinh}"),
+    (r"\operatorname*{sin h}", r"\operatorname*{sinh}"),
+    (r"\mbox{not  equal}", r"\mbox{not equal}"),
+    (r"\text{a {b c}, d}", r"\text{a {bc}, d}"),
+])
+def test_text_mode_spacing_is_source_content_across_all_three_formula_reads(first, second):
+    from backend.recognition.formula_panel import confirmed_formula_list
+    whole = "3.6 Original.\n4.7 Match: $a,b,x_i," + first + ",d$\n4.8 Done."
+    alternative = "$a,b,x_i^2," + second + ",d$"
+    panel = "4.7 Match: " + alternative
+    mixed = "$a,b,x_i^2," + first + ",d$"
+    assert confirmed_formula_list(whole, panel, "4.7", mixed) is None
+    fully_observed = r"$ a,\, b, x_{i}^{2}, " + second + ", d $"
+    assert confirmed_formula_list(whole, panel, "4.7", fully_observed) == "3.6 Original.\n4.7 Match: " + alternative + "\n4.8 Done."

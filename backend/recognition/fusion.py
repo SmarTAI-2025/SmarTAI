@@ -122,6 +122,8 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
         warnings.extend(unit.reason for unit in unaligned)
     if any(_failed(unit) for unit in panels):
         warnings.append("optional_formula_read_unavailable")
+    from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, SOURCE_PANEL_RECHECK_POLICIES
+    policy_version = raw.execution_policy.version
     for number, detail in sorted(details.items()):
         decision, unit = decisions.get(number), single.get(number)
         native = _native(detail.native_text)
@@ -138,13 +140,14 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
             for panel in panels:
                 if panel.page_numbers == [number] and not _failed(panel):
                     label = conflicting_heading(unit.candidate.text, panel.candidate.text,
-                        compare_layout=raw.execution_policy.version == "printed-formula-panels-v3")
+                        compare_layout=policy_version in SOURCE_PANEL_RECHECK_POLICIES,
+                        explicit_tex_spacing=policy_version == PRINTED_FORMULA_POLICY)
                     if label and label not in conflicts:
                         conflicts.append(label)
-        if conflicts and spans and raw.execution_policy.version in {"printed-formula-panels-v2", "printed-formula-panels-v3"}:
+        if conflicts and spans and (policy_version == "printed-formula-panels-v2" or policy_version in SOURCE_PANEL_RECHECK_POLICIES):
             spans[0] = spans[0].model_copy(update={"issues": list(dict.fromkeys([
                 *spans[0].issues, "conflicting_printed_formula"]))[:32]})
-            if raw.execution_policy.version == "printed-formula-panels-v3":
+            if policy_version in SOURCE_PANEL_RECHECK_POLICIES:
                 spans[0] = spans[0].model_copy(update={"confidence": "low", "confidence_reasons":
                     list(dict.fromkeys([*spans[0].confidence_reasons, "conflicting_printed_formula"]))[:32]})
         page = RecognitionPageV1(

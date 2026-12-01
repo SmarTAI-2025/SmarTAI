@@ -222,7 +222,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
     if purpose == "submissions" and media_type == "application/pdf":
         policy.version = "submission-pdf-native-raster-v1"
     elif formula_panel_scan and (locate_targets or total_pages == 1):
-        policy.version = "printed-formula-panels-v3"
+        from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
+        policy.version = PRINTED_FORMULA_POLICY
     request = RecognitionReadRequestV1(
         source=source, purpose=purpose, scope="targets" if locate_targets else "pages" if scope.pages else "document",
         targets=scope.targets if locate_targets else [], pages=[] if locate_targets else scope.pages,

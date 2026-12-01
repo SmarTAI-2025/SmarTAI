@@ -4,6 +4,9 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
+PRINTED_FORMULA_POLICY = "printed-formula-panels-v4"
+SOURCE_PANEL_RECHECK_POLICIES = {"printed-formula-panels-v3", PRINTED_FORMULA_POLICY}
+
 _HEADING = re.compile(
     r"(?m)^[ \t#*$]*(\d+(?:[ \t]*[.．][ \t]*\d+)+)(?=[①-⑳\s.:：、$（(])"
 )
@@ -17,7 +20,60 @@ def _sections(text):
         yield re.sub(r"\s+", "", item[1]).replace("．", "."), text[item.end() : end]
 
 
-def _items(text):
+_TEX_TOKEN = re.compile(r"\\[a-zA-Z]+|\\[ \t]+|\\[^\n]|.", re.S)
+_TEX_LAYOUT = {r"\,", r"\;", r"\!", r"\quad", r"\qquad"}
+
+
+_TEXT_MODE = re.compile(r"\\(?:text[a-zA-Z]*|operatorname|mbox|hbox|makebox|fbox|framebox)")
+
+
+def _tex_terms(segment, *, split_lines=False):
+    """Tokenize control words before discarding layout or splitting list punctuation."""
+    terms, term = [], []
+    text_depth = 0
+    for token in _TEX_TOKEN.findall(segment):
+        if text_depth:
+            term.append(token)
+            text_depth += (token == "{") - (token == "}")
+            continue
+        if token == "{":
+            command = term[-1] if term else ""
+            if command == "*" and len(term) >= 2:
+                command = term[-2]
+            if _TEXT_MODE.fullmatch(command):
+                text_depth = 1
+
+        if token in {",", "，", "、", ";", "；"} or (split_lines and token == "\n"):
+            if term:
+                terms.append(tuple(term))
+                term = []
+        elif token.isspace() or token in _TEX_LAYOUT or (token.startswith("\\") and token[1:].isspace()):
+            continue
+        elif (token == "}" and len(term) >= 3 and term[-3] in {"_", "^"} and term[-2] == "{"
+              and re.fullmatch("[a-zA-Z0-9]", term[-1])):
+            del term[-2]  # A singleton script atom keeps the same token boundary.
+        else:
+            term.append(token)
+    if text_depth:
+        return None
+    if term:
+        terms.append(tuple(term))
+    return terms
+
+
+def _alignment_term(tokens):
+    """Render a comparison key while keeping a control word apart from a letter argument."""
+    parts = []
+    for token in tokens:
+        if token in {r"\left", r"\right", r"\times", r"\cdot", "*"}:
+            continue
+        if parts and re.fullmatch(r"\\[a-zA-Z]+", parts[-1]) and re.fullmatch("[a-zA-Z]", token):
+            parts.append(" ")
+        parts.append(token)
+    return "".join(parts)
+
+
+def _items(text, *, explicit_tex_spacing=False):
     fragments = [match[1] or match[2] for match in _FORMULA.finditer(text)]
     if not fragments:
         fragments = (
@@ -27,13 +83,16 @@ def _items(text):
         )
     result = []
     for segment in fragments:
-        for item in re.split(r"[,，、;；\n]", segment):
-            value = re.sub(
-                r"\s+|\\(?:left|right|quad|qquad|[,;!])",
-                "",
-                unicodedata.normalize("NFKC", item),
+        if explicit_tex_spacing:
+            terms = _tex_terms(unicodedata.normalize("NFKC", segment), split_lines=True)
+            values = (_alignment_term(term) for term in terms or ())
+        else:
+            values = (
+                re.sub(r"\\(?:times|cdot)|\*", "", re.sub(r"\s+|\\(?:left|right|quad|qquad|[,;!])", "",
+                                                        unicodedata.normalize("NFKC", item)))
+                for item in re.split(r"[,，、;；\n]", segment)
             )
-            value = re.sub(r"\\(?:times|cdot)|\*", "", value)
+        for value in values:
             value = re.sub(r"\{([a-zA-Z0-9])\}", r"\1", value)
             value = value.strip("。.$")
             if value and re.search(r"[a-zA-Z0-9]", value):
@@ -89,8 +148,9 @@ def _changed_math(a, b, compare_layout):
             or (a.count("log") != b.count("log") and "log" in a and "log" in b))
 
 
-def _difference(whole, panel, compare_layout):
-    left, right = _items(whole), _items(panel)
+def _difference(whole, panel, compare_layout, explicit_tex_spacing):
+    left = _items(whole, explicit_tex_spacing=explicit_tex_spacing)
+    right = _items(panel, explicit_tex_spacing=explicit_tex_spacing)
     if min(len(left), len(right)) < 3:
         return False
     if len(left) != len(right):
@@ -125,7 +185,7 @@ def _difference(whole, panel, compare_layout):
     return False
 
 
-def conflicting_heading(whole, panel, *, compare_layout=True):
+def conflicting_heading(whole, panel, *, compare_layout=True, explicit_tex_spacing=True):
     cropped = list(_sections(panel))
     if len(cropped) > 1:
         return None
@@ -135,7 +195,7 @@ def conflicting_heading(whole, panel, *, compare_layout=True):
         for heading, text in _sections(whole)
         if not label or heading == label
     ]
-    conflicts = [heading for heading, text in sources if _difference(text, excerpt, compare_layout)]
+    conflicts = [heading for heading, text in sources if _difference(text, excerpt, compare_layout, compare_layout and explicit_tex_spacing)]
     return (
         conflicts[0]
         if len(conflicts) == 1
@@ -188,7 +248,7 @@ def formula_list_at(text, heading):
     return start + interval[0], start + interval[1]
 
 
-def _literal_terms(text):
+def _literal_terms(text, *, tex_tokens):
     """Ignore only math presentation spacing and singleton script braces."""
     bounds = _formula_interval(text)
     if not bounds or text[:bounds[0]].strip() or text[bounds[1]:].strip() not in {"", ".", "。"}:
@@ -205,6 +265,12 @@ def _literal_terms(text):
                 # Adjacent math spans may be multiplication or separate sentences.
                 return []
         previous = match
+        if tex_tokens:
+            parsed = _tex_terms(match[1] or match[2])
+            if parsed is None:
+                return []
+            terms.extend(parsed)
+            continue
         for term in _LIST_TERM.split(match[1] or match[2]):
             token = re.sub(r"\\[ ,!;]|\s", "", term)
             token = re.sub(r"([_^])\{([a-zA-Z0-9])\}", r"\1\2", token)
@@ -213,16 +279,16 @@ def _literal_terms(text):
     return terms if len(terms) >= 3 else []
 
 
-def confirmed_formula_list(before, comparison, heading, observed):
+def confirmed_formula_list(before, comparison, heading, observed, *, tex_tokens=True):
     """Adopt only a source candidate independently reproduced by the fresh image read."""
     first, second = formula_list_at(before, heading), formula_list_at(comparison, heading)
-    witnessed = _literal_terms(observed)
+    witnessed = _literal_terms(observed, tex_tokens=tex_tokens)
     if not first or not second or not witnessed:
         return None
     original = before[slice(*first)]
     alternative = comparison[slice(*second)]
-    if witnessed == _literal_terms(original):
+    if witnessed == _literal_terms(original, tex_tokens=tex_tokens):
         return before
-    if witnessed == _literal_terms(alternative):
+    if witnessed == _literal_terms(alternative, tex_tokens=tex_tokens):
         return before[:first[0]] + alternative + before[first[1]:]
     return None

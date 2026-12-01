@@ -39,6 +39,7 @@ class RepairContextV1(EvidenceModel):
     issue_codes: list[Code] = Field(default_factory=list, max_length=32)
     formula_headings: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
     formula_comparisons: list[Annotated[str, Field(max_length=6000)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
+    formula_token_comparison: Literal["tex-control-words-v1"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def localized_formula(self):
@@ -122,7 +123,7 @@ def _interpret(candidate: RecognitionCandidateV1, context: RepairContextV1) -> _
     if context.localized_formula:
         from backend.recognition.formula_panel import confirmed_formula_list
         final = confirmed_formula_list(context.before_text, context.formula_comparisons[0],
-                                       context.formula_headings[0], text)
+                                       context.formula_headings[0], text, tex_tokens=context.formula_token_comparison is not None)
         if final is None or len(final) > MAX_RESPONSE_CHARS:
             return _Parsed("ok", "still_unknown", "", context.before_text, "",
                            ["repair_still_unknown", "repair_fidelity_unverified"])
