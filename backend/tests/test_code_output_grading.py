@@ -674,3 +674,20 @@ async def test_source_conflict_gets_a_real_scoped_transcription_before_review(mo
     assert (rows["q1"]["code_output"]["source"] is not None) is repaired
     if repaired:
         assert rows["q1"]["code_output"]["source"]["stdin"] == "3"
+
+
+@pytest.mark.parametrize("answer,actual,line", [
+    ("Question 3  \nIt prints -2. I subtract the odd values and add the even values.  \nThe totals are -5, -1, -4, and -2.", "-2", 2),
+    ("Question 3\nOutput: $-2$\nSubtract odd numbers and add even numbers.\nRunning totals: $-5$, $-1$, $-4$, $-2$.", "-2", 2),
+    ("Question 3\nIt prints 7.0. I add the values.", "7.0", 2),
+])
+def test_unambiguous_numeric_output_in_student_explanation(answer, actual, line):
+    from backend.services.code_output_answers import explanation_stdout
+    assert explanation_stdout(answer, "-2\n", question_number="Q3") == (actual, f"student:{line}")
+
+
+def test_conflicting_answer_claim_and_literal_dollars_are_preserved():
+    from backend.services.code_output_answers import CodeOutputUnavailable, explanation_stdout
+    with pytest.raises(CodeOutputUnavailable):
+        explanation_stdout("It prints 3. It prints 4.", "3\n")
+    assert explanation_stdout("Output: $-2$", "$-2$\n")[0] == "$-2$"
