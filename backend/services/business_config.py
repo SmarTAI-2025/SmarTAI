@@ -22,16 +22,14 @@ DEFAULTS: dict[str, str | int] = {
     "unfinished_source_quota_bytes": 536870912,
     "knowledge_storage_quota_bytes": 536870912,
 }
-MODEL_KEYS = frozenset(("shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit", "history_query_llm_daily_limit", "shared_pool_weekly_limit_cents"))
-DEFAULTS.update(shared_pool_daily_request_limit=100, shared_pool_daily_estimated_token_limit=100000, history_query_llm_daily_limit=20)
+MODEL_KEYS = frozenset(("history_query_llm_daily_limit", "shared_pool_weekly_limit_cents"))
+DEFAULTS.update(history_query_llm_daily_limit=20)
 DEFAULTS["shared_pool_weekly_limit_cents"] = 500
 STORAGE_KEYS = frozenset(("unfinished_source_quota_bytes", "knowledge_storage_quota_bytes"))
 DEFAULTS["shared_pool_valid_through"] = ""
 USER_CONFIG_KEYS = STORAGE_KEYS | MODEL_KEYS | {"shared_pool_valid_through"}
 BOUNDS = {
     "shared_pool_weekly_limit_cents": (0, 1000000),
-    "shared_pool_daily_request_limit": (-1, 1000000),
-    "shared_pool_daily_estimated_token_limit": (-1, 1000000000),
     "history_query_llm_daily_limit": (-1, 1000000),
     "email_verification_resend_seconds": (1, 3600),
     "email_verification_hourly_email_limit": (1, 100),

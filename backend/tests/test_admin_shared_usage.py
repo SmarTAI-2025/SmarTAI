@@ -9,13 +9,15 @@ from backend.tests.test_admin_business_config import client, headers, save
 from backend.tests.test_shared_weekly_budget import usage
 
 
-def test_shared_report_dates_states_tokens_and_other_owner(client):
+def test_shared_report_dates_states_tokens_and_other_owner(client, monkeypatch):
+    from backend.tests.shared_pool_fixtures import seed_model
+    _, route = seed_model(monkeypatch)
     start = datetime.fromisoformat("2026-11-15T16:00:00+00:00")
     last = datetime.fromisoformat("2026-11-16T15:59:59.999999+00:00")
     end = datetime.fromisoformat("2026-11-16T16:00:00+00:00")
 
     def admit(owner, when):
-        return reserve(owner, "gpt-6-luna", 1000, max_output_tokens=100, now=when)[0]
+        return reserve(owner, "fixture", 1000, key_route=route, max_output_tokens=100, now=when)[0]
 
     # Both surrounding calendar days and this same-day request by another
     # teacher must be excluded. Later settlement belongs to the admission day.
@@ -79,9 +81,14 @@ def test_demo_cannot_receive_formal_pool_spend_or_limit(client):
     config = client.get(path, headers=headers()).json()
     assert config["shared_quota_applicable"] is False and "model_usage" not in config
     assert not any(k.startswith("shared_pool_") for k in config["fields"])
-    for key in ["shared_pool_weekly_limit_cents", "shared_pool_daily_request_limit", "shared_pool_daily_estimated_token_limit"]:
-        rejected = save(client, {key: 0, "knowledge_storage_quota_bytes": 20}, user=guest)
+    for key, value, error in [
+        ("shared_pool_weekly_limit_cents", 0, "demo_uses_global_daily_quota"),
+        ("shared_pool_valid_through", "2027-01-01", "demo_uses_global_daily_quota"),
+        ("shared_pool_daily_request_limit", 0, "invalid_business_configuration"),
+        ("shared_pool_daily_estimated_token_limit", 0, "invalid_business_configuration"),
+    ]:
+        rejected = save(client, {key: value, "knowledge_storage_quota_bytes": 20}, user=guest)
         assert rejected.status_code == 422
-        assert rejected.json()["detail"]["code"] == "demo_uses_global_daily_quota"
+        assert rejected.json()["detail"]["code"] == error
     assert client.get(path, headers=headers()).json()["version"] == 0
     assert save(client, {"knowledge_storage_quota_bytes": 20}, user=guest).status_code == 200

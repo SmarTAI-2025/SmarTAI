@@ -19,7 +19,6 @@ from backend.models import Correction
 from backend.services import grading_adapter, grading_runs, task_facade
 REAL_REGISTRY_FOR = grading_runs._registry_for
 from backend.tests.test_grading_source_readiness import _seed_legacy_structured_case
-from backend.tests.test_postgres_integration import pg_database  # noqa: F401
 
 
 class Registry:
@@ -384,11 +383,14 @@ def test_permission_change_after_freezing_blocks_execution(case, monkeypatch, ch
 
 
 def test_quota_rejection_is_not_success_and_new_intent_can_recover(case, monkeypatch):
-    from backend.services.model_quota import admit_model_call, ModelQuotaError
     from backend.config import settings
-    monkeypatch.setattr(settings, "shared_pool_daily_request_limit", 0)
+    from backend.services.model_quota import ModelQuotaError
+    from backend.services.shared_weekly_budget import reserve
+    from backend.tests.shared_pool_fixtures import seed_model
+    _, route = seed_model(monkeypatch)
+    monkeypatch.setattr(settings, "shared_pool_weekly_limit_cents", 0)
     async def exhausted(**_kwargs):
-        admit_model_call(case[1], "shared", estimated_input_tokens=1)
+        reserve(case[1], "fixture", 1000, key_route=route)
         pytest.fail("quota must reject before provider invocation")
     monkeypatch.setattr(grading_adapter, "grade_batch", exhausted)
     first = start(case, "quota-first")
@@ -396,7 +398,7 @@ def test_quota_rejection_is_not_success_and_new_intent_can_recover(case, monkeyp
         asyncio.run(grading_runs.process_run(run_id=first["job_id"], worker_id="quota"))
     assert grading.get_run(first["job_id"]).status == "failed"
     assert not task_facade.finalization(task_id=case[0], owner_id=case[1])["ready_for_confirmation"]
-    monkeypatch.setattr(settings, "shared_pool_daily_request_limit", 100)
+    monkeypatch.setattr(settings, "shared_pool_weekly_limit_cents", 500)
     retry = start(case, "quota-restored")
     finish(case, retry["job_id"], monkeypatch, ())
     assert grading.get_run(retry["job_id"]).status == "completed"

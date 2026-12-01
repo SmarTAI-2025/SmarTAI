@@ -133,48 +133,14 @@ def _shared_input_estimate(messages: List[Any], *, image_count: int = 0) -> int:
     return max(1, characters // 4) + image_count * _SHARED_IMAGE_INPUT_ESTIMATE
 
 
-class _SharedPoolUsageLimiter:
-    def consume(self, owner_id: str, messages: List[Any], *, image_count: int = 0, sol: bool = False) -> None:
-        from backend.services.model_quota import admit_model_call, ModelQuotaError
-        estimate = _shared_input_estimate(messages, image_count=image_count)
-        try:
-            admit_model_call(owner_id, "shared", estimated_input_tokens=estimate, shared_sol=sol)
-        except ModelQuotaError as exc:
-            raise SharedPoolLimitError(str(exc)) from None
-
-
-_shared_pool_usage = _SharedPoolUsageLimiter()
-
-
-SHARED_OPENAI_MODELS = ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol")
-
-
 def shared_provider_configs(*, frontier_demo: bool = False, owner=None) -> list[ProviderConfig]:
-    """One source for environment credentials, registry seeding and fingerprints."""
-    if not frontier_demo and settings.shared_pool_quota_mode == "weekly_usd":
-        from backend.services.shared_connections import published_configs
-        return published_configs(owner)
-    if not frontier_demo and not settings.legacy_shared_daily_replay:
-        return []
-    configs = []
-    # Demo must never discover or fall back to the registered-teacher pool.
-    provider_types = ("gemini",) if frontier_demo else ("openai",)
-    for provider_type in provider_types:
-        api_key = getattr(settings, provider_type + "_api_key")
-        if not frontier_demo:
-            from backend.services.shared_keys import pool_identity
-            identity = pool_identity()
-            if identity is not None:
-                api_key = identity
-        if not api_key or (provider_type == "openai" and api_key == "YOUR_API_KEY_HERE"):
-            continue
-        models = (getattr(settings, provider_type + "_model"),) if frontier_demo else SHARED_OPENAI_MODELS
-        for model in models:
-            configs.append(ProviderConfig(
-                provider_type=provider_type, api_key=api_key, model=model,
-                base_url=getattr(settings, provider_type + "_api_base", None),
-            ))
-    return configs
+    if frontier_demo:
+        if not settings.frontier_demo_enabled or not settings.gemini_api_key:
+            return []
+        return [ProviderConfig(provider_type="gemini", api_key=settings.gemini_api_key,
+                               model=settings.gemini_model)]
+    from backend.services.shared_connections import published_configs
+    return published_configs(owner)
 
 
 class _GuardedSharedProvider:
@@ -197,23 +163,12 @@ class _GuardedSharedProvider:
         # get()/list_available() create fresh guards for the same runtime model.
         return getattr(self._provider, "preparation_identity", self._provider)
 
-    def _admit(self, messages: List[Any], *, image_count: int = 0) -> None:
-        if self._frontier_demo:
-            from backend.services.frontier_demo import admit_model_call
-            admit_model_call(self._owner_id, _shared_input_estimate(messages, image_count=image_count))
-            return
-        if not settings.shared_pool_enabled:
-            raise SharedPoolLimitError("shared_pool_disabled")
-        if not settings.legacy_shared_daily_replay:
-            raise SharedPoolLimitError("shared_pool_billing_unavailable")
-        from backend.services.shared_keys import pool_identity
-        if pool_identity() is not None:
-            raise SharedPoolLimitError("shared_pool_billing_unavailable")
-        _shared_pool_usage.consume(self._owner_id, messages, image_count=image_count,
-                                   sol=self.provider_type == "openai" and self.model == "gpt-6.1-sol")
+    def _admit_demo(self, messages, *, image_count=0):
+        from backend.services.frontier_demo import admit_model_call
+        admit_model_call(self._owner_id, _shared_input_estimate(messages, image_count=image_count))
 
     async def ainvoke(self, messages: List[Any], *, max_output_tokens: int | None = None) -> LLMResponse:
-        if not self._frontier_demo and settings.shared_pool_quota_mode == "weekly_usd":
+        if not self._frontier_demo:
             if not settings.shared_pool_enabled:
                 raise SharedPoolLimitError("shared_pool_disabled")
             from backend.llm.shared_weekly import invoke_weekly
@@ -222,14 +177,12 @@ class _GuardedSharedProvider:
                 return await invoke_weekly(self._provider, self._owner_id, messages, max_output_tokens=max_output_tokens)
             except ModelQuotaError as exc:
                 raise SharedPoolLimitError(str(exc)) from None
-        if not self._frontier_demo and not settings.legacy_shared_daily_replay:
-            raise SharedPoolLimitError("shared_pool_billing_unavailable")
-        self._admit(messages)
+        self._admit_demo(messages)
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         return await self._provider.ainvoke(messages, **options)
 
     async def ainvoke_vision(self, prompt: str, images: List[VisionImage], *, max_output_tokens: int | None = None) -> LLMResponse:
-        if not self._frontier_demo and not settings.legacy_shared_daily_replay:
+        if not self._frontier_demo:
             from backend.llm.providers import _build_vision_messages, _validate_output_limit
             from backend.llm.image_capability import is_explicit_image_rejection
             if not self._provider.can_attempt_vision:
@@ -244,7 +197,7 @@ class _GuardedSharedProvider:
                     self._provider._record_image_rejection()
                     raise ProviderRequestError("provider_vision_not_supported", status_code=400) from exc
                 raise
-        self._admit([HumanMessage(content=prompt)], image_count=len(images))
+        self._admit_demo([HumanMessage(content=prompt)], image_count=len(images))
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         # Delegate on the underlying instance: its internal self.ainvoke and
         # SDK retries belong to this admission, rather than charging again.
@@ -343,6 +296,8 @@ class ExpertRegistry:
         )
         if shared_pool and custom_route and not managed:
             raise ValueError("custom_provider_shared_pool_not_allowed")
+        if shared_pool and not self._frontier_demo and not (managed and config.shared_model_id):
+            raise ValueError("published_platform_model_required")
         selection_error = getattr(stored, "selection_error", None)
         if selection_error:
             # Keep the saved ID visible for replacement. Never invoke a former
@@ -648,10 +603,6 @@ class ExpertRegistry:
         owned = [provider for provider in available if not getattr(provider, "is_shared_pool", False)]
         if owned:
             available = owned
-        elif not self._frontier_demo:
-            luna = next((provider for provider in available if provider.provider_id == "openai:gpt-6-luna"), None)
-            if luna is not None:
-                return luna
         return next((provider for provider in available if provider.provider_type == settings.default_provider),
                     available[0] if available else None)
 
@@ -676,8 +627,6 @@ class ExpertRegistry:
         owned = [item for item in enabled if item[0] not in self._shared_ids]
         if owned:
             enabled = owned
-        elif not self._frontier_demo and any(pid == "openai:gpt-6-luna" for pid, _ in enabled):
-            return "openai:gpt-6-luna"
         preferred = next(
             (
                 provider_id

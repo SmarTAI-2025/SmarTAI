@@ -57,7 +57,7 @@ def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkey
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0040_shared_connections"]
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0041_retire_old_shared_pool"]
     assert {
         "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
         "user_storage_configuration", "byok_connections", "shared_keys",
@@ -262,7 +262,7 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0040_shared_connections"
+        "0041_retire_old_shared_pool"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")
@@ -1409,7 +1409,7 @@ def test_weekly_ledger_migration_preserves_legacy_daily_and_sol_counts(tmp_path,
 
 
 
-def test_shared_connection_upgrade_preserves_legacy_key_and_unsettled_hold(tmp_path, monkeypatch):
+def test_shared_connection_upgrade_erases_legacy_credentials_and_preserves_unsettled_hold(tmp_path, monkeypatch):
     from sqlalchemy import create_engine, text
 
     url = f"sqlite:///{tmp_path / 'managed-upgrade.db'}"
@@ -1431,11 +1431,44 @@ def test_shared_connection_upgrade_preserves_legacy_key_and_unsettled_hold(tmp_p
         with engine.connect() as conn:
             assert conn.execute(text("""
                 SELECT k.id, k.ciphertext, k.nonce, k.limit_cents, k.spent_nano_usd, k.held_nano_usd,
-                       c.provider_type, c.base_url, k.offers, h.reserved_nano_usd
-                FROM shared_keys k JOIN shared_connections c ON k.connection_id = c.id
+                       k.connection_id, k.enabled, k.offers, h.reserved_nano_usd
+                FROM shared_keys k
                 JOIN closed_account_key_holds h ON h.key_id = k.id
-            """)).one() == ("old", "old-ciphertext", "old-nonce", 321, 12, 34,
-                            "openai", "https://api.openai.com/v1", None, 34)
+            """)).one() == ("old", None, None, None, 12, 34, None, False, None, 34)
             assert conn.execute(text("SELECT count(*) FROM shared_models")).scalar_one() == 0
+    finally:
+        engine.dispose()
+
+
+def test_candidate_upgrade_erases_only_legacy_connections(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    url = f"sqlite:///{tmp_path / 'candidate-retirement.db'}"
+    cfg = _alembic_config(url, monkeypatch)
+    command.upgrade(cfg, "0040_shared_connections")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            for site in ("legacy-official-openai", "explicit"):
+                db.execute(text("""
+                    INSERT INTO shared_connections (id, label, provider_type, endpoint_identity, wire_protocol, cursor)
+                    VALUES (:site, 'test', 'openai', 'test', 'openai_chat_completions', 0)
+                """), {"site": site})
+                db.execute(text("""
+                    INSERT INTO shared_models (id, connection_id, model, public_name, tariff)
+                    VALUES (:site, :site, 'test', 'public', '{}')
+                """), {"site": site})
+                db.execute(text("""
+                    INSERT INTO shared_keys (id, connection_id, label, position, enabled, ciphertext, nonce,
+                                             spent_nano_usd, held_nano_usd, offers)
+                    VALUES (:site, :site, 'test', 1, true, 'test-encrypted', 'test-nonce', 0, 0, '{}')
+                """), {"site": site})
+            db.execute(text("INSERT INTO shared_key_pool (id, version, mode, cursor) VALUES ('openai', 5, 'sequential', 0)"))
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(text("SELECT id, ciphertext FROM shared_keys")).all() == [("explicit", "test-encrypted")]
+            assert db.execute(text("SELECT id FROM shared_models")).scalars().all() == ["explicit"]
+            assert db.execute(text("SELECT id FROM shared_connections")).scalars().all() == ["explicit"]
+            assert db.execute(text("SELECT id, version FROM shared_key_pool")).one() == ("platform", 6)
     finally:
         engine.dispose()

@@ -12,13 +12,13 @@ def test_catalog_order_and_new_configuration_defaults():
     assert [entry.provider_type for entry in PROVIDER_CATALOG] == list(expected)
     for entry in PROVIDER_CATALOG:
         assert entry.public_dict()["default_model"] == expected[entry.provider_type]
-        # The additional vendors are BYOK-only, with no shared-pool settings.
-        if entry.provider_type not in {"tencent", "doubao", "minimax"}:
+        # Deployment defaults are independent of the published platform pool.
+        if entry.provider_type not in {"openai", "tencent", "doubao", "minimax"}:
             assert Settings.model_fields[f"{entry.provider_type}_model"].default == entry.default_model
         assert entry.default_base_url.startswith("https://")
         assert "{" not in entry.default_base_url
 
 
 def test_explicit_model_override_is_preserved():
-    config = Settings(_env_file=None, openai_model="my-pinned-model")
-    assert config.openai_model == "my-pinned-model"
+    config = Settings(_env_file=None, gemini_model="my-pinned-model")
+    assert config.gemini_model == "my-pinned-model"

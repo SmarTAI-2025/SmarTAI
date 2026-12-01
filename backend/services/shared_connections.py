@@ -95,9 +95,8 @@ def published_configs(owner=None):
         remaining = current_remaining(session, owner) if owner else None
         offers = active_offers(session, remaining=remaining)
         generations = defaultdict(list)
-        from backend.services.shared_keys import environment_key
         for key, model, _ in offers:
-            generations[model.id].append((key.id, key.ciphertext or environment_key()))
+            generations[model.id].append((key.id, key.ciphertext))
         configs = {}
         for _, model, connection in offers:
             if model.id in configs:

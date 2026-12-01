@@ -8,7 +8,7 @@ export interface SharedKey {
   label: string;
   enabled: boolean;
   upstream_exhausted: boolean;
-  source: "admin" | "environment";
+  source: "admin";
   limit_cents: number | null;
   spent_usd: number;
   held_usd: number;
@@ -45,7 +45,7 @@ export type KeyCommand =
   | { action: "publish"; connection_id: string; key_id: string; model: string; public_name: string; reasoning_effort: string | null; tariff: Tariff }
   | { action: "set_offer"; id: string; model_id: string; enabled: boolean }
   | { action: "unpublish"; id: string }
-  | { action: "add"; connection_id?: string; label: string; secret: string; limit_cents: number | null }
+  | { action: "add"; connection_id: string; label: string; secret: string; limit_cents: number | null }
   | { action: "edit"; id: string; label: string; secret?: string; limit_cents: number | null }
   | { action: "set_enabled"; id: string; enabled: boolean }
   | { action: "remove"; id: string }
@@ -53,11 +53,11 @@ export type KeyCommand =
   | { action: "reorder"; ids: string[] };
 
 export async function loadSharedKeys(signal?: AbortSignal) {
-  return (await apiClient.get<KeyPool>("/admin/shared-keys", { signal })).data;
+  return (await apiClient.get<KeyPool>("/admin/platform-pool", { signal })).data;
 }
 
 export async function changeSharedKeys(command: KeyCommand, version: number) {
-  await apiClient.post("/admin/shared-keys", { expected_version: version, command }, {
+  await apiClient.post("/admin/platform-pool", { expected_version: version, command }, {
     headers: { "Idempotency-Key": crypto.randomUUID() },
   });
 }

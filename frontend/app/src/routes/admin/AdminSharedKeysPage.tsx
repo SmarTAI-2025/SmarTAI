@@ -26,16 +26,17 @@ function KeyEditor({ editor, busy, save, cancel }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     const values = { label: label.trim(), limit_cents: limit === "" ? null : Math.round(Number(limit) * 100) };
+    if (!row && !editor.connection) return;
     const command: KeyCommand = row
       ? { action: "edit", id: row.id, ...values, ...(secret && { secret }) }
-      : { action: "add", ...values, secret, connection_id: editor.connection?.id };
+      : { action: "add", ...values, secret, connection_id: editor.connection!.id };
     await save(command, editor.version);
   }
   return <Card><h2 className="mb-4 font-semibold">{row ? "编辑共享 Key" : "添加共享 Key"}</h2>
     {editor.connection && <p className="mb-3 text-sm">{editor.connection.label} · {editor.connection.endpoint_identity}</p>}
     <form className="grid max-w-xl gap-4" onSubmit={submit}>
       <label className="grid gap-1 text-sm">名称<Input value={label} onChange={e => setLabel(e.target.value)} required maxLength={80} autoFocus /></label>
-      <label className="grid gap-1 text-sm">{row ? "替换密钥（留空保留原值）" : "API Key"}<Input type="password" autoComplete="new-password"
+      <label className="grid gap-1 text-sm">{row ? "替换密钥（留空保留原值，替换后需重新开放模型）" : "API Key"}<Input type="password" autoComplete="new-password"
         value={secret} onChange={e => setSecret(e.target.value)} required={!row} maxLength={4096} pattern="[!-~]+" /></label>
       <label className="grid gap-1 text-sm">累计费用上限（USD）<Input type="number" min="0" max="1000000" step="0.01" placeholder="留空不限额"
         value={limit} onChange={e => setLimit(e.target.value)} /></label>
@@ -119,7 +120,7 @@ export function AdminSharedKeysPage() {
         return <Card key={row.id} aria-label={row.label} role="region">
         <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="min-w-0 break-all font-semibold">{index + 1}. {row.label}</h2>
           <span className="text-sm">{!row.enabled ? "已禁用" : row.upstream_exhausted ? "上游额度已耗尽" : row.limit_cents != null && row.spent_usd >= row.limit_cents / 100 ? "已达费用上限"
-            : row.limit_cents != null && row.spent_usd + row.held_usd >= row.limit_cents / 100 ? "剩余额度已预留" : "已启用"} · {row.source === "environment" ? "部署环境" : "管理员配置"}</span></div>
+            : row.limit_cents != null && row.spent_usd + row.held_usd >= row.limit_cents / 100 ? "剩余额度已预留" : "已启用"} · 管理员配置</span></div>
         <p className="mt-2 break-all text-sm">{connection ? connection.label + " · " + connection.endpoint_identity : "旧部署凭据 · 尚未开放模型"}</p>
         {connection && <div className="my-3 grid gap-2"><h3 className="text-sm font-semibold">此 Key 开放的模型与思考强度</h3>
           {!Object.values(row.offers ?? {}).some(Boolean) && <p className="text-sm text-muted-foreground">尚无开放组合，教师无法使用这把 Key。</p>}

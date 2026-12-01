@@ -8,10 +8,11 @@ from fastapi import HTTPException, UploadFile
 from PIL import Image
 from starlette.datastructures import Headers
 
-from backend.llm.registry import SharedPoolLimitError, _GuardedSharedProvider
+from backend.llm.registry import SharedPoolLimitError
 from backend.services import task_facade
 from backend.services.math_grading_context import math_plans_context
-from backend.tests.test_shared_weekly_budget import client, metered
+from backend.tests.test_shared_weekly_budget import client
+from backend.tests.shared_pool_fixtures import seed_model
 
 CODES = (
     'shared_pool_weekly_limit_reached', 'shared_pool_budget_pending',
@@ -48,17 +49,21 @@ async def test_weekly_failure_survives_skill_question_and_task_without_retry(mon
 
 
 @pytest.mark.asyncio
-async def test_source_preflight_reports_weekly_quota_as_429_without_generation(metered):
+async def test_source_preflight_reports_weekly_quota_as_429_without_generation(client, monkeypatch):
     from backend.api import task_preparation
     from backend.tests.test_task_background_workflows import _seed_task
-    provider, calls, _ = metered
+    from backend.llm.registry import ExpertRegistry
+    from backend.db.business_config_models import BusinessConfigRecord
+    from backend.db.session import session_scope
+    config, _ = seed_model(monkeypatch, price=dict(max_input=500000, max_output=32768, input_rate=1, cached_rate=1, write_rate=1, output_rate=1))
     owner, task = _seed_task()
-    provider = _GuardedSharedProvider(provider._provider, owner)
-    from backend.services.shared_weekly_budget import reserve, finish
-    for _ in range(5):
-        charge, _ = reserve(owner, 'gpt-6.1-sol', 0, max_output_tokens=100000)
-        finish(owner, charge, usage={'input_tokens': 0, 'output_tokens': 100000, 'total_tokens': 100000,
-            'input_tokens_details': {'cached_tokens': 0, 'cache_write_tokens': 0}})
+    provider = ExpertRegistry(shared_owner_id=owner).get(config.shared_model_id)
+    with session_scope() as session:
+        session.add(BusinessConfigRecord(id="global", overrides={"shared_pool_weekly_limit_cents":0}, version=1, updated_at=1))
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Exhausted allowance reached transport")
+    from backend.llm.managed_shared import ManagedSharedProvider
+    monkeypatch.setattr(ManagedSharedProvider, "_relay_client", unexpected)
     registry = SimpleNamespace(get=lambda key: provider if key == provider.provider_id else None,
         pick_vision=lambda preferred: preferred,
         list_configs=lambda: [dict(provider_id=provider.provider_id, enabled=True)])
@@ -72,4 +77,3 @@ async def test_source_preflight_reports_weekly_quota_as_429_without_generation(m
             current=SimpleNamespace(id=owner), registry=registry)
     assert error.value.status_code == 429
     assert error.value.detail['code'] == 'shared_pool_weekly_limit_reached'
-    assert not any(name == 'create' for name, _ in calls)

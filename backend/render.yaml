@@ -111,14 +111,8 @@ services:
       - key: FRONTEND_URLS
         value: "http://localhost:3000,http://localhost:8001"  # TODO: ⚠️ 占位，部署完要改
       # ──────────────────────────────────────────────────────────────────
-      # LLM keys — DO NOT set these here unless you're the only user. The
-      # /experts BYOK flow is the recommended path. If you do set one,
-      # users will inherit it (and the cost). Listed for documentation only:
-      #
-      # - key: SMARTAI_GEMINI_API_KEY
-      #   value: ""
-      # - key: SMARTAI_OPENAI_API_KEY
-      #   value: ""
+      # Registered-teacher keys are configured via the private admin console.
+      # The independently enabled anonymous Demo uses its Gemini configuration.
       # - key: SMARTAI_ZHIPU_API_KEY
       #   value: ""
       # - key: SMARTAI_ANTHROPIC_API_KEY

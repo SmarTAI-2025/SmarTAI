@@ -25,7 +25,7 @@ const globalConfig: BusinessConfiguration = {
     unfinished_source_quota_bytes: { effective: 536870912, override: null, source: "default", bounds: [0, 1099511627776] },
     knowledge_storage_quota_bytes: { effective: 536870912, override: null, source: "default", bounds: [0, 1099511627776] },
   },
-  read_only: { email_verification_expiry_seconds: 1800, password_recovery_independent_of_registration: false, shared_pool_daily_request_limit: 5, shared_pool_daily_estimated_token_limit: 100, history_query_llm_daily_limit: 20, model_quota_note: "模型额度按进程计数，只读。" },
+  read_only: { email_verification_expiry_seconds: 1800, password_recovery_independent_of_registration: false, history_query_llm_daily_limit: 20, model_quota_note: "模型额度按进程计数，只读。" },
 };
 const userConfig: BusinessConfiguration = {
   scope: "user", owner_id: "teacher", version: 2, global_version: 0,
@@ -165,18 +165,18 @@ it("protects unsaved edits on navigation and permits explicit discard", async ()
 
 it("edits and validates persisted model quotas with unlimited and inheritance semantics", async () => {
   const config = structuredClone(globalConfig);
-  config.fields.shared_pool_daily_request_limit = { effective: 100, override: null, source: "default", bounds: [-1, 1000000] };
+  config.fields.history_query_llm_daily_limit = { effective: 100, override: null, source: "default", bounds: [-1, 1000000] };
   vi.mocked(getBusinessConfig).mockResolvedValue(config);
-  vi.mocked(saveBusinessConfig).mockResolvedValue(updated(config, "shared_pool_daily_request_limit", -1));
+  vi.mocked(saveBusinessConfig).mockResolvedValue(updated(config, "history_query_llm_daily_limit", -1));
   mount();
-  await screen.findByLabelText("共享模型每日请求次数");
-  const user = await edit("共享模型每日请求次数", "-2");
+  await screen.findByLabelText("任务 Ask 每日模型调用次数");
+  const user = await edit("任务 Ask 每日模型调用次数", "-2");
   await user.type(screen.getByLabelText("修改原因"), "model allowance review");
   await user.click(screen.getByRole("button", { name: "保存全局配置" }));
   expect(saveBusinessConfig).not.toHaveBeenCalled();
-  await edit("共享模型每日请求次数", "-1");
+  await edit("任务 Ask 每日模型调用次数", "-1");
   await user.click(screen.getByRole("button", { name: "保存全局配置" }));
-  await waitFor(() => expect(saveBusinessConfig).toHaveBeenCalledWith(expect.objectContaining({ changes: { shared_pool_daily_request_limit: -1 } }), expect.any(String), undefined));
+  await waitFor(() => expect(saveBusinessConfig).toHaveBeenCalledWith(expect.objectContaining({ changes: { history_query_llm_daily_limit: -1 } }), expect.any(String), undefined));
   expect(await screen.findByText(/当前生效：无限制/)).toBeInTheDocument();
 });
 
@@ -196,9 +196,7 @@ it("explicitly saves and restores admin input without a configuration mutation",
 
 it("weekly configuration displays dollars, persists cents and hides legacy daily controls", async () => {
   const config: BusinessConfiguration = {...globalConfig, shared_quota_mode:"weekly_usd", fields:{...globalConfig.fields,
-    shared_pool_weekly_limit_cents:{effective:500,override:null,source:"settings",bounds:[0,1000000]},
-    shared_pool_daily_request_limit:{effective:100,override:null,source:"settings",bounds:[0,1000]},
-    shared_pool_daily_estimated_token_limit:{effective:100000,override:null,source:"settings",bounds:[0,1000000]}}};
+    shared_pool_weekly_limit_cents:{effective:500,override:null,source:"settings",bounds:[0,1000000]}}};
   vi.mocked(getBusinessConfig).mockResolvedValue(config);
   vi.mocked(saveBusinessConfig).mockResolvedValue(updated(config,"shared_pool_weekly_limit_cents",625));
   mount();

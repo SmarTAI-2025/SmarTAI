@@ -21,7 +21,7 @@ def utc_now():
 
 def _limits(config, scope):
     if scope == "shared":
-        return int(config.values["shared_pool_daily_request_limit"]), int(config.values["shared_pool_daily_estimated_token_limit"])
+        return 0, 0  # Historical counters have no current admission allowance.
     if scope == "history":
         return int(config.values["history_query_llm_daily_limit"]), -1
     raise ValueError("Unknown model quota scope")
@@ -30,48 +30,33 @@ def _half_limit(limit: int) -> int:
     return -1 if limit < 0 else limit // 2
 
 
-def admit_model_call(owner_id: str, scope: str, *, estimated_input_tokens: int = 0, shared_sol: bool = False, now=None):
-    if type(estimated_input_tokens) is not int or estimated_input_tokens < 0:
-        raise ValueError("Invalid estimate")
-    if shared_sol and scope != "shared":
-        raise ValueError("Sol sublimit requires shared scope")
+def admit_model_call(owner_id: str, scope: str, *, now=None):
+    """Admit one history query against its UTC day limit and persistent cooldown."""
+    if scope != "history":
+        raise ValueError("Unrecognized daily quota scope")
     moment = (now or utc_now()).astimezone(timezone.utc)
     day = moment.date().isoformat()
     with get_session() as session:
-        try:
-            if session.bind.dialect.name == "sqlite":
-                session.execute(text("BEGIN IMMEDIATE"))
-            owner = session.scalar(select(UserRecord).where(UserRecord.id == owner_id).with_for_update())
-            if owner is None:
-                raise ModelQuotaError("model_quota_owner_unavailable")
-            config = read_business_config(session, owner_id)
-            request_limit, token_limit = _limits(config, scope)
-            row = session.get(ModelDailyUsageRecord, (owner_id, scope, day))
-            requests, tokens = (row.requests, row.estimated_input_tokens) if row else (0, 0)
-            if (request_limit >= 0 and requests + 1 > request_limit) or (token_limit >= 0 and tokens + estimated_input_tokens > token_limit):
-                raise ModelQuotaError("shared_pool_daily_limit_reached" if scope == "shared" else "history_query_daily_limit_reached")
-            if shared_sol:
-                sol_requests, sol_tokens = (row.sol_requests, row.sol_estimated_input_tokens) if row else (0, 0)
-                if (request_limit >= 0 and sol_requests + 1 > _half_limit(request_limit)) or (token_limit >= 0 and sol_tokens + estimated_input_tokens > _half_limit(token_limit)):
-                    raise ModelQuotaError("shared_pool_sol_daily_limit_reached")
-            if scope == "history":
-                last = session.scalar(select(func.max(ModelDailyUsageRecord.last_admitted_at)).where(ModelDailyUsageRecord.owner_id == owner_id, ModelDailyUsageRecord.scope == scope))
-                if last is not None and moment.timestamp() - last < max(0, settings.history_query_llm_cooldown_seconds):
-                    raise ModelQuotaError("history_query_cooldown")
-            if row is None:
-                row = ModelDailyUsageRecord(owner_id=owner_id, scope=scope, day=day, requests=0, estimated_input_tokens=0,
-                                            sol_requests=0, sol_estimated_input_tokens=0)
-                session.add(row)
-            row.requests += 1
-            row.estimated_input_tokens += estimated_input_tokens
-            if shared_sol:
-                row.sol_requests += 1
-                row.sol_estimated_input_tokens += estimated_input_tokens
-            row.last_admitted_at = moment.timestamp()
-            session.commit()
-        except BaseException:
-            session.rollback()
-            raise
+        if session.bind.dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
+        owner = session.scalar(select(UserRecord).where(UserRecord.id == owner_id).with_for_update())
+        if owner is None:
+            raise ModelQuotaError("model_quota_owner_unavailable")
+        limit, _ = _limits(read_business_config(session, owner_id), scope)
+        row = session.get(ModelDailyUsageRecord, (owner_id, scope, day))
+        if limit >= 0 and (row.requests if row else 0) >= limit:
+            raise ModelQuotaError("history_query_daily_limit_reached")
+        last = session.scalar(select(func.max(ModelDailyUsageRecord.last_admitted_at)).where(
+            ModelDailyUsageRecord.owner_id == owner_id, ModelDailyUsageRecord.scope == scope))
+        if last is not None and moment.timestamp() - last < max(0, settings.history_query_llm_cooldown_seconds):
+            raise ModelQuotaError("history_query_cooldown")
+        if row is None:
+            row = ModelDailyUsageRecord(owner_id=owner_id, scope=scope, day=day, requests=0,
+                                        estimated_input_tokens=0, sol_requests=0, sol_estimated_input_tokens=0)
+            session.add(row)
+        row.requests += 1
+        row.last_admitted_at = moment.timestamp()
+        session.commit()
 
 def model_usage(session, owner_id: str, *, config=None, now=None):
     moment = (now or utc_now()).astimezone(timezone.utc)
@@ -93,11 +78,8 @@ def model_usage(session, owner_id: str, *, config=None, now=None):
         "request_limit": _half_limit(result["shared"]["request_limit"]),
         "estimated_token_limit": _half_limit(result["shared"]["estimated_token_limit"]),
     }
-    if settings.legacy_shared_daily_replay:
-        result["shared_quota_mode"] = "daily_estimated"
-    else:
-        result["shared_quota_mode"] = "weekly_usd"
-        result["shared_pool_enabled"] = settings.shared_pool_enabled and settings.shared_pool_quota_mode == "weekly_usd"
-        from backend.services.shared_weekly_budget import weekly_usage
-        result["shared_weekly"] = weekly_usage(session, owner_id, config=config, now=moment)
+    result["shared_quota_mode"] = "weekly_usd"
+    result["shared_pool_enabled"] = settings.shared_pool_enabled and settings.shared_pool_quota_mode == "weekly_usd"
+    from backend.services.shared_weekly_budget import weekly_usage
+    result["shared_weekly"] = weekly_usage(session, owner_id, config=config, now=moment)
     return result

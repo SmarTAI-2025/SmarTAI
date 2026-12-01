@@ -20,6 +20,9 @@ _CONTENT_CODES = {
                    "provider_content_blocked"),
 }
 _VENDOR_CODES = {
+    "openai": dict.fromkeys(("insufficient_quota", "credit_balance_exhausted", "billing_hard_limit_reached",
+                             "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
+                             "organization_usage_limit_exceeded"), "provider_quota_exceeded"),
     "zhipu": {
         "1113": "provider_quota_exceeded",
         "1211": "provider_model_not_found",

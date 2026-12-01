@@ -21,9 +21,9 @@ from backend.models import ProviderType, ReasoningEffort, User, WireProtocol
 from backend.security import encrypt_secret
 from backend.services.model_quota import ModelQuotaError
 from backend.services.admin_transactions import administrator_transaction
-from backend.services.shared_keys import ENV_ID, LEGACY_CONNECTION_ID, POOL_ID, credential, environment_key, inventory, legacy_connection
+from backend.services.shared_keys import POOL_ID, credential, inventory
 
-router = APIRouter(prefix="/admin/shared-keys", tags=["admin"])
+router = APIRouter(prefix="/admin/platform-pool", tags=["admin"])
 
 
 class Command(BaseModel):
@@ -45,7 +45,7 @@ class KeyFields(Command):
 
 
 class Add(KeyFields):
-    connection_id: str | None = None
+    connection_id: str = Field(min_length=1, max_length=32)
     action: Literal["add"]
     secret: SecretStr
 
@@ -125,17 +125,10 @@ class Change(Command):
                        Refresh | Publish | Unpublish | SetOffer, Field(discriminator="action")]
 
 
-def _environment_row():
-    return SharedKey(id=ENV_ID, connection_id=LEGACY_CONNECTION_ID, label="部署环境 Key", enabled=True, position=0,
-                     spent_nano_usd=0, held_nano_usd=0)
-
-
 def _view(pool, rows, session):
     from backend.api.experts import provider_catalog
     models = list(session.scalars(select(SharedModel).order_by(SharedModel.model, SharedModel.id)))
     connections = {c.id: c for c in session.scalars(select(SharedConnection).order_by(SharedConnection.label, SharedConnection.id))}
-    if any(k.connection_id == LEGACY_CONNECTION_ID for k in rows) and LEGACY_CONNECTION_ID not in connections:
-        connections[LEGACY_CONNECTION_ID] = legacy_connection()
     def key_catalog(key):
         if key.connection_id not in connections:
             return {}
@@ -155,7 +148,7 @@ def _view(pool, rows, session):
             for c in connections.values()],
         "keys": [{**key_catalog(row), "connection_id": row.connection_id, "offers": row.offers or {},"id": row.id, "label": row.label, "enabled": row.enabled,
                   "upstream_exhausted": bool(row.upstream_exhausted),
-                  "source": "environment" if row.ciphertext is None else "admin",
+                  "source": "admin",
                   "limit_cents": row.limit_cents, "spent_usd": row.spent_nano_usd / 1_000_000_000,
                   "held_usd": row.held_nano_usd / 1_000_000_000} for row in rows],
     }
@@ -165,7 +158,7 @@ def _view(pool, rows, session):
 def list_keys(current: User = Depends(require_admin)):
     with session_scope() as session:
         pool = session.get(SharedKeyPool, POOL_ID)
-        rows = inventory(session) if pool else ([_environment_row()] if environment_key() else [])
+        rows = inventory(session) if pool else []
         return _view(pool, rows, session)
 
 
@@ -259,7 +252,7 @@ def _apply(session, pool, rows, command, prepared):
     elif isinstance(command, Add):
         row = SharedKey(id=uuid4().hex, position=max((row.position for row in rows), default=-1) + 1,
                         enabled=True, label=command.label, limit_cents=command.limit_cents)
-        row.connection_id = _connection(session, command.connection_id or LEGACY_CONNECTION_ID).id
+        row.connection_id = _connection(session, command.connection_id).id
         _set_secret(row, command.secret, rows)
         session.add(row)
     else:
@@ -267,7 +260,14 @@ def _apply(session, pool, rows, command, prepared):
         if row is None:
             raise HTTPException(404, "密钥已删除。")
         if isinstance(command, Remove):
-            session.delete(row)
+            if row.held_nano_usd or row.spent_nano_usd:
+                # Detach the secret immediately. Keep an unreachable balance row
+                # for obligations and one-time late settlement after account closure.
+                row.connection_id = row.ciphertext = row.nonce = row.limit_cents = None
+                row.catalog_status = row.models = row.offers = None
+                row.label, row.enabled = "Retired", False
+            else:
+                session.delete(row)
         elif isinstance(command, SetEnabled):
             row.enabled = command.enabled
             if command.enabled:
@@ -276,6 +276,7 @@ def _apply(session, pool, rows, command, prepared):
             row.label, row.limit_cents = command.label, command.limit_cents
             if command.secret:
                 _set_secret(row, command.secret, rows)
+                row.offers = {}
 
 
 @router.post("")
@@ -284,12 +285,14 @@ def change_keys(req: Change, current: User = Depends(require_admin),
     idem = idempotency_key.strip()
     if not idem:
         raise HTTPException(400, "操作标识不能为空。")
+    if settings.shared_pool_quota_mode != "weekly_usd":
+        raise HTTPException(409, "多密钥管理需要启用美元周额度模式。")
     command = req.command
     payload = command.model_dump(mode="json", exclude={"secret"})
     secret = getattr(command, "secret", None)
     if secret is not None:
         payload["secret_digest"] = hmac.digest(settings.jwt_secret.encode(), secret.get_secret_value().encode(), "sha256").hex()
-    action = f"shared_key_{command.action}"
+    action = f"platform_key_{command.action}"
     digest = _request_hash(action, None, {**payload, "expected_version": req.expected_version})
     prepared = None
     if isinstance(command, (CreateConnection, Refresh)):
@@ -320,16 +323,9 @@ def change_keys(req: Change, current: User = Depends(require_admin),
         pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
         if (pool.version if pool else 0) != req.expected_version:
             raise HTTPException(409, "配置已更新，请重新载入后核对。")
-        if settings.shared_pool_quota_mode != "weekly_usd":
-            raise HTTPException(409, "多密钥管理需要启用美元周额度模式。")
-        if ((pool is None and environment_key()) or (isinstance(command, Add) and command.connection_id is None)) and not session.get(SharedConnection, LEGACY_CONNECTION_ID):
-            session.add(legacy_connection())
-            session.flush()
         if pool is None:
             pool = SharedKeyPool(id=POOL_ID, version=0, mode="sequential", cursor=0)
             session.add(pool)
-            if environment_key():
-                session.add(_environment_row())
             session.flush()
         rows = inventory(session)
         def audit_state():

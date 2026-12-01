@@ -87,10 +87,9 @@ async def test_legacy_recognition_dispatch_counts_underlying_model_not_shared_wr
 
     async with provider_for("openai", invoke, monkeypatch) as provider:
         if shared:
-            from backend.config import settings
-            monkeypatch.setattr(settings, "shared_pool_quota_mode", "daily_estimated")
-            provider = _GuardedSharedProvider(provider, "synthetic-owner")
-            monkeypatch.setattr(provider, "_admit", lambda *a, **k: None)
+            # Use the independent Demo guard to exercise scheduler timing.
+            provider = _GuardedSharedProvider(provider, "synthetic-owner", frontier_demo=True)
+            monkeypatch.setattr(provider, "_admit_demo", lambda *a, **k: None)
         engine = LLMRecognitionEngine(provider, route_id="synthetic-route", fingerprint="synthetic-config")
         source, policy, _ = context()
         caps = engine.capabilities

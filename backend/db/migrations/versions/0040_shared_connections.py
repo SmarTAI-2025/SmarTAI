@@ -31,15 +31,6 @@ def upgrade():
     op.add_column("shared_keys", sa.Column("models", sa.JSON))
     op.add_column("shared_keys", sa.Column("offers", sa.JSON))
     op.execute("ALTER TABLE shared_keys ADD COLUMN connection_id VARCHAR(32) REFERENCES shared_connections(id)")
-    # Every old credential could dispatch only via OpenAI's official Responses
-    # endpoint. Retain IDs, ciphertext and balances, with no published offers.
-    op.execute("""
-        INSERT INTO shared_connections (id, label, provider_type, base_url, endpoint_identity, wire_protocol, cursor)
-        SELECT 'legacy-official-openai', 'OpenAI 官方（原共享池）', 'openai',
-               'https://api.openai.com/v1', 'https://api.openai.com/v1', 'openai_chat_completions', 0
-        WHERE EXISTS (SELECT 1 FROM shared_keys)
-    """)
-    op.execute("UPDATE shared_keys SET connection_id = 'legacy-official-openai'")
     for table in ("closed_account_key_holds", "shared_model_charges"):
         op.add_column(table, sa.Column("tariff", sa.JSON))
         if op.get_bind().dialect.name != "sqlite":
@@ -51,7 +42,7 @@ def downgrade():
     # credential or silently lose unsettled liability. Abort before any DDL.
     connection = op.get_bind()
     if any(connection.execute(sa.text(query)).first() for query in (
-        "SELECT 1 FROM shared_connections WHERE id <> 'legacy-official-openai' LIMIT 1",
+        "SELECT 1 FROM shared_connections LIMIT 1",
         "SELECT 1 FROM shared_models LIMIT 1",
         "SELECT 1 FROM shared_model_charges WHERE price_version = 'platform-contract-v1' LIMIT 1",
         "SELECT 1 FROM closed_account_key_holds WHERE length(model) > 64 OR CAST(tariff AS TEXT) <> 'null' LIMIT 1",

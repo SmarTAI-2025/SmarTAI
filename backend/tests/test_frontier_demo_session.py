@@ -43,10 +43,10 @@ class FakeProvider:
 @pytest.fixture
 def enabled(monkeypatch):
     monkeypatch.setattr(settings, "frontier_demo_enabled", True)
-    for provider_type in ("gemini", "openai", "zhipu", "anthropic", "deepseek", "moonshot", "qwen"):
+    for provider_type in ("gemini", "zhipu", "anthropic", "deepseek", "moonshot", "qwen"):
         monkeypatch.setattr(settings, provider_type + "_api_key", "")
     monkeypatch.setattr(settings, "gemini_api_key", "fake-demo-only-secret")
-    monkeypatch.setattr(settings, "openai_api_key", "fake-platform-only-secret")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_KEY", "fake-platform-only-secret")
     monkeypatch.setattr(settings, "gemini_model", "demo-model")
     monkeypatch.setattr(settings, "frontier_demo_daily_session_limit", 20)
     monkeypatch.setattr(settings, "frontier_demo_session_cooldown_seconds", 0)
@@ -97,7 +97,7 @@ def test_disabled_and_incomplete_configuration_fail_closed(enabled, monkeypatch)
     monkeypatch.setattr(settings, "frontier_demo_enabled", True)
     # Another configured provider must not replace a missing Demo Gemini key.
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
-    monkeypatch.setattr(settings, "openai_api_key", "fake-platform-openai-secret")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_KEY", "fake-platform-openai-secret")
     monkeypatch.setattr(settings, "gemini_api_key", "")
     unavailable = enabled.post("/auth/frontier-demo-session")
     assert unavailable.status_code == 503
@@ -113,14 +113,14 @@ def test_demo_only_exposes_and_invokes_gemini_when_other_server_keys_exist(enabl
     monkeypatch.setattr(settings, "shared_pool_enabled", shared_enabled)
     monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
     monkeypatch.setattr(settings, "default_provider", "openai")
-    for kind in ("openai", "deepseek", "anthropic", "zhipu", "moonshot", "qwen"):
+    for kind in ("deepseek", "anthropic", "zhipu", "moonshot", "qwen"):
         monkeypatch.setattr(settings, kind + "_api_key", "fake-other-provider-secret")
     session = issue(enabled)
     owner = session["user"]["id"]
     demo = registries.build_frontier_demo_registry(owner)
     assert [item["provider_type"] for item in demo.list_configs()] == ["gemini"]
     assert demo.pick_default_id() == "gemini:demo-model"
-    assert demo.get("openai:" + settings.openai_model) is None
+    assert demo.get("openai:unpublished-model") is None
     available = enabled.get("/experts/available", headers=headers(session["token"]))
     assert [item["provider_type"] for item in available.json()] == ["gemini"]
     created = task(enabled, session)
@@ -132,7 +132,7 @@ def test_demo_only_exposes_and_invokes_gemini_when_other_server_keys_exist(enabl
         f"/tasks/{created['task_id']}/question-preparation/sources/preflight",
         headers=headers(session["token"]),
         data={"inline_text": "Q1. Synthetic", "structure_mode": "organized", "role": "problem",
-              "save_to_library": "false", "recognition_provider_id": "openai:" + settings.openai_model},
+              "save_to_library": "false", "recognition_provider_id": "openai:unpublished-model"},
     )
     assert rejected.status_code == 422
     assert rejected.json()["error"]["code"] == "recognition_provider_not_enabled"

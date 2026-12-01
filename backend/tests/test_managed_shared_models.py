@@ -180,16 +180,18 @@ def test_unknown_usage_is_not_free(usage):
         actual_charge("m",facts,PRICE)
 
 
-def test_existing_environment_and_old_admin_client_can_publish_without_rekeying(admin):
-    view, write = admin
-    legacy = view()["keys"][0]
-    assert legacy["source"] == "environment" and legacy["offers"] == {}
-    assert view()["connections"][0]["endpoint_identity"] == "https://api.openai.com/v1"
-    state = write("add", secret="synthetic-old-client", label="old", limit_cents=100)
-    old = next(k for k in state["keys"] if k["label"] == "old")
-    assert legacy["connection_id"] == old["connection_id"] and not options()
-    published = publish(admin, legacy["connection_id"], old["id"])
-    assert options()[0]["provider_id"] == published
+@pytest.mark.parametrize("environment", ["development", "test", "production"])
+@pytest.mark.parametrize("quota_mode", ["daily_estimated", "weekly_usd"])
+def test_retired_environment_and_old_requests_never_create_models(admin, keys, monkeypatch, environment, quota_mode):
+    monkeypatch.setenv("OPENAI_API_KEY", "ignored-env")
+    monkeypatch.setenv("SMARTAI_OPENAI_API_KEY", "ignored-prefixed-env")
+    monkeypatch.setattr(settings, "runtime_environment", environment)
+    monkeypatch.setattr(settings, "shared_pool_quota_mode", quota_mode)
+    view, _ = admin
+    assert view()["connections"] == view()["keys"] == options() == []
+    assert change(keys, {"action":"add","secret":"unused","label":"old","limit_cents":1}, 0).status_code == 422
+    assert registry().get("openai:gpt-6-luna") is None
+    assert keys.get("/admin/shared-keys", headers=headers()).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -247,3 +249,79 @@ def test_relay_catalogs_are_scoped_to_each_key(admin, monkeypatch):
         assert catalogs[route.secret][0]["reasoning_efforts"] == [p.config.reasoning_effort]
         _, payload = p._provider._request_parts([HumanMessage(content="OK")], max_output_tokens=256)
         assert payload["reasoning"] == {"effort":p.config.reasoning_effort}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,code,advances", [
+    (429, "insufficient_quota", True), (429, "rate_limit_exceeded", False),
+    (401, "invalid_api_key", False), (503, "insufficient_quota", False),
+])
+async def test_only_confirmed_credit_exhaustion_uses_next_key(admin, scheduler, monkeypatch, status, code, advances):
+    from backend.llm.providers import ProviderRequestError
+    from sqlalchemy import select
+
+    view, write = admin
+    conn, (first, spare) = add(admin, count=2)
+    model_id = publish(admin, conn, first)
+    write("set_offer", id=spare, model_id=model_id, enabled=True)
+    keys = []
+
+    async def upstream(request):
+        keys.append(request.headers["authorization"])
+        if len(keys) == 1:
+            return httpx.Response(status, json={"error": {"code":code}})
+        return httpx.Response(200, json={"model":"gpt-5.2", "choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":0}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        call = registry().get(model_id).ainvoke([HumanMessage(content="Q")])
+        if advances:
+            assert (await call).content == "OK"
+            assert len(set(keys)) == 2
+        else:
+            with pytest.raises((ProviderRequestError, SharedPoolLimitError)):
+                await call
+            assert len(keys) == 1
+    assert next(k for k in view()["keys"] if k["id"] == first)["upstream_exhausted"] == advances
+    with session_scope() as s:
+        states = {r.state for r in s.scalars(select(SharedModelChargeRecord))}
+    assert states == ({"released", "settled"} if advances else {"unknown"} if status >= 500 else {"released"})
+
+
+@pytest.mark.asyncio
+async def test_delete_after_send_erases_secret_and_settles_exactly_once(admin, scheduler, monkeypatch):
+    import asyncio
+    from sqlalchemy import select
+    from backend.db.shared_key_models import SharedKey
+    view, write = admin
+    conn, (key,) = add(admin)
+    identity = publish(admin, conn, key)
+    started, released = asyncio.Event(), asyncio.Event()
+    async def upstream(request):
+        started.set()
+        await released.wait()
+        return httpx.Response(200, json={"model":"gpt-5.2", "choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":0}}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        pending = asyncio.create_task(registry().get(identity).ainvoke([HumanMessage(content="Q")]))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            assert write("remove", id=key)["keys"] == []
+            assert registry().get(identity) is None
+            with session_scope() as s:
+                detached = s.get(SharedKey, key)
+                assert detached.connection_id is detached.ciphertext is detached.nonce is None
+                assert detached.held_nano_usd > 0
+        finally:
+            released.set()
+            await pending
+    with session_scope() as s:
+        detached = s.get(SharedKey, key)
+        assert detached.spent_nano_usd == 700 and detached.held_nano_usd == 0
+        assert s.scalars(select(SharedModelChargeRecord)).one().cost_nano_usd == 700

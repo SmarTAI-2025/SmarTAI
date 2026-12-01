@@ -2,7 +2,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from backend.tests.test_postgres_integration import pg_database
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SMARTAI_TEST_POSTGRES_URL"), reason="Requires disposable PostgreSQL")
@@ -125,6 +125,7 @@ def test_business_config_concurrency_live_quota_and_private_permissions(pg_datab
 
 
 def test_model_daily_admission_serializes_postgres_sessions(pg_database, monkeypatch):
+    from backend.config import settings
     from backend.db.session import session_scope
     from backend.db.models import UserRecord
     from backend.db.business_config_models import BusinessConfigRecord
@@ -132,15 +133,16 @@ def test_model_daily_admission_serializes_postgres_sessions(pg_database, monkeyp
     import time
     with session_scope() as session:
         session.add(UserRecord(id="quota-owner",username="quota-owner",role="teacher",password_hash="fake",is_active=True))
-        session.add(BusinessConfigRecord(id="global",overrides={"shared_pool_daily_request_limit":7},version=1,updated_at=time.time()))
+        session.add(BusinessConfigRecord(id="global",overrides={"history_query_llm_daily_limit":7},version=1,updated_at=time.time()))
+    monkeypatch.setattr(settings, "history_query_llm_cooldown_seconds", 0)
     def call(_):
-        try:admit_model_call("quota-owner","shared");return True
+        try:admit_model_call("quota-owner","history");return True
         except ModelQuotaError:return False
     with ThreadPoolExecutor(max_workers=12) as pool:assert sum(pool.map(call,range(32)))==7
-    with session_scope() as session:assert model_usage(session,"quota-owner")["shared"]["requests"]==7
+    with session_scope() as session:assert model_usage(session,"quota-owner")["history"]["requests"]==7
 
 
-def test_managed_shared_key_cap_serializes_distinct_owners(pg_database):
+def test_managed_shared_key_cap_serializes_distinct_owners(pg_database, monkeypatch):
     from backend.db.models import UserRecord
     from backend.db.session import session_scope
     from backend.db.shared_key_models import SharedKey, SharedKeyPool
@@ -150,12 +152,12 @@ def test_managed_shared_key_cap_serializes_distinct_owners(pg_database):
     with session_scope() as session:
         for owner in ("user-a", "user-b"):
             session.add(UserRecord(id=owner, username=owner, role="teacher", password_hash="unused"))
-        session.add(SharedKeyPool(id="openai", version=1))
-        session.add(SharedKey(id="fixture", label="fixture", ciphertext="unused", position=0, limit_cents=1))
-    route = KeyRoute("fixture", 1, "unused")
+    from backend.tests.shared_pool_fixtures import seed_model
+    _, route = seed_model(monkeypatch, limit=1,
+        price=dict(input_rate=0, cached_rate=0, write_rate=0, output_rate=10000, max_input=1000, max_output=32768))
     def attempt(owner):
         try:
-            return reserve(owner, "gpt-6.1-sol", 0, key_route=route)[1]
+            return reserve(owner, "fixture", 1000, key_route=route)[1]
         except RouteChanged:
             return 0
     with ThreadPoolExecutor(2) as executor:
@@ -177,7 +179,7 @@ def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch):
     price = dict(input_rate=100,cached_rate=20,write_rate=150,output_rate=500,max_input=1000,max_output=256)
     with session_scope() as s:
         s.add(UserRecord(id="pg-owner",username="pg-owner",role="teacher",password_hash="unused"))
-        s.add(SharedKeyPool(id="openai",version=1))
+        s.add(SharedKeyPool(id="platform",version=1))
         s.add(SharedConnection(id="c",label="fixture",provider_type="openai",endpoint_identity="https://api.openai.com/v1",
                                wire_protocol="openai_chat_completions"))
         s.flush()
