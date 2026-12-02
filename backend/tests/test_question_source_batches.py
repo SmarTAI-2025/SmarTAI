@@ -303,8 +303,8 @@ async def test_submission_truncation_rereads_only_the_confirmed_failed_page(reco
         reporter=ProgressReporter("truncated-page"), allow_partial=True, on_pages=AsyncMock())
     assert calls.count((1, False)) == calls.count((2, False)) == 1
     assert (1, True) not in calls
-    assert calls.count((2, True)) == int(recovery in {"success", "still_truncated", "resume"})
-    if recovery in {"success", "resume"}:
+    assert calls.count((2, True)) == int(recovery != "uncertain")
+    if recovery in {"success", "exhausted", "resume"}:
         assert summary["coverage"]["processed_pages"] == [1, 2]
         assert not summary["error_code"]
     else:
@@ -312,6 +312,32 @@ async def test_submission_truncation_rereads_only_the_confirmed_failed_page(reco
         assert summary["error_code"] == code
         if recovery != "uncertain":
             assert summary["page_diagnostics"]["page_errors"] == [{"page": 2, "error_code": code, "status_code": None}]
+
+
+@pytest.mark.asyncio
+async def test_three_independent_length_failures_get_one_reread_each_even_when_empty_repairs_are_used():
+    calls = []
+    async def run(scoped, *_args, **_kwargs):
+        page, = scoped.pages
+        longer = scoped.policy.version == "submission-truncated-page-v1"
+        calls.append((page, longer))
+        result = fake_result([page])
+        if page <= 3 and not longer:
+            result.assembly.document.pages = []
+            result.assembly.document.coverage.processed_pages = []
+            result.assembly.document.coverage.failed_pages = [page]
+            result.assembly.raw.read_batch.units = [SimpleNamespace(page_numbers=[page],
+                submission_may_exist=False, candidate=SimpleNamespace(status="empty", safe_error_code=None,
+                                                                       finish_reason="length"))]
+        return result
+
+    service = SimpleNamespace(run=run, saved_page_extras=AsyncMock(return_value={"patch": 0, "empty_recovery": 2}))
+    _, summary = await read_question_pdf_batches(service=service, request=request(b"pdf").model_copy(
+        update={"purpose": "submissions"}), content=b"pdf", engine=SimpleNamespace(), total_pages=4,
+        reporter=ProgressReporter("independent-length"), allow_partial=True, on_pages=AsyncMock())
+    assert sorted(calls) == [(1, False), (1, True), (2, False), (2, True),
+                             (3, False), (3, True), (4, False)]
+    assert summary["coverage"]["processed_pages"] == [1, 2, 3, 4]
 
 
 @pytest.mark.asyncio

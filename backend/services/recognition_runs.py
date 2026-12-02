@@ -356,11 +356,6 @@ class RecognitionRunService:
             if recovered is not None:
                 counts.setdefault("truncated_pages", []).extend(request.pages or [])
                 counts["empty_recovery"] += len(_stored_read_limits(recovered.payload or {}))
-            if request.purpose == "submissions" and request.policy.version == "submission-truncated-page-v1":
-                # Preserve a pending or completed reread's place in the same window after restart.
-                counts.setdefault("truncated_pages", []).extend(request.pages or ([1] if request.source.content_type.startswith("image/") else []))
-                counts["empty_recovery"] += 1
-                continue
             if not row.checkpoint:
                 continue
             checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
