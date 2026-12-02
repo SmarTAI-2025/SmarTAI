@@ -221,7 +221,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
     locate_targets = bool(scope.targets) and len(scope.pages) <= 24
     policy = RecognitionPolicyV1(allow_native_fallback=allow_vision, execution_scope=execution_scope)
     if purpose == "submissions" and media_type == "application/pdf":
-        policy.version = "submission-pdf-native-raster-v1"
+        from backend.recognition.submission_fraction import POLICY as SUBMISSION_FORMULA_POLICY
+        policy.version = SUBMISSION_FORMULA_POLICY
     elif formula_panel_scan and (locate_targets or total_pages == 1):
         from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
         policy.version = PRINTED_FORMULA_POLICY

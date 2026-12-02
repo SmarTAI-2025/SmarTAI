@@ -19,7 +19,7 @@ from backend.recognition.models import (
     RecognitionCandidateV1,
 )
 from backend.recognition.planner import EngineCapabilitiesV1, VisualInput
-from backend.recognition.repair_response import DEFAULT_REPAIR_TOKENS, FORMULA_PANEL_REPAIR_TOKENS, RepairContextV1
+from backend.recognition.repair_response import DEFAULT_REPAIR_TOKENS, FOCUSED_FORMULA_REPAIR_TOKENS, RepairContextV1
 
 
 class EngineReadInputV1(EvidenceModel):
@@ -64,7 +64,7 @@ class RecognitionEngine(Protocol):
 
 class EngineRepairInputV1(EngineReadInputV1):
     input_mode: Literal["page_image"] = "page_image"
-    max_output_tokens: int = Field(default=DEFAULT_REPAIR_TOKENS, strict=True, ge=1, le=FORMULA_PANEL_REPAIR_TOKENS)
+    max_output_tokens: int = Field(default=DEFAULT_REPAIR_TOKENS, strict=True, ge=1, le=FOCUSED_FORMULA_REPAIR_TOKENS)
     repair_context: RepairContextV1
 
     @model_validator(mode="after")

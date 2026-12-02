@@ -4,8 +4,9 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
-PRINTED_FORMULA_POLICY = "printed-formula-panels-v4"
-SOURCE_PANEL_RECHECK_POLICIES = {"printed-formula-panels-v3", PRINTED_FORMULA_POLICY}
+PRINTED_FORMULA_POLICY = "printed-formula-panels-v5"
+TEX_TOKEN_POLICIES = {"printed-formula-panels-v4", PRINTED_FORMULA_POLICY}
+SOURCE_PANEL_RECHECK_POLICIES = {"printed-formula-panels-v3", *TEX_TOKEN_POLICIES}
 
 _HEADING = re.compile(
     r"(?m)^[ \t#*$]*(\d+(?:[ \t]*[.．][ \t]*\d+)+)(?=[①-⑳\s.:：、$（(])"

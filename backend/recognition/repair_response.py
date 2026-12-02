@@ -20,6 +20,7 @@ from backend.recognition.models import (
 
 DEFAULT_REPAIR_TOKENS = 2048
 FORMULA_PANEL_REPAIR_TOKENS = 6144
+FOCUSED_FORMULA_REPAIR_TOKENS = 16384
 MAX_RESPONSE_CHARS = 8000
 MAX_RESPONSE_BYTES = 32 * 1024
 REPAIR_PROMPT_VERSION = "faithful-region-recheck-v2"
@@ -41,6 +42,8 @@ class RepairContextV1(EvidenceModel):
     formula_comparisons: list[Annotated[str, Field(max_length=6000)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
     formula_token_comparison: Literal["tex-control-words-v1"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
+    formula_view: Literal["focus", "confirm", "handwritten"] | None = Field(default=None, exclude_if=lambda v: v is None)
+
     @property
     def localized_formula(self):
         return (self.purpose == "problems" and self.region != NormalizedRegionV1()
@@ -48,10 +51,19 @@ class RepairContextV1(EvidenceModel):
 
     @property
     def output_token_limit(self):
+        if self.formula_view == "handwritten":
+            return DEFAULT_REPAIR_TOKENS
+        if self.formula_view:
+            return FOCUSED_FORMULA_REPAIR_TOKENS
         return FORMULA_PANEL_REPAIR_TOKENS if self.localized_formula else DEFAULT_REPAIR_TOKENS
 
     @model_validator(mode="after")
     def preserve_source_context(self):
+        if self.formula_view == "handwritten" and (self.purpose != "submissions" or self.region == NormalizedRegionV1()
+                or self.formula_headings or self.formula_comparisons or self.before_text != self.visual_text):
+            raise ValueError("handwritten recheck requires the original submission transcription")
+        if self.formula_view in {"focus", "confirm"} and not self.localized_formula:
+            raise ValueError("a focused view requires a located printed list")
         if int(self.span_id.split("-")[0][1:]) != self.page_number:
             raise ValueError("repair span belongs to another page")
         if self.before_text:
@@ -120,6 +132,16 @@ def _interpret(candidate: RecognitionCandidateV1, context: RepairContextV1) -> _
     if len(candidate.text) > MAX_RESPONSE_CHARS or size > MAX_RESPONSE_BYTES:
         return _rejected(context, "invalid", "repair_response_too_large")
     text = candidate.text.strip()
+    if context.formula_view == "handwritten":
+        from backend.recognition.submission_fraction import confirmed_read
+        final = confirmed_read(context.before_text, text)
+        if final is None:
+            return _Parsed("ok", "still_unknown", "", context.before_text, "", ["repair_still_unknown"])
+        return _Parsed("ok", "keep_visual" if final == context.before_text else "replace", final, final,
+                       "The adjacent term and both visible comparison signs bound the reread fraction.", ["repair_fidelity_unverified"])
+    if context.formula_view:
+        # Only the assembly can compare two settled, independently dispatched crops.
+        return _Parsed("ok", "still_unknown", "", context.before_text, "", ["formula_window_read"])
     if context.localized_formula:
         from backend.recognition.formula_panel import confirmed_formula_list
         final = confirmed_formula_list(context.before_text, context.formula_comparisons[0],

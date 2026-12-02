@@ -10,6 +10,7 @@ from typing import Literal, TYPE_CHECKING
 from pydantic import Field, ValidationError, model_validator
 
 from backend.domain.errors import RecognitionError
+from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
 from backend.recognition.models import Code, EvidenceModel, NormalizedRegionV1
 from backend.recognition.repair_response import RepairContextV1
 
@@ -94,9 +95,12 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
         return None, "repair_span_unaligned"
     if span.patch.attempt_count:
         return None, "repair_already_attempted"
+    view = initial.raw.read_batch.submission_views.get(unit.unit_id)
+    if view and (span.final_text != candidate.text or set(span.issues)-{"transcription_conflict"}):
+        view = None
     if candidate.status == "empty":
         kind = "empty_recovery"
-    elif candidate.status == "ok" and _ACTIONABLE.intersection(span.issues):
+    elif candidate.status == "ok" and (_ACTIONABLE.intersection(span.issues) or view):
         kind = "patch"
     else:
         return None, "repair_no_actionable_issue"
@@ -110,7 +114,7 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
                   if other.page_numbers == [number] and other.region != NormalizedRegionV1()
                   and other.candidate.status == "ok" and not other.candidate.safe_error_code
                   and len(other.candidate.text) <= 6000]
-        from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, SOURCE_PANEL_RECHECK_POLICIES
+        from backend.recognition.formula_panel import TEX_TOKEN_POLICIES, SOURCE_PANEL_RECHECK_POLICIES
         policy_version = initial.raw.execution_policy.version
         if policy_version in SOURCE_PANEL_RECHECK_POLICIES:
             if len(page.formula_conflicts) != 1 or span.final_text != candidate.text:
@@ -119,19 +123,19 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
             label, = page.formula_conflicts
             matches = [other for other in panels
                        if conflicting_heading(candidate.text, other.candidate.text,
-                                              explicit_tex_spacing=policy_version == PRINTED_FORMULA_POLICY) == label
+                                              explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES) == label
                        and formula_list_at(other.candidate.text, label)]
             if len(matches) != 1 or not formula_list_at(candidate.text, label):
                 return None, "repair_formula_region_unaligned"
             region = matches[0].region
-            if policy_version == PRINTED_FORMULA_POLICY:
+            if policy_version in TEX_TOKEN_POLICIES:
                 formula_token_comparison = "tex-control-words-v1"
             panels = matches
         comparisons = [other.candidate.text for other in panels[:2]]
     try:
         context = RepairContextV1(
             purpose=initial.raw.request.purpose, span_id=span.span_id, page_number=number,
-            region=region, native_text=native, visual_text=candidate.text, before_text=span.final_text,
+            region=view.region if view else region, formula_view="handwritten" if view else None, native_text=native, visual_text=candidate.text, before_text=span.final_text,
             issue_codes=list(span.issues),
             formula_token_comparison=formula_token_comparison,
             **({"formula_headings": page.formula_conflicts,
@@ -182,8 +186,29 @@ def select_repair_targets(initial: RecognitionAssemblyV1) -> RepairSelectionV1:
     counts = {"empty_recovery": 0, "patch": 0}
     limits = {"empty_recovery": policy.max_empty_recoveries, "patch": policy.max_patches}
     targets, skipped, selected_regions = [], [], set()
+    focused = {}
     for unit in batch.units:
-        target, reason = _target(unit, initial, pages, details, unaligned, incomplete_pages)
+        if unit.unit_id in focused:
+            target, reason = focused.pop(unit.unit_id), None
+        else:
+            target, reason = _target(unit, initial, pages, details, unaligned, incomplete_pages)
+        if (target and not target.context.formula_view and target.context.localized_formula
+                and policy.version == PRINTED_FORMULA_POLICY and len(targets)+2 <= min(remaining, 6)
+                and counts["patch"]+2 <= limits["patch"]):
+            windows = [w for w in batch.formula_windows if w.whole_id == unit.unit_id
+                       and w.heading == target.context.formula_headings[0] and w.page == target.context.page_number]
+            if len(windows) == 1:
+                window = windows[0]
+                # The batch planner orders the full page and its panel together.
+                index = batch.units.index(unit)
+                other = batch.units[index+1] if index+1 < len(batch.units) else None
+                if (other and other.unit_id == window.panel_id and other.region == target.context.region
+                        and other.payload_sha256 == window.parent_sha256
+                        and other.candidate.text == target.context.formula_comparisons[0]):
+                    targets_for_window = [RepairTargetV1(unit_id=source_id, kind="patch",
+                        context=target.context.model_copy(update={"formula_view": role, "region": view.region}))
+                        for source_id,role,view in zip((unit.unit_id,other.unit_id),("focus","confirm"),window.views)]
+                    target, focused[other.unit_id] = targets_for_window
         if target is not None:
             region = target.context.page_number, target.context.region.as_tuple()
             if region in selected_regions:

@@ -1,0 +1,269 @@
+"""Bounded source-image windows for one disagreement between two printed lists."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+from io import BytesIO
+import hashlib
+import itertools
+import re
+
+from pydantic import Field
+
+from backend.recognition import formula_panel as panel
+from backend.recognition.models import EvidenceModel, NormalizedRegionV1
+
+
+class FormulaView(EvidenceModel):
+    box: tuple[int, int, int, int]
+    region: NormalizedRegionV1
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    size: int = Field(gt=0, le=10 * 1024 * 1024)
+
+    def check_geometry(self, parent, size):
+        x0, y0, x1, y1 = self.box
+        width, height = size
+        if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+            raise ValueError("formula crop outside its source")
+        if self.region != relative_region(parent, size, self.box):
+            raise ValueError("formula crop disagrees with its source coordinates")
+
+
+class FormulaWindow(EvidenceModel):
+    page: int = Field(ge=1, le=10000)
+    whole_id: str = Field(pattern=r"^u\d{4}$")
+    panel_id: str = Field(pattern=r"^u\d{4}$")
+    heading: str = Field(min_length=1, max_length=120)
+    parent_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    views: tuple[FormulaView, FormulaView]
+
+
+@dataclass(frozen=True)
+class ListDifference:
+    # Offsets enclose only the disputed source text inside one original math span.
+    start: int
+    end: int
+    left_anchor: tuple
+    right_anchor: tuple
+    panel_start: int
+    panel_stop: int
+    original: tuple
+    vocabulary: frozenset
+
+
+# Only literal, shallow math lists. Escaped separators, prose and nested lists
+# fall back to the existing full-panel reader.
+_SEPARATOR = re.compile(r"[,，、;；]")
+_MATH = re.compile(
+    r"(?:\\(?:log|ln|sqrt|frac|left|right|cdot|times|quad|qquad)(?![A-Za-z])|\\[,!; ]|[A-Za-z0-9_^{}()!/+* .\-])+"
+)
+_SEEN_TERM = re.compile(r"[A-Za-z0-9]")
+
+
+def literal(value):
+    value = value.strip()
+    if (
+        not value
+        or len(value) > 160
+        or not _MATH.fullmatch(value)
+        or not _SEEN_TERM.search(value)
+    ):
+        return None
+    stack = []
+    for ch in value:
+        if ch in "{(":
+            stack.append(ch)
+        elif ch in "})" and (not stack or stack.pop() != {"}": "{", ")": "("}[ch]):
+            return None
+    items = panel._tex_terms(value)
+    return items[0] if not stack and items and len(items) == 1 else None
+
+
+def difference(whole, comparison, heading):
+    bounds = panel.formula_list_at(whole, heading)
+    if not bounds:
+        return None
+    # Preserve the author's original wrappers, separators and surrounding text.
+    # Only edit substrings when every term lies inside the same math span.
+    span = panel._FORMULA.fullmatch(whole[slice(*bounds)])
+    if not span:
+        return None
+    group = 1 if span[1] is not None else 2
+    body = span[group]
+    tokens = list(re.finditer(r"[^,，、;；]+", body))
+    if len(tokens) != len(_SEPARATOR.findall(body)) + 1 or not 3 <= len(tokens) <= 96:
+        return None
+    left = [literal(m[0]) for m in tokens]
+    if not all(left):
+        return None
+    # The panel may use separate math spans. Use the established alignment keys
+    # only to locate a window; they are never evidence for changing source text.
+    right = panel._items(comparison, explicit_tex_spacing=True)
+    parts = [panel._items("$" + m[0] + "$", explicit_tex_spacing=True) for m in tokens]
+    if any(len(part) != 1 for part in parts):
+        return None
+    keys = [part[0] for part in parts]
+    ops = [
+        op
+        for op in SequenceMatcher(None, keys, right, autojunk=False).get_opcodes()
+        if op[0] != "equal"
+    ]
+    if len(ops) != 1:
+        return None
+    _, a, b, c, d = ops[0]
+    if not (
+        0 < a < b < len(left) and 0 < c < d < len(right) and max(b - a, d - c) <= 3
+    ):
+        return None
+    if any(keys.count(k) != 1 or right.count(k) != 1 for k in (keys[a - 1], keys[b])):
+        return None
+    offset = bounds[0] + span.start(group)
+    first, last = tokens[a], tokens[b - 1]
+    start = offset + first.start() + len(first[0]) - len(first[0].lstrip())
+    end = offset + last.start() + len(last[0].rstrip())
+    # A novel arrangement can recover a glyph in the wrong position. A novel
+    # alphabet or operator outside both initial readings requires review.
+    vocabulary = frozenset(
+        panel._TEX_TOKEN.findall("".join(keys[a:b] + right[c:d]))
+    ) | {"{", "}"}
+    return ListDifference(
+        start, end, left[a - 1], left[b], c, d, tuple(left[a:b]), vocabulary
+    )
+
+
+def witnessed(text, change):
+    # Capture only a complete, explicitly delimited window with both anchors.
+    # The crop can end in a printed separator belonging to the following item.
+    text = text.strip().rstrip(",，、;；.。").rstrip()
+    match = panel._FORMULA.fullmatch(text)
+    if not match:
+        return None
+    terms = [s.strip() for s in _SEPARATOR.split(match[1] or match[2])]
+    keys = [literal(s) for s in terms]
+    if (
+        not min(len(change.original), change.panel_stop - change.panel_start)
+        <= len(keys) - 2
+        <= max(len(change.original), change.panel_stop - change.panel_start)
+        or not all(keys)
+        or keys[0] != change.left_anchor
+        or keys[-1] != change.right_anchor
+        or keys.count(keys[0]) != 1
+        or keys.count(keys[-1]) != 1
+    ):
+        return None
+    if any(not set(key).issubset(change.vocabulary) for key in keys[1:-1]):
+        return None
+    return tuple(keys[1:-1]), ", ".join(terms[1:-1])
+
+
+def _bands(bits):
+    for active, pixels in itertools.groupby(enumerate(bits), key=lambda p: bool(p[1])):
+        if active:
+            indexes = [i for i, _ in pixels]
+            yield indexes[0], indexes[-1] + 1
+
+
+def encode_crop(image, box):
+    output = BytesIO()
+    image.crop(box).save(output, format="PNG")
+    return output.getvalue()
+
+
+def relative_region(parent, size, box):
+    width, height = size
+    return NormalizedRegionV1(
+        x0=parent.x0 + (parent.x1 - parent.x0) * box[0] / width,
+        y0=parent.y0 + (parent.y1 - parent.y0) * box[1] / height,
+        x1=parent.x0 + (parent.x1 - parent.x0) * box[2] / width,
+        y1=parent.y0 + (parent.y1 - parent.y0) * box[3] / height,
+    )
+
+
+def source_view(image, parent, box):
+    data = encode_crop(image, box)
+    return FormulaView(
+        box=box,
+        region=relative_region(parent, image.size, box),
+        sha256=hashlib.sha256(data).hexdigest(),
+        size=len(data),
+    )
+
+
+def make_window(whole, other, png):
+    from PIL import Image
+    import numpy as np
+
+    heading = panel.conflicting_heading(whole.candidate.text, other.candidate.text)
+    if not heading:
+        return None
+    change = difference(whole.candidate.text, other.candidate.text, heading)
+    if not change:
+        return None
+    lines = [s for s in other.candidate.text.splitlines() if s.strip()]
+    if not 2 <= len(lines) <= 8:
+        return None
+    with Image.open(BytesIO(png)) as image:
+        if image.width > 2048 or image.height > 768:
+            return None
+        ink = np.asarray(image.convert("L")) < 128
+        rows = [(a, b) for a, b in _bands(ink.sum(axis=1) >= 4) if b - a >= 3]
+        if len(rows) != len(lines):
+            return None
+        offset = 0
+        for line, (top, bottom) in zip(lines, rows):
+            n = (
+                len(panel._items(line, explicit_tex_spacing=True))
+                if panel._FORMULA.search(line)
+                else 0
+            )
+            if offset <= change.panel_start - 1 and change.panel_stop < offset + n:
+                break
+            offset += n
+        else:
+            return None
+        columns = ink[top:bottom].any(axis=0)
+        xs = np.flatnonzero(columns)
+        x0, x1 = int(xs[0]), int(xs[-1]) + 1
+        gutters = [
+            (a + b) // 2
+            for a, b in _bands(~columns)
+            if x0 < a < b < x1 and b - a >= (bottom - top) / 2
+        ]
+
+        def cut(index):
+            if index in (0, n):
+                return x0 if index == 0 else x1
+            estimate = x0 + (x1 - x0) * index / n
+            return min(gutters, key=lambda x: abs(x - estimate)) if gutters else None
+
+        start, end = cut(change.panel_start - 1 - offset), cut(
+            change.panel_stop + 1 - offset
+        )
+        if start is None or end is None or end <= start:
+            return None
+        views = []
+        # Distinct crops of the same original raster, with the same text anchors.
+        # Do not reveal either prior reading to either source-image witness.
+        row_index = rows.index((top, bottom))
+        roof = rows[row_index - 1][1] if row_index else 0
+        floor = rows[row_index + 1][0] if row_index + 1 < len(rows) else image.height
+        r = other.region
+        for pad in (max(2, (bottom - top) // 6), max(4, (bottom - top) // 2)):
+            box = (
+                max(0, start - pad) if start == x0 else start,
+                max(roof, top - pad),
+                min(image.width, end + pad) if end == x1 else end,
+                min(floor, bottom + pad),
+            )
+            views.append(source_view(image, r, box))
+        if views[0].region == views[1].region:
+            return None
+        return FormulaWindow(
+            page=other.page_numbers[0],
+            whole_id=whole.unit_id,
+            panel_id=other.unit_id,
+            heading=heading,
+            parent_sha256=other.payload_sha256,
+            views=tuple(views),
+        )

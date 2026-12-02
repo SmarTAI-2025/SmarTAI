@@ -89,7 +89,7 @@ class RecognitionCandidateV1(EvidenceModel):
 
 class RecognitionPatchV1(EvidenceModel):
     status: Literal["not_needed", "not_available", "applied", "rejected", "still_unknown"] = "not_needed"
-    attempt_count: int = Field(default=0, ge=0, le=1)
+    attempt_count: int = Field(default=0, ge=0, le=2)
     decision: Literal["keep_native", "keep_visual", "replace", "still_unknown", "none"] = "none"
     before_text: str = Field(default="", max_length=400_000)
     proposed_text: str = Field(default="", max_length=8000)
@@ -101,8 +101,8 @@ class RecognitionPatchV1(EvidenceModel):
         if self.status in {"not_needed", "not_available"}:
             if self.attempt_count or self.decision != "none" or self.proposed_text:
                 raise ValueError("an unattempted patch cannot contain a decision")
-        elif self.attempt_count != 1:
-            raise ValueError("patch result requires one attempt")
+        elif self.attempt_count not in (1, 2):
+            raise ValueError("patch result requires its bounded attempt count")
         if self.status == "applied" and (self.decision in {"none", "still_unknown"} or not self.final_text.strip()):
             raise ValueError("applied patch requires a final candidate")
         return self
