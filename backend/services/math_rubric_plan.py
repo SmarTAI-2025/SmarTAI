@@ -672,7 +672,7 @@ def _validate_provenance(context: dict, explanation: _Explanation) -> None:
 _ENGLISH_NUMBERS = dict(zip(
     ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), range(11),
 ))
-_NUMBER = (r"(?:[-−－]?[0-9０-９]+(?:[.．][0-9０-９]+)?|[零〇一二两三四五六七八九十百千点半]+|"
+_NUMBER = (r"(?:[-−－]?(?:[0-9０-９]+(?:[.．][0-9０-９]+)?|[.．][0-9０-９]+)|[零〇一二两三四五六七八九十百千点半]+|"
            r"\b(?:" + "|".join(_ENGLISH_NUMBERS) + r"|half)\b)")
 _AMOUNT = re.compile(rf"({_NUMBER})\s*(%|％|分|points?\b|marks?\b)", re.I)
 _FLOOR_MARKER = re.compile(r"最低|保底|至少得|至少保留|minimum|floor|at least", re.I)
@@ -758,7 +758,7 @@ def _number_value(value: str) -> Decimal:
     value = unicodedata.normalize("NFKC", value)
     if value.lower() in _ENGLISH_NUMBERS:
         return Decimal(_ENGLISH_NUMBERS[value.lower()])
-    if re.fullmatch(r"\d+(?:\.\d+)?", value):
+    if re.fullmatch(r"(?:\d+(?:\.\d+)?|\.\d+)", value):
         return Decimal(value)
     if value == "半" or value.lower() == "half":
         return Decimal("0.5")
@@ -846,10 +846,32 @@ def _score_context_clause(clause: str, original: str, maximum: float) -> bool:
     return False
 
 
+_NUMBERED_HEADING = re.compile(
+    r"(?:^|[:：])\s*(?:[-*•#]+\s*)?(?:(?:q(?:uestion)?|subpart|part|section|step|item)\s*)?"
+    r"\d+(?:\.\d+)*\s*$", re.I,
+)
+
+
+def _source_segments(original: str, separators: str):
+    # Never split before a fractional digit. A period after a digit may end a
+    # sentence when the next word or number follows whitespace ("-2. 2 points").
+    boundaries = rf"[{separators}]|(?<!\d)\.(?!\d)|(?<=\d)\.(?=[^\S\n]+(?:[^\W_]|\.\d))"
+    start = 0
+    for match in re.finditer(boundaries, original):
+        if (match[0] == "." and match.start() and original[match.start() - 1].isdecimal()
+                and _NUMBERED_HEADING.search(original[start:match.start()])):
+            continue
+        part = original[start:match.start()].rstrip(" :：.").lstrip(" :：")
+        if part.strip():
+            yield part
+        start = match.end()
+    tail = original[start:].rstrip(" :：.").lstrip(" :：")
+    if tail.strip():
+        yield tail
+
+
 def _source_clauses(original: str, maximum: float | None = None) -> list[str]:
-    clauses = [part.strip(" :：.") for part in re.split(
-        r"[，,；;、\n。]|(?<!\d)\.(?!\d)", original,
-    ) if part.strip()]
+    clauses = list(_source_segments(original, "，,；;、\n。"))
     if maximum is None:
         return clauses
     result = []
@@ -906,10 +928,7 @@ def _source_policies(original: str, maximum: float) -> tuple[list[str], str]:
     # Keep a condition and its exemption together (e.g. 'minor slips, comments
     # only, no deduction'). Never turn the trailing 'no deduction' into a
     # blanket exemption for every error.
-    for sentence in re.split(r"[；;\n。]|(?<!\d)\.(?!\d)", original):
-        sentence = sentence.strip(" :：.")
-        if not sentence:
-            continue
+    for sentence in _source_segments(original, "；;\n。"):
         if _NO_REPEAT.fullmatch(sentence):
             no_repeat = sentence
             continue

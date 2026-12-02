@@ -53,7 +53,7 @@ async def test_unparsed_nonblank_floor_is_audited_instead_of_assuming_zero(verdi
     provider = PolicyProvider(raw, verdict=verdict)
     with pytest.raises(ValidationError, match="could not be verified"):
         await compile_parts_draft(row, provider)
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == (3 if verdict == "inconsistent" else 2)
 
 
 @pytest.mark.asyncio

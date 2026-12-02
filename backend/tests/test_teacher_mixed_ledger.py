@@ -64,7 +64,7 @@ async def test_incomplete_mode_cannot_be_silently_replaced(teacher, steps):
     provider = PolicyProvider(raw, verdict="inconsistent")
     with pytest.raises(ValidationError, match="could not be verified"):
         await compile_parts_draft(row, provider)
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == 3
     assert json.loads(provider.calls[1][1].content)["policies_to_verify"][0]["type"] == "scoring_mode"
 
 
@@ -175,7 +175,8 @@ async def test_extra_prose_does_not_itself_authorize_mixed_scoring(verdict):
     provider = PolicyProvider(raw, verdict=verdict)
     with pytest.raises(ValidationError, match="could not be verified"):
         await compile_parts_draft(row, provider)
-    assert len(provider.calls) == 2 and row == before and saved_draft(row) is None
+    assert len(provider.calls) == (3 if verdict == "inconsistent" else 2)
+    assert row == before and saved_draft(row) is None
 
 
 @pytest.mark.asyncio

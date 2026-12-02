@@ -656,6 +656,12 @@ class IncrementalQuestionPreparation:
         result = _rows(items) if items else {}
         if unmatched:
             result = _rows([*result.values(), *unmatched])
+        for q_id, row in result.items():
+            if row.get("max_score_source") == "default_10" and row.get("max_score_review_status") == "needs_review":
+                code = "max_score_not_found" if self.policy.mode == "per_question" else "default_max_score_requires_review"
+                issues = row.setdefault("preparation_issues", [])
+                if not any(issue.get("field") == "max_score" and issue.get("code") == code for issue in issues):
+                    issues.append(_issue(q_id, "max_score", code, "warning", []))
         return result
 
     def _ready_source_plans(self):

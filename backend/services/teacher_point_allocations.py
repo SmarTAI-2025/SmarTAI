@@ -146,6 +146,63 @@ def teacher_penalty_counts(parts, ordinary, anchors):
                 raise ValueError(f"{part.id}/{rule.id}: the teacher specified each error without a count limit.")
 
 
+# An explicit ordered list determines both multiplicity and the individual answers.
+# A bare "each", an implied count, or an aggregate budget does not provide those facts.
+_ORDERED_VALUE = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+_ORDERED_POINTS = re.compile(
+    rf"(?:^[ \t]*|(?<=[;；。])[ \t]*|(?<=\.)[ \t]+)"
+    rf"(?P<rule>(?P<rate>[0-9]+(?:\.[0-9]+)?)\s+(?:points?|marks?)\s+for\s+each\s+"
+    rf"(?P<target>correct\s+[A-Za-z]+(?:[ -][A-Za-z]+){{0,3}})\s*,\s*in\s+order\s*:\s*"
+    rf"(?P<values>{_ORDERED_VALUE}(?:\s*,\s*{_ORDERED_VALUE})+)"
+    r"(?:\.(?=\s|$)|(?=\s*(?:[;；。]|$))))", re.I,
+)
+_STEP_VALUE = re.compile(rf"(?<![\w.+-]){_ORDERED_VALUE}(?!\w|\.\d)")
+
+
+def _bind_ordered_award(match, scope, anchors):
+    source = match["rule"]
+    values = [token.strip() for token in match["values"].split(",")]
+    rate = Decimal(match["rate"])
+    if (len(scope) != 1 or rate <= 0
+            or re.search(r"\b(?:if|unless|only|except|when|without|with|and|or|not)\b", match["target"], re.I)):
+        raise ValueError(f"Clarify the scope and distinct targets of «{source}».")
+    part, = scope
+    accepted_quotes = {source, source.removesuffix(".")}
+    steps = [s for s in part.steps if s.source_quote.strip() in accepted_quotes]
+    if len(steps) != len(values):
+        raise ValueError(f"Supply one step quoting «{source}» for each of its {len(values)} listed targets.")
+    targets = set(values)
+    target = match["target"].split(maxsplit=1)[1]
+    position = re.compile(r"\b" + re.escape(target) + r"\s*\(?(?:#\s*)?(\d+)\)?(?![\w.])"
+                          r"|\b(\d+)(?:st|nd|rd|th)\s+" + re.escape(target) + r"\b"
+                          r"|\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+"
+                          + re.escape(target) + r"\b", re.I)
+    ordinals = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
+    numeric_values = [Decimal(value) for value in values]
+    for number, (step, value) in enumerate(zip(steps, values), 1):
+        condition = f"{match['target']} ({number}) = {value}"
+        # Positions distinguish independently paid answers with the same value.
+        # Remove only the position from numeric evidence (e.g. "blank 1 = 0").
+        places = list(position.finditer(step.criterion))
+        if len(places) > 1 or (not places and numeric_values.count(Decimal(value)) > 1):
+            raise ValueError(f"Identify position {number} of the teacher's ordered list.")
+        criterion = step.criterion
+        if places:
+            place, = places
+            index = int(place[1] or place[2]) if place[1] or place[2] else ordinals.index(place[3].lower()) + 1
+            if index != number:
+                raise ValueError(f"Preserve the teacher's ordered target at position {number}.")
+            criterion = criterion[:place.start()] + criterion[place.end():]
+        candidate_values = _STEP_VALUE.findall(criterion)
+        identified = (target.casefold() in step.criterion.casefold()
+                      and candidate_values and candidate_values[-1] == value
+                      and set(candidate_values) & targets == {value})
+        if (Decimal(str(step.total_pts)) != rate or (part.id, step.id) in anchors
+                or (step.criterion != condition and not identified)):
+            raise ValueError(f"{part.id}/{step.id}: preserve listed target {number} ({value}) and its {rate} points.")
+        anchors[part.id, step.id] = (condition, source)
+
+
 def _allocation_clauses(text, labels):
     """Keep the source span for each assignment, including shared-unit lists."""
     from backend.services.math_rubric_plan import _AMOUNT, _NUMBER, _scoring_numeric_text, _source_clauses
@@ -164,7 +221,13 @@ def _allocation_clauses(text, labels):
                     and len(list(_AMOUNT.finditer(_scoring_numeric_text(line)))) == 1):
                 yield line.strip().lstrip("-• ")
             else:
-                yield from _source_clauses(line)
+                # Keep the teacher's list intact before the ordinary comma splitter.
+                start = 0
+                for match in _ORDERED_POINTS.finditer(line):
+                    yield from _source_clauses(line[start:match.start("rule")])
+                    yield match["rule"]
+                    start = match.end("rule")
+                yield from _source_clauses(line[start:])
 
     for sentence in sentences():
         normalized = unicodedata.normalize("NFKC", sentence)
@@ -204,7 +267,35 @@ def _allocation_clauses(text, labels):
         yield normalized[start:], normalized[start:]
 
 
-def validate_teacher_point_items(rules, ordinary):
+def _distributive_policy(rules, ordinary, quoted, rate):
+    """A shared unit rate can represent individual awards. Audit their meaning once."""
+    if (len(quoted) < 2 or len({p.id for p, _ in quoted}) != 1
+            or any(Decimal(str(item.total_pts)) != rate for _, item in quoted)
+            or len({_words(item.criterion) for _, item in quoted}) != len(quoted)):
+        return None
+    quotes = {item.source_quote.strip() for _, item in quoted}
+    if len(quotes) != 1:
+        return None
+    span = match_source_quote(ordinary, quotes.pop())
+    if not span or not re.search(r"\b(?:each|every|per|apiece|individually)\b|每|各|逐|分别", span.text, re.I):
+        return None
+    from backend.services.math_rubric_plan import _AMOUNT, _scoring_numeric_text
+
+    if len(_AMOUNT.findall(_scoring_numeric_text(span.text))) != 1:
+        return None
+    # A free-standing "each" does not establish how many answers earn credit.
+    # The reviewer must verify the enumerated or stated targets and every condition.
+    evidence = span.text + "\n" + rules.stem
+    if not re.search(r"\b(?:both|two|three|four|five|six|seven|eight|nine|ten)\b|"
+                     r"(?<![.\d])[2-9]\d*(?![.\d])|[两二三四五六七八九十]\s*[个项种步处]|[、]", evidence, re.I):
+        return None
+    targets = [{"part_id": part.id, "step_id": item.id, "criterion": item.criterion,
+                "total_pts": item.total_pts, "part_total_pts": part.total_pts}
+               for part, item in quoted]
+    return teacher_policy_issue("per_item_allocation", span.text, targets)
+
+
+def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None):
     from backend.services.part_rubric import PER_PART_POINTS
     from backend.services.math_rubric_plan import (
         _AMOUNT, _DEDUCTION, _FLOOR_RULE, _amount_value, _score_context_clause, _scoring_numeric_text,
@@ -226,7 +317,16 @@ def validate_teacher_point_items(rules, ordinary):
     scope = parts
     labels = [(p, re.compile(_allocation_marker_pattern(p.label), re.I)) for p in parts if p.label]
     anchors = {}
+    ordered_parts = set()
     for source_clause, clause in _allocation_clauses(ordinary, labels):
+        if ordered := _ORDERED_POINTS.fullmatch(source_clause):
+            # Conditional or exceptional awards cannot be verified from a bare list.
+            following = ordinary.partition(source_clause)[2].lstrip(" .;。；\t\r\n")
+            if re.match(r"(?:unless|except|only if|provided that)\b", following, re.I):
+                raise ValueError(f"Clarify which listed targets are subject to the teacher condition in «{source_clause}».")
+            _bind_ordered_award(ordered, scope, anchors)
+            ordered_parts.add(scope[0].id)
+            continue
         clause = re.sub(r"^(?:(?:参考解|标答解法|标答|主)?评分(?:标准|参考|说明)?|主标准|marking scheme|rubric)\s*:\s*",
                         "", clause, flags=re.I)
         # A part heading scopes its subsequent clauses. Internal mathematical
@@ -314,6 +414,18 @@ def validate_teacher_point_items(rules, ordinary):
             # specific allocation, not an entire sentence containing other awards.
             if all(match_source_quote(source_clause, it.source_quote) for _, it in quoted):
                 group = quoted
+        if (not deduction and len(quoted) > 1 and expected > 0
+                and (policy := _distributive_policy(rules, ordinary, quoted, expected))):
+            if allocation_policies is None:
+                raise TeacherPolicyUnresolved([policy])
+            if policy not in allocation_policies:
+                allocation_policies.append(policy)
+            for part, item in quoted:
+                identity = (part.id, item.id)
+                if identity in anchors and anchors[identity][1] != policy["source_quote"]:
+                    raise ValueError(f"Conflicting teacher allocations for {part.id}/{item.id}.")
+                anchors[identity] = (item.criterion, policy["source_quote"])
+            continue
         if group:
             actual = sum((Decimal(str(it.total_pts)) for _, it in group), Decimal(0))
             if actual != expected:
@@ -341,6 +453,9 @@ def validate_teacher_point_items(rules, ordinary):
         if identity in anchors and _words(anchors[identity][0]) != key:
             raise ValueError(f"{p.id}/{item.id}: distinct teacher allocations require distinct scoring items: «{clause}».")
         anchors[identity] = (condition, source_clause.strip())
+    for part in parts:
+        if part.id in ordered_parts and any((part.id, s.id) not in anchors for s in part.steps):
+            raise ValueError(f"{part.id}: the listed awards and other teacher allocations must account for the part budget.")
     return anchors
 
 
@@ -398,7 +513,9 @@ def bind_step_conditions(parts, ordinary, anchors):
                     r"必须|须|要求|只有|仅当|未|缺|漏|不得分|should|must|required|only if|without|unless",
                     condition, re.I
                 )):
-                    raise ValueError(f"{part.id}/{step.id}: quote the teacher's required condition.")
+                    raise ValueError(f"{part.id}/{step.id}: quote the teacher's required condition. "
+                                     "Use required_conditions only for a teacher rule that withholds this step’s credit. "
+                                     "Put ordinary task instructions in criterion and omit that gate.")
                 if condition in unresolved:
                     continue
                 if any(condition in values for identity, values in requirements.items() if identity != key):
@@ -434,9 +551,10 @@ def teacher_awards_match(rules, *, verified_policy_ids=(), verified_policy_check
             return False
     try:
         ordinary = ordinary_criterion(rules.teacher_rubric or "")
-        anchors = validate_teacher_point_items(rules, ordinary)
+        allocation_policies = []
+        anchors = validate_teacher_point_items(rules, ordinary, allocation_policies=allocation_policies)
         verify_teacher_numbers(rules.teacher_rubric or "", rules, rules.total_pts,
-                               anchors=anchors, verified_policy_ids=verified_policy_ids, verified_policy_checks=verified_policy_checks)
+                               anchors=anchors, allocation_policies=allocation_policies, verified_policy_ids=verified_policy_ids, verified_policy_checks=verified_policy_checks)
         conditions, gaps = bind_step_conditions(rules.parts, ordinary, anchors)
         if any(step.required_conditions != conditions.get((part.id, step.id), ())
                for part in rules.parts for step in part.steps) or set(gaps) - set(rules.teacher_gaps):
