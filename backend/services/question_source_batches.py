@@ -149,9 +149,9 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                                      **({"repair_admission": repair_admission} if repair_admission is not None else {}))
         try:
             run = await read(scoped)
-            if (_truncated_submission_page(run, scoped) and repair_admission is not None
-                    and (batch[0] in saved_rereads or await repair_admission("empty_recovery"))):
-                # Count the initial billable read and retain its evidence. The second
+            if repair_admission is not None and _truncated_submission_page(run, scoped):
+                # Each confirmed failed page gets one reread, independently of
+                # semantic empty-response repairs on other pages. The second
                 # policy has a separate durable/cache identity and cannot recurse.
                 runs.append(run)
                 await progress.set_current_step("recognition_recheck", message=f"Retrying truncated submission page {batch[0]}")
@@ -244,8 +244,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             await process(window)
             continue
         scoped = [scoped_request([page]) for page in window]
-        ledger_requests = scoped + [_longer_submission_read(page) for page in scoped] if request.purpose == "submissions" else scoped
-        used = (await service.saved_page_extras(ledger_requests, engine=engine, prompt_version=PROMPT_VERSION,
+        used = (await service.saved_page_extras(scoped, engine=engine, prompt_version=PROMPT_VERSION,
             authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key)
             if hasattr(service, "saved_page_extras") else {"patch": 0, "empty_recovery": 0})
         limits = {"patch": request.policy.max_patches, "empty_recovery": request.policy.max_empty_recoveries}
