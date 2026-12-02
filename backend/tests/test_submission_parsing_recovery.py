@@ -187,7 +187,7 @@ async def test_stopped_or_failed_submissions_recover_completed_answers(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure_mode,edited_after_restart,from_retry", [
     ("503", False, False), ("503", True, False), ("stopped", False, False), ("stopped", False, True),
-    ("503", False, True),
+    ("503", False, True), ("archive-503", False, True),
 ])
 async def test_failed_only_keeps_successful_pages_but_configuration_restart_rereads_all(monkeypatch, failure_mode, edited_after_restart, from_retry):
     import asyncio
@@ -205,6 +205,9 @@ async def test_failed_only_keeps_successful_pages_but_configuration_restart_rere
     from backend.tests.test_recognition_reader import llm
 
     owner, task = _seed_task(with_question=True)
+    archived = failure_mode == "archive-503"
+    if archived:
+        failure_mode = "503"
     across_gap = failure_mode == "503" and from_retry
     snippets = ["Literal answer, including a mistake.", "Second page reasoning."]
     if across_gap:
@@ -266,8 +269,14 @@ async def test_failed_only_keeps_successful_pages_but_configuration_restart_rere
         row = workflow_repository.claim_operation(job, owner_id=owner, worker_id="test", lease_seconds=60)
         await task_facade.run_durable_submission_recognition(LeasedOperation(row, worker_id="test", lease_seconds=60))
 
+    filename, media = "student.pdf", "application/pdf"
+    if archived:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(filename, content)
+        filename, media, content = "class.zip", "application/zip", buffer.getvalue()
     first = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
-        filename="student.pdf", content=content, content_type="application/pdf", registry=registry)
+        filename=filename, content=content, content_type=media, registry=registry)
     if failure_mode == "stopped":
         from backend.services.task_execution import stop_task_run
         with pytest.raises(asyncio.CancelledError):
@@ -341,6 +350,8 @@ async def test_failed_only_keeps_successful_pages_but_configuration_restart_rere
         assert provider.ainvoke_vision.await_count == (initial_reads + 1 if from_retry else 4)
         assert provider.ainvoke.await_count == parsed_before_retry + 1
         assert len(failed_page_images) == 2 and failed_page_images[0] == failed_page_images[1]
+        if archived:
+            assert before["submission_sources"][0]["file_id"] == after["submission_sources"][0]["file_id"]
         if from_retry:
             assert provider.ainvoke_vision.await_args_list[initial_reads].args[1][0].data == failed_page_images[0]
         if across_gap:

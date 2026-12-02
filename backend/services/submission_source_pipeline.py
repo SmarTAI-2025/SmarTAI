@@ -406,6 +406,7 @@ async def _persist_and_register(
     job_attempt: int,
     order_index: int,
     container_file: StoredFile | None = None,
+    prior_archive_members=None,
     operation_lease_token: str | None = None,
 ) -> tuple[str, str]:
     storage = get_storage()
@@ -464,9 +465,14 @@ async def _persist_and_register(
         source_outcome_repository.find_retry_source_id, operation_id=job_id, owner_id=owner_id,
         expected_attempt=job_attempt, order_index=order_index, sha256=expected_sha256,
     )
+    prior_file_id = None
     if retry_source_id is not None:
         previous = await run_in_threadpool(source_outcome_repository.get_source, retry_source_id, owner_id=owner_id)
-        candidate = await run_in_threadpool(get_file, file_id=previous.stored_file_id, owner_id=owner_id)
+        prior_file_id = previous.stored_file_id
+    elif container_file is not None and prior_archive_members:
+        prior_file_id = prior_archive_members.get((order_index, raw.filename, expected_sha256))
+    if prior_file_id:
+        candidate = await run_in_threadpool(get_file, file_id=prior_file_id, owner_id=owner_id)
         if (candidate is not None and candidate.assignment_id == task_id
                 and candidate.sha256 == expected_sha256 and candidate.availability_status == "available"
                 and candidate.kind == recovered_kind):
@@ -606,6 +612,7 @@ async def prepare_submission_sources(
     recognition_reader=None,
     reuse_source=None,
     on_source_ready: Callable[[PreparedSubmissionSource], Awaitable[None]] | None = None,
+    prior_archive_members=None,
     source_concurrency: int = 1,
 ) -> list[PreparedSubmissionSource]:
     """Persist originals, then OCR/read each source without batch-wide collapse."""
@@ -712,6 +719,7 @@ async def prepare_submission_sources(
                 job_id=job_id,
                 job_attempt=job_attempt,
                 order_index=order_index,
+                prior_archive_members=prior_archive_members,
                 container_file=container_file,
                 operation_lease_token=operation_lease_token,
             )

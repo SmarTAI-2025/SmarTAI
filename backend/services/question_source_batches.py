@@ -37,7 +37,11 @@ async def read_with_truncation_recovery(service, request, content, *, reserve_re
     """Recover a confirmed truncated teacher material read once, preserving the original usage and evidence."""
     from backend.services.recognition_runs import TEACHER_OCR_PURPOSES, TRUNCATED_READ_RETRY, truncated_visual_read_limits
 
-    run = await service.run(request, content, **options)
+    run = await service.run(request, content, reuse_retained_source=True, **options)
+    if run.safe_error_code == "provider_submit_uncertain" and getattr(run, "retained_source_after_patch", False):
+        # Only the source consumer advances. Preserve the pending receipt, unknown
+        # usage, original text and confidence warnings in the durable operation.
+        return replace(run, status="completed" if run.current_usage.total_calls else "already_done", safe_error_code=None)
     if (request.purpose not in TEACHER_OCR_PURPOSES or options.get("retry_key") or not request.policy.enable_repair
             or run.status != "needs_review" or run.safe_error_code or not run.assembly
             or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
@@ -113,13 +117,19 @@ def _longer_submission_read(request):
 async def read_question_pdf_batches(*, service, request, content, engine, total_pages, reporter, binding=None,
                                     allow_native_partial=False, retry_key=None, acknowledge_pending_retry=False,
                                     timeout_profile=None, allow_partial=False, on_pages=None, output_targets=None,
-                                    include_program_native=False):
+                                    include_program_native=False, prior_page_runs=()):
     requested = request.pages or list(range(1, total_pages + 1))
     image = request.source.content_type.startswith("image/")
     incremental = engine is not None and (on_pages is not None or image)
     batches = [requested[offset:offset + 12] for offset in range(0, len(requested), 12)]
     runs, documents, pages = [], [], {}
     failed_pages, unprocessed_pages, page_errors, failure_codes = set(), set(), [], []
+
+    restored = {}
+    if (prior_page_runs and retry_key and request.purpose == "submissions" and not image
+            and incremental and request.policy.execution_scope):
+        from backend.services.submission_page_recovery import completed_submission_pages
+        restored = await completed_submission_pages(service.store.storage, request, prior_page_runs, requested)
 
     panel_pages = set()
     def scoped_request(batch):
@@ -138,6 +148,8 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         await progress.set_current_step("recognition_document_batch", message=(
             f"Reading source pages {batch[0]}–{batch[-1]}; {len(pages)}/{len(requested)} pages completed"))
         async def read(page_request):
+            if len(batch) == 1 and batch[0] in restored:
+                return restored[batch[0]]
             return await read_with_truncation_recovery(service, page_request, content,
                                      reserve_recovery=None if batch[0] in saved_rereads else repair_admission, engine=engine, prompt_version=PROMPT_VERSION,
                                      authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
@@ -145,9 +157,9 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                                      **({"repair_admission": repair_admission} if repair_admission is not None else {}))
         try:
             run = await read(scoped)
-            if (_truncated_submission_page(run, scoped) and repair_admission is not None
-                    and (batch[0] in saved_rereads or await repair_admission("empty_recovery"))):
-                # Count the initial billable read and retain its evidence. The second
+            if repair_admission is not None and _truncated_submission_page(run, scoped):
+                # Each confirmed failed page gets one reread, independently of
+                # semantic empty-response repairs on other pages. The second
                 # policy has a separate durable/cache identity and cannot recurse.
                 runs.append(run)
                 await progress.set_current_step("recognition_recheck", message=f"Retrying truncated submission page {batch[0]}")
@@ -240,8 +252,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             await process(window)
             continue
         scoped = [scoped_request([page]) for page in window]
-        ledger_requests = scoped + [_longer_submission_read(page) for page in scoped] if request.purpose == "submissions" else scoped
-        used = (await service.saved_page_extras(ledger_requests, engine=engine, prompt_version=PROMPT_VERSION,
+        used = (await service.saved_page_extras(scoped, engine=engine, prompt_version=PROMPT_VERSION,
             authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key)
             if hasattr(service, "saved_page_extras") else {"patch": 0, "empty_recovery": 0})
         limits = {"patch": request.policy.max_patches, "empty_recovery": request.policy.max_empty_recoveries}

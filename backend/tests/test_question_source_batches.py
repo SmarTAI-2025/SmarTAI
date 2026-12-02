@@ -247,6 +247,35 @@ async def test_non_question_pdf_sources_enumerate_every_page_and_emit_saved_page
 
 
 @pytest.mark.asyncio
+async def test_confirmed_submission_truncation_uses_one_larger_read_and_reuses_both_pages(tmp_path):
+    from backend.recognition.models import RecognitionCandidateV1
+    from backend.services.recognition_runs import RecognitionRunService
+    from backend.tests.test_recognition_response_deadlines import AdmittedEngine
+
+    agent, req, data, results = setup(tmp_path, pdf=True, pages=2)
+    req = req.model_copy(update={"purpose": "submissions"})
+    calls = []
+
+    async def recognize(unit):
+        calls.append((unit.page_number, unit.max_output_tokens))
+        clipped = unit.page_number == 2 and unit.max_output_tokens < 27_000
+        return RecognitionCandidateV1(
+            kind="vision", provider_route_id="selected", input_tokens=10,
+            status="empty" if clipped else "ok", text="" if clipped else f"Q{unit.page_number}. x = -2",
+            output_tokens=unit.max_output_tokens if clipped else 10, finish_reason="length" if clipped else "stop",
+        )
+
+    agent.engine.recognize = recognize
+    options = dict(service=RecognitionRunService(store=results.store, capacity=agent.capacity),
+                   request=req, content=data, engine=AdmittedEngine(agent.engine), total_pages=2,
+                   reporter=ProgressReporter("truncated-scan"), on_pages=AsyncMock(), allow_partial=True)
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**options)
+        assert sorted(calls) == [(1, 8192), (2, 8192), (2, 32768)]
+        assert summary["coverage"]["processed_pages"] == [1, 2]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["success", "still_truncated", "uncertain", "exhausted", "resume"])
 async def test_submission_truncation_rereads_only_the_confirmed_failed_page(recovery):
     calls = []
@@ -274,8 +303,8 @@ async def test_submission_truncation_rereads_only_the_confirmed_failed_page(reco
         reporter=ProgressReporter("truncated-page"), allow_partial=True, on_pages=AsyncMock())
     assert calls.count((1, False)) == calls.count((2, False)) == 1
     assert (1, True) not in calls
-    assert calls.count((2, True)) == int(recovery in {"success", "still_truncated", "resume"})
-    if recovery in {"success", "resume"}:
+    assert calls.count((2, True)) == int(recovery != "uncertain")
+    if recovery in {"success", "exhausted", "resume"}:
         assert summary["coverage"]["processed_pages"] == [1, 2]
         assert not summary["error_code"]
     else:
@@ -283,6 +312,32 @@ async def test_submission_truncation_rereads_only_the_confirmed_failed_page(reco
         assert summary["error_code"] == code
         if recovery != "uncertain":
             assert summary["page_diagnostics"]["page_errors"] == [{"page": 2, "error_code": code, "status_code": None}]
+
+
+@pytest.mark.asyncio
+async def test_three_independent_length_failures_get_one_reread_each_even_when_empty_repairs_are_used():
+    calls = []
+    async def run(scoped, *_args, **_kwargs):
+        page, = scoped.pages
+        longer = scoped.policy.version == "submission-truncated-page-v1"
+        calls.append((page, longer))
+        result = fake_result([page])
+        if page <= 3 and not longer:
+            result.assembly.document.pages = []
+            result.assembly.document.coverage.processed_pages = []
+            result.assembly.document.coverage.failed_pages = [page]
+            result.assembly.raw.read_batch.units = [SimpleNamespace(page_numbers=[page],
+                submission_may_exist=False, candidate=SimpleNamespace(status="empty", safe_error_code=None,
+                                                                       finish_reason="length"))]
+        return result
+
+    service = SimpleNamespace(run=run, saved_page_extras=AsyncMock(return_value={"patch": 0, "empty_recovery": 2}))
+    _, summary = await read_question_pdf_batches(service=service, request=request(b"pdf").model_copy(
+        update={"purpose": "submissions"}), content=b"pdf", engine=SimpleNamespace(), total_pages=4,
+        reporter=ProgressReporter("independent-length"), allow_partial=True, on_pages=AsyncMock())
+    assert sorted(calls) == [(1, False), (1, True), (2, False), (2, True),
+                             (3, False), (3, True), (4, False)]
+    assert summary["coverage"]["processed_pages"] == [1, 2, 3, 4]
 
 
 @pytest.mark.asyncio
@@ -438,7 +493,7 @@ async def test_submission_image_retries_confirmed_truncation_with_longer_budget(
                 route=StageProviderRoute(route_id="selected", kind="llm", provider=None))
     for fresh in (True, False):
         read = await question_sources.read_question_source(**args)
-        assert limits == [8192, 16384]
+        assert limits == [8192, 32768]
         assert read.text == "Q1. x = -2"
         assert read.recognition["coverage"]["processed_pages"] == [1]
         assert len(read.recognition["operation_ids"]) == 2
