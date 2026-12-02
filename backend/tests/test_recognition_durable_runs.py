@@ -238,13 +238,16 @@ async def test_explicit_retry_reuses_successful_pages_without_replaying_on_refre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("purpose,total_budget,retry_limit", [
-    ("submissions", 32768, 8192),
-    ("submissions", 6000, 6000),
-    ("problems", 32768, 8192),
+@pytest.mark.parametrize("purpose,total_budget,retry_limit,finish", [
+    ("submissions", 32768, 8192, "length"),
+    ("submissions", 6000, 6000, "length"),
+    ("problems", 32768, 8192, "length"),
+    ("reference", 32768, 8192, "length"),
+    ("reference", 6000, 6000, "length"),
+    ("reference", 32768, 4096, "refused"),
 ])
 async def test_explicit_retry_spends_more_only_on_a_truncated_visual_read(
-    tmp_path, purpose, total_budget, retry_limit,
+    tmp_path, purpose, total_budget, retry_limit, finish,
 ):
     service, req, data, engine = runner(tmp_path, pdf=True, pages=2)
     req = req.model_copy(update={"purpose": purpose, "policy": RecognitionPolicyV1(
@@ -253,10 +256,10 @@ async def test_explicit_retry_spends_more_only_on_a_truncated_visual_read(
 
     async def read(unit):
         engine.reads.append(unit)
-        truncated = unit.page_number == 2 and unit.max_output_tokens == 4096
+        failed_first_read = unit.page_number == 2 and len(engine.reads) == 2
         return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=10,
-            status="empty" if truncated else "ok", text="" if truncated else f"Q{unit.page_number}. x = -2",
-            output_tokens=4096 if truncated else 2, finish_reason="length" if truncated else "stop")
+            status="empty" if failed_first_read else "ok", text="" if failed_first_read else f"Q{unit.page_number}. x = -2",
+            output_tokens=4096 if failed_first_read else 2, finish_reason=finish if failed_first_read else "stop")
 
     engine.recognize = read
     first = await run(service, req, data, engine)
@@ -342,14 +345,15 @@ def test_durable_budget_pending_unknown_duplicate_and_limits():
         operation_usage(done, now=float("nan"))
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", ["problems", "reference"])
 @pytest.mark.parametrize("finish,token_budget,expected_calls", [
     ("length", 32768, 3), ("refused", 32768, 2), ("length", 9000, 2),
 ])
-async def test_question_read_recovers_confirmed_truncation_once_and_preserves_other_pages(tmp_path, finish, token_budget, expected_calls):
+async def test_question_material_read_recovers_confirmed_truncation_once_and_preserves_other_pages(tmp_path, purpose, finish, token_budget, expected_calls):
     from backend.services.question_source_batches import read_with_truncation_recovery
 
     service, req, data, engine = runner(tmp_path, pdf=True, pages=2)
-    req = req.model_copy(update={"purpose": "problems", "policy": RecognitionPolicyV1(force_visual=True, max_patches=0, max_output_tokens=token_budget)})
+    req = req.model_copy(update={"purpose": purpose, "policy": RecognitionPolicyV1(force_visual=True, max_patches=0, max_output_tokens=token_budget)})
 
     async def read(unit):
         engine.reads.append(unit)

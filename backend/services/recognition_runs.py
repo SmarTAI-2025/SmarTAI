@@ -311,7 +311,7 @@ class RecognitionRunService:
         retries = {key: _retry_hash(key, retry_key)
                    for key in hashes} if retry_key is not None else {}
         automatic = {key: _retry_hash(key, TRUNCATED_READ_RETRY) for key, req in zip(hashes, requests)
-                     if retry_key is None and req.purpose == "problems" and req.policy.enable_repair}
+                     if retry_key is None and req.purpose in {"problems", "reference"} and req.policy.enable_repair}
         rows = await run_in_threadpool(self.repository.find_operations_by_hashes,
             assignment_id=assignment_id, owner_id=authorized_owner_id, operation_type=OPERATION_TYPE,
             input_hashes=hashes + list(retries.values()) + list(automatic.values()))
@@ -431,7 +431,7 @@ class RecognitionRunService:
             truncated_key = _truncated_locator_key(row)
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
-            if (request.purpose in {"problems", "submissions"} and row.status == "needs_review"
+            if (request.purpose in {"problems", "reference", "submissions"} and row.status == "needs_review"
                     and caps is not None and caps.bounded_output_tokens):
                 restored = await self._restored(row, request, identity, status="needs_review")
                 if keys := truncated_visual_read_keys(restored.assembly):
