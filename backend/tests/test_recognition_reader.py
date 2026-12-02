@@ -222,3 +222,17 @@ async def test_local_capacity_failure_stays_unsent_and_retryable_through_ocr_ada
     assert is_retryable_background_error(exc.value.code)
     assert source_diagnostic_is_valid("parse_failed", exc.value.code, "ocr")
     assert provider.ainvoke_vision.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_code_fidelity_prompt_only_for_submissions_with_programming_questions():
+    provider, ordinary = llm()
+    programming = LLMRecognitionEngine(provider, route_id="owner-route", fingerprint="frozen",
+                                       programming_questions={"4": "python"})
+    marker = "compare those tokens with the image line by line"
+    for engine, purpose, expected in [(programming, "submissions", True), (programming, "problems", False),
+                                      (ordinary, "submissions", False)]:
+        await engine.recognize(request(purpose=purpose))
+        prompt = provider.ainvoke_vision.await_args.args[0]
+        assert (marker in prompt) is expected
+    assert programming.capabilities.fingerprint != ordinary.capabilities.fingerprint
