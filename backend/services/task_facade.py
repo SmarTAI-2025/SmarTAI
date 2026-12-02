@@ -3216,7 +3216,7 @@ async def _restore_legacy_native_result(result, problems, task_id, owner_id):
     return await recover_native_submission_result(source, problems, result)
 
 
-def _reusable_submission_results(*, owner_id, task_id, payload, questions, include_incomplete=False):
+def _reusable_submission_results(*, owner_id, task_id, payload, questions, include_incomplete=False, page_runs=None, archive_members=None):
     """Load verified source results from an explicit failed-item retry lineage.
 
     Incomplete results are opt-in for per-question retry or manual recovery.
@@ -3246,9 +3246,12 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
             previous_results.extend(_load_submission_results(artifact))
         # A batch write can fail after each paid parse was durably saved.
         # Follow only the explicit retry lineage; unrelated runs must not be reused.
-        source_files = {source.id: source.stored_file_id for source in
-            source_outcome_repository.list_sources(operation_id=previous.id,
-                owner_id=owner_id, attempt=identity[1])}
+        sources = source_outcome_repository.list_sources(operation_id=previous.id,
+            owner_id=owner_id, attempt=identity[1])
+        source_files = {source.id: source.stored_file_id for source in sources}
+        if archive_members is not None:
+            for source in sources:
+                archive_members.setdefault((source.order_index, source.original_name, source.sha256), source.stored_file_id)
         for unit_artifact in ([] if artifact is not None else reversed(artifacts)):
             if unit_artifact.kind != "submission_source_parse_v1":
                 continue
@@ -3259,8 +3262,16 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
                     previous_results.append(result)
         from backend.services.submission_incremental import invalidate_answer_units
         from backend.services.submission_source_state import load_source_states
+        states = load_source_states(previous)
+        if page_runs is not None:
+            for source in sources:
+                state = states.get(source.stored_file_id, {})
+                if state.get("source_id") == source.id:
+                    for operation_id in state.get("page_operation_ids", ()):
+                        page_runs.setdefault((source.original_name, source.sha256), {}).setdefault(
+                            (operation_id, source.stored_file_id), None)
         invalidations = {state["source_id"]: state.get("invalidated_question_ids", [])
-                         for state in load_source_states(previous).values()}
+                         for state in states.values()}
         results.extend(invalidate_answer_units(result, invalidations.get(result.source_id, []))
                        for result in previous_results)
         origin = (previous.payload or {}).get("retry_from")
@@ -3271,6 +3282,10 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
         stored = file_repository.get_file(file_id=result.stored_file_id, owner_id=owner_id)
         if stored is not None and stored.assignment_id == task_id:
             key = (result.filename, stored.sha256)
+            if page_runs is not None:
+                recognition = result.student.get("recognition") or {}
+                for operation_id in recognition.get("operation_ids", ()):
+                    page_runs.setdefault(key, {}).setdefault((operation_id, result.stored_file_id), None)
             newer = reusable.get(key)
             if newer is None:
                 reusable[key] = result
@@ -3578,11 +3593,13 @@ async def run_task_submission_parsing(
                     blocked_source_ids.add(inflight)
 
             async def read_submission_source(raw, stored_file_id):
-                async def save_pages(diagnostics):
+                async def save_pages(diagnostics, operation_ids=()):
                     if diagnostics is not None:
                         await save_source_state(source_contexts[(stored_file_id, raw.filename)], stored_file_id,
-                            page_diagnostics=diagnostics)
+                            page_diagnostics=diagnostics, **({"page_operation_ids": operation_ids} if operation_ids else {}))
 
+                prior = (prior_page_runs.get((raw.filename, hashlib.sha256(raw.content).hexdigest()))
+                         if prior_page_runs else None)
                 try:
                     read = await read_question_source(
                         owner_id=owner_id, task_id=task_id, content=raw.content, filename=raw.filename,
@@ -3598,16 +3615,20 @@ async def run_task_submission_parsing(
                         programming_questions=programming_questions,
                         **({"include_program_native": True} if literal_targets else {}),
                         **({"output_targets": output_targets} if output_targets else {}),
+                        **({"prior_page_runs": tuple(prior)} if prior else {}),
                         on_pages=lambda pages: on_saved_pages(raw, stored_file_id, pages),
                     )
                 except DomainError as exc:
                     await save_pages((exc.details or {}).get("page_diagnostics"))
                     raise
-                await save_pages((read.recognition or {}).get("page_diagnostics"))
+                summary = read.recognition or {}
+                await save_pages(summary.get("page_diagnostics"), summary.get("operation_ids"))
                 return read
 
+            prior_page_runs, prior_archive_members = {}, {}
             retry_results = _reusable_submission_results(
-                owner_id=owner_id, task_id=task_id, payload=frozen, questions=questions, include_incomplete=True)
+                owner_id=owner_id, task_id=task_id, payload=frozen, questions=questions, include_incomplete=True,
+                page_runs=prior_page_runs, archive_members=prior_archive_members)
             retry_results = {key: await _restore_legacy_native_result(result, problem_data, task_id, owner_id)
                              for key, result in retry_results.items()}
             reusable = {key: result for key, result in retry_results.items()
@@ -3979,6 +4000,7 @@ async def run_task_submission_parsing(
                     owner_id=owner_id, task_id=task_id, job_id=job_id, job_attempt=job_attempt,
                     operation_lease_token=leased_operation.lease_token if leased_operation is not None else None,
                     ocr_skill=None, recognition_reader=read_submission_source, reuse_source=reuse_source,
+                    prior_archive_members=prior_archive_members,
                     recovered_ocr_text_by_source=recovered_ocr_text, blocked_ocr_source_ids=blocked_source_ids,
                     vision_unavailable_code=None if route.is_baidu_ocr or vision is not None else "provider_vision_not_supported",
                     reporter=reporter, on_source_ready=on_source_ready,

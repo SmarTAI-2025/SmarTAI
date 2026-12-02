@@ -113,13 +113,19 @@ def _longer_submission_read(request):
 async def read_question_pdf_batches(*, service, request, content, engine, total_pages, reporter, binding=None,
                                     allow_native_partial=False, retry_key=None, acknowledge_pending_retry=False,
                                     timeout_profile=None, allow_partial=False, on_pages=None, output_targets=None,
-                                    include_program_native=False):
+                                    include_program_native=False, prior_page_runs=()):
     requested = request.pages or list(range(1, total_pages + 1))
     image = request.source.content_type.startswith("image/")
     incremental = engine is not None and (on_pages is not None or image)
     batches = [requested[offset:offset + 12] for offset in range(0, len(requested), 12)]
     runs, documents, pages = [], [], {}
     failed_pages, unprocessed_pages, page_errors, failure_codes = set(), set(), [], []
+
+    restored = {}
+    if (prior_page_runs and retry_key and request.purpose == "submissions" and not image
+            and incremental and request.policy.execution_scope):
+        from backend.services.submission_page_recovery import completed_submission_pages
+        restored = await completed_submission_pages(service.store.storage, request, prior_page_runs, requested)
 
     panel_pages = set()
     def scoped_request(batch):
@@ -144,7 +150,9 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                                      acknowledge_pending_retry=acknowledge_pending_retry,
                                      **({"repair_admission": repair_admission} if repair_admission is not None else {}))
         try:
-            run = await read(scoped)
+            run = restored.get(batch[0]) if len(batch) == 1 else None
+            if run is None:
+                run = await read(scoped)
             if (_truncated_submission_page(run, scoped) and repair_admission is not None
                     and (batch[0] in saved_rereads or await repair_admission("empty_recovery"))):
                 # Count the initial billable read and retain its evidence. The second

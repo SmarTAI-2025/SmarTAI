@@ -167,7 +167,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                                allow_vision=None, binding=None, retry_key=None, acknowledge_pending_retry=False,
                                timeout_profile=None, execution_scope=None, allow_partial=False, on_pages=None,
                                media_slot_timeout_seconds: float | None = 10, programming_questions=None, output_targets=None,
-                               include_program_native=False):
+                               include_program_native=False, prior_page_runs=()):
     from backend.services.source_files import persist_problem_source
 
     scope = question_recognition_options(options, extraction_hint=extraction_hint)
@@ -266,6 +266,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                     acknowledge_pending_retry=acknowledge_pending_retry,
                     timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages, output_targets=output_targets,
                     include_program_native=include_program_native,
+                    **({"prior_page_runs": prior_page_runs} if prior_page_runs else {}),
                 )
             except RecognitionError as exc:
                 if not allow_vision and exc.code in {"visual_capability_unavailable", "ocr_empty_result"}:
