@@ -50,7 +50,7 @@ def grading_steps(rows, run):
 
 def distinct_scoring_cases(problem, originals, cases):
     if not frozen_programming_steps(problem):
-        return originals, cases
+        return originals, cases, list(range(1, len(cases) + 1))
     from backend.services.programming_test_contract import ProgrammingCaseError, case_input_key
     from backend.services.programming_runs import _reference
     from backend.services.python_source_encoding import python_execution_source
@@ -60,8 +60,8 @@ def distinct_scoring_cases(problem, originals, cases):
     def expectation(case):
         return (case.expected_return if case.io_mode == "function" else case.expected_output,
                 case.comparison, case.abs_tol, case.rel_tol)
-    positions, kept_originals, kept = {}, [], []
-    for original, case in zip(originals, cases, strict=True):
+    positions, kept_originals, kept, source_positions = {}, [], [], []
+    for number, (original, case) in enumerate(zip(originals, cases, strict=True), 1):
         key = case_input_key(problem.stem, case, reference=reference)
         if key in positions:
             index = positions[key]
@@ -70,11 +70,13 @@ def distinct_scoring_cases(problem, originals, cases):
                 raise ProgrammingCaseError("The same input has conflicting expected results.", issue="conflicting_expectations")
             if case.source == "teacher" and previous.source != "teacher":
                 kept_originals[index], kept[index] = original, case
+                source_positions[index] = number
         else:
             positions[key] = len(kept)
             kept_originals.append(original)
             kept.append(case)
-    return kept_originals, kept
+            source_positions.append(number)
+    return kept_originals, kept, source_positions
 
 
 def suite_award(maximum, report):
@@ -90,9 +92,9 @@ def _suite_case_awards(maximum, run, language):
     from backend.skills.programming_evidence import _failure_reason, _STUDENT_FAILURES
 
     report = run.report
-    positions = (getattr(run, "domain_review", None) or {}).get("positions")
+    positions = getattr(run, "source_positions", ()) or (getattr(run, "domain_review", None) or {}).get("positions")
     subtotal, passed = Decimal(0), 0
-    awards, failed = [], []
+    awards = []
     for index, result in enumerate(report.results):
         number = positions[index] if positions else index + 1
         label = f"样例 {number}" if language == "zh" else f"Case {number}"
@@ -101,12 +103,11 @@ def _suite_case_awards(maximum, run, language):
         if not result.passed:
             reason = _STUDENT_FAILURES[_failure_reason(result)][0 if language == "zh" else 1]
             label = f"{label}（{reason}）" if language == "zh" else f"{label} ({reason})"
-            failed.append(label)
         # Allocate display rounding cumulatively so the case awards match the suite subtotal.
         awards.append(ScoreAward(item_id=f"case-{number}", desc=label,
                                  points=float(points - subtotal), is_correct=result.passed))
         subtotal = points
-    return awards, failed
+    return awards
 
 
 def settle_test_award(output, rows, run, language):
@@ -125,13 +126,11 @@ def settle_test_award(output, rows, run, language):
             award.score = suite_award(step.total_pts, run.report)
             award.is_correct = award.score == step.total_pts
             award.deduction_basis = None
-            award.desc = (f"测试通过 {run.report.passed_count}/{run.report.total_count}，本项得 {award.score:g}/{step.total_pts:g} 分。"
-                          if language == "zh" else
-                          f"Tests passed {run.report.passed_count}/{run.report.total_count}; awarded {award.score:g}/{step.total_pts:g} points.")
-            award.awards, failed = _suite_case_awards(step.total_pts, run, language)
-            if failed:
-                award.desc += (" 失败样例：" + "、".join(failed) if language == "zh"
-                               else " Failed cases: " + ", ".join(failed) + ".")
+            from backend.services.programming_judge_results import VERDICTS, verdict_summaries
+            from backend.skills.programming_evidence import _failure_reason
+            verdicts = ("AC" if case.passed else VERDICTS[_failure_reason(case)] for case in run.report.results)
+            award.desc = verdict_summaries(verdicts)["zh" if language == "zh" else "en"]
+            award.awards = _suite_case_awards(step.total_pts, run, language)
     output.steps = [awards[index] for index in sorted(awards)]
     output.score = float(sum((Decimal(str(step.score)) for step in output.steps), Decimal(0)))
 

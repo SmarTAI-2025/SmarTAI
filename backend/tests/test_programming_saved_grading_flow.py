@@ -31,7 +31,7 @@ def exercise_saved_grading_flow(monkeypatch, *, io_mode, native_filename=None):
     path = f"/tasks/{task}/problems/q1"
     def revision():
         return workflow_repository.get_live_workflow(task, owner_id=owner).workflow_revision
-    old = {"source": "teacher", "io_mode": io_mode, "input": "2、3", "expected_output": "5"}
+    old = {"source": "teacher", "visibility": "hidden" if io_mode == "function" else "example", "io_mode": io_mode, "input": "2、3", "expected_output": "5"}
     if io_mode == "function":
         old.update(function_name="add", function_args=[2, 3], expected_return="5")
         stem = "实现 def add(a,b):"
@@ -131,4 +131,36 @@ def exercise_saved_grading_flow(monkeypatch, *, io_mode, native_filename=None):
     else:
         assert executed.call_args.args[1][0].input == "3 4"
         assert (row["actual_output"], row["return_value"], row["stdout"]) == ("7\n", None, "7\n")
+    url = f"/tasks/{task}/result"
+    teacher_payload = client.get(url, headers=headers)
+    assert teacher_payload.status_code == 200, teacher_payload.text
+    correction, = teacher_payload.json()["results"][0]["corrections"]
+    assert correction["programming_judge_available"] and "programming_judge" not in correction
+    detail_url = f"{url}/{correction['result_id']}/programming-cases"
+    def forbid_class_read(*args, **kwargs):
+        pytest.fail("expanding one correction must not retrieve the class")
+    monkeypatch.setattr(grading_repository, "list_results_for_run", forbid_class_read)
+    monkeypatch.setattr(grading_repository, "list_events", forbid_class_read)
+    monkeypatch.setattr(task_facade, "get_task", forbid_class_read)
+    detail = client.get(detail_url, headers=headers)
+    assert detail.status_code == 200, detail.text
+    judge = detail.json()["programming_judge"]
+    case, = judge["cases"]
+    assert judge["total_count"] == 1 and case["verdict"] == "AC"
+    assert case["expected"] == "7" and case["actual"] == row["actual_output"]
+    assert case["visibility"] == old["visibility"]
+    assert ("stdout" in case) == (io_mode == "function")
+    assert client.get(f"{url}/unknown-result/programming-cases", headers=headers).status_code == 404
+    from backend.auth import get_task_user
+    from backend.models import User
+    monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
+                        lambda: User(id=owner, username="limited-demo", auth_scope="frontier_demo"))
+    guest = client.get(detail_url, headers=headers).json()["programming_judge"]
+    assert (guest == judge if io_mode == "stdin" else guest is None)
+    monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
+                        lambda: User(id="other-owner", username="unrelated"))
+    assert client.get(detail_url, headers=headers).status_code == 404
+    monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
+                        lambda: User(id=owner, username="student", role="student"))
+    assert client.get(detail_url, headers=headers).status_code == 403
     return row

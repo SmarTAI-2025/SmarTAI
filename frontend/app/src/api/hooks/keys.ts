@@ -11,6 +11,7 @@ export const taskKeys = {
   stemSaves: (taskId: string) => ["tasks", "stem-saves", taskId] as const,
   state: (taskId: string) => ["tasks", "state", taskId] as const,
   result: (taskId: string) => ["tasks", "result", taskId] as const,
+  programmingCases: (taskId: string, resultId: string) => ["tasks", "result", taskId, "programming-cases", resultId] as const,
   finalization: (taskId: string) => ["tasks", "finalization", taskId] as const,
   artifacts: (taskId: string) => ["tasks", "artifacts", taskId] as const,
   comments: (taskId: string) => ["tasks", "comments", taskId] as const,

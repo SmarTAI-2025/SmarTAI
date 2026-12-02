@@ -13,6 +13,7 @@ import json
 import math
 import re
 import uuid
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -74,14 +75,18 @@ class ProgrammingEvidence:
     case_ids: tuple[str, ...] = ()
     source_language: str | None = None
     domain_review: dict | None = None
+    source_positions: tuple[int, ...] = ()
 
 
-def _saved(run_id, manifest, owner, *, auxiliary_events=None):
+def _saved(run_id, manifest, owner, *, auxiliary_events=None, kinds=None):
     # Failed-only manifests carry small source references. Keep large output
     # and every case observation exactly once, in the originating run.
     records = {}
     references = manifest.get("programming_artifacts") or {}
-    kinds = _REUSABLE
+    if kinds is None:
+        kinds = _REUSABLE
+    else:
+        references = {key: ref for key, ref in references.items() if ref.get("kind") in kinds}
     if auxiliary_events is not None:
         kinds = (AUXILIARY,)
         references = {key: ref for key, ref in references.items() if ref.get("kind") == AUXILIARY}
@@ -482,7 +487,37 @@ def _domain_review(state, plan_key):
     return state.domain_reviews[plan_key]
 
 
-async def _checked_case_inputs(state, plan_key, problem, originals, cases, provider=None, reporter=None):
+def prepared_case_positions(prepared, domain_review=None, *, frozen_question=None):
+    """Use the original question's numbering, including on receipts created before it was persisted."""
+    cases = prepared["cases"]
+    positions = prepared.get("source_positions")
+    if positions is None:
+        audit = domain_review or {}
+        source = frozen_question or {}
+        originals = source.get("test_cases") or []
+        if len(originals) > len(cases) + len(audit.get("excluded") or []):
+            from backend.services.programming_test_contract import adapt_programming_cases
+            # The former deduplicator retained the first equivalent case of the winning
+            # source (teacher takes precedence). Match the full prepared case, before binding.
+            by_case = defaultdict(deque)
+            for number, case in enumerate(adapt_programming_cases(source["stem"], originals), 1):
+                by_case[case.model_dump_json()].append(number)
+            positions = []
+            for row in cases:
+                matches = by_case[TestCase.model_validate(row).model_dump_json()]
+                if not matches:
+                    raise ValueError("programming_case_position_invalid")
+                positions.append(matches.popleft())
+        else:
+            positions = audit.get("positions", list(range(1, len(cases) + 1)))
+    if (not isinstance(positions, list) or len(positions) != len(cases)
+            or any(type(n) is not int or not 1 <= n <= 50 for n in positions)
+            or len(set(positions)) != len(positions)):
+        raise ValueError("programming_case_position_invalid")
+    return positions
+
+
+async def _checked_case_inputs(state, plan_key, problem, originals, cases, source_positions, provider=None, reporter=None):
     from backend.services.programming_input_domain import input_domain
     from backend.services.programming_rubric import frozen_programming_steps
     domains = ["teacher" if problem.test_cases and c.source == "teacher" else input_domain(problem, c)
@@ -508,7 +543,7 @@ async def _checked_case_inputs(state, plan_key, problem, originals, cases, provi
         async with observe_auxiliary_request(reporter, provider):
             domains = await review_input_domains(problem, cases, domains, provider, reporter=reporter)
     candidates, kept, positions = [], [], []
-    for position, (original, case, status) in enumerate(zip(originals, cases, domains, strict=True), 1):
+    for position, original, case, status in zip(source_positions, originals, cases, domains, strict=True):
         if status != "teacher":
             candidates.append({"position": position, "domain": status,
                                "original": original.model_dump(mode="json", exclude_unset=True)})
@@ -530,7 +565,7 @@ async def _checked_case_inputs(state, plan_key, problem, originals, cases, provi
         state.domain_reviews[plan_key] = summary if excluded else None
         if withheld:
             raise ValueError("programming_input_domain_unverified")
-    return kept
+    return kept, positions
 
 
 async def _prepare(state, problem, provider, generate, execute, reporter):
@@ -583,9 +618,10 @@ async def _prepare(state, problem, provider, generate, execute, reporter):
             if not cases or len(cases) > 50 or any(not c.sandbox_feasible for c in cases):
                 raise ValueError("programming_cases_unavailable")
             from backend.services.programming_rubric import distinct_scoring_cases
-            originals, cases = distinct_scoring_cases(problem, originals, cases)
+            originals, cases, positions = distinct_scoring_cases(problem, originals, cases)
             try:
-                cases = await _checked_case_inputs(state, key, problem, originals, cases, state.provider or provider, reporter)
+                cases, positions = await _checked_case_inputs(state, key, problem, originals, cases, positions,
+                                                             state.provider or provider, reporter)
             except (PermanentLLMError, TransientLLMError, StructuredOutputInvalidError, StructuredOutputBoundsError) as exc:
                 # Preparation runs before per-student fan-out. Reuse the
                 # programming failure policy, including critical write errors.
@@ -625,7 +661,7 @@ async def _prepare(state, problem, provider, generate, execute, reporter):
         except (IsolatedRunnerUnavailable, HostCodeExecutionDisabled, TimeoutError) as exc:
             state.failures[key] = exc.reason if isinstance(exc, NativeBuildUnavailable) else "programming_execution_unavailable"
             return key, [], state.failures[key]
-        state.store(PREPARED, key, {"q_id": problem.q_id, "cases": data, "suite_hash": digest(data),
+        state.store(PREPARED, key, {"q_id": problem.q_id, "cases": data, "suite_hash": digest(data), "source_positions": positions,
                                     "reference_checked": bool(reference), "reference_derived_expectations": derive_expectations})
         return key, cases, ""
 
@@ -799,6 +835,9 @@ async def evidence_for_answer(*, problem: ProblemInfo, answer: StudentAnswerInfo
     if reason:
         return ProgrammingEvidence("unsupported" if reason == "programming_mode_unsupported" else "unavailable",
                                    code, [], reason=reason, domain_review=domain_review)
+    positions = prepared_case_positions(state.read(plan_key, PREPARED), domain_review,
+                                        frozen_question={"stem": problem.stem, "test_cases": problem.test_cases})
+    prepared_cases_sha = digest([c.model_dump(mode="json") for c in cases])
     case_ids = [digest([plan_key, index, c.model_dump(mode="json")]) for index, c in enumerate(cases)]
     try:
         hints = {f.removeprefix("programming_source_entry:") for f in answer.flag
@@ -852,10 +891,13 @@ async def evidence_for_answer(*, problem: ProblemInfo, answer: StudentAnswerInfo
                 "rows": [_persisted_row(row) for row in report.results],
                 "summary": {k: getattr(report, k) for k in ("passed_count", "total_count", "pass_rate", "summary")},
                 "case_ids": case_ids}
+            if identity["cases_sha256"] != prepared_cases_sha:
+                saved["bound_cases"] = [case.model_dump(mode="json") for case in cases]
             saved["evidence_id"] = digest([state.run_id, identity, saved["rows"]])
             state.store(COMPLETED, key, saved)
         _validate_report(report, cases)
         if saved["case_ids"] != case_ids:
             raise CheckpointWriteError("programming_case_identity_invalid")
         return ProgrammingEvidence("executed", code, cases, report, evidence_id=saved["evidence_id"],
-                                   case_ids=tuple(case_ids), source_language=identity.get("language", "python"), domain_review=domain_review)
+                                   case_ids=tuple(case_ids), source_language=identity.get("language", "python"),
+                                   domain_review=domain_review, source_positions=tuple(positions))

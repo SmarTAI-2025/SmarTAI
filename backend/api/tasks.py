@@ -753,6 +753,12 @@ def task_result(task_id: str, current: User = Depends(require_teacher)):
     return _domain(lambda: task_facade.task_results(task_id=task_id, owner_id=current.id))
 
 
+@router.get("/{task_id}/result/{result_id}/programming-cases")
+def task_programming_cases(task_id: str, result_id: str, current: User = Depends(require_teacher)):
+    return _domain(lambda: task_facade.task_programming_cases(task_id=task_id, result_id=result_id,
+        owner_id=current.id, include_hidden=getattr(current, "auth_scope", None) == "user"))
+
+
 @router.get("/{task_id}/grading/activity")
 def grading_activity(task_id: str, run_id: str, after: int = Query(0, ge=0),
                      limit: int = Query(200, ge=1, le=200), current: User = Depends(require_teacher)):

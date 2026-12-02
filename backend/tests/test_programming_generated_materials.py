@@ -248,9 +248,10 @@ def test_test_award_is_computed_from_frozen_budget_and_execution_once():
     _validate_awards(output, 10)
     assert output.score == 7.8 and output.steps[0].score == 2.8
     assert output.steps[0].part_id == "p1" and output.steps[0].item_id == "tests"
-    assert "7/10" in output.steps[0].desc and not output.steps[0].is_correct
+    assert not output.steps[0].is_correct
     assert [case.points for case in output.steps[0].awards] == [.4, 0, .4, .4, .4, 0, 0, .4, .4, .4]
-    assert all(f"样例 {number}（结果与预期不符）" in output.steps[0].desc for number in misses)
+    assert output.steps[0].desc == "10 个测试样例中，7 个通过，3 个答案错误。"
+    assert all(f"样例 {number}（结果与预期不符）" == output.steps[0].awards[number - 1].desc for number in misses)
     assert output.steps[1].score == 5
     output.steps.append(output.steps[0].model_copy())
     with pytest.raises(ValueError, match="exactly once"):

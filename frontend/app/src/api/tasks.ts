@@ -5,6 +5,7 @@ import type {
   GenerateResultArtifactsResponse,
   HistoryInterpretation,
   ProblemInfo,
+  ProgrammingJudge,
   ResultArtifactIndex,
   StudentAnswerInfo,
   StudentIdentityUpdateResponse,
@@ -267,6 +268,12 @@ export function getTaskState(taskId: string): Promise<TaskStateSnapshot> {
 
 export function getTaskResult(taskId: string): Promise<TaskResultResponse> {
   return getJSON<TaskResultResponse>(`/tasks/${taskId}/result`);
+}
+
+export function getProgrammingCases(taskId: string, resultId: string, signal?: AbortSignal) {
+  return getJSON<{ programming_judge: ProgrammingJudge | null }>(
+    `/tasks/${encodeURIComponent(taskId)}/result/${encodeURIComponent(resultId)}/programming-cases`, { signal },
+  );
 }
 
 export function getSourceStorageUsage(): Promise<SourceStorageUsage> {

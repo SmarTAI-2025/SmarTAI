@@ -1103,6 +1103,55 @@ PROGRAMMING_EXECUTION_PARTIAL = "programming_execution_partial"
 PROGRAMMING_EXECUTION_COMPLETED = "programming_execution_completed"
 
 
+def programming_receipt(run_ids, kind, *, assignment_id, owner_id, key=None, evidence_id=None):
+    """Read one receipt for the selected result; the run index bounds the JSON lookup."""
+    event = GradingRunEventRecord
+    identity = event.payload[("value", "evidence_id")] if evidence_id else event.payload["key"]
+    with session_scope() as session:
+        rows = session.execute(
+            select(event.grading_run_id, event.payload)
+            .join(GradingRunRecord, GradingRunRecord.id == event.grading_run_id)
+            .join(AssignmentRecord, AssignmentRecord.id == GradingRunRecord.assignment_id)
+            .where(event.grading_run_id.in_(run_ids), event.message == kind,
+                   identity.as_string() == (evidence_id or key),
+                   GradingRunRecord.assignment_id == assignment_id, GradingRunRecord.teacher_id == owner_id,
+                   AssignmentRecord.teacher_id == owner_id, AssignmentRecord.deletion_requested_at.is_(None))
+            .order_by(event.sequence.desc()).limit(2)
+        ).all()
+    return rows
+
+
+def programming_receipt_refs(run_id):
+    from backend.db.workflow_repository import GradingRunSetupRecord
+
+    with session_scope() as session:
+        return session.scalar(select(GradingRunSetupRecord.input_manifest["programming_artifacts"])
+                              .where(GradingRunSetupRecord.grading_run_id == run_id)) or {}
+
+
+def frozen_programming_question(run_id, question_id):
+    """Legacy prepared plans predate source ordinals; only the frozen question is authoritative."""
+    from backend.db.workflow_repository import GradingRunSetupRecord
+
+    with session_scope() as session:
+        questions = session.scalar(select(GradingRunSetupRecord.input_manifest["questions"])
+                                   .where(GradingRunSetupRecord.grading_run_id == run_id)) or []
+    matches = [q for q in questions if isinstance(q, dict) and q.get("q_id") == question_id]
+    return matches[0] if len(matches) == 1 else None
+
+
+def result_for_programming_judge(run_id, result_id):
+    with session_scope() as session:
+        row = session.execute(
+            select(GradeResultRecord.student_id, GradeResultRecord.submission_revision_id,
+                   GradeResultRecord.q_id, GradeResultRecord.ai_expert_results)
+            .where(GradeResultRecord.id == result_id, GradeResultRecord.grading_run_id == run_id)
+        ).one_or_none()
+        if row is None:
+            raise NotFound("grade_result")
+        return row
+
+
 def list_events(run_id: str, *, actor_id: str | None = None,
                 after_sequence: int = 0, limit: int | None = None,
                 messages: tuple[str, ...] | None = None,
