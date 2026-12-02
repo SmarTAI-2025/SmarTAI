@@ -37,7 +37,11 @@ async def read_with_truncation_recovery(service, request, content, *, reserve_re
     """Recover a confirmed truncated teacher material read once, preserving the original usage and evidence."""
     from backend.services.recognition_runs import TEACHER_OCR_PURPOSES, TRUNCATED_READ_RETRY, truncated_visual_read_limits
 
-    run = await service.run(request, content, **options)
+    run = await service.run(request, content, reuse_retained_source=True, **options)
+    if run.safe_error_code == "provider_submit_uncertain" and getattr(run, "retained_source_after_patch", False):
+        # Only the source consumer advances. Preserve the pending receipt, unknown
+        # usage, original text and confidence warnings in the durable operation.
+        return replace(run, status="completed" if run.current_usage.total_calls else "already_done", safe_error_code=None)
     if (request.purpose not in TEACHER_OCR_PURPOSES or options.get("retry_key") or not request.policy.enable_repair
             or run.status != "needs_review" or run.safe_error_code or not run.assembly
             or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
