@@ -144,6 +144,59 @@ async def test_pending_restart_requires_ack_and_never_replays_active_or_uncertai
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("finish,expected_limit", [("length", 16384), ("refused", 8192), ("already_read", None), ("still_truncated", 16384)])
+async def test_acknowledged_interruption_recovers_settled_truncation_before_pending_page(
+    tmp_path, finish, expected_limit,
+):
+    service, request, data, engine = runner(tmp_path, pdf=True, pages=3)
+    request = request.model_copy(update={"purpose": "problems", "policy": RecognitionPolicyV1(
+        force_visual=True, enable_repair=False, max_output_tokens=32768)})
+    entered = asyncio.Event()
+    reads = []
+
+    async def read(unit):
+        reads.append((unit.page_number, unit.max_output_tokens))
+        if unit.page_number == 3 and not entered.is_set():
+            entered.set()
+            await asyncio.Event().wait()
+        bad = unit.page_number == 2 and (not entered.is_set() or finish == "still_truncated")
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=10,
+            status="empty" if bad else "ok", text="" if bad else f"Question {unit.page_number}. Find x.",
+            output_tokens=unit.max_output_tokens if bad else 10,
+            finish_reason=("refused" if finish == "refused" else "length") if bad else "stop")
+
+    engine.recognize = read
+    first = asyncio.create_task(run(service, request, data, engine))
+    await asyncio.wait_for(entered.wait(), timeout=15)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    paused = await run(service, request, data, engine)
+    assert paused.safe_error_code == "provider_submit_uncertain" and paused.assembly is None
+    assert reads == [(1, 8192), (2, 8192), (3, 8192)]
+
+    if finish == "already_read":
+        # A separately settled read now exists at the ordinary cap.
+        one_page = request.model_copy(update={"scope": "pages", "pages": [2]})
+        await run(service, one_page, data, engine)  # Check the prior unsuccessful leaf before retry.
+        independently_read = await service.run(one_page, data, engine=engine, prompt_version="faithful-reader-v1",
+            authorized_owner_id=request.source.owner_id, retry_key="earlier-retry")
+        assert independently_read.assembly.document.coverage.processed_pages == [2]
+
+    before = len(reads)
+    options = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=request.source.owner_id,
+                   acknowledge_pending_retry=True, retry_key="teacher-confirmed:1")
+    recovered = await service.run(request, data, **options)
+    assert recovered.assembly.document.coverage.failed_pages == ([2] if finish == "still_truncated" else [])
+    expected_reads = [(3, 8192)] if expected_limit is None else [(2, expected_limit), (3, 8192)]
+    assert reads[before:] == expected_reads
+    assert recovered.current_usage.initial_calls == len(expected_reads)
+    again = await service.run(request, data, **options)
+    assert again.operation_id == recovered.operation_id and again.current_usage.total_calls == 0
+    assert reads[before:] == expected_reads
+
+
+@pytest.mark.asyncio
 async def test_confirmed_first_page_reused_after_local_interruption(tmp_path, monkeypatch):
     service, request, data, engine = runner(tmp_path, pdf=True, pages=2, initial=["literal 1 + 1 = 3"])
     from backend.services.recognition_runs import _GuardedCalls

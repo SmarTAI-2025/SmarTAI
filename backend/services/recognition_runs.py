@@ -84,18 +84,23 @@ def _retry_hash(key, retry_key):
     return hashlib.sha256(f"{key}:explicit-retry:{retry_key}".encode()).hexdigest()
 
 
+def _larger_visual_read(unit):
+    if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
+            and not unit.submission_may_exist and unit.candidate.status in {"ok", "empty"}
+            and not unit.candidate.safe_error_code and unit.candidate.finish_reason == "length"
+            and unit.requested_output_tokens in {4096, 8192}):
+        return 2 * unit.requested_output_tokens
+    return None
+
+
 def truncated_visual_read_limits(assembly, *, remaining_output=None):
     batch = assembly.raw.read_batch if assembly is not None else None
     if batch is None:
         return {}
     limits = {
-        record.identity.key: 2 * unit.requested_output_tokens
+        record.identity.key: limit
         for unit, record in zip(batch.units, batch.provenance, strict=True)
-        if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
-            and record.artifact_id and not unit.submission_may_exist
-            and unit.candidate.status in {"ok", "empty"} and not unit.candidate.safe_error_code
-            and unit.candidate.finish_reason == "length"
-            and unit.requested_output_tokens in {4096, 8192})
+        if record.artifact_id and (limit := _larger_visual_read(unit))
     }
     desired = sum(limits.values())
     if remaining_output is None or desired <= remaining_output:
@@ -316,6 +321,28 @@ class RecognitionRunService:
         self.progress, self.clock = progress, clock
         self.repository, self.binding_resolver = operation_repository, binding_resolver
 
+    async def _interrupted_read_limits(self, row, request, binding):
+        # A pending call for another page does not invalidate earlier receipts.
+        checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
+        limits = {}
+        options = dict(source=request.source, binding=binding, authorized_owner_id=row.owner_id)
+        for call in checkpoint.calls:
+            if call.kind != "initial" or call.state != "stored" or call.requested_output_tokens not in {4096, 8192}:
+                continue
+            try:
+                leaf = await self.store.load_checkpoint_read(call, **options)
+            except RecognitionError as exc:
+                if exc.code in {"recognition_artifact_invalid", "recognition_artifact_unavailable"}:
+                    continue  # No verified truncation. Keep the ordinary retry limit.
+                raise
+            limit = _larger_visual_read(leaf.payload)
+            if limit:
+                # Keep a newer successful read at its original cache identity.
+                latest = await self.store.find_success(identity=leaf.identity, payload_kind="visual_read", **options)
+                if latest.status == "not_success" and latest.artifact_id == call.artifact_id:
+                    limits[call.identity_key] = limit
+        return limits
+
     async def saved_page_extras(self, requests, *, engine, prompt_version, authorized_owner_id,
                                 binding=None, retry_key=None):
         """Seed the shared window allowance from persisted dispatches, including pending calls."""
@@ -462,6 +489,18 @@ class RecognitionRunService:
                 limits = truncated_visual_read_limits(restored.assembly, remaining_output=remaining)
                 if retry_key == TRUNCATED_READ_RETRY and not limits:
                     return restored
+                if (acknowledge_pending_retry and retry_key != TRUNCATED_READ_RETRY
+                        and caps is not None and caps.bounded_output_tokens
+                        and request.purpose in TEACHER_OCR_PURPOSES and restored.assembly is None
+                        and restored.safe_error_code == "provider_submit_uncertain"):
+                    try:
+                        limits = await _storage_step(self._interrupted_read_limits(row, request, binding),
+                                                     response_only=response_only)
+                    except RecognitionError as exc:
+                        if exc.code != "recognition_artifact_unavailable":
+                            raise
+                        # The teacher already authorized this retry. If receipt lookup
+                        # times out, the ordinary request still has its usual fences.
                 if limits:
                     retry_payload["truncated_read_limits"] = limits
             row, _ = await _storage_step(run_in_threadpool(

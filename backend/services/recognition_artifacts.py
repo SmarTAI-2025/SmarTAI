@@ -238,8 +238,7 @@ def _save(storage, envelope, binding, owner_id, fence):
         raise RecognitionError("recognition_artifact_unavailable") from None
 
 
-def _load(storage, file_id, source, identity, binding, owner_id, *, legacy_source_miss=False):
-    source, identity, binding = _context(source, identity, binding, owner_id)
+def _read_bound_artifact(storage, file_id, binding, owner_id):
     if not isinstance(file_id, str) or not file_id or len(file_id) > 240:
         raise RecognitionError("recognition_artifact_invalid") from None
     artifact = _get_file(file_id, owner_id)
@@ -259,7 +258,15 @@ def _load(storage, file_id, source, identity, binding, owner_id, *, legacy_sourc
             or hashlib.sha256(content).hexdigest() != artifact.sha256):
         raise RecognitionError("recognition_artifact_invalid") from None
     envelope = decode_artifact(content)
-    if envelope.identity != identity or artifact.original_name not in {artifact_name(envelope), _legacy_artifact_name(envelope)}:
+    if artifact.original_name not in {artifact_name(envelope), _legacy_artifact_name(envelope)}:
+        raise RecognitionError("recognition_artifact_invalid") from None
+    return artifact, envelope
+
+
+def _load(storage, file_id, source, identity, binding, owner_id, *, legacy_source_miss=False):
+    source, identity, binding = _context(source, identity, binding, owner_id)
+    artifact, envelope = _read_bound_artifact(storage, file_id, binding, owner_id)
+    if envelope.identity != identity:
         raise RecognitionError("recognition_artifact_invalid") from None
     if envelope.source != source:
         if (legacy_source_miss and artifact.original_name == _legacy_artifact_name(envelope)
@@ -308,6 +315,16 @@ class RecognitionArtifactStore:
         if self.progress:
             await self.progress.increment_stage_metrics(recognition_artifacts_saved=1, recognition_artifact_bytes=result.size_bytes)
         return result
+
+    async def load_checkpoint_read(self, call, *, source, binding, authorized_owner_id):
+        """Verify a settled visual receipt when interruption left no final assembly."""
+        _, envelope = await run_in_threadpool(_read_bound_artifact, self.storage, call.artifact_id, binding, authorized_owner_id)
+        _context(source, envelope.identity, binding, authorized_owner_id)
+        if (envelope.payload_kind != "visual_read" or envelope.source != source
+                or envelope.identity.key != call.identity_key
+                or envelope.payload.requested_output_tokens != call.requested_output_tokens):
+            raise RecognitionError("recognition_artifact_invalid")
+        return envelope
 
     async def load(self, file_id: str, *, source: RecognitionSourceRefV1, identity: RecognitionCacheIdentityV1,
                    binding: RecognitionArtifactBindingV1, authorized_owner_id: str) -> RecognitionArtifactV1:
