@@ -169,6 +169,38 @@ _RECOGNIZED_HEADING = re.compile(
     r"(\d+(?:\.\d+)*)(?=[ \t.:：、题*]|$)", re.I | re.M)
 
 
+def _without_heading_bold(line):
+    match = re.fullmatch(r"([ \t]*(?:#{1,6}[ \t]+)?)\*\*(.+)\*\*[ \t]*(\r?)", line)
+    return match[1] + match[2] + match[3] if match and "**" not in match[2] else line
+
+
+def _header_words(line):
+    # Only the repeated page furniture is compared this way. The exercise,
+    # including the program and labelled input, is returned from its original bytes.
+    text = re.sub(r"^[ ]{0,3}#{1,6}[ \t]+", "", line.strip("\r\n"))
+    return _without_heading_bold(text).split()
+
+
+def _without_repeated_page_header(section, preamble):
+    """Ignore layout of a complete repeated document header, never part of one."""
+    expected = [word for line in preamble.splitlines() for word in _header_words(line)]
+    if not expected or "```" in preamble or "~~~" in preamble:
+        return section
+    lines = section.splitlines(keepends=True)
+    remaining, end = len(expected), len(lines)
+    while remaining and end:
+        end -= 1
+        words = _header_words(lines[end])
+        if words:
+            start = remaining - len(words)
+            if start < 0 or words != expected[start:remaining]:
+                return section
+            remaining = start
+    if remaining or end < 2 or lines[end - 1].strip():
+        return section
+    return "".join(lines[:end]).rstrip("\r\n")
+
+
 def recognized_question_section(stem, document, number):
     """Identify the original section without normalizing any executable evidence."""
     stem, document = stem.strip("\r\n"), document.strip("\r\n")
@@ -188,9 +220,11 @@ def recognized_question_section(stem, document, number):
         return section
 
     def displayed(text):
-        heading = _RECOGNIZED_HEADING.match(text)
+        title, newline, body = text.partition("\n")
+        title = _without_heading_bold(title)
+        heading = _RECOGNIZED_HEADING.match(title)
         if heading and heading[1] == label[1]:
-            text = text[heading.end():].lstrip(" \t.:：、题*")
+            text = title[heading.end():].lstrip(" \t.:：、题*") + newline + body
         # Ignore presentation only when comparing complete sections. Always
         # bind the program, choices and input against the original below.
         pieces, start = [], 0
@@ -202,11 +236,10 @@ def recognized_question_section(stem, document, number):
     extracted = displayed(stem)
     if displayed(section) == extracted:
         return section
-    # Adjacent PDF pages can contribute the same printed running header.
-    # The full preamble must repeat verbatim, apart from the numbered exercise.
+    # OCR can give the same running header different paragraph spacing on adjacent pages.
     preamble = document[:headings[0].start()].strip("\r\n")
-    if preamble and i + 1 < len(headings) and section.endswith("\n\n" + preamble):
-        section = section.removesuffix(preamble).rstrip("\r\n")
+    if preamble and i + 1 < len(headings):
+        section = _without_repeated_page_header(section, preamble)
         if displayed(section) == extracted:
             return section
     # A reader may omit a Markdown title while copying the complete exercise below it.

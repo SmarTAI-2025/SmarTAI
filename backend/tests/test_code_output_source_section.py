@@ -92,3 +92,76 @@ def test_repeated_pdf_header_between_output_exercises_preserves_the_original_pro
         doc.replace("Question 4.", "Question 3."),
     ):
         assert explicitly_typed_output(stem, changed, "3") is None
+
+
+@pytest.mark.parametrize("prefix", ["", "## "])
+def test_whole_bold_question_title_matches_plain_title_without_normalizing_the_exercise(prefix):
+    from backend.domain.code_output import explicitly_typed_output
+
+    title = "Question 2. Output prediction - fill in"
+    body = "\n\nCopy the exact output.\n```python\nprint(input())\n```\nInput: a  b"
+    stem = title + body
+    original = prefix + "**" + title + "**" + body
+    document = original + "\n\nQuestion 3. Another exercise."
+    frozen, descriptor = explicitly_typed_output(stem, document, "2")
+    assert frozen == original
+    assert descriptor.source.stdin == "a  b" and descriptor.source.code == "print(input())\n"
+    for edited in (stem.replace("fill in", "multiple choice"), stem.replace("Copy", "Reverse"),
+                   stem.replace("a  b", "a b"), stem.replace("print(input())", "print(123)")):
+        assert recognized_question_section(edited, document, "2") is None
+
+
+@pytest.mark.parametrize("title,repeated", [
+    ("# Computing lab", "# Computing lab"),
+    ("Computing lab", "**Computing lab**"),
+    ("**Computing lab**", "Computing lab"),
+    ("# Computing lab", "Computing lab"),
+    ("Computing lab", "### **Computing lab**"),
+    ("## Computing lab", "#### Computing lab"),
+    ("# Computing lab", "Computing\nlab"),
+    ("Computing  lab", "## Computing lab"),
+])
+def test_running_header_layout_after_an_omitted_title_does_not_discard_the_program(title, repeated):
+    from backend.domain.code_output import explicitly_typed_output
+
+    heading = "### Question 8. Output prediction - short explanation"
+    body = "Explain the printed value.\n```python\nprint(input())\n```\nInput: a  b"
+    section = heading + "\n\n" + body
+    header = title + "\n\nSeries 2 | Autumn"
+    footer = repeated + "\nSeries 2 | Autumn"
+    document = header + "\n\nQuestion 7. First exercise\n\n" + section + "\n\n" + footer + "\n\nQuestion 9. Last exercise"
+    frozen, descriptor = explicitly_typed_output(body, document, "8")
+    assert frozen == section
+    assert descriptor.source.code == "print(input())\n"
+    assert descriptor.source.stdin == "a  b"
+    for changed in (document.replace(footer, footer + "\nPrint one additional line."),
+                    document.replace(footer, "# Computing lab\nSeries 3 | Autumn"),
+                    document.replace(footer, "**Computing lab II**\nSeries 2 | Autumn"),
+                    document.replace("a  b", "a b"), document.replace("print(input())", "print(0)")):
+        assert explicitly_typed_output(body, changed, "8") is None
+
+
+@pytest.mark.asyncio
+async def test_problem_extraction_freezes_the_printed_exercises_on_both_sides_of_a_page_header(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from backend.agents import ingest_agent
+
+    def exercise(number):
+        return (f"Question {number}. Output prediction - fill in\nCopy the output.\n"
+                f"```python\nprint(input(), {number})\n```\nInput: a  b")
+
+    first, second = exercise(6), exercise(7)
+    teacher = f"# Autumn assessment\n\n{first}\n\nAutumn  assessment\n\n{second}"
+    response = {"problems": [{"number": str(number), "stem": stem, "type": "推理题"}
+                             for number, stem in [(6, first), (7, second)]]}
+    invoke = AsyncMock(return_value=SimpleNamespace(content=json.dumps(response)))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", invoke)
+    extracted = await ingest_agent._extract_problems_call(teacher, SimpleNamespace(provider_id="fixture"), partial_source=True)
+    for problem, number in zip(extracted.values(), (6, 7), strict=True):
+        source = problem["code_output"]["source"]
+        assert problem["stem"] == exercise(number)
+        assert source["code"] == f"print(input(), {number})\n"
+        assert source["stdin"] == "a  b"
+    assert invoke.await_count == 1
