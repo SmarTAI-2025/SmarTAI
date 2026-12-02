@@ -169,19 +169,20 @@ _RECOGNIZED_HEADING = re.compile(
     r"(\d+(?:\.\d+)*)(?=[ \t.:：、题*]|$)", re.I | re.M)
 
 
+def _without_heading_bold(line):
+    match = re.fullmatch(r"([ \t]*(?:#{1,6}[ \t]+)?)\*\*(.+)\*\*[ \t]*(\r?)", line)
+    return match[1] + match[2] + match[3] if match and "**" not in match[2] else line
+
+
 def _without_repeated_page_header(section, preamble):
     """Compare complete running-header lines; return the original exercise bytes."""
-    def header_text(line):
-        # OCR sometimes renders the same running title in bold on just one page.
-        return line[2:-2] if len(line) > 4 and line.startswith("**") and line.endswith("**") else line
-
     header = [line for line in preamble.splitlines() if line.strip()]
     lines = section.splitlines(keepends=True)
     end = len(lines)
     for expected in reversed(header):
         while end and not lines[end - 1].strip():
             end -= 1
-        if not end or header_text(lines[end - 1].rstrip("\r\n")) != header_text(expected):
+        if not end or _without_heading_bold(lines[end - 1].rstrip("\r\n")) != _without_heading_bold(expected):
             return section
         end -= 1
     if not header or end < 2 or lines[end - 1].strip():
@@ -208,9 +209,11 @@ def recognized_question_section(stem, document, number):
         return section
 
     def displayed(text):
-        heading = _RECOGNIZED_HEADING.match(text)
+        title, newline, body = text.partition("\n")
+        title = _without_heading_bold(title)
+        heading = _RECOGNIZED_HEADING.match(title)
         if heading and heading[1] == label[1]:
-            text = text[heading.end():].lstrip(" \t.:：、题*")
+            text = title[heading.end():].lstrip(" \t.:：、题*") + newline + body
         # Ignore presentation only when comparing complete sections. Always
         # bind the program, choices and input against the original below.
         pieces, start = [], 0

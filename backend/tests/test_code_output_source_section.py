@@ -94,6 +94,23 @@ def test_repeated_pdf_header_between_output_exercises_preserves_the_original_pro
         assert explicitly_typed_output(stem, changed, "3") is None
 
 
+@pytest.mark.parametrize("prefix", ["", "## "])
+def test_whole_bold_question_title_matches_plain_title_without_normalizing_the_exercise(prefix):
+    from backend.domain.code_output import explicitly_typed_output
+
+    title = "Question 2. Output prediction - fill in"
+    body = "\n\nCopy the exact output.\n```python\nprint(input())\n```\nInput: a  b"
+    stem = title + body
+    original = prefix + "**" + title + "**" + body
+    document = original + "\n\nQuestion 3. Another exercise."
+    frozen, descriptor = explicitly_typed_output(stem, document, "2")
+    assert frozen == original
+    assert descriptor.source.stdin == "a  b" and descriptor.source.code == "print(input())\n"
+    for edited in (stem.replace("fill in", "multiple choice"), stem.replace("Copy", "Reverse"),
+                   stem.replace("a  b", "a b"), stem.replace("print(input())", "print(123)")):
+        assert recognized_question_section(edited, document, "2") is None
+
+
 @pytest.mark.parametrize("title,repeated", [
     ("# Computing lab", "# Computing lab"),
     ("Computing lab", "**Computing lab**"),
