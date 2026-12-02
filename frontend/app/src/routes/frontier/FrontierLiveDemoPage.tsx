@@ -1,6 +1,6 @@
 import { isTaskAwaitingGrading, isTaskPaused } from "@/lib/taskFlow";
 import { TASK_ACTION_KEYS, TASK_STAGE_KEYS } from "@/lib/taskPresentation";
-import { QUESTION_FIXTURE, SUBMISSION_FIXTURE, DEMO_SCORE_POLICY, fixtureFile } from "@/lib/frontierFixtures";
+import { HANDWRITTEN_FIXTURE, QUESTION_FIXTURE, SUBMISSION_FIXTURE, DEMO_SCORE_POLICY, fixtureFile } from "@/lib/frontierFixtures";
 import { RecoverableActionState } from "@/components/ui/RecoverableActionState";
 import { classifyRecoverableError } from "@/lib/taskActionGuards";
 import { useGradingIntent } from "@/hooks/useGradingIntent";
@@ -63,7 +63,6 @@ import { DemoContentTabs, type DemoContentStage } from "./DemoContentTabs";
 import "./frontier.css";
 import type { ProblemInfo, Task, TaskResultResponse, TaskStateSnapshot, TaskStatus } from "@/types";
 
-const HANDWRITTEN_FIXTURE = "/frontier-demo/live/DEMO-002_handwritten_raw.png";
 const POLL_INTERVAL_MS = 1_500;
 const EXPECTED_DEMO_QUESTION_COUNT = 4;
 

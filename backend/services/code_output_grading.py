@@ -7,7 +7,7 @@ import re
 
 from backend.config import settings
 from backend.domain.code_output import (
-    CodeOutputQuestion, bind_code_output, blank_count, choice_key, choice_output_items, code_output_data,
+    CodeOutputQuestion, bind_code_output, blank_count, choice_key, choice_output_items, code_output_data, required_output_line,
     independent_output_steps, multiple_choice, ordered_blank_steps, selection_awards, stem_digest,
 )
 from backend.models import Correction, StepScore, TestCase
@@ -132,12 +132,23 @@ def grade_blanks(problem, source, stdout, text, language):
             _require_unambiguous_legacy_rule(problem)
     except ValueError as exc:
         raise CodeOutputUnavailable() from exc
+    # Ingestion retains the question heading in the recognized answer. A program
+    # may itself print that heading, so prefer a literal match before removing it.
+    submitted = submitted_stdout(text)
+    if not compare_stdout(stdout, submitted):
+        from backend.services.source_question_units import QUESTION_HEADING
+        from backend.services.teacher_score_constraints import normalize_question_number
+        first, newline, remaining = text.lstrip().partition("\n")
+        heading = QUESTION_HEADING.fullmatch(first)
+        if (newline and heading and not heading["title"].strip()
+                and normalize_question_number(heading["number"]) == normalize_question_number(problem.number)):
+            submitted = submitted_stdout(remaining)
     if count == 1:
-        correct = bool(text.strip()) and compare_stdout(stdout, submitted_stdout(text))
+        correct = bool(submitted) and compare_stdout(stdout, submitted)
         return _output_correction(problem, [(problem.max_score if correct else 0, correct, "")], language, part=part)
 
     expected = stdout.split()
-    provided = submitted_stdout(text).split() if text.strip() else [""] * count
+    provided = submitted.split() if submitted.strip() else [""] * count
     if len(expected) != count or len(provided) != count:
         raise CodeOutputUnavailable()
     awards = []
@@ -186,7 +197,7 @@ def grade_choices(problem, source, stdout, text, language):
 
 
 @contextmanager
-def output_step(plan, *, correct, evidence, language):
+def output_step(plan, *, correct, evidence, language, answer):
     """Bind one independent result step without letting a model allocate points."""
     rules = plan.part_rubric
     if rules is None or len(rules.parts) != 1 or rules.nonblank_floor.resolve(rules.total_pts):
@@ -197,8 +208,20 @@ def output_step(plan, *, correct, evidence, language):
             or steps[0].required_conditions or steps[0].follow_through_pts
             or part.alternative.source_quote or part.alternative.field_sources):
         raise CodeOutputUnavailable()
-    token = _result_step.set((plan.plan_id, part.id, steps[0].id, correct, evidence,
-                              output_feedback(correct, language)))
+    feedback = output_feedback(correct, language)
+    step, = steps
+    requirement = required_output_line(step.source_quote or step.criterion)
+    if requirement:
+        line = re.fullmatch(r"student:([1-9]\d*)", evidence)
+        source_lines = answer.splitlines()
+        if not line or int(line[1]) > len(source_lines):
+            raise CodeOutputUnavailable()
+        label = requirement["label"]
+        if not source_lines[int(line[1]) - 1].startswith(label):
+            correct = False
+            feedback = (f"评分标准要求写出输出值的该行以 `{label}` 开头。" if language == "zh" else
+                        f"The scoring rule requires the reported value on a line beginning with `{label}`.")
+    token = _result_step.set((plan.plan_id, part.id, step.id, correct, evidence, feedback))
     try:
         yield
     finally:

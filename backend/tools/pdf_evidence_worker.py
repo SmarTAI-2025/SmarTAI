@@ -12,9 +12,11 @@ import pymupdf as fitz
 
 if __package__:
     from . import image_evidence_worker
+    from .pdf_program_text import verified_monospace_lines
     from .pdf_render_limits import MAX_RENDER_PIXELS, MAX_RENDER_SIDE, fit_full_page_scale
 else:
     import image_evidence_worker
+    from pdf_program_text import verified_monospace_lines
     from pdf_render_limits import MAX_RENDER_PIXELS, MAX_RENDER_SIDE, fit_full_page_scale
 
 CONTRACT = "smartai.pdf.evidence"
@@ -78,7 +80,7 @@ def _validate_request(request: object) -> dict:
     operation = request["operation"]
     allowed = {
         "index": {"operation", "start_page", "window_pages", "targets"},
-        "detail": {"operation", "pages"},
+        "detail": {"operation", "pages", "verify_program_text"},
         "render": {"operation", "page_number", "region", "scale"},
         "export_pages": {"operation", "pages"},
         "contact_sheet": {"operation", "pages", "tile_long_edge"},
@@ -87,6 +89,9 @@ def _validate_request(request: object) -> dict:
     if set(request) - allowed:
         raise EvidenceFailure("pdf_invalid_request")
     result = dict(request)
+    if "verify_program_text" in request and (type(request["verify_program_text"]) is not bool
+            or not isinstance(request.get("pages"), list) or len(request["pages"]) != 1):
+        raise EvidenceFailure("pdf_invalid_request")
     if operation == "index":
         result["start_page"] = _integer(request.get("start_page", 1), 1, MAX_PAGES)
         result["window_pages"] = _integer(request.get("window_pages", 500), 1, 500)
@@ -425,8 +430,11 @@ def _process(request: dict, body: bytes) -> dict:
         if any(number > total for number in numbers):
             raise EvidenceFailure("pdf_page_out_of_range")
         if operation == "detail":
-            return {"total_pages": total, "pages": [_page_evidence(document[number - 1], [], detail=True)
-                                                   for number in numbers]}
+            pages = [_page_evidence(document[n - 1], [], detail=True) for n in numbers]
+            if request.get("verify_program_text"):
+                page = pages[0]
+                page["verified_program_lines"] = verified_monospace_lines(document[numbers[0] - 1], page["native_text"])
+            return {"total_pages": total, "pages": pages}
         if operation == "render":
             return _render(document[numbers[0] - 1], request, total)
         if operation == "contact_sheet":

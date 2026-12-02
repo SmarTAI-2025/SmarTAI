@@ -147,10 +147,32 @@ def submitted_stdout(text):
     return fenced[1] if fenced and not text[fenced.end():].strip() else unquote(text)
 
 
-def explanation_stdout(text, observed):
+_SCALAR_TEXT = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_PRINT_CLAIM = re.compile(r"(?:it prints|the program prints|程序输出(?:为)?|它输出(?:为)?)\s+"
+                          rf"(?P<value>{_SCALAR_TEXT})(?:[.。](?:\s+(?P<reason>.+))?|$)", re.I)
+_MATH_SCALAR = re.compile(rf"\$({_SCALAR_TEXT})\$")
+
+
+def explanation_stdout(text, observed, *, question_number=None):
     """Return the complete result block and its first original student line."""
     text = text.replace("\r\n", "\n")
     leading = text.lstrip()
+    if re.fullmatch(_SCALAR_TEXT, observed.strip()) and not compare_stdout(leading, observed):
+        # Accept a clearly stated scalar, independently of whether it is correct.
+        # The cited line is always in the original student's answer.
+        lines = text.splitlines()
+        first = next((i for i, line in enumerate(lines) if line.strip()), len(lines))
+        if first < len(lines) and question_number:
+            from backend.services.teacher_score_constraints import normalize_question_number
+            if normalize_question_number(lines[first]) == normalize_question_number(question_number):
+                first = next((i for i in range(first + 1, len(lines)) if lines[i].strip()), len(lines))
+        if first < len(lines):
+            claim = _PRINT_CLAIM.fullmatch(lines[first].strip())
+            if claim:
+                suffix = [line.strip() for line in [claim["reason"] or "", *lines[first + 1:]] if line.strip()]
+                if all(_PROSE.fullmatch(line) for line in suffix) and not any(
+                    re.search(r"(?:it prints|the program prints|(?:output|stdout|输出)[：:])", line, re.I) for line in suffix):
+                    return claim["value"], f"student:{first + 1}"
     label = OUTPUT_LINE.search(text)
     if FENCED_ANSWER.match(leading) or compare_stdout(leading, observed):
         label = None
@@ -178,6 +200,12 @@ def explanation_stdout(text, observed):
         value = payload[:end.start()] if end else payload
         if not end:
             lines = value.rstrip().splitlines()
+            if lines and re.fullmatch(_SCALAR_TEXT, observed.strip()):
+                # OCR renders a typeset answer in inline math. Preserve lexical
+                # form (such as 7.0) and leave literal dollar-sign output intact.
+                wrapped = _MATH_SCALAR.fullmatch(lines[0].strip())
+                if wrapped:
+                    lines[0] = wrapped[1]
             expected_lines = observed.strip().splitlines()
             # A sentence after a numeric result is prose when it starts a
             # wholly prose suffix. Extra numeric lines are still output.

@@ -236,6 +236,42 @@ async def test_real_grading_preserves_code_awards_and_settles_test_fraction(monk
     assert result.score == 7.2 and [step.score for step in result.steps] == [4.2, 3]
     assert result.programming_evidence.generated_tests.passed == 7
     assert "7/10" in result.comment
+    messages = provider.ainvoke.await_args.args[0]
+    assert "No test reached the algorithm." not in messages[0].content
+    assert "algorithm_reached_by_tests" not in json.loads(messages[1].content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,points,rule", [
+    ("en", 0, "Correct algorithm in the submitted source"),
+    ("zh", 2, "Correct algorithm in the submitted source"),
+    ("en", 0, "Award zero for the entire submission when it fails to compile."),
+])
+async def test_only_independent_rubric_items_are_assessed_from_a_nonexecuting_fragment(language, points, rule):
+    row, rules = source(), definition()
+    rules["part_rubric"]["parts"][0]["steps"][1]["criterion"] = rule
+    criterion, draft = generated_rubric(row, RubricDefinition.model_validate(rules))
+    row.update(criterion=criterion, test_cases=await resolve_generated_outputs(row, inputs()),
+               rubric_draft=draft.model_dump(mode="json"), ai_completion_provenance={"criterion": {"source_kind": "ai_generated"}})
+    problem = ProblemInfo.model_validate(row)
+    problem._math_rubric_source = {"presentation": row}
+    code_item = draft.plan.part_rubric.parts[0].steps[1]
+    prediction = dict(steps=[
+        dict(step_no=1, score=6, max_points=6, is_correct=True, desc="Predicted all passing"),
+        dict(step_no=2, score=points, max_points=4, is_correct=False, desc=code_item.criterion)],
+        max_score=10, confidence=.9)
+    provider = SimpleNamespace(provider_id="synthetic", ainvoke=AsyncMock(return_value=LLMResponse(
+        content=json.dumps(prediction), provider="synthetic", model="synthetic", duration_ms=1)))
+    answer = StudentAnswerInfo(q_id="q1", number="1", type="编程题", content="return x*x")
+    result = await ProgrammingSkill(provider, language=language).grade(problem, answer)
+
+    assert result.score == points and result.programming_evidence.failure_counts == {"syntax_error": 10}
+    assert [step.score for step in result.steps] == [0, points]
+    messages = provider.ainvoke.await_args.args[0]
+    request = json.loads(messages[1].content)
+    assert request["algorithm_reached_by_tests"] is False and len(request["case_examples"]) == 1
+    assert request["frozen_scoring_items"][1]["criterion"] == rule
+    assert "explicit teacher rule" in messages[0].content
 
 
 @pytest.mark.asyncio
@@ -269,3 +305,56 @@ async def test_unavailable_runner_preserves_independent_generated_material(monke
     ], 10, provider, allow_partial=True, repair_feedback=feedback)
     assert [item.target for item in result] == ["reference_answer"]
     assert "unavailable" in feedback["q1:test_cases"]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["source_credit", "uncited", "wrong_quote", "invented_gate", "genuine_zero", "teacher_gate", "first_grounded"])
+async def test_nonexecuting_source_requires_a_grounded_independent_zero(second):
+    row, rules = source(), definition()
+    code_rule = rules["part_rubric"]["parts"][0]["steps"][1]
+    if second == "teacher_gate":
+        code_rule["criterion"] = "Award zero for this item if the submitted program fails to compile."
+    criterion, draft = generated_rubric(row, RubricDefinition.model_validate(rules))
+    row.update(criterion=criterion, test_cases=await resolve_generated_outputs(row, inputs()),
+               rubric_draft=draft.model_dump(mode="json"), ai_completion_provenance={"criterion":{"source_kind":"ai_generated"}})
+    problem = ProblemInfo.model_validate(row)
+    problem._math_rubric_source = {"presentation": row}
+    code = "return 0" if second in {"genuine_zero","first_grounded"} else "return x*x"
+    def reply(points, desc, basis=None):
+        step = dict(step_no=2, score=points, max_points=4, is_correct=points==4, desc=desc)
+        if basis is not None:
+            step["deduction_basis"] = basis
+        value = dict(steps=[dict(step_no=1,score=0,max_points=6,is_correct=False,desc="Case outcomes"),step],
+                     max_score=10,confidence=.95)
+        return LLMResponse(content=json.dumps(value),provider="synthetic",model="synthetic",duration_ms=1)
+    first = reply(0, code_rule["criterion"])
+    next_reply = {
+        "source_credit":reply(4,"The expression multiplies x by itself."),
+        "uncited":first,
+        "wrong_quote":reply(0,"The statement always returns a constant.",{"source_quote":"return 17"}),
+        "invented_gate":reply(0,"Compilation was a prerequisite for credit.",
+                             {"source_quote":code,"rubric_quote":"All syntax errors earn zero for the entire submission."}),
+        "first_grounded":reply(0,"The only statement returns a constant instead of squaring the input.",{"source_quote":code}),
+        "genuine_zero":reply(0,"The statement always returns zero instead of the square.",{"source_quote":code}),
+        "teacher_gate":reply(0,"The top-level return fails compilation and triggers the teacher's explicit zero rule.",
+                             {"source_quote":code,"rubric_quote":code_rule["criterion"]}),
+    }[second]
+    provider = SimpleNamespace(provider_id="synthetic",ainvoke=AsyncMock(side_effect=([next_reply] if second=="first_grounded" else [first,next_reply])))
+    vote = await ProgrammingSkill(provider,language="en").grade(problem,StudentAnswerInfo(
+        q_id="q1",number="1",type="编程题",content=code))
+    assert provider.ainvoke.await_count == (1 if second=="first_grounded" else 2)
+    assert vote.error_kind is None
+    assert [s.score for s in vote.steps] == [0,4 if second=="source_credit" else 0]
+    pending = second in {"uncited","wrong_quote","invented_gate"}
+    assert vote.programming_evidence.score_status == ("provisional" if pending else "final")
+    if pending:
+        from backend.agents.multi_expert import _project_programming_result
+        from backend.domain.grading_review import programming_review_reason
+        from backend.models import Correction
+        from backend.services.programming_partial_review import review_inputs
+        correction = Correction(q_id="q1", type="编程题", score=0, max_score=10, confidence=.9,
+                                comment=vote.comment, steps=vote.steps, expert_results=[vote], synthesis_method="single")
+        shown = _project_programming_result(correction, "en")
+        assert shown.requires_human_review and "programming_partial_evidence_conflict" in shown.review_reasons
+        assert programming_review_reason([], [vote.model_dump(mode="json")]) == "programming_partial_evidence_conflict"
+        assert "source" in shown.comment.lower()
+        assert review_inputs(shown.model_copy(update={"score": 2}), "S1") is None

@@ -523,7 +523,7 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
         follow_through_strictness = (previous_rules.follow_through_strictness if previous_rules and previous_rules.follow_through_strictness is not None else
                                 context.get("rubric_generation_preferences", {}).get("follow_through_strictness"))
     from backend.domain.code_output import (
-        code_output_rubric_context, independent_output_steps, ordered_blank_steps, selection_awards,
+        bind_explanation_output_step, code_output_rubric_context, independent_output_steps, ordered_blank_steps, selection_awards,
     )
     output_context = code_output_rubric_context(problem)
     form = output_context.get("code_output_form")
@@ -532,13 +532,29 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
         raise RubricAllocationError("Use one independent structured point step per blank.")
     if definition.part_rubric is not None:
         output_steps = [step for part in definition.part_rubric.parts for step in part.steps if step.code_output]
-        if output_steps and (len(output_steps) != 1 or not (form == "explanation" or multi_select)):
+        # A source-bound blank or single choice is already graded from actual stdout.
+        # Its model-supplied output marker is redundant on the sole funded step.
+        proposed = definition.part_rubric
+        if (output_steps and (form == "blank" or (form == "choice" and not multi_select))
+                and len(proposed.parts) == 1 and len(proposed.parts[0].steps) == 1):
+            part, = proposed.parts
+            step, = part.steps
+            update = {"code_output": False}
+            if form == "choice" and not original:
+                # No teacher criterion was supplied. The runner determines the
+                # correct option, including when a model guessed the wrong one.
+                update["criterion"] = ("选择与程序实际输出一致的选项。" if language == "zh" else
+                                       "Select the option that matches the actual program output.")
+            proposed = proposed.model_copy(update={"parts": (part.model_copy(update={
+                "steps": (step.model_copy(update=update),),
+            }),)})
+        elif output_steps and (len(output_steps) != 1 or not (form == "explanation" or multi_select)):
             raise RubricAllocationError("A given-program explanation or multi-selection can mark one independent code_output step.")
         from backend.models import is_programming_question_type
         if (not is_programming_question_type(problem.get("type")) and any(
                 step.test_suite for part in definition.part_rubric.parts for step in part.steps)):
             raise RubricAllocationError("Only programming rubrics can allocate an aggregate test_suite award.")
-        proposed = definition.part_rubric.model_copy(update={"follow_through_strictness": follow_through_strictness})
+        proposed = proposed.model_copy(update={"follow_through_strictness": follow_through_strictness})
         try:
             if not original and any(step.required_conditions for part in proposed.parts for step in part.steps):
                 proposed = _bind_question_instructions(proposed, problem)
@@ -551,6 +567,8 @@ def generated_rubric(problem: dict, definition: RubricDefinition, *, language="z
                 # awards. A subset award is not a second funded step.
                 step = step.model_copy(update={"criterion": rule, "code_output": True})
                 proposed = proposed.model_copy(update={"parts": (part.model_copy(update={"steps": (step,)}),)})
+            elif form == "explanation" and not output_steps:
+                proposed = bind_explanation_output_step(proposed)
             rules = bind_parts(proposed, {**problem, "criterion_source": context["criterion_source"]},
                                previous=previous_rules, language=language, verified_policy_ids=verified_policy_ids,
                                verified_policy_checks=verified_policy_checks)

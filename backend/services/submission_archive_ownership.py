@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from backend.services.programming_submission_mapping import is_source_file, may_contain_source, native_source
-from backend.services.submission_identity import filename_identity_fallbacks, identity_filename
+from backend.services.submission_identity import FILENAME_STUDENT_ID, filename_identity_fallbacks, identity_filename
 from backend.tools.file_processing import decode_text_bytes
 
 MULTIPLE_SOURCE_FILES = "submission_programming_multiple_files"
@@ -75,7 +75,10 @@ def archive_layout(paths, code_paths, roster, *, programming):
                 if named and ids.isdisjoint(named):
                     return whole | ids | named
             return whole | ids
-        if _ID.fullmatch(parts[0]) and len(name) <= 160:
+        # A named alphanumeric ID accepted at file intake also identifies its
+        # archive member. Bare new labels such as Q4 may be question folders.
+        named_id = name and parts[0][:1].isalpha() and FILENAME_STUDENT_ID.fullmatch(parts[0])
+        if (_ID.fullmatch(parts[0]) or named_id) and len(name) <= 160:
             return {MemberOwner(parts[0], name)}
         return set()
 

@@ -1244,7 +1244,7 @@ describe("FrontierLiveDemoPage", () => {
           json: async () => ({
             assets: [
               { path: "live/question_source.pdf", bytes: 7, sha256: "0".repeat(64) },
-              { path: "live/submissions_raw.zip", bytes: 7, sha256: "0".repeat(64) },
+              { path: fixtures.SUBMISSION_FIXTURE.slice("/frontier-demo/".length), bytes: 7, sha256: "0".repeat(64) },
             ],
           }),
         } as Response;

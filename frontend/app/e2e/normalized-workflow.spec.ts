@@ -53,20 +53,34 @@ test("retired HTTP workflows cannot be reached through direct URLs", async ({ re
   }
 });
 
-test("retired walkthrough files are absent from the served production bundle", async ({ page, request }) => {
-  await loginAs(page, "teacher", "e2e-retired-assets");
-  for (const name of ["DEMO-001_typeset.pdf", "DEMO-002_handwritten.pdf", "DEMO-002_handwritten.png", "DEMO-003_mixed.pdf", "assignment_mixed_stem.pdf", "scan_004.pdf", "scan_004.png"]) {
-    const path = `/frontier-demo/${name}`;
+test("retired walkthrough files are absent from the served production bundle", async ({ request }) => {
+  const appShell = await (await request.get("/")).text();
+  const walkthrough = ["DEMO-001_typeset.pdf", "DEMO-002_handwritten.pdf", "DEMO-002_handwritten.png",
+    "DEMO-003_mixed.pdf", "assignment_mixed_stem.pdf", "scan_004.pdf", "scan_004.png"];
+  const replaced = [
+    "live/DEMO-002_handwritten_raw.pdf", "live/DEMO-002_handwritten_raw.png",
+    "live/DEMO-003_mixed_raw.pdf", "live/scan_004_raw.pdf",
+    "live/scan_004_raw.png", "live/submissions_raw.zip",
+  ];
+  const retiredPaths = [
+    ...walkthrough.map(name => `/frontier-demo/${name}`),
+    ...walkthrough.map(name => `/test-fixtures/retired-frontier-demo/${name}`),
+    ...replaced.map(name => `/frontier-demo/${name}`),
+  ];
+  for (const path of retiredPaths) {
     const response = await request.get(path);
-    expect(response.headers()["content-type"] ?? "").not.toMatch(/application\/pdf|image\//);
-    // A static SPA host can return the shell for a missing asset; the router
-    // must still reject the path instead of rendering a retired walkthrough.
+    expect(response.headers()["content-type"] ?? "").not.toMatch(/application\/(?:pdf|zip|octet-stream)|image\//);
+    // Vite preview falls back to index.html. Pages uses the directory's 404.html.
+    // Neither host may return the retired bytes, including to unauthenticated visitors.
     if (response.ok()) {
-      await page.goto(path);
-      await expect(page.getByText("Page not found")).toBeVisible();
+      expect(await response.text(), path).toBe(appShell);
     } else {
-      expect([404, 410]).toContain(response.status());
+      expect([404, 410], path).toContain(response.status());
     }
+  }
+  for (const directory of ["frontier-demo", "test-fixtures"]) {
+    const fallback = await request.get(`/${directory}/404.html`);
+    expect(await fallback.text()).toContain("<title>Page not found</title>");
   }
   const active = await request.get("/frontier-demo/live/question_source.pdf");
   expect(active.ok()).toBeTruthy();

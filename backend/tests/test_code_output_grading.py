@@ -41,7 +41,7 @@ def source_question(form, *, code=PROGRAM, input_quote="Input: 3", stdin="3", la
     return stem, candidate
 
 
-async def recognize(monkeypatch, source, candidate, *, partial=True, question_type="推理题"):
+async def recognize(monkeypatch, source, candidate, *, partial=True, question_type="推理题", expected_calls=1):
     reply = {"problems": [
         {"q_id": "q1", "number": "1", "type": question_type, "stem": source,
          "criterion": "", "code_output_candidate": candidate, "recognition_confidence": 1}
@@ -51,7 +51,7 @@ async def recognize(monkeypatch, source, candidate, *, partial=True, question_ty
     result = await ingest_agent._extract_problems_call(
         source, SimpleNamespace(provider_id="fixture"), partial_source=partial
     )
-    llm.assert_awaited_once()
+    assert llm.await_count == expected_calls
     for row in result.values():
         assert not row.pop("source_incomplete", False)
     return annotate_major_question_structures(result)
@@ -242,7 +242,9 @@ async def test_unverified_output_has_no_grade_or_model_fallback(monkeypatch, fai
         candidate = {}
     elif failure == "rewritten_input":
         candidate["stdin"] = "30"
-    problem = reviewed_problem((await recognize(monkeypatch, stem, candidate, partial=False))["q1"], "choice")
+    recognized = await recognize(monkeypatch, stem, candidate, partial=False,
+                                 expected_calls=2 if failure == "rewritten_input" else 1)
+    problem = reviewed_problem(recognized["q1"], "choice")
     if failure == "edited_stem":
         changed = annotate_major_question_structures({"q1": {**problem,
             "stem": stem.replace("Input: 3", "Input: 4"), "criterion": "", "rubric_draft": None}})
@@ -332,6 +334,19 @@ async def grade_fixture(monkeypatch, problem, answers, *, stdout, program=PROGRA
     dispatched.assert_awaited_once()
     assert all("code_output_unavailable" in row.review_reasons for row in rows if row.ai_score is None)
     return rows, scored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stdout", "answers", "expected"), [
+    ("2 3\n", ["Question 1\n2 3", "Q1\n`2 3`", "Question 2\n2 3",
+               "Question 1\n2   3", "Question 1\n2,3", "Question 1\n"], [10, 10, 0, 0, 0, 0]),
+    ("Question 1\n2 3\n", ["Question 1\n2 3", "2 3"], [10, 0]),
+])
+async def test_only_matching_document_heading_can_prefix_the_literal_output(monkeypatch, stdout, answers, expected):
+    stem, candidate = source_question("blank")
+    question = (await recognize(monkeypatch, stem, candidate))["q1"]
+    rows, _ = await grade_fixture(monkeypatch, reviewed_problem(question, "blank"), answers, stdout=stdout)
+    assert [row.ai_score for row in rows] == expected
 
 
 @pytest.mark.asyncio
@@ -440,6 +455,23 @@ async def test_explanation_compares_the_full_stdout_block(monkeypatch, multi):
     assert [row.ai_score for row in rows] == [10, 10, 10, 10, 6, 6, None, None, None]
     assert scored.await_count == 6
     assert {step["item_id"]: step["score"] for step in rows[2].ai_steps} == {"trace": 6, "stdout": 4}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form,answers", [("choice", ["B", "A"]), ("blank", ["7", "6"])])
+async def test_redundant_output_marker_on_single_objective_step_does_not_block_grading(monkeypatch, form, answers):
+    stem, candidate = source_question(form)
+    questions = await recognize(monkeypatch, stem, candidate)
+    question = questions["q1"]
+    definition = rubric_definition(question, form).model_dump()
+    definition["part_rubric"]["parts"][0]["steps"][0]["code_output"] = True
+    if form == "choice":
+        definition["part_rubric"]["parts"][0]["steps"][0]["criterion"] = "Select A (6)."
+    problem = await generate_problem(monkeypatch, questions, form, definition=RubricDefinition.model_validate(definition))
+    assert "Select A (6)" not in problem["criterion"]
+    rows, scored = await grade_fixture(monkeypatch, problem, answers, stdout="7\n")
+    assert [row.ai_score for row in rows] == [10, 0]
+    scored.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -575,3 +607,185 @@ async def test_four_blanks_follow_order_and_ignore_answer_line_wrapping(monkeypa
     assert [(step["item_id"], step["score"]) for step in rows[1].ai_steps] == [
         ("blank1", 1), ("blank2", 0), ("blank3", 3), ("blank4", 4),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["choice", "blank", "explanation"])
+async def test_recognition_retains_source_line_endings_and_markdown_delimiters(monkeypatch, form):
+    stem, candidate = source_question(form, input_quote="Input: `3`")
+    model = {**candidate, "code": candidate["code"].rstrip("\n"), "input_quote": "Input: 3", "stdin": "3\n"}
+    recognized = (await recognize(monkeypatch, stem, model))["q1"]["code_output"]
+    assert recognized["source"] == candidate
+
+
+def test_recognized_output_recovers_only_with_one_complete_source_question_and_explicit_form():
+    from backend.domain.code_output import bind_recognized_code_output
+
+    bare_stem, source = source_question("blank", input_quote="Input: `3`")
+    stem = "**Question 2. Output prediction**\n" + bare_stem
+    doc = "**Question 1. Other work**\nExplain.\n\n" + stem + "\n\n**Question 3. Next**\nExplain."
+    candidate = {**source, "stdin": "3\n", "input_quote": "Input: 3"}
+    def bound(c=candidate, s=stem, d=doc, n="2", partial=False):
+        return bind_recognized_code_output(c, stem=s, document=d, number=n, incomplete=partial).source
+
+    assert bound().model_dump() == source
+    assert bound({"form": "blank"}).model_dump() == source
+    assert bound({}) is None
+    assert bound({**candidate, "form": "unknown"}) is None
+    assert bound({**candidate, "form": "choice"}) is None
+    assert bound({**candidate, "code": "print(0)"}) is None
+    assert bound({**candidate, "stdin": "4"}) is None
+    assert bound({**candidate, "stdin": " 3"}) is None
+    assert bound({**candidate, "input_quote": "Input: 4"}) is None
+    assert bound({**candidate, "language": "cpp"}) is None
+    assert bound({**candidate, "choices": {"A": "0"}}) is None
+    assert bound(n="1") is None
+    assert bound(d=doc + "\n" + stem) is None
+    assert bound(d=doc.replace("Input: `3`", "Input: 3")) is None
+    assert bound(d=doc.replace("Input: `3`", "Input: `3`\nInput: 9")) is None
+    assert bound(s=stem+"\nInput: 9", d=stem+"\nInput: 9") is None
+    assert bound(s=stem+"\n```python\nprint(9)\n```", d=stem+"\n```python\nprint(9)\n```") is None
+    assert bound(partial=True) is None
+
+    choices, chosen = source_question("choice", input_quote="Input: `3`")
+    chosen["input_quote"] = "Input: 3"
+    assert bind_recognized_code_output({**chosen, "choices": {"A": "7", "B": "6"}},
+                                       stem=choices, document=choices, number="1").source is None
+    duplicate = choices + "\nA. `6`"
+    assert bind_recognized_code_output(chosen, stem=duplicate, document=duplicate, number="1").source is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repaired", [True, False])
+async def test_source_conflict_gets_a_real_scoped_transcription_before_review(monkeypatch, repaired):
+    stem, gold = source_question("choice")
+    conflicting = {**gold, "stdin": "different"}
+    first = {"problems": [{"q_id": "q1", "number": "1", "type": "推理题", "stem": stem, "criterion": "",
+                           "code_output_candidate": conflicting}]}
+    reply = SimpleNamespace(content=json.dumps(first))
+    reread = SimpleNamespace(content=json.dumps(gold if repaired else conflicting))
+    invoke = AsyncMock(side_effect=[reply, reread])
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", invoke)
+    rows = await ingest_agent._extract_problems_call(stem, SimpleNamespace(provider_id="fixture"), partial_source=True)
+    assert invoke.await_count == 2
+    sent = invoke.await_args_list[1].args[1]
+    assert stem in sent[-1].content
+    assert "different" not in sent[-1].content
+    assert (rows["q1"]["code_output"]["source"] is not None) is repaired
+    if repaired:
+        assert rows["q1"]["code_output"]["source"]["stdin"] == "3"
+
+
+@pytest.mark.parametrize("answer,actual,line", [
+    ("Question 3  \nIt prints -2. I subtract the odd values and add the even values.  \nThe totals are -5, -1, -4, and -2.", "-2", 2),
+    ("Question 3\nOutput: $-2$\nSubtract odd numbers and add even numbers.\nRunning totals: $-5$, $-1$, $-4$, $-2$.", "-2", 2),
+    ("Question 3\nIt prints 7.0. I add the values.", "7.0", 2),
+])
+def test_unambiguous_numeric_output_in_student_explanation(answer, actual, line):
+    from backend.services.code_output_answers import explanation_stdout
+    assert explanation_stdout(answer, "-2\n", question_number="Q3") == (actual, f"student:{line}")
+
+
+def test_conflicting_answer_claim_and_literal_dollars_are_preserved():
+    from backend.services.code_output_answers import CodeOutputUnavailable, explanation_stdout
+    with pytest.raises(CodeOutputUnavailable):
+        explanation_stdout("It prints 3. It prints 4.", "3\n")
+    assert explanation_stdout("Output: $-2$", "$-2$\n")[0] == "$-2$"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("criterion, earned", [
+    ("a line beginning Output: and reporting 7", False),
+    ("Writes the exact final output as `7` on a line beginning `Output:`.", False),
+    ("Report the printed output value.", True),
+    ("Writes the exact output on a line beginning `Output:` as `7` (i.e. `Output: 7`).", False),
+    ("The response identifies the final output as 7 on a line beginning with 'Output:'.", False),
+    ("Writes the exact output line `Output: 7` (the final running total after processing 2).", False),
+    ("Writes the exact final output as Output: 7.", False),
+    ("Writes the exact final output as `Output: 7`.", False),
+    ("Writes the exact final output as Output: 7 or in prose.", True),
+    ("Writes the final value, for example Output: 7.", True),
+    ("Writes the exact output line `Output: 7` or reports the result in prose.", True),
+    ("One possible output line is `Output: 7`.", True),
+    ("A line beginning Output: is optional.", True),
+])
+async def test_earned_output_value_obeys_explicit_frozen_line_format(monkeypatch, criterion, earned):
+    stem, candidate = source_question("explanation")
+    parsed = (await recognize(monkeypatch, stem, candidate))["q1"]
+    definition = rubric_definition(parsed, "explanation")
+    step = definition.part_rubric.parts[0].steps[-1]
+    changed = step.model_copy(update={"criterion": criterion})
+    part = definition.part_rubric.parts[0]
+    updated = part.model_copy(update={"steps": (*part.steps[:-1], changed)})
+    rules = definition.part_rubric.model_copy(update={"parts": (updated,)})
+    question = await generate_problem(monkeypatch, {"q1": parsed}, "explanation",
+                                      definition=definition.model_copy(update={"part_rubric": rules}))
+    answers = ["It prints 7. Multiplication gives 6.", "Output: $7$\nMultiplication gives 6."]
+    owner, task, provider = task_with_problem(question, answers)
+    stub_oci(monkeypatch)
+    stub_process_grading(monkeypatch)
+    run_id = start(owner, task)
+    await grading_runs.process_run(run_id=run_id, worker_id="format",
+        registry=registry_for(SimpleNamespace(provider_id=provider.id, model="fixture")))
+    rows = grading_repository.list_results_for_run(run_id)
+    assert sorted(r.ai_score for r in rows) == ([6, 10] if not earned else [10, 10])
+    if not earned:
+        missing = next(r for r in rows if r.ai_score == 6)
+        output = next(s for s in missing.ai_steps if s["item_id"] == "stdout")
+        assert "Output:" in output["desc"] and output["score"] == 0
+
+
+def test_frozen_output_allocation_checks_the_original_teacher_quote_before_its_paraphrase():
+    from backend.services.code_output_answers import explanation_stdout
+    from backend.services.code_output_grading import _result_step, output_step
+    from backend.services.part_rubric import PartRubric
+
+    student = "Question 3\nIt prints -2. I subtract the odd values and add the even values."
+    value, line = explanation_stdout(student, "-2\n", question_number="3")
+    assert value == "-2" and line == "student:2"
+    for source_quote, earned in [
+        ("2 points for a line beginning Output: and reporting -2", False),
+        ("2 points for reporting -2, with or without a label.", True),
+    ]:
+        rules = PartRubric.model_validate({
+            "id": "q3", "label": "3", "stem": "Trace the given program.", "total_pts": 10,
+            "parts": [{"id": "p1", "total_pts": 10, "steps": [
+                {"id": "output", "code_output": True, "criterion": "Report the value.",
+                 "source_quote": source_quote, "total_pts": 2},
+                {"id": "explanation", "criterion": "Trace the loop.", "total_pts": 8},
+            ], "alternative": {"deduct_per_error": 1}}],
+        })
+        with output_step(SimpleNamespace(part_rubric=rules, plan_id="p"), correct=True,
+                         evidence=line, language="en", answer=student):
+            assert _result_step.get()[3:5] == (earned, line)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("criterion", [
+    "State the correct final output on a line beginning with 'Output:'.",
+    "Provide the correct output value of -2.",
+    "写出程序的最终输出。",
+])
+async def test_unflagged_but_unambiguous_stdout_keeps_its_budget(monkeypatch, criterion):
+    stem, source = source_question("explanation")
+    question = (await recognize(monkeypatch, stem, source))["q1"]
+    payload = rubric_definition(question, "explanation").model_dump()
+    steps = payload["part_rubric"]["parts"][0]["steps"]
+    steps[1].update(code_output=False, criterion=criterion)
+    _, draft = generated_rubric(question, RubricDefinition.model_validate(payload))
+    bound = draft.plan.part_rubric.parts[0].steps
+    assert [(step.id, step.total_pts, step.code_output) for step in bound] == [
+        ("trace", 6, False), ("stdout", 4, True)]
+    assert bound[1].follow_through_pts == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("description", ["Explain why this output follows.", "Provide the correct output."])
+async def test_competing_or_ambiguous_explanation_steps_request_targeted_repair(monkeypatch, description):
+    stem, source = source_question("explanation")
+    question = (await recognize(monkeypatch, stem, source))["q1"]
+    payload = rubric_definition(question, "explanation").model_dump()
+    for step in payload["part_rubric"]["parts"][0]["steps"]:
+        step.update(code_output=False, criterion=description)
+    with pytest.raises(ValueError, match="exactly one independent final stdout step"):
+        generated_rubric(question, RubricDefinition.model_validate(payload))

@@ -191,9 +191,10 @@ async def _grade_code_output(**kwargs):
             return grade_blanks(problem, source, stdout, answer.content, language)
         if not answer.content.strip():
             return _output_correction(problem, [(0, False, "")], language)
-        value, evidence = explanation_stdout(answer.content, stdout)
+        value, evidence = explanation_stdout(answer.content, stdout, question_number=problem.number)
         plan = scoring_plan(problem, kwargs.get("grading_setup"))
-        with output_step(plan, correct=compare_stdout(stdout, value), evidence=evidence, language=language):
+        with output_step(plan, correct=compare_stdout(stdout, value), evidence=evidence, language=language,
+                         answer=answer.content):
             return _apply_math_review_advisory(await _run_multi_expert(**kwargs), problem=problem)
     except CodeOutputUnavailable:
         return unavailable_output(problem, language)

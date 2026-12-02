@@ -69,15 +69,16 @@ def _standalone_python(text):
 
 def has_markup_fence(text, *, python=True):
     """Ignore fence-shaped lines quoted inside Python literals."""
-    if not re.search(r"(?m)^[^\S\r\n]*```", text):
+    if not re.search(r"(?m)^[^\S\r\n]*(?:```|~{3,}[ \t]*\r?$)", text):
         return False
     if not python:
         return True
     try:
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            if token.type in {tokenize.OP, tokenize.ERRORTOKEN} and token.string == "`":
+            if token.type in {tokenize.OP, tokenize.ERRORTOKEN} and token.string in {"`", "~"}:
                 column = token.start[1]
-                if not token.line[:column].strip() and token.line.startswith("```", column):
+                line = token.line[column:].strip()
+                if not token.line[:column].strip() and (line.startswith("```") or re.fullmatch(r"~{3,}", line)):
                     return True
     except (SyntaxError, tokenize.TokenError):
         return True

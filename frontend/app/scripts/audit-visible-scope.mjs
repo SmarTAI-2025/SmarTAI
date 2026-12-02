@@ -439,7 +439,8 @@ async function auditPublicDemoAssets() {
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const fail = (file, message) => findings.push({ type: "public-asset", file, line: 1, rule: "retired-demo-surface", message, excerpt: file });
   for (const entry of await readdir(fixtureRoot)) {
-    if (!["live", "manifest.json", "SHA256SUMS"].includes(entry)) {
+    // Cloudflare Pages uses this directory-local error document for retired URLs.
+    if (!["live", "manifest.json", "SHA256SUMS", "404.html"].includes(entry)) {
       fail(`public/frontier-demo/${entry}`, "Only current raw demo fixtures may be served; retired walkthrough assets belong outside public/.");
     }
   }

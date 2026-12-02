@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { HANDWRITTEN_FIXTURE } from "@/lib/frontierFixtures";
 import { SmarTAIAppMark, SmarTAIWordmark } from "@/components/brand/SmarTAIBrand";
 import { SmarTAIMascot } from "@/components/brand/SmarTAIMascot";
 import { UserGuideLink } from "@/components/layout/UserGuideLink";
@@ -228,7 +229,7 @@ export function FrontierLandingPage() {
               <div className="frontier-page frontier-page-back" />
               <div className="frontier-page frontier-page-middle" />
               <div className="frontier-source-page">
-                <img src="/frontier-demo/live/DEMO-002_handwritten_raw.png" alt="" />
+                <img src={HANDWRITTEN_FIXTURE} alt="" />
               </div>
               <div className="frontier-source-types">
                 <span><FileText /> PDF + LaTeX</span>
@@ -348,7 +349,7 @@ export function FrontierLandingPage() {
             <div className="frontier-window-body">
               <div className="frontier-window-source">
                 <div className="frontier-window-label"><FileText aria-hidden="true" /> {tx(locale, "原文件", "Original file")}</div>
-                <img src="/frontier-demo/live/DEMO-002_handwritten_raw.png" alt={tx(locale, "手写力学作答示例", "Sample handwritten mechanics answer")} />
+                <img src={HANDWRITTEN_FIXTURE} alt={tx(locale, "手写力学作答示例", "Sample handwritten mechanics answer")} />
               </div>
               <div className="frontier-window-divider" aria-hidden="true" />
               <div className="frontier-window-review">

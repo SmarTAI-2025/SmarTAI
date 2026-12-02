@@ -26,8 +26,8 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from backend.config import settings
-from backend.services.submission_identity import apply_filename_fallbacks, identity_filename
-from backend.domain.code_output import RUBRIC_INSTRUCTION, bind_code_output, code_output_rubric_context
+from backend.services.submission_identity import FILENAME_STUDENT_ID, apply_filename_fallbacks, identity_filename
+from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context, explicitly_typed_output, recognized_question_section, stem_digest
 from backend.models import (
     StudentSubmission,
     ProblemInfo,
@@ -530,10 +530,47 @@ async def _extract_problems_call(
     for q in parsed.problems:
         if partial_source:
             prob_dict[q.q_id]["source_incomplete"] = q.source_incomplete
-        if q.type == "推理题" and q.code_output_candidate is not None:
-            prob_dict[q.q_id]["code_output"] = bind_code_output(
-                q.code_output_candidate, stem=q.stem, document=text, incomplete=partial_source and q.source_incomplete,
-            ).model_dump(mode="json")
+        printed = (explicitly_typed_output(q.stem, text, q.number)
+                   if q.type == "推理题" and not (partial_source and q.source_incomplete) else None)
+        if printed:
+            stem, descriptor = printed
+            prob_dict[q.q_id].update(stem=stem, code_output=descriptor.model_dump(mode="json"))
+        elif q.type == "推理题" and q.code_output_candidate is not None:
+            candidate = q.code_output_candidate
+            incomplete = partial_source and q.source_incomplete
+            # Freeze the whole uniquely matched section so a later integrity
+            # check sees the same literal input, options and program as the reader.
+            stem = q.stem
+            if not incomplete and isinstance(candidate, dict):
+                stem = recognized_question_section(q.stem, text, q.number) or q.stem
+            bound = bind_recognized_code_output(candidate, stem=stem, document=text,
+                                                number=q.number, incomplete=incomplete)
+            form = candidate.get("form") if isinstance(candidate, dict) else None
+            if (not bound.source and not incomplete and form in ("choice", "blank", "explanation")
+                    and bind_recognized_code_output({"form": form}, stem=stem, document=text, number=q.number).source):
+                # The original question is complete and executable. Ask for a fresh
+                # transcription of this question alone before routing it to review.
+                if reporter:
+                    await reporter._emit_message(f"Rechecking the printed program and input for question {q.number}")
+                messages = [SystemMessage(content=(
+                    "Transcribe one complete given-program output question. The previous transcription "
+                    "conflicted with its source. Copy the literal fenced code, language, labelled input line "
+                    "and stdin, preserving spacing. Copy all printed choice labels and their text when present. "
+                    "Use the stated answer form. Do not solve the problem. Return JSON matching this schema: "
+                    + json.dumps(CodeOutputSource.model_json_schema(), ensure_ascii=False))),
+                    HumanMessage(content=f"Answer form: {form}\n\n{stem}")]
+                try:
+                    response = await ainvoke_with_retry(provider, messages)
+                    fresh = extract_and_parse_json(response.content, CodeOutputSource)
+                    if fresh.form == form:
+                        bound = bind_recognized_code_output(fresh.model_dump(), stem=stem, document=text, number=q.number)
+                except StructuredOutputInvalidError:
+                    pass  # The unavailable descriptor retains the existing manual-review path.
+            if bound.source:
+                prob_dict[q.q_id]["stem"] = stem
+            elif stem != q.stem:
+                bound = bound.model_copy(update={"stem_sha256": stem_digest(q.stem)})
+            prob_dict[q.q_id]["code_output"] = bound.model_dump(mode="json")
         if is_programming_question_type(q.type) and q.test_cases:
             # Preserve absence vs explicit empty values until validation. A
             # full model_dump would fill missing expected_output with "".
@@ -1314,7 +1351,6 @@ _OCR_STUDENT_NAME = re.compile(_OCR_FIELD_START + r"(?:姓名" + _OCR_FIELD_SEPA
                                + _OCR_FIELD_VALUE, re.I | re.M)
 _OCR_NAME_BEFORE_ID = re.compile(r"(?m)^[ \t]*(?P<value>[\u3400-\u9fff]{2,4})[ \t]*[,，][ \t]*学号(?=[:： \t])")
 _OCR_UNREADABLE_IDENTITY = re.compile(r"\[(?:unclear|unreadable|illegible|无法辨认)\]", re.I)
-_FILENAME_STUDENT_ID = re.compile(r"(?:\d{1,20}|(?:[a-z]|stu|student|id)\d{1,20}|[a-z]{2,4}\d{5,20})", re.I)
 _GENERIC_SUBMISSION_LABEL = re.compile(r"(?:作业|提交|答案|练习|homework|submission|work|answer)s?\d*", re.I)
 
 
@@ -1345,10 +1381,10 @@ def _ocr_identity_candidate(text: str, filename: str) -> tuple[str, str, bool]:
     stem = PurePath(filename).stem
     parts = [] if _is_date_only_stem(stem) else re.split(r"[_\s-]+", stem, maxsplit=1)
     student_id = student_name = ""
-    if parts and _FILENAME_STUDENT_ID.fullmatch(parts[0]):
+    if parts and FILENAME_STUDENT_ID.fullmatch(parts[0]):
         student_id = parts[0]
         student_name = parts[1].split("_", 1)[0].strip() if len(parts) == 2 else ""
-    elif len(parts) == 2 and _FILENAME_STUDENT_ID.fullmatch(parts[1]):
+    elif len(parts) == 2 and FILENAME_STUDENT_ID.fullmatch(parts[1]):
         student_id, student_name = parts[1], parts[0]
     if len(student_name) > 160 or _GENERIC_SUBMISSION_LABEL.fullmatch(student_name):
         student_name = ""
@@ -2541,8 +2577,10 @@ async def generate_missing_question_materials(
             )
     # Give the generator the same explicit entry that will validate its output.
     test_questions = {target["q_id"] for target in target_rows if target["target"] == "test_cases"}
+    from backend.services.programming_reference_inputs import TEST_INPUT_COVERAGE
     for row in problem_context:
         if row["q_id"] in test_questions:
+            row["test_input_coverage"] = TEST_INPUT_COVERAGE
             row["required_function_name"] = required_function_name(row["stem"])
     request_context = {
         "requested_targets": target_rows,
@@ -2654,6 +2692,10 @@ async def generate_missing_question_materials(
             "Put the test suite after the code criteria. For a programming rubric with no teacher criterion, "
             "omit the alternative deduction policy; the server fills the shared schema's compatibility field. "
             "Choose appropriate budgets from the question; preserve all explicit teacher allocations. "
+            "When the suite carries points, reserve its positive total_pts before allocating the remainder to code steps. "
+            "Check that the suite and code steps together sum to the part's total_pts. "
+            "For a requested test_cases candidate, put the input objects directly in the candidate's "
+            "test_cases array, outside its rubric_definition and text_value. "
             "Never turn ten tests into ten rubric steps. The server computes the suite award as "
             "its budget times passed/valid tests, rounded once; no follow-through on this item. "
             "Other code criteria must assess independent stated requirements, avoiding duplicate "

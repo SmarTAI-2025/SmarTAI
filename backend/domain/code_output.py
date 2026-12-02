@@ -164,6 +164,132 @@ def bind_code_output(candidate, *, stem, document, incomplete=False):
     return CodeOutputQuestion(stem_sha256=unavailable.stem_sha256, source=source)
 
 
+_RECOGNIZED_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:question\s*|problem\s*|q\s*|第\s*)"
+    r"(\d+(?:\.\d+)*)(?=[ \t.:：、题*]|$)", re.I | re.M)
+
+
+def recognized_question_section(stem, document, number):
+    """Identify the original section without normalizing any executable evidence."""
+    stem, document = stem.strip("\r\n"), document.strip("\r\n")
+    # A heading-looking comment in a program belongs to the program.
+    masked = _FENCE.sub(lambda m: " " * len(m[0]), document)
+    headings = list(_RECOGNIZED_HEADING.finditer(masked))
+    if not headings:
+        return document if document == stem else None
+    label = re.fullmatch(r"(?:question\s*|problem\s*|q\s*|第\s*)?(\d+(?:\.\d+)*)(?:题)?", str(number), re.I)
+    indexes = [i for i, heading in enumerate(headings) if label and heading[1] == label[1]]
+    if len(indexes) != 1:
+        return None
+    i, = indexes
+    end = headings[i + 1].start() if i + 1 < len(headings) else len(document)
+    section = document[headings[i].start():end].strip("\r\n")
+    if section == stem:
+        return section
+
+    def displayed(text):
+        heading = _RECOGNIZED_HEADING.match(text)
+        if heading and heading[1] == label[1]:
+            text = text[heading.end():].lstrip(" \t.:：、题*")
+        # Ignore presentation only when comparing complete sections. Always
+        # bind the program, choices and input against the original below.
+        pieces, start = [], 0
+        for block in _FENCE.finditer(text):
+            pieces.extend((re.sub(r" {2}(?=\r?$)", "", text[start:block.start()], flags=re.M), block[0]))
+            start = block.end()
+        pieces.append(re.sub(r" {2}(?=\r?$)", "", text[start:], flags=re.M))
+        return "".join(pieces).strip("\r\n")
+    extracted = displayed(stem)
+    if displayed(section) == extracted:
+        return section
+    # Adjacent PDF pages can contribute the same printed running header.
+    # The full preamble must repeat verbatim, apart from the numbered exercise.
+    preamble = document[:headings[0].start()].strip("\r\n")
+    if preamble and i + 1 < len(headings) and section.endswith("\n\n" + preamble):
+        section = section.removesuffix(preamble).rstrip("\r\n")
+        if displayed(section) == extracted:
+            return section
+    # A reader may omit a Markdown title while copying the complete exercise below it.
+    # Freeze the original title too, including any instructions it carries.
+    title, _, body = section.partition("\n")
+    if (title.lstrip().startswith("#") and not _RECOGNIZED_HEADING.match(stem)
+            and body and displayed(body) == extracted):
+        return section
+    return None
+
+
+_PRINTED_OUTPUT_FORM = re.compile(
+    r"(?:output prediction|predict(?:ing)? the output|输出预测|预测输出)\s*[-–—:：·(（]\s*"
+    r"(?:(?P<choice>multiple[- ]choice|单项选择|选择题?)|(?P<blank>fill[- ]in(?: the blanks?)?|填空题?)|"
+    r"(?P<explanation>(?:short )?explanation|简答题?|简短解释))[)）]?\s*[.。]?", re.I)
+
+
+def explicitly_typed_output(stem, document, number):
+    """Bind an explicitly labelled answer format and its literals from the same source."""
+    if "```" not in stem:
+        return None
+    section = recognized_question_section(stem, document, number)
+    if not section:
+        return None
+    title = section.splitlines()[0].strip()
+    title = _RECOGNIZED_HEADING.sub("", title, count=1).strip(" \t.:：、题*#")
+    found = _PRINTED_OUTPUT_FORM.fullmatch(title)
+    if not found:
+        return None
+    descriptor = bind_recognized_code_output({"form": found.lastgroup}, stem=section, document=section, number=number)
+    return (section, descriptor) if descriptor.source else None
+
+
+def bind_recognized_code_output(candidate, *, stem, document, number, incomplete=False):
+    """Recover model serialization differences only from one verbatim question."""
+    bound = bind_code_output(candidate, stem=stem, document=document, incomplete=incomplete)
+    if bound.source or incomplete or not isinstance(candidate, dict):
+        return bound
+    form = candidate.get("form")
+    section = recognized_question_section(stem, document, number)
+    if form not in ("choice", "blank", "explanation") or section is None:
+        return bound
+    blocks = list(_FENCE.finditer(section))
+    if len(blocks) != 1:
+        return bound
+    block, = blocks
+    language = _LANGUAGES.get(block["language"].strip().lower())
+    code = block["code"]
+    if not language or candidate.get("language", language) != language:
+        return bound
+    if candidate.get("code", code) not in (code, code.removesuffix("\n")):
+        return bound
+
+    prose = section[:block.start()] + section[block.end():]
+    inputs = [(line, _INPUT.fullmatch(line)) for line in prose.splitlines()
+              if _INPUT_HEADER.fullmatch(line) or _INPUT.fullmatch(line)]
+    if len(inputs) != 1 or _INLINE_INPUT.search(prose):
+        return bound
+    quote, explicit = inputs[0]
+    if not explicit:
+        return bound
+    stdin = _option_text(explicit["payload"])
+    # A model may quote inline Markdown or append a read-line terminator.
+    # Use exactly the bytes in the labelled source, including internal spaces.
+    plain_quote = quote[:explicit.start("payload")] + stdin
+    quotes, values = {quote, plain_quote}, {stdin, stdin + "\n"}
+    # Numeric input followed by a Markdown hard break may be transcribed
+    # without its two layout spaces. Retain the original bytes for execution.
+    if stdin.endswith("  ") and _NUMERIC_INPUT_LINE.fullmatch(stdin):
+        quotes.add(quote[:-2])
+        values.update((stdin[:-2], stdin[:-2] + "\n"))
+    if candidate.get("input_quote", quote) not in quotes:
+        return bound
+    if candidate.get("stdin", stdin) not in values:
+        return bound
+
+    choices = {label: _option_text(value) for label, value in _OPTION.findall(prose)}
+    if bool(choices) != (form == "choice") or candidate.get("choices", choices) not in ({}, choices):
+        return bound
+    exact = dict(form=form, language=language, code=code, stdin=stdin, input_quote=quote, choices=choices)
+    return bind_code_output(exact, stem=stem, document=section)
+
+
 def _edited_output_parts(stem, source):
     blocks = list(_FENCE.finditer(stem))
     if len(blocks) != 1:
@@ -255,6 +381,61 @@ def code_output_form(problem):
     return parsed.source.form if parsed.source else None
 
 
+# An independently allocated format condition may accompany an executable
+# scalar value. Match affirmative whole criteria so examples and optional
+# formatting in nearby steps cannot become deductions.
+_SCALAR = r"[`'\"]?[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?[`'\"]?"
+_AWARD_VERB = (
+    r"(?:(?:the\s+)?(?:student|response|answer)\s+)?(?:first\s+)?"
+    r"(?:writ(?:e|es)|giv(?:e|es)|reports?|states?|shows?|identif(?:y|ies)|provides?)"
+)
+_OUTPUT_WORD = r"(?:the\s+)?(?:(?:exact|correct|final|actual|printed)\s+)*(?:output|value|result)"
+_LABEL = r"(?P<label>output:)"
+_QUOTED_LABEL = rf"(?P<quote>[`'\"]?){_LABEL}(?P=quote)"
+_REQUIRED_LINE = re.compile(
+    r"(?:(?:\d+(?:\.\d+)?\s+points?\s+for\s+)|"
+    rf"(?:{_AWARD_VERB}\s+{_OUTPUT_WORD}(?:\s+(?:as\s+)?{_SCALAR})?\s+on\s+))?"
+    rf"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+{_QUOTED_LABEL}"
+    rf"(?:\s+(?:as|and\s+(?:reporting|showing|giving|stating|containing))\s+{_SCALAR})?"
+    rf"(?:\s*\((?:e\.g\.|i\.e\.),?\s*[`'\"]?output:\s*{_SCALAR}[`'\"]?\))?\.?", re.I,
+)
+_EXACT_OUTPUT_LINE = re.compile(
+    rf"{_AWARD_VERB}\s+{_OUTPUT_WORD}\s+(?:line(?:\s+as)?|as)\s+(?P<quote>[`'\"]?){_LABEL}\s*"
+    r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?P=quote)"
+    r"(?:\s+\(the final (?:running )?(?:total|value|output) after processing [+-]?\d+\))?\.?", re.I,
+)
+
+
+def required_output_line(text):
+    lines = [line.strip().rstrip(".。") for line in text.splitlines() if line.strip()]
+    matches = [_REQUIRED_LINE.fullmatch(line) or _EXACT_OUTPUT_LINE.fullmatch(line) for line in lines]
+    if matches and all(matches) and len({m["label"] for m in matches}) == 1:
+        return matches[0]
+    return None
+
+
+_FINAL_OUTPUT_RULE = re.compile(
+    r"(?:(?:correctly\s+)?(?:report|state|give|write|provide|identify)s?\s+(?:the\s+)?)?"
+    r"(?:(?:correct|exact|actual|final|printed|program)\s+)*(?:stdout|output)(?:\s+value)?"
+    rf"(?:\s+(?:(?:of|as|is)\s+)?{_SCALAR})?\.?|"
+    r"(?:正确)?(?:给出|写出|指出)(?:程序的?)?(?:正确|实际|最终)?输出(?:值)?[。.]?", re.I)
+
+
+def bind_explanation_output_step(rules):
+    """Bind the unique result-only award, preserving all model and teacher allocations."""
+    if len(rules.parts) == 1 and len(rules.parts[0].steps) >= 2:
+        part, = rules.parts
+        candidates = [step.id for step in part.steps
+                      if (required_output_line(step.source_quote or step.criterion)
+                          or _FINAL_OUTPUT_RULE.fullmatch((step.source_quote or step.criterion).strip()))]
+        if len(candidates) == 1:
+            steps = tuple(step.model_copy(update={"code_output": True}) if step.id == candidates[0] else step
+                          for step in part.steps)
+            return rules.model_copy(update={"parts": (part.model_copy(update={"steps": steps}),)})
+    raise ValueError("Mark exactly one independent final stdout step with code_output=true. "
+                     "Keep the explanation and intermediate work in their own funded steps.")
+
+
 def independent_output_steps(rules, count, *, allow_output_marker=False):
     if rules is None or len(rules.parts) != 1 or rules.nonblank_floor.resolve(rules.total_pts):
         raise ValueError("Use one funded point step per blank in source order.")
@@ -344,7 +525,7 @@ def code_output_rubric_context(problem):
 RUBRIC_INSTRUCTION = (
     "For code_output_form=blank, fund exactly one independent part_rubric step per blank, "
     "in source order, using code_output_blank_count. Name each step by blank position and keep each explicit teacher award. "
-    "Output whitespace or line breaks never create more blanks. For code_output_form=choice, "
+    "Omit the code_output marker for blanks and single-choice items. Output whitespace or line breaks never create more blanks. For code_output_form=choice, "
     "fund only the option selection, without quoting or predicting the output. When code_output_multi_select "
     "is true, state the full-set, wrong-selection, and nonempty proper-subset awards in the single funded step. "
     "Preserve teacher rules. Without a teacher rule, use 'All correct options: full credit; "
