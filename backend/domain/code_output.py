@@ -169,6 +169,22 @@ _RECOGNIZED_HEADING = re.compile(
     r"(\d+(?:\.\d+)*)(?=[ \t.:：、题*]|$)", re.I | re.M)
 
 
+def _without_repeated_page_header(section, preamble):
+    """Compare complete running-header lines; return the original exercise bytes."""
+    header = [line for line in preamble.splitlines() if line.strip()]
+    lines = section.splitlines(keepends=True)
+    end = len(lines)
+    for expected in reversed(header):
+        while end and not lines[end - 1].strip():
+            end -= 1
+        if not end or lines[end - 1].rstrip("\r\n") != expected:
+            return section
+        end -= 1
+    if not header or end < 2 or lines[end - 1].strip():
+        return section
+    return "".join(lines[:end]).rstrip("\r\n")
+
+
 def recognized_question_section(stem, document, number):
     """Identify the original section without normalizing any executable evidence."""
     stem, document = stem.strip("\r\n"), document.strip("\r\n")
@@ -202,11 +218,10 @@ def recognized_question_section(stem, document, number):
     extracted = displayed(stem)
     if displayed(section) == extracted:
         return section
-    # Adjacent PDF pages can contribute the same printed running header.
-    # The full preamble must repeat verbatim, apart from the numbered exercise.
+    # OCR can give the same running header different paragraph spacing on adjacent pages.
     preamble = document[:headings[0].start()].strip("\r\n")
-    if preamble and i + 1 < len(headings) and section.endswith("\n\n" + preamble):
-        section = section.removesuffix(preamble).rstrip("\r\n")
+    if preamble and i + 1 < len(headings):
+        section = _without_repeated_page_header(section, preamble)
         if displayed(section) == extracted:
             return section
     # A reader may omit a Markdown title while copying the complete exercise below it.

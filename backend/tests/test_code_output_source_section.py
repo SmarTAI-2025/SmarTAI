@@ -92,3 +92,22 @@ def test_repeated_pdf_header_between_output_exercises_preserves_the_original_pro
         doc.replace("Question 4.", "Question 3."),
     ):
         assert explicitly_typed_output(stem, changed, "3") is None
+
+
+def test_running_header_layout_after_an_omitted_title_does_not_discard_the_program():
+    from backend.domain.code_output import explicitly_typed_output
+
+    heading = "### Question 8. Output prediction - short explanation"
+    body = "Explain the printed value.\n```python\nprint(input())\n```\nInput: a  b"
+    section = heading + "\n\n" + body
+    header = "# Computing lab\n\nSeries 2 | Autumn"
+    footer = "# Computing lab\nSeries 2 | Autumn"
+    document = header + "\n\nQuestion 7. First exercise\n\n" + section + "\n\n" + footer + "\n\nQuestion 9. Last exercise"
+    frozen, descriptor = explicitly_typed_output(body, document, "8")
+    assert frozen == section
+    assert descriptor.source.code == "print(input())\n"
+    assert descriptor.source.stdin == "a  b"
+    for changed in (document.replace(footer, footer + "\nPrint one additional line."),
+                    document.replace(footer, "# Computing lab\nSeries 3 | Autumn"),
+                    document.replace("a  b", "a b"), document.replace("print(input())", "print(0)")):
+        assert explicitly_typed_output(body, changed, "8") is None
