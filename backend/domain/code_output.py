@@ -408,7 +408,14 @@ _EXACT_OUTPUT_LINE = re.compile(
 
 def required_output_line(text):
     lines = [line.strip().rstrip(".。") for line in text.splitlines() if line.strip()]
-    matches = [_REQUIRED_LINE.fullmatch(line) or _EXACT_OUTPUT_LINE.fullmatch(line) for line in lines]
+    matches = []
+    for line in lines:
+        # A required location can precede the award ("On a line ..., write ...").
+        # Both clauses must independently match; examples and alternatives stay optional.
+        location = re.fullmatch(r"on\s+(.+?)[,，]\s*(.+)", line, re.I)
+        if location and _FINAL_OUTPUT_RULE.fullmatch(location[2]):
+            line = location[1]
+        matches.append(_REQUIRED_LINE.fullmatch(line) or _EXACT_OUTPUT_LINE.fullmatch(line))
     if matches and all(matches) and len({m["label"] for m in matches}) == 1:
         return matches[0]
     return None
