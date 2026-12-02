@@ -222,14 +222,14 @@ class RecognitionAgent:
                  progress: ProgressReporter | None = None, clock: Callable[[], float] = time.monotonic,
                  local_reader: RecognitionLocalEvidenceReader | None = None,
                  call_service=None, elapsed_seconds: float = 0, repair_admission=None,
-                 truncated_locator_key: str | None = None, truncated_read_keys=(), full_page_output_tokens=4096):
+                 truncated_locator_key: str | None = None, truncated_read_limits=None, full_page_output_tokens=4096):
         self.engine, self.capacity, self.progress, self.clock = engine, capacity, progress, clock
         self.local_reader = local_reader
         self.call_service = call_service
         self.elapsed_seconds = elapsed_seconds
         self.repair_admission = repair_admission
         self.truncated_locator_key = truncated_locator_key
-        self.truncated_read_keys = frozenset(truncated_read_keys)
+        self.truncated_read_limits = dict(truncated_read_limits or {})
         self.full_page_output_tokens = full_page_output_tokens
 
     async def read(self, request: RecognitionReadRequestV1, source_bytes: bytes, *, authorized_owner_id: str) -> RecognitionWorkflowReadV1:
@@ -262,7 +262,7 @@ class RecognitionAgent:
             from backend.services.recognition_session import RecognitionCallSessionV2
             call_session = RecognitionCallSessionV2(self.call_service, source=source,
                                                     authorized_owner_id=authorized_owner_id,
-                                                    truncated_read_keys=self.truncated_read_keys,
+                                                    truncated_read_limits=self.truncated_read_limits,
                                                     full_page_output_tokens=self.full_page_output_tokens)
         total, indexed, details, native, calls, selected, stops, batch = None, [], [], None, [], [], [], None
         locator_halted = False

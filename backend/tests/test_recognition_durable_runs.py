@@ -387,3 +387,52 @@ async def test_question_material_read_recovers_confirmed_truncation_once_and_pre
     again = await read_with_truncation_recovery(service, req, data, **options)
     assert len(engine.reads) == expected_calls
     assert again.current_usage.total_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("total_budget,expected_calls", [(32768, 4), (24576, 2)])
+async def test_two_truncated_regions_fit_recovery_without_raising_total(tmp_path, monkeypatch, total_budget, expected_calls):
+    import io
+    import pymupdf
+    from PIL import Image
+    from backend.services.question_source_batches import read_with_truncation_recovery
+
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=640)
+        for box in [(25, 20, 350, 260), (25, 290, 350, 330)]:
+            buf = io.BytesIO()
+            Image.new("RGB", (600, 80), color="#333333").save(buf, format="PNG")
+            page.insert_image(box, stream=buf.getvalue(), keep_proportion=False)
+        original = pdf.tobytes()
+    monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file",
+                        lambda **_: (original, "application/pdf"))
+    service, req, data, engine = runner(tmp_path, pdf=True)
+    engine.capabilities = engine.capabilities.model_copy(update={"region_reads": True})
+    req = req.model_copy(update={"scope": "pages", "pages": [1], "policy": RecognitionPolicyV1(
+        version="printed-formula-panels-v2", max_patches=0, max_output_tokens=total_budget)})
+
+    async def read(unit):
+        engine.reads.append(unit)
+        baseline = 8192 if unit.region.as_tuple() == (0, 0, 1, 1) else 4096
+        clipped = unit.max_output_tokens <= baseline
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=10,
+            status="empty" if clipped else "ok", text="" if clipped else "1.10. Order functions.",
+            output_tokens=unit.max_output_tokens if clipped else 2, finish_reason="length" if clipped else "stop")
+
+    engine.recognize = read
+    opts = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id)
+    result = await read_with_truncation_recovery(service, req, data, **opts)
+    caps = [unit.max_output_tokens for unit in engine.reads]
+    assert caps[:2] == [8192, 4096]
+    assert len(caps) == expected_calls
+    if expected_calls == 4:
+        assert caps[2] > caps[0] and caps[3] > caps[1]
+        assert sum(caps) <= total_budget
+        assert result.assembly.document.coverage.processed_pages == [1]
+        assert result.operation_usage.output_tokens == 12292
+    else:
+        assert result.assembly.document.coverage.failed_pages == [1]
+        assert result.operation_usage.output_tokens == 12288
+    restored = await read_with_truncation_recovery(service, req, data, **opts)
+    assert len(engine.reads) == expected_calls and restored.current_usage.total_calls == 0

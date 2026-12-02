@@ -84,11 +84,11 @@ def _retry_hash(key, retry_key):
     return hashlib.sha256(f"{key}:explicit-retry:{retry_key}".encode()).hexdigest()
 
 
-def truncated_visual_read_limits(assembly):
+def truncated_visual_read_limits(assembly, *, remaining_output=None):
     batch = assembly.raw.read_batch if assembly is not None else None
     if batch is None:
         return {}
-    return {
+    limits = {
         record.identity.key: 2 * unit.requested_output_tokens
         for unit, record in zip(batch.units, batch.provenance, strict=True)
         if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
@@ -97,6 +97,23 @@ def truncated_visual_read_limits(assembly):
             and unit.candidate.finish_reason == "length"
             and unit.requested_output_tokens in {4096, 8192})
     }
+    desired = sum(limits.values())
+    if remaining_output is None or desired <= remaining_output:
+        return limits
+    if len(limits) < 2:
+        return {}
+    # A full page and its corroborating crop can both be truncated. Share
+    # the remaining output in their original proportions. Each new read
+    # must have more room than the one that stopped at its limit.
+    fitted = {key: limit * remaining_output // desired for key, limit in limits.items()}
+    return fitted if all(fitted[key] > limit // 2 for key, limit in limits.items()) else {}
+
+
+def _stored_read_limits(payload):
+    # Earlier retry operations stored just the keys and doubled each cap.
+    if "truncated_read_limits" in payload:
+        return payload["truncated_read_limits"]
+    return dict.fromkeys(payload.get("truncated_read_keys") or ())
 
 
 async def _storage_step(awaitable, *, response_only):
@@ -327,7 +344,7 @@ class RecognitionRunService:
             recovered = rows.get(automatic.get(key))
             if recovered is not None:
                 counts.setdefault("truncated_pages", []).extend(request.pages or [])
-                counts["empty_recovery"] += len((recovered.payload or {}).get("truncated_read_keys") or [])
+                counts["empty_recovery"] += len(_stored_read_limits(recovered.payload or {}))
             if request.purpose == "submissions" and request.policy.version == "submission-truncated-page-v1":
                 # Preserve a pending or completed reread's place in the same window after restart.
                 counts.setdefault("truncated_pages", []).extend(request.pages or ([1] if request.source.content_type.startswith("image/") else []))
@@ -438,8 +455,15 @@ class RecognitionRunService:
             if (request.purpose != "knowledge" and row.status == "needs_review"
                     and caps is not None and caps.bounded_output_tokens):
                 restored = await self._restored(row, request, identity, status="needs_review")
-                if limits := truncated_visual_read_limits(restored.assembly):
-                    retry_payload["truncated_read_keys"] = list(limits)
+                remaining = None
+                if retry_key == TRUNCATED_READ_RETRY:
+                    spent = restored.operation_usage.output_tokens
+                    remaining = 0 if spent is None else max(0, request.policy.max_output_tokens - spent)
+                limits = truncated_visual_read_limits(restored.assembly, remaining_output=remaining)
+                if retry_key == TRUNCATED_READ_RETRY and not limits:
+                    return restored
+                if limits:
+                    retry_payload["truncated_read_limits"] = limits
             row, _ = await _storage_step(run_in_threadpool(
                 self.repository.create_operation, assignment_id=assignment_id, owner_id=authorized_owner_id,
                 operation_type=OPERATION_TYPE, input_hash=retry_hash, retry_existing=False,
@@ -534,7 +558,7 @@ class RecognitionRunService:
                                                    local_reader=local, call_service=calls,
                                                    full_page_output_tokens=(row.payload or {}).get("full_page_output_tokens", 4096),
                                                    truncated_locator_key=(row.payload or {}).get("truncated_locator_key"),
-                                                   truncated_read_keys=(row.payload or {}).get("truncated_read_keys", ()),
+                                                   truncated_read_limits=_stored_read_limits(row.payload or {}),
                                                    repair_admission=repair_admission,
                                                    elapsed_seconds=max(0, self.clock() - checkpoint.started_at)).recognize(
                     request, source_bytes, authorized_owner_id=authorized_owner_id, prompt_version=prompt_version,

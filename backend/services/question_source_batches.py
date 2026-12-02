@@ -39,7 +39,11 @@ async def read_with_truncation_recovery(service, request, content, *, reserve_re
     document = run.assembly.document
     if document is None or not document.coverage.failed_pages:
         return run
-    limits = truncated_visual_read_limits(run.assembly)
+    usage = run.operation_usage
+    if usage.output_tokens is None:
+        return run
+    remaining = max(0, request.policy.max_output_tokens - usage.output_tokens)
+    limits = truncated_visual_read_limits(run.assembly, remaining_output=remaining)
     keys = limits.keys()
     batch = run.assembly.raw.read_batch
     if not keys or not batch:
@@ -59,10 +63,8 @@ async def read_with_truncation_recovery(service, request, content, *, reserve_re
             return run
     if not failed_pages.issubset(explained):
         return run
-    usage = run.operation_usage
     if (len(keys) > request.policy.max_empty_recoveries - usage.empty_recovery_calls
-            or len(keys) + usage.total_calls > request.policy.max_calls
-            or usage.output_tokens is None or usage.output_tokens + sum(limits.values()) > request.policy.max_output_tokens):
+            or len(keys) + usage.total_calls > request.policy.max_calls):
         return run
     if reserve_recovery and not await reserve_recovery("empty_recovery", len(keys)):
         return run
