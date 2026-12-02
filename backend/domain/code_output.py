@@ -171,13 +171,17 @@ _RECOGNIZED_HEADING = re.compile(
 
 def _without_repeated_page_header(section, preamble):
     """Compare complete running-header lines; return the original exercise bytes."""
+    def header_text(line):
+        # OCR sometimes renders the same running title in bold on just one page.
+        return line[2:-2] if len(line) > 4 and line.startswith("**") and line.endswith("**") else line
+
     header = [line for line in preamble.splitlines() if line.strip()]
     lines = section.splitlines(keepends=True)
     end = len(lines)
     for expected in reversed(header):
         while end and not lines[end - 1].strip():
             end -= 1
-        if not end or lines[end - 1].rstrip("\r\n") != expected:
+        if not end or header_text(lines[end - 1].rstrip("\r\n")) != header_text(expected):
             return section
         end -= 1
     if not header or end < 2 or lines[end - 1].strip():
