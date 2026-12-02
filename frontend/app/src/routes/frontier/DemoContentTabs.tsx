@@ -1,7 +1,7 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ScoreRoundingNotes } from "@/components/tasks/ScoreRoundingNotes";
-import { ProgrammingJudgeResults } from "@/components/tasks/ProgrammingJudgeResults";
+import { ProgrammingCaseDetails } from "@/components/tasks/ProgrammingJudgeResults";
 import { MarkdownMath } from "@/components/ui/MarkdownMath";
 import { aiCorrectionScore, buildResultsModel, formatScore, formatScoringRow, scoringRows, validExpertResults } from "@/components/tasks/resultsModel";
 import type { Locale } from "@/i18n/messages";
@@ -153,8 +153,8 @@ function DemoGradingDetails({ result, taskId, locale }: { result: TaskResultResp
                   {feedback.comments[expertIndex] ? <MarkdownMath className="mt-1 text-[12px] leading-5">{feedback.comments[expertIndex]}</MarkdownMath> : null}
                   <DemoScoringEvidence steps={expert.steps} zh={zh} />
                 </section>) : <DemoScoringEvidence steps={correction.steps} zh={zh} />}
-              {correction.programming_judge?.cases.length ? <ProgrammingJudgeResults
-                key={correction.programming_judge.evidence_id} locale={locale} judge={correction.programming_judge} /> : null}
+              {correction.programming_judge_available && correction.result_id ? <ProgrammingCaseDetails
+                key={correction.result_id} taskId={taskId} resultId={correction.result_id} locale={locale} /> : null}
             </section>; })}
           </div>
         </article>;

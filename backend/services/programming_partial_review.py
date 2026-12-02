@@ -83,7 +83,8 @@ def record_deduction_basis(vote, awards, run, problem):
         return
     issues, cited, allocations = [], defaultdict(list), {}
     rule = problem.criterion or ""
-    positions = (getattr(run, "domain_review", None) or {}).get("positions") or range(1, len(run.cases) + 1)
+    positions = (getattr(run, "source_positions", ()) or (getattr(run, "domain_review", None) or {}).get("positions")
+                 or range(1, len(run.cases) + 1))
     outcomes = dict(zip(positions, zip(run.cases, run.report.results), strict=True))
     unresolved = []
     for step in awards:

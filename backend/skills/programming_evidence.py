@@ -212,6 +212,7 @@ def describe_run(run, language, problem: ProblemInfo):
     frozen_ids = getattr(run, "case_ids", ())
     if frozen_ids and (len(frozen_ids) != len(run.cases) or len(set(frozen_ids)) != len(frozen_ids)):
         return invalid, []
+    positions = getattr(run, "source_positions", ()) or (getattr(run, "domain_review", None) or {}).get("positions")
     for index, (case, row) in enumerate(zip(run.cases, report.results)):
         expected_id = getattr(case, "case_id", None) or f"case-{index + 1}"
         case_id = getattr(row, "case_id", "") or expected_id
@@ -220,7 +221,6 @@ def describe_run(run, language, problem: ProblemInfo):
                 or getattr(row, "case_index", None) not in (None, index)):
             return invalid, []
         ids.add(case_id)
-        positions = (getattr(run, "domain_review", None) or {}).get("positions")
         display_number = positions[index] if positions else index + 1
         case_label = f"case-{display_number}" if positions else case_id
         if frozen_ids:

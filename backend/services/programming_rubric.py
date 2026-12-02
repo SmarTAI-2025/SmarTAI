@@ -50,7 +50,7 @@ def grading_steps(rows, run):
 
 def distinct_scoring_cases(problem, originals, cases):
     if not frozen_programming_steps(problem):
-        return originals, cases
+        return originals, cases, list(range(1, len(cases) + 1))
     from backend.services.programming_test_contract import ProgrammingCaseError, case_input_key
     from backend.services.programming_runs import _reference
     from backend.services.python_source_encoding import python_execution_source
@@ -60,8 +60,8 @@ def distinct_scoring_cases(problem, originals, cases):
     def expectation(case):
         return (case.expected_return if case.io_mode == "function" else case.expected_output,
                 case.comparison, case.abs_tol, case.rel_tol)
-    positions, kept_originals, kept = {}, [], []
-    for original, case in zip(originals, cases, strict=True):
+    positions, kept_originals, kept, source_positions = {}, [], [], []
+    for number, (original, case) in enumerate(zip(originals, cases, strict=True), 1):
         key = case_input_key(problem.stem, case, reference=reference)
         if key in positions:
             index = positions[key]
@@ -70,11 +70,13 @@ def distinct_scoring_cases(problem, originals, cases):
                 raise ProgrammingCaseError("The same input has conflicting expected results.", issue="conflicting_expectations")
             if case.source == "teacher" and previous.source != "teacher":
                 kept_originals[index], kept[index] = original, case
+                source_positions[index] = number
         else:
             positions[key] = len(kept)
             kept_originals.append(original)
             kept.append(case)
-    return kept_originals, kept
+            source_positions.append(number)
+    return kept_originals, kept, source_positions
 
 
 def suite_award(maximum, report):
@@ -90,7 +92,7 @@ def _suite_case_awards(maximum, run, language):
     from backend.skills.programming_evidence import _failure_reason, _STUDENT_FAILURES
 
     report = run.report
-    positions = (getattr(run, "domain_review", None) or {}).get("positions")
+    positions = getattr(run, "source_positions", ()) or (getattr(run, "domain_review", None) or {}).get("positions")
     subtotal, passed = Decimal(0), 0
     awards = []
     for index, result in enumerate(report.results):

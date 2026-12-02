@@ -311,15 +311,22 @@ export interface ProgrammingJudgeCase {
   function_kwargs?: Record<string, unknown> | null;
   expected: string | null;
   actual: string | null;
-  stdout: string | null;
+  stdout?: string | null;
   stdout_truncated: boolean;
   passed: boolean;
   exit_reason: string;
   verdict: string;
 }
 
+export interface ProgrammingJudge {
+  evidence_id: string;
+  total_count: number;
+  cases: ProgrammingJudgeCase[];
+}
+
 export interface Correction {
-  programming_judge?: { evidence_id: string; total_count: number; cases: ProgrammingJudgeCase[] } | null;
+  result_id?: string;
+  programming_judge_available?: boolean;
   primary_provider_id?: string;
   q_id: string;
   type: string;

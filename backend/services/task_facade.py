@@ -5768,8 +5768,8 @@ def _inherited_primary_models(manifest: dict) -> dict[tuple[str, str], str]:
     }
 
 
-def task_results(*, task_id: str, owner_id: str, programming_cases=None) -> dict:
-    from backend.services.programming_judge_results import teacher_judges, with_teacher_judge
+def task_results(*, task_id: str, owner_id: str) -> dict:
+    from backend.services.programming_judge_results import programming_overview
     from backend.services.math_final_feedback import final_result_feedback
     task = get_task(task_id=task_id, owner_id=owner_id, full=True)
     workflow = workflow_repository.get_live_workflow(
@@ -5789,8 +5789,6 @@ def task_results(*, task_id: str, owner_id: str, programming_cases=None) -> dict
     feedback_language = frozen_setup.setup.get("feedback_language", "en") if frozen_setup else "en"
     results = final_result_feedback(grading_repository.list_results_for_run(run.id, include_missing=True),
         language=feedback_language)
-    judges = (teacher_judges(run.id, frozen_setup.input_manifest if frozen_setup else {}, owner_id, task_id, results)
-              if programming_cases in {"example", "all"} else {})
     inherited_primary_models = _inherited_primary_models((frozen_setup.input_manifest or {}) if frozen_setup else {})
     presentations = workflow_repository.list_student_presentations(task_id)
     grouped: dict[str, list] = defaultdict(list)
@@ -5805,9 +5803,9 @@ def task_results(*, task_id: str, owner_id: str, programming_cases=None) -> dict
             "student_id": display_id,
             "student_name": presentation.display_name if presentation else internal_id,
             "corrections": [
-                with_teacher_judge(_serialize_correction(
+                programming_overview(_serialize_correction(
                     row, primary_provider_id=inherited_primary_models.get((row.submission_revision_id, row.q_id))
-                ), judges.get(row.id), include_hidden=programming_cases == "all", language=feedback_language)
+                ), language=feedback_language)
                 for row in rows
             ],
             "student_answers": student_data.get(display_id, {}).get("stu_ans", []),
@@ -5820,6 +5818,18 @@ def task_results(*, task_id: str, owner_id: str, programming_cases=None) -> dict
         "problem_data": task["problem_data"],
         "student_data": task["student_data"], "timestamp": run.completed_at,
     }
+
+
+def task_programming_cases(*, task_id, result_id, owner_id, include_hidden):
+    from backend.services.programming_judge_results import programming_judge
+
+    workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
+    runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
+    run = _current_grading_run(workflow, runs)
+    if not run or run.status not in {"completed", "partial_failed", "cancelled"}:
+        raise NotFound("grade_result")
+    result = grading_repository.result_for_programming_judge(run.id, result_id)
+    return {"programming_judge": programming_judge(run.id, result, owner_id, task_id, include_hidden=include_hidden)}
 
 
 def _serialize_correction(result, *, primary_provider_id: str | None = None) -> dict:

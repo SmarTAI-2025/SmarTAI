@@ -4,7 +4,7 @@ import settledExamples from "./fixtures/cumulative-scoring.json" with { type: "j
 const backend = process.env.SMARTAI_E2E_BACKEND_URL ?? "http://127.0.0.1:8000";
 const taskId = "asg_review_evidence";
 const problem_data = Object.fromEntries([1, 2].map(n => [`q${n}`, { q_id: `q${n}`, number: String(n), stem: `Explain synthetic result ${n}.`, criterion: "Credit valid reasoning.", max_score: 10, type: "reasoning" }]));
-const student_data = { S1: { stu_id: "S1", stu_name: "Example teacher data", identity_status: "matched", stu_ans: [1, 2].map(n => ({ q_id: `q${n}`, content: "Synthetic reasoning.", review_status: "confirmed", flag: [] })) } };
+const student_data = { S1: { stu_id: "S1", stu_name: "Example teacher data", identity_status: "matched", stu_ans: [1, 2].map(n => ({ q_id: `q${n}`, number: String(n), type: "reasoning", content: "Synthetic reasoning.", review_status: "confirmed", flag: [] })) } };
 const experts = [7, 10, 6, 8, 9].map((score, index) => ({ provider_id: `provider-${index}`, provider: index < 2 ? `model-${index}` : `provider:long-model-name-${index}-for-responsive-layout`, score, max_score: 10, confidence: index ? .99 : .95,
   comment: `Original expert explanation ${index}.`, steps: [0, 0, 1, score - 1].map((score, step) => ({ step_no: step + 1, desc: step ? `Model ${index} step ${step + 1}` : `Expert ${index} reasoning`, score, is_correct: score > 0 })) }));
 const results = [{ student_id: "S1", student_name: "Example teacher data", corrections: [1, 2].map(n => ({ q_id: `q${n}`, score: 8.53, provisional_score: 8.53, max_score: 10,
@@ -265,7 +265,8 @@ for (const locale of ["zh-CN", "en-US"]) {
     const original = "The recursive step preserves the invariant.";
     const vote = { ...experts[0], comment: original, score: 2, steps: [step] };
     const correction = { ...results[0].corrections[0], score: 2, comment: original, steps: [step], expert_results: [vote],
-      programming_judge: { evidence_id: "test-receipt", total_count: cases.length, cases } };
+      result_id: "S1-q1", programming_judge_available: true };
+    const fetched: string[] = [];
     await page.addInitScript(value => {
       localStorage.setItem("smartai_locale", value);
       localStorage.setItem("smartai_token", "synthetic-teacher-token");
@@ -275,13 +276,22 @@ for (const locale of ["zh-CN", "en-US"]) {
       if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204 });
       if (path === "/auth/me") return route.fulfill({ json: { id: "shared-owner", username: "Synthetic teacher", role: "teacher", is_active: true } });
       if (path === "/auth/activity") return route.fulfill({ json: { token: "synthetic-teacher-token" } });
-      if (path === `/tasks/${taskId}`) return route.fulfill({ json: task });
-      if (path.endsWith("/result")) return route.fulfill({ json: { task_id: taskId, problem_data, student_data,
-        results: [{ ...results[0], corrections: [correction] }], timestamp: 1 } });
+      if (path === `/tasks/${taskId}` || path.endsWith("/state")) return route.fulfill({ json: task });
+      if (path.endsWith("/grading-setup")) return route.fulfill({ json: { configured: true, grading_setup: {}, available_experts: [] } });
+      if (path.endsWith("/programming-cases")) {
+        const resultId = path.split("/").at(-2)!;
+        fetched.push(resultId);
+        return route.fulfill({ json: { programming_judge: { evidence_id: resultId, total_count: cases.length, cases } } });
+      }
+      if (path.endsWith("/result")) return route.fulfill({ json: { ...task,
+        results: [{ ...results[0], corrections: [correction, { ...correction, q_id: "q2", result_id: "S1-q2" }] }], timestamp: 1 } });
       if (path.endsWith("/finalization")) return route.fulfill({ json: { task_id: taskId, workflow_revision: 1,
         final_result_version: 0, final_result_dirty: false, remaining_review_count: 0, ready_for_confirmation: true } });
       return route.fulfill({ json: [] });
     });
+    await page.goto(`/tasks/${taskId}/review`);
+    await expect(page.getByText("Example teacher data", { exact: true }).first()).toBeVisible();
+    expect(fetched).toEqual([]);
     await page.goto(`/tasks/${taskId}/review/S1/q1`);
     const card = page.locator('[data-question-id="q1"]');
     const sentence = zh ? summary.zh : summary.en;
@@ -304,5 +314,24 @@ for (const locale of ["zh-CN", "en-US"]) {
     await expect(selector).toHaveValue("4");
     await expect(panel.locator("strong")).toContainText("WA");
     await expect(panel.locator("pre")).toHaveText(["4", "2", "3"]);
+    expect(fetched).toEqual(["S1-q1"]);
+    await page.locator('[data-question-id="q2"]').getByRole("button", { name: zh ? "查看测试样例结果" : "View test case results" }).click();
+    await expect(page.locator('[data-question-id="q2"] pre').last()).toHaveText("2");
+    expect(fetched).toEqual(["S1-q1", "S1-q2"]);
+
+    fetched.length = 0;
+    await page.evaluate(id => {
+      sessionStorage.setItem("smartai_frontier_token", "synthetic-guest-token");
+      sessionStorage.setItem("smartai_frontier_owner", "shared-owner");
+      sessionStorage.setItem("smartai_frontier_generation", "1");
+      sessionStorage.setItem("smartai_frontier_tasks", JSON.stringify([id]));
+    }, taskId);
+    await page.goto(`/frontier/live?taskId=${taskId}`);
+    const demoButtons = page.getByRole("button", { name: zh ? "查看测试样例结果" : "View test case results" });
+    await expect(demoButtons).toHaveCount(2);
+    expect(fetched).toEqual([]);
+    await demoButtons.last().click();
+    await expect(page.getByRole("region", { name: zh ? "测试样例结果" : "Test case results" })).toBeVisible();
+    expect(fetched).toEqual(["S1-q2"]);
   });
 }

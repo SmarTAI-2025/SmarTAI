@@ -110,9 +110,28 @@ def test_deduplication_preserves_teacher_authority_and_rejects_conflicts(conflic
         with pytest.raises(ValueError, match="conflicting"):
             distinct_scoring_cases(problem, cases, cases)
     else:
-        originals, kept = distinct_scoring_cases(problem, cases, cases)
+        originals, kept, positions = distinct_scoring_cases(problem, cases, cases)
         assert len(kept) == 1 and kept[0].source == "teacher" and originals == [teacher]
+        assert positions == [2]
     assert len(cases) == 2 and generated.source == "llm_generated"
+
+
+def test_legacy_prepared_subset_recovers_numbers_from_the_frozen_question():
+    from backend.services.programming_runs import prepared_case_positions
+    from backend.services.programming_test_contract import adapt_programming_cases
+
+    stem = "Read one integer from stdin and print it."
+    teacher = TestCase(input="1", expected_output="1", source="teacher")
+    other = TestCase(input="3", expected_output="3", source="teacher")
+    generated = teacher.model_copy(update={"source": "llm_generated"})
+    for originals, selected, expected in [
+        ([teacher, teacher, other], [teacher, other], [1, 3]),
+        ([generated, other, teacher], [teacher, other], [3, 2]),
+    ]:
+        frozen = {"stem": stem, "test_cases": [c.model_dump(mode="json") for c in originals]}
+        cases = [c.model_dump(mode="json") for c in adapt_programming_cases(stem, selected)]
+        assert prepared_case_positions({"cases": cases}, frozen_question=frozen) == expected
+        assert prepared_case_positions({"cases": cases, "source_positions": expected}) == expected
 
 
 @pytest.mark.parametrize("declared", [False, True])
@@ -148,7 +167,7 @@ def test_rounded_test_award_obeys_the_existing_full_credit_contract():
     settle_test_award(output, rows, SimpleNamespace(report=report), "zh")
     _validate_awards(output, 1)
     assert output.score == 1 and output.steps[0].is_correct
-    assert "9/10" in output.steps[0].desc
+    assert output.steps[0].desc == "10 个测试样例中，9 个通过，1 个答案错误。"
 
 
 @pytest.mark.asyncio
@@ -180,7 +199,21 @@ async def test_saved_aliases_do_not_change_test_weight(monkeypatch):
     assert result.error_kind is None, result.comment
     assert result.steps[0].score == 5.33
     assert result.programming_evidence.generated_tests.total == 9
-    assert "8/9" in result.steps[0].desc
+    assert result.steps[0].desc == "9 个测试样例中，8 个通过，1 个答案错误。"
+
+
+@pytest.mark.asyncio
+async def test_duplicated_teacher_example_keeps_preparation_numbers_when_scored(monkeypatch):
+    def example(x):
+        return TestCase(io_mode="function", function_args=[x], expected_return=str(x*x), source="teacher")
+
+    cases = [example(1), example(1), example(2)]
+    result = await grade(monkeypatch, frozen_problem(source(), cases), "def square(x): return x")
+    assert result.error_kind is None, result.comment
+    assert result.programming_evidence.teacher_tests.total == 2
+    assert result.programming_evidence.teacher_tests.passed == 1
+    assert result.steps[0].score == 3
+    assert [(a.item_id, a.is_correct) for a in result.steps[0].awards] == [("case-1", True), ("case-3", False)]
 
 
 @pytest.mark.asyncio

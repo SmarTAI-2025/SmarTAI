@@ -135,19 +135,32 @@ def exercise_saved_grading_flow(monkeypatch, *, io_mode, native_filename=None):
     teacher_payload = client.get(url, headers=headers)
     assert teacher_payload.status_code == 200, teacher_payload.text
     correction, = teacher_payload.json()["results"][0]["corrections"]
-    judge = correction["programming_judge"]
+    assert correction["programming_judge_available"] and "programming_judge" not in correction
+    detail_url = f"{url}/{correction['result_id']}/programming-cases"
+    def forbid_class_read(*args, **kwargs):
+        pytest.fail("expanding one correction must not retrieve the class")
+    monkeypatch.setattr(grading_repository, "list_results_for_run", forbid_class_read)
+    monkeypatch.setattr(grading_repository, "list_events", forbid_class_read)
+    monkeypatch.setattr(task_facade, "get_task", forbid_class_read)
+    detail = client.get(detail_url, headers=headers)
+    assert detail.status_code == 200, detail.text
+    judge = detail.json()["programming_judge"]
     case, = judge["cases"]
     assert judge["total_count"] == 1 and case["verdict"] == "AC"
     assert case["expected"] == "7" and case["actual"] == row["actual_output"]
     assert case["visibility"] == old["visibility"]
-    # Exercise the same mounted route under the public Demo's task-only capability.
+    assert ("stdout" in case) == (io_mode == "function")
+    assert client.get(f"{url}/unknown-result/programming-cases", headers=headers).status_code == 404
     from backend.auth import get_task_user
     from backend.models import User
     monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
                         lambda: User(id=owner, username="limited-demo", auth_scope="frontier_demo"))
-    guest = client.get(url, headers=headers).json()["results"][0]["corrections"][0]
-    assert (guest.get("programming_judge") == judge if io_mode == "stdin" else "programming_judge" not in guest)
+    guest = client.get(detail_url, headers=headers).json()["programming_judge"]
+    assert (guest == judge if io_mode == "stdin" else guest is None)
+    monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
+                        lambda: User(id="other-owner", username="unrelated"))
+    assert client.get(detail_url, headers=headers).status_code == 404
     monkeypatch.setitem(client.app.dependency_overrides, get_task_user,
                         lambda: User(id=owner, username="student", role="student"))
-    assert client.get(url, headers=headers).status_code == 403
+    assert client.get(detail_url, headers=headers).status_code == 403
     return row

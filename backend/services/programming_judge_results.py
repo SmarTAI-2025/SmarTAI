@@ -4,7 +4,7 @@ import re
 
 from backend.models import TestCase
 from backend.services import programming_runs as runs
-from backend.services.grading_checkpoints import CheckpointWriteError
+from backend.db import grading_repository
 
 VERDICTS = {
     "success": "AC", "wrong_answer": "WA", "syntax_error": "CE", "compile_error": "CE",
@@ -56,7 +56,7 @@ def _record(records, key, kind, owner, assignment):
     return None
 
 
-def _case_rows(records, record, owner, assignment):
+def _case_rows(records, record, owner, assignment, frozen_question=None):
     execution = _record(records, record["key"], runs.COMPLETED, owner, assignment)
     if not execution:
         return None
@@ -82,7 +82,7 @@ def _case_rows(records, record, owner, assignment):
     audit = _record(records, audit_key, runs.AUXILIARY, owner, assignment)
     if audit_key in records and not audit:
         return None
-    positions = audit["summary"]["positions"] if audit else list(range(1, len(cases) + 1))
+    positions = runs.prepared_case_positions(plan, audit["summary"] if audit else None, frozen_question=frozen_question)
     if (len(positions) != len(cases) or any(type(n) is not int or n < 1 for n in positions)
             or positions != sorted(set(positions))):
         return None
@@ -111,50 +111,99 @@ def _case_rows(records, record, owner, assignment):
             "case_id": case_ids[i], "case_number": positions[i], "title": case.title or case.description,
             "visibility": case.visibility, "source": case.source, "io_mode": "function" if function else "stdin",
             "input": case.input, "expected": case.expected_return if function else case.expected_output,
-            "actual": actual, "stdout": stdout, "stdout_truncated": row.get("stdout_truncated") is True,
+            "actual": actual, "stdout_truncated": row.get("stdout_truncated") is True,
             "passed": row["passed"], "exit_reason": raw_reason, "verdict": verdict,
-            **({"function_name": case.function_name, "function_args": case.function_args or [],
+            **({"stdout": stdout, "function_name": case.function_name, "function_args": case.function_args or [],
                 "function_kwargs": case.function_kwargs or {}} if function else {}),
         })
     return {"evidence_id": execution["evidence_id"], "total_count": len(result), "cases": result}
 
 
-def teacher_judges(run_id, manifest, owner, assignment, results):
-    """Only the matching student, revision, question and publicly cited evidence may receive details."""
-    requested = {}
-    for result in results:
-        ids = {ev["evidence_id"] for expert in result.ai_expert_results or []
-               if isinstance(expert, dict) and isinstance(ev := expert.get("programming_evidence"), dict)
-               and ev.get("execution_status") == "executed" and ev.get("evidence_id")}
-        if len(ids) == 1:
-            requested[(result.student_id, result.submission_revision_id, result.q_id, ids.pop())] = result.id
-    if not requested:
-        return {}
+def _executed_evidence(experts):
+    return [evidence for expert in experts or [] if isinstance(expert, dict)
+            and isinstance(evidence := expert.get("programming_evidence"), dict)
+            and evidence.get("execution_status") == "executed" and evidence.get("evidence_id")]
+
+
+def programming_judge(run_id, result, owner, assignment, *, include_hidden):
+    ids = {e["evidence_id"] for e in _executed_evidence(result.ai_expert_results)}
+    if len(ids) != 1:
+        return None
+    evidence_id, = ids
+    refs = grading_repository.programming_receipt_refs(run_id)
+
+    def receipt(kind, *, key=None, evidence_id=None):
+        if key:
+            ref = refs.get(key, {})
+            candidates = [ref] if ref.get("kind") == kind else []
+        else:
+            candidates = (ref for ref in refs.values() if ref.get("kind") == kind)
+        sources = {run_id, *(ref["origin_run"] for ref in candidates)}
+        rows = grading_repository.programming_receipt(sources, kind, assignment_id=assignment,
+            owner_id=owner, key=key, evidence_id=evidence_id)
+        for source, row in sorted(rows, key=lambda pair: pair[0] != run_id):
+            if row.get("origin_run") != source or row.get("version") != runs.VERSION:
+                continue
+            if source == run_id or refs.get(row.get("key")) == {
+                    "origin_run": source, "kind": kind, "digest": row.get("digest")}:
+                return row
+        return None
+
     try:
-        records = runs._saved(run_id, manifest, owner, kinds=(runs.PREPARED, runs.COMPLETED, runs.AUXILIARY))
-    except CheckpointWriteError:
-        return {}
-    judges = {}
-    for record in records.values():
-        if record.get("kind") != runs.COMPLETED:
-            continue
-        try:
-            saved = record["value"]
-            who = saved["identity"]
-            result_id = requested.get((who["student"], who["revision"], who["q_id"], saved["evidence_id"]))
-            if result_id is not None and (judge := _case_rows(records, record, owner, assignment)):
-                judges[result_id] = judge
-        except (KeyError, TypeError, ValueError):
-            continue  # The original public summary remains available without a verified case list.
-    return judges
+        execution = receipt(runs.COMPLETED, evidence_id=evidence_id)
+        if not execution:
+            return None
+        value = execution["value"]
+        identity = value["identity"]
+        if (value["evidence_id"] != evidence_id or identity["student"] != result.student_id
+                or identity["revision"] != result.submission_revision_id or identity["q_id"] != result.q_id):
+            return None
+        plan_key = identity["plan"]
+        plan = receipt(runs.PREPARED, key=plan_key)
+        if not plan:
+            return None
+        records = {execution["key"]: execution, plan_key: plan}
+        audit_key = runs.digest(["input_domain_audit_v1", plan_key])
+        audit = receipt(runs.AUXILIARY, key=audit_key)
+        if audit or audit_key in refs:
+            records[audit_key] = audit
+        question = (grading_repository.frozen_programming_question(run_id, result.q_id)
+                    if "source_positions" not in plan["value"] else None)
+        judge = _case_rows(records, execution, owner, assignment, question)
+        if judge and not include_hidden:
+            judge["cases"] = [case for case in judge["cases"] if case["visibility"] == "example"]
+        return judge if judge and judge["cases"] else None
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
-def _compact_step(step, cases, summaries, language):
+def _public_counts(evidence):
+    """Counters saved with the expert vote are sufficient to describe the suite in both languages."""
+    try:
+        groups = [evidence["teacher_tests"], evidence["generated_tests"]]
+        if any(type(g[k]) is not int for g in groups for k in ("total", "passed")):
+            return None
+        if any(not 0 <= g["passed"] <= g["total"] for g in groups):
+            return None
+        total = sum(g["total"] for g in groups)
+        counts = Counter(AC=sum(g["passed"] for g in groups))
+        for reason, count in evidence["failure_counts"].items():
+            verdict = VERDICTS.get(reason)
+            if not verdict or verdict == "AC" or type(count) is not int or count < 0:
+                return None
+            counts[verdict] += count
+        return counts if 1 <= total <= 50 and counts.total() == total else None
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def _compact_step(step, counts, summaries, language):
     awards = step.get("awards") or []
-    if len(awards) != len(cases) or any(
-        award.get("item_id") != f"case-{case['case_number']}" or award.get("is_correct") is not case["passed"]
-        for case, award in zip(cases, awards)
-    ):
+    if (len(awards) != counts.total() or not all(isinstance(award, dict) for award in awards)
+            or not all(re.fullmatch(r"case-[1-9]\d*", award.get("item_id") or "")
+                       and type(award.get("is_correct")) is bool for award in awards)
+            or len({award["item_id"] for award in awards}) != len(awards)
+            or sum(award["is_correct"] for award in awards) != counts["AC"]):
         return step
     desc = step.get("desc") or ""
     # Edit only text generated by settle_test_award. Teacher or AI prose is independent.
@@ -167,43 +216,43 @@ def _compact_step(step, cases, summaries, language):
     return {**step, "desc": summaries[language], "programming_test_suite": True, "programming_test_summary": summaries}
 
 
-def with_teacher_judge(correction, judge, *, include_hidden, language="en"):
-    if not judge:
+def programming_overview(correction, *, language="en"):
+    """Use only the saved public vote. Detailed receipts are loaded after expansion."""
+    evidence = _executed_evidence(correction.get("expert_results"))
+    if len({e["evidence_id"] for e in evidence}) != 1 or not correction.get("result_id"):
         return correction
-    summaries = verdict_summaries(case["verdict"] for case in judge["cases"])
+    result = {**correction, "programming_judge_available": True}
+    counts = _public_counts(evidence[0])
+    if not counts or any(_public_counts(e) != counts for e in evidence[1:]):
+        return result
+    summaries = verdict_summaries(counts)
     language = "zh" if language == "zh" else "en"
 
     def compact(row):
         before = row.get("steps") or []
-        after = [_compact_step(step, judge["cases"], summaries, language) for step in before]
+        after = [_compact_step(step, counts, summaries, language) for step in before]
         comment = row.get("comment") or ""
         for previous, current in zip(before, after):
             if current is not previous:
                 comment = comment.replace(previous["desc"], current["desc"])
         return {**row, "steps": after, "comment": comment}
-    cases = judge["cases"] if include_hidden else [case for case in judge["cases"] if case["visibility"] == "example"]
-    if not cases:
-        return correction
-    # Only remove generated representative-case lists when the actual cases are available.
-    replacements = {}
-    for expert in correction.get("expert_results") or []:
-        evidence = expert.get("programming_evidence") or {}
-        original = evidence.get("safe_summary", "")
-        if evidence.get("evidence_id") == judge["evidence_id"] and original:
-            first_line, newline, remainder = original.partition("\n")
-            chunks = first_line.split(" · ")
-            kept = [chunk for chunk in chunks if not chunk.startswith(("Failed cases: case ", "失败示例：样例 "))]
-            if len(kept) < len(chunks):
-                replacements[original] = " · ".join(kept) + newline + remainder
-    result = compact(correction)
-    result["expert_results"] = [compact(expert) if isinstance(expert, dict)
-        and (expert.get("programming_evidence") or {}).get("evidence_id") == judge["evidence_id"]
-        else expert for expert in result.get("expert_results") or []]
-    for old, new in replacements.items():
-        result["comment"] = result["comment"].replace(old, new)
-        for i, expert in enumerate(result["expert_results"]):
-            evidence = expert.get("programming_evidence") or {}
-            if evidence.get("evidence_id") == judge["evidence_id"] and evidence.get("safe_summary") == old:
-                result["expert_results"][i] = {**expert, "comment": expert["comment"].replace(old, new),
-                                                "programming_evidence": {**evidence, "safe_summary": new}}
-    return {**result, "programming_judge": {**judge, "cases": cases}}
+
+    result = compact(result)
+    experts = []
+    for expert in result.get("expert_results") or []:
+        if not isinstance(expert, dict) or expert.get("programming_evidence") not in evidence:
+            experts.append(expert)
+            continue
+        expert = compact(expert)
+        saved = expert["programming_evidence"]
+        original = saved.get("safe_summary") or ""
+        first, newline, rest = original.partition("\n")
+        chunks = first.split(" · ")
+        kept = [chunk for chunk in chunks if not chunk.startswith(("Failed cases: case ", "失败示例：样例 "))]
+        if len(kept) < len(chunks):
+            shorter = " · ".join(kept) + newline + rest
+            result["comment"] = result["comment"].replace(original, shorter)
+            expert["comment"] = expert["comment"].replace(original, shorter)
+            expert["programming_evidence"] = {**saved, "safe_summary": shorter}
+        experts.append(expert)
+    return {**result, "expert_results": experts}

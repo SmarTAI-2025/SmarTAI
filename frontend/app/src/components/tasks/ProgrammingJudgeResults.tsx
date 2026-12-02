@@ -1,7 +1,10 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { taskKeys } from "@/api/hooks/keys";
+import { getProgrammingCases } from "@/api/tasks";
 import { CaseNumberPicker } from "./CaseNumberPicker";
 import { programmingCaseInput } from "@/lib/programmingCaseInput";
-import type { Correction } from "@/types";
+import type { ProgrammingJudge } from "@/types";
 
 const verdictLabels: Record<string, [string, string]> = {
   AC: ["通过", "Accepted"],
@@ -38,7 +41,33 @@ function ValueBlock({ label, value, zh }: { label: string; value: string | null;
   </div>;
 }
 
-export function ProgrammingJudgeResults({ judge, locale }: { judge: NonNullable<Correction["programming_judge"]>; locale: string }) {
+export function ProgrammingCaseDetails({ taskId, resultId, locale, active = false }: {
+  taskId: string; resultId: string; locale: string; active?: boolean;
+}) {
+  const [opened, setOpened] = useState(false);
+  const zh = locale === "zh-CN";
+  const query = useQuery({
+    queryKey: taskKeys.programmingCases(taskId, resultId),
+    queryFn: ({ signal }) => getProgrammingCases(taskId, resultId, signal),
+    enabled: active || opened,
+  });
+  if (!active && !opened) return <button type="button" onClick={() => setOpened(true)}
+    className="mt-3 text-xs font-semibold text-primary hover:underline">{zh ? "查看测试样例结果" : "View test case results"}</button>;
+  if (query.isError) return <p className="mt-3 text-xs text-muted-foreground" role="alert">
+    {zh ? "无法加载测试样例结果。" : "Could not load test case results."}{" "}
+    <button type="button" className="font-semibold text-primary hover:underline" onClick={() => void query.refetch()}>
+      {zh ? "重试" : "Retry"}
+    </button>
+  </p>;
+  if (query.isPending) return <p className="mt-3 text-xs text-muted-foreground" role="status">
+    {zh ? "正在加载测试样例结果…" : "Loading test case results…"}
+  </p>;
+  const judge = query.data.programming_judge;
+  return judge?.cases.length ? <ProgrammingJudgeResults key={judge.evidence_id} judge={judge} locale={locale} />
+    : <p className="mt-3 text-xs text-muted-foreground">{zh ? "没有可查看的测试样例明细。" : "No test case details are available."}</p>;
+}
+
+export function ProgrammingJudgeResults({ judge, locale }: { judge: ProgrammingJudge; locale: string }) {
   const { cases, total_count: total } = judge;
   const [filter, setFilter] = useState("");
   const [number, setNumber] = useState<number>();
