@@ -174,18 +174,29 @@ def _without_heading_bold(line):
     return match[1] + match[2] + match[3] if match and "**" not in match[2] else line
 
 
+def _header_words(line):
+    # Only the repeated page furniture is compared this way. The exercise,
+    # including the program and labelled input, is returned from its original bytes.
+    text = re.sub(r"^[ ]{0,3}#{1,6}[ \t]+", "", line.strip("\r\n"))
+    return _without_heading_bold(text).split()
+
+
 def _without_repeated_page_header(section, preamble):
-    """Compare complete running-header lines; return the original exercise bytes."""
-    header = [line for line in preamble.splitlines() if line.strip()]
+    """Ignore layout of a complete repeated document header, never part of one."""
+    expected = [word for line in preamble.splitlines() for word in _header_words(line)]
+    if not expected or "```" in preamble or "~~~" in preamble:
+        return section
     lines = section.splitlines(keepends=True)
-    end = len(lines)
-    for expected in reversed(header):
-        while end and not lines[end - 1].strip():
-            end -= 1
-        if not end or _without_heading_bold(lines[end - 1].rstrip("\r\n")) != _without_heading_bold(expected):
-            return section
+    remaining, end = len(expected), len(lines)
+    while remaining and end:
         end -= 1
-    if not header or end < 2 or lines[end - 1].strip():
+        words = _header_words(lines[end])
+        if words:
+            start = remaining - len(words)
+            if start < 0 or words != expected[start:remaining]:
+                return section
+            remaining = start
+    if remaining or end < 2 or lines[end - 1].strip():
         return section
     return "".join(lines[:end]).rstrip("\r\n")
 
