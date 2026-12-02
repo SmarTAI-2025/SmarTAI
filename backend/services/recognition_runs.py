@@ -52,6 +52,7 @@ class RecognitionRunResultV1:
     operation_usage: RecognitionUsageV1
     artifact_ids: tuple[str, ...] = ()
     safe_error_code: str | None = None
+    retained_source_after_patch: bool = False
 
     def __post_init__(self):
         # Keep immutable assembly artifacts unchanged, including older ones.
@@ -61,6 +62,25 @@ class RecognitionRunResultV1:
             cause = next((code for code in self.assembly.raw.stop_codes
                           if code in RECOGNITION_ERROR_CODES), self.safe_error_code)
             object.__setattr__(self, "safe_error_code", cause)
+
+
+def _retained_source_after_patch(checkpoint, assembly):
+    pending = {(call.kind, call.identity_key) for call in checkpoint.calls if call.state == "pending"}
+    if not pending or assembly is None or assembly.safe_error_code or assembly.raw.stop_codes:
+        return False
+    document, batch, repair = assembly.document, assembly.raw.read_batch, assembly.repair_execution
+    if (document is None or not document.coverage.complete or not document.final_markdown.strip()
+            or batch is None or batch.stop_codes or repair is None
+            or set(repair.stop_codes) != {"repair_submission_pending"}):
+        return False
+    # Every uncertain dispatch must be the optional patch whose rejected result
+    # retained its input. An unresolved primary read or empty-page recovery still blocks.
+    return pending == {
+        ("patch", record.identity.key)
+        for call, record in zip(repair.calls, repair.provenance, strict=True)
+        if record.kind == "patch" and call.submission_may_exist and call.result is not None
+        and call.result.decision == "still_unknown" and call.result.final_text == call.result.context.before_text
+    }
 
 
 def _zero():
@@ -398,6 +418,7 @@ class RecognitionRunService:
             return RecognitionRunResultV1(
                 status, row.id, assembly, _zero(), operation_usage(checkpoint, now=row.completed_at or self.clock()),
                 tuple(row.artifact_refs or []), (row.terminal_summary or {}).get("error_code"),
+                retained_source_after_patch=_retained_source_after_patch(checkpoint, assembly),
             )
         except (ValidationError, ValueError, TypeError, AttributeError, RecognitionError) as exc:
             return RecognitionRunResultV1("needs_review", row.id, None, _zero(),
@@ -407,7 +428,7 @@ class RecognitionRunService:
                                               and exc.code == "recognition_artifact_unavailable" else "recognition_artifact_invalid"))
 
     async def run(self, request, source_bytes, *, engine, prompt_version, authorized_owner_id, binding=None,
-                  retry_key=None, acknowledge_pending_retry=False, repair_admission=None):
+                  retry_key=None, acknowledge_pending_retry=False, repair_admission=None, reuse_retained_source=False):
         # Only the business worker supplies this key after its explicit retry
         # endpoint has checked authorization and any duplicate-call acknowledgement.
         if retry_key is not None and (not isinstance(retry_key, str) or not 1 <= len(retry_key) <= 160):
@@ -452,14 +473,18 @@ class RecognitionRunService:
             truncated_key = _truncated_locator_key(row)
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
+            bounded = caps is not None and caps.bounded_output_tokens
+            uncertain = (row.terminal_summary or {}).get("error_code") == "provider_submit_uncertain"
             if (request.purpose != "knowledge" and row.status == "needs_review"
-                    and caps is not None and caps.bounded_output_tokens):
+                    and (bounded or (reuse_retained_source and uncertain))):
                 restored = await self._restored(row, request, identity, status="needs_review")
+                if reuse_retained_source and uncertain and restored.retained_source_after_patch:
+                    return restored
                 remaining = None
                 if retry_key == TRUNCATED_READ_RETRY:
                     spent = restored.operation_usage.output_tokens
                     remaining = 0 if spent is None else max(0, request.policy.max_output_tokens - spent)
-                limits = truncated_visual_read_limits(restored.assembly, remaining_output=remaining)
+                limits = truncated_visual_read_limits(restored.assembly, remaining_output=remaining) if bounded else {}
                 if retry_key == TRUNCATED_READ_RETRY and not limits:
                     return restored
                 if limits:
@@ -533,7 +558,7 @@ class RecognitionRunService:
                     return await self.run(request, source_bytes, engine=engine,
                         prompt_version=prompt_version, authorized_owner_id=authorized_owner_id,
                         binding=binding, retry_key=retry_key, acknowledge_pending_retry=True,
-                        repair_admission=repair_admission)
+                        repair_admission=repair_admission, reuse_retained_source=reuse_retained_source)
                 return await self._restored(context.row, request, identity, status="needs_review")
             if checkpoint.final_artifact_id:
                 await context.write(checkpoint, status="completed")
@@ -585,7 +610,8 @@ class RecognitionRunService:
                 status = "needs_review" if error or not complete else "completed"
                 await context.write(checkpoint, status=status, error=error)
                 return RecognitionRunResultV1(status, row.id, assembly, receipt.current_usage,
-                                              operation_usage(checkpoint, now=self.clock()), tuple(context.row.artifact_refs), error)
+                                              operation_usage(checkpoint, now=self.clock()), tuple(context.row.artifact_refs), error,
+                                              retained_source_after_patch=_retained_source_after_patch(checkpoint, assembly))
         except asyncio.CancelledError:
             # Keep the durable pending marker. A new worker may inspect it but
             # cannot infer that cancellation prevented the remote submission.

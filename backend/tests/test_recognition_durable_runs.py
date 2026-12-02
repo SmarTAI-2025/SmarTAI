@@ -436,3 +436,34 @@ async def test_two_truncated_regions_fit_recovery_without_raising_total(tmp_path
         assert result.operation_usage.output_tokens == 12288
     restored = await read_with_truncation_recovery(service, req, data, **opts)
     assert len(engine.reads) == expected_calls and restored.current_usage.total_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('purpose', ['problems', 'submissions'])
+@pytest.mark.parametrize('primary', ['[unclear] + 1 = 3', ''])
+async def test_source_read_after_an_unconfirmed_recheck(tmp_path, purpose, primary):
+    from backend.services.question_source_batches import read_with_truncation_recovery
+
+    service, req, data, engine = runner(tmp_path, initial=[primary])
+    req = req.model_copy(update={'purpose': purpose})
+    engine.error = RecognitionError('provider_submit_uncertain', submission_may_exist=True)
+    options = dict(engine=engine, prompt_version='faithful-reader-v1', authorized_owner_id=req.source.owner_id)
+    result = await read_with_truncation_recovery(service, req, data, **options)
+    operation = workflow_repository.get_operation(result.operation_id, owner_id=req.source.owner_id)
+    assert operation.status == 'needs_review'
+    calls = operation.checkpoint['calls']
+    assert [(call['kind'], call['state']) for call in calls] == [
+        ('initial', 'stored'), ('patch' if primary else 'empty_recovery', 'pending')]
+    assert not result.operation_usage.usage_complete
+    if not primary:
+        assert result.safe_error_code == 'provider_submit_uncertain'
+        return
+    assert result.status == 'completed' and result.safe_error_code is None
+    assert result.assembly.document.final_markdown == primary
+    assert 'repair_submission_pending' in result.assembly.document.warning_codes
+    for retry_key in (None, 'retry-another-failed-page'):
+        retry = await read_with_truncation_recovery(service, req, data, retry_key=retry_key, **options)
+        assert retry.operation_id == result.operation_id
+        assert retry.status == 'already_done' and retry.current_usage.total_calls == 0
+        assert retry.assembly.document == result.assembly.document
+    assert len(engine.reads) == len(engine.repairs) == 1
