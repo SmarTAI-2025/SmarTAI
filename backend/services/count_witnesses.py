@@ -255,7 +255,9 @@ _RELATIONS = {
 
 
 def _domain_samples(context, comments):
-    text = re.sub(r"^\s*\d+(?:\s*\.\s*\d+)+(?:\s*[①-⑳])?\s*", "", context.strip())
+    # Printed exercise numbers may carry the same footnote on either side.
+    text = re.sub(r"^\s*\((\d{1,2})\)\s+(\d+(?:\.\d+)+)\(\1\)(?=\s)", r"\2", context.strip())
+    text = re.sub(r"^\s*\d+(?:\s*\.\s*\d+)+(?:\s*[①-⑳])?\s*", "", text)
     text = _COUNT_REQUEST.sub(" ", text)
     match = _POSITIVE_N.search(text)
     if not match:
@@ -297,7 +299,12 @@ def marked_counts(stem):
     except ImportError:
         return {}
 
-    structure = build_major_question_structure({"stem": stem}, major_order=0)
+    # OCR can wrap a list of numbered snippets in one Markdown fence. The
+    # opening fence would otherwise become part of the question's domain.
+    fenced = re.fullmatch(r"([^`]+?)\n[ \t]*```(?:c|cpp|text|plaintext)?[ \t]*\r?\n"
+                          r"([^`]+)\n[ \t]*```\s*", stem, re.I)
+    structured_stem = fenced[1] + "\n" + fenced[2] if fenced else stem
+    structure = build_major_question_structure({"stem": structured_stem}, major_order=0)
     context = structure.shared_stem.replace("$", "")
     parts = [(p.label, p.stem) for p in structure.subparts]
     if not parts:
@@ -315,6 +322,10 @@ def marked_counts(stem):
     results = {}
     parser = CParser()
     for label, body in parts:
+        # Unwrap complete lines only. Domain comments and all C tokens must
+        # still pass the ordinary parser and the bounded interpreter.
+        body = re.sub(r"(?m)^([ \t]*)`([^`\n]+)`[ \t]*$", r"\1\2", body)
+        body = re.sub(r"(?m)^[ \t]*\$\\blacklozenge\$[ \t]*$", "", body)
         source = re.sub(r"//[^\n]*|/\*.*?\*/", "", body, flags=re.S)
         # A faithful scan may put math delimiters around individual C tokens.
         # Strip only paired presentation markup; preserve comparisons and order.
