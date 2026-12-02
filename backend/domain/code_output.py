@@ -392,10 +392,12 @@ _AWARD_VERB = (
 _OUTPUT_WORD = r"(?:the\s+)?(?:(?:exact|correct|final|actual|printed)\s+)*(?:output|value|result)"
 _LABEL = r"(?P<label>output:)"
 _QUOTED_LABEL = rf"(?P<quote>[`'\"]?){_LABEL}(?P=quote)"
+_LABELED_LINE = rf"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+{_QUOTED_LABEL}"
+_ON_LABELED_LINE = re.compile(rf"\bon\s+{_LABELED_LINE}", re.I)
 _REQUIRED_LINE = re.compile(
     r"(?:(?:\d+(?:\.\d+)?\s+points?\s+for\s+)|"
     rf"(?:{_AWARD_VERB}\s+{_OUTPUT_WORD}(?:\s+(?:as\s+)?{_SCALAR})?\s+on\s+))?"
-    rf"(?:a|the)\s+line\s+(?:beginning|starting)(?:\s+with)?\s+{_QUOTED_LABEL}"
+    rf"{_LABELED_LINE}"
     rf"(?:\s+(?:as|and\s+(?:reporting|showing|giving|stating|containing))\s+{_SCALAR})?"
     rf"(?:\s*\((?:e\.g\.|i\.e\.),?\s*[`'\"]?output:\s*{_SCALAR}[`'\"]?\))?\.?", re.I,
 )
@@ -406,26 +408,36 @@ _EXACT_OUTPUT_LINE = re.compile(
 )
 
 
-def required_output_line(text):
-    lines = [line.strip().rstrip(".。") for line in text.splitlines() if line.strip()]
-    matches = []
-    for line in lines:
-        # A required location can precede the award ("On a line ..., write ...").
-        # Both clauses must independently match; examples and alternatives stay optional.
-        location = re.fullmatch(r"on\s+(.+?)[,，]\s*(.+)", line, re.I)
-        if location and _FINAL_OUTPUT_RULE.fullmatch(location[2]):
-            line = location[1]
-        matches.append(_REQUIRED_LINE.fullmatch(line) or _EXACT_OUTPUT_LINE.fullmatch(line))
-    if matches and all(matches) and len({m["label"] for m in matches}) == 1:
-        return matches[0]
-    return None
-
-
 _FINAL_OUTPUT_RULE = re.compile(
     r"(?:(?:correctly\s+)?(?:report|state|give|write|provide|identify)s?\s+(?:the\s+)?)?"
     r"(?:(?:correct|exact|actual|final|printed|program)\s+)*(?:stdout|output)(?:\s+value)?"
     rf"(?:\s+(?:(?:of|as|is)\s+)?{_SCALAR})?\.?|"
     r"(?:正确)?(?:给出|写出|指出)(?:程序的?)?(?:正确|实际|最终)?输出(?:值)?[。.]?", re.I)
+
+
+def _required_output_clause(line):
+    matched = _REQUIRED_LINE.fullmatch(line) or _EXACT_OUTPUT_LINE.fullmatch(line)
+    if matched:
+        return matched
+    location = _ON_LABELED_LINE.search(line)
+    if location:
+        # Check the entire remaining award after removing its location. Optional
+        # wording, examples and alternatives must still prevent a format deduction.
+        before = line[:location.start()].rstrip(" ,，")
+        after = line[location.end():].lstrip(" ,，")
+        award = " ".join(part for part in (before, after) if part)
+        award = re.sub(rf"[,，]?\s+with\s+(?:the\s+)?value\s+({_SCALAR})$", r" \1", award, flags=re.I)
+        if _FINAL_OUTPUT_RULE.fullmatch(award):
+            return location
+    return None
+
+
+def required_output_line(text):
+    lines = [line.strip().rstrip(".。") for line in text.splitlines() if line.strip()]
+    matches = [_required_output_clause(line) for line in lines]
+    if matches and all(matches) and len({m["label"] for m in matches}) == 1:
+        return matches[0]
+    return None
 
 
 def bind_explanation_output_step(rules):
