@@ -172,7 +172,7 @@ class LLMRecognitionEngine:
         self._programming_questions = json.dumps(programming_questions, sort_keys=True, ensure_ascii=False) if programming_questions else ""
         if self._programming_questions:
             # Both cache layers must distinguish the same image read for different questions.
-            fingerprint = hashlib.sha256(json.dumps([fingerprint, self._programming_questions]).encode()).hexdigest()
+            fingerprint = hashlib.sha256(json.dumps([fingerprint, self._submission_code_context("submissions")]).encode()).hexdigest()
         self._capabilities = EngineCapabilitiesV1(
             route_id=route_id, fingerprint=fingerprint, visual_inputs=["page_image"],
             region_reads=True, semantic_repair=True, response_recheck=True,
@@ -192,7 +192,11 @@ class LLMRecognitionEngine:
             + self._programming_questions
             + "\nFor an unambiguous matching label, transcribe code or fragments in a literal fenced block "
             "using the indicated language when specified. This context is only for format. "
-            "Keep explanations as prose, preserve mistakes, and never supply absent lines from the question."
+            "Keep explanations as prose, preserve mistakes, and never supply absent lines from the question. "
+            "Read each identifier, function call, operator and literal from the visible glyphs, even when "
+            "the token makes the implementation incorrect. Before returning the code, compare those "
+            "tokens with the image line by line. Mark an illegible token as unclear instead of "
+            "substituting the one a working algorithm would use."
         )
 
     async def recognize(self, request: EngineReadInputV1) -> RecognitionCandidateV1:
