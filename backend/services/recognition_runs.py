@@ -116,6 +116,17 @@ def _stored_read_limits(payload):
     return dict.fromkeys(payload.get("truncated_read_keys") or ())
 
 
+def _full_page_read_limit(request, stored=None):
+    longer = request.purpose == "submissions" and request.policy.version == "submission-truncated-page-v1"
+    if stored is None:
+        return 32768 if longer else 8192
+    if "full_page_read_limit" in stored:
+        return stored["full_page_read_limit"]
+    # Older operations pinned the ordinary cap and doubled it on the recovery read.
+    ordinary = stored.get("full_page_output_tokens", 4096)
+    return ordinary * 2 if longer else ordinary
+
+
 async def _storage_step(awaitable, *, response_only):
     if not response_only:
         return await awaitable
@@ -435,7 +446,7 @@ class RecognitionRunService:
         row, _ = await _storage_step(run_in_threadpool(
             self.repository.create_operation, assignment_id=assignment_id, owner_id=authorized_owner_id,
             operation_type=OPERATION_TYPE, input_hash=identity.key, retry_existing=False,
-            payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_output_tokens=8192),
+            payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_read_limit=_full_page_read_limit(request)),
         ), response_only=response_only)
         if retry_key is not None and row.status == "completed":
             restored = await self._restored(row, request, identity, status="already_done")
@@ -447,8 +458,7 @@ class RecognitionRunService:
             # artifacts keep their original identity and can still be reused.
             retry_hash = _retry_hash(identity.key, retry_key)
             retry_payload = dict(identity_key=identity.key, binding=binding.model_dump(), retry_origin_id=row.id)
-            if "full_page_output_tokens" in (row.payload or {}):
-                retry_payload["full_page_output_tokens"] = row.payload["full_page_output_tokens"]
+            retry_payload["full_page_read_limit"] = _full_page_read_limit(request, row.payload or {})
             truncated_key = _truncated_locator_key(row)
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
@@ -556,7 +566,7 @@ class RecognitionRunService:
             async with asyncio.timeout(remaining):
                 assembly = await RecognitionAgent(engine, capacity=self.capacity, progress=progress,
                                                    local_reader=local, call_service=calls,
-                                                   full_page_output_tokens=(row.payload or {}).get("full_page_output_tokens", 4096),
+                                                   full_page_output_tokens=_full_page_read_limit(request, row.payload or {}),
                                                    truncated_locator_key=(row.payload or {}).get("truncated_locator_key"),
                                                    truncated_read_limits=_stored_read_limits(row.payload or {}),
                                                    repair_admission=repair_admission,

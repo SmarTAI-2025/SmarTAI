@@ -25,6 +25,25 @@ async def run(service, request, data, engine):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored,expected", [({}, 8192), ({"full_page_output_tokens": 8192}, 16384)])
+async def test_existing_submission_page_recovery_keeps_its_pinned_limit(tmp_path, stored, expected):
+    from backend.recognition.cache_identity import final_cache_identity
+    from backend.services.question_source_batches import _longer_submission_read
+
+    service, req, data, engine = runner(tmp_path, initial=["Q1. x = -2"])
+    req = _longer_submission_read(req.model_copy(update={"purpose": "submissions"}))
+    identity = final_cache_identity(req, capabilities=engine.capabilities, prompt_version="faithful-reader-v1",
+                                    workflow_version=2)
+    service.repository.create_operation(assignment_id=req.source.business_id, owner_id=req.source.owner_id,
+        operation_type=OPERATION_TYPE, input_hash=identity.key, retry_existing=False,
+        payload={"identity_key": identity.key, "binding": {"link": "assignment", "business_id": req.source.business_id}, **stored})
+    first = await run(service, req, data, engine)
+    assert first.status == "completed"
+    assert (await run(service, req, data, engine)).operation_id == first.operation_id
+    assert [unit.max_output_tokens for unit in engine.reads] == [expected]
+
+
+@pytest.mark.asyncio
 async def test_final_reuse_no_new_cost_and_content_free_checkpoint(tmp_path):
     service, request, data, engine = runner(tmp_path, initial=["literal 1 + 1 = 3"])
     first = await run(service, request, data, engine)

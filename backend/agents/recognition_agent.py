@@ -222,7 +222,7 @@ class RecognitionAgent:
                  progress: ProgressReporter | None = None, clock: Callable[[], float] = time.monotonic,
                  local_reader: RecognitionLocalEvidenceReader | None = None,
                  call_service=None, elapsed_seconds: float = 0, repair_admission=None,
-                 truncated_locator_key: str | None = None, truncated_read_limits=None, full_page_output_tokens=4096):
+                 truncated_locator_key: str | None = None, truncated_read_limits=None, full_page_output_tokens=None):
         self.engine, self.capacity, self.progress, self.clock = engine, capacity, progress, clock
         self.local_reader = local_reader
         self.call_service = call_service
