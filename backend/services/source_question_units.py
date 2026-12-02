@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -31,12 +32,42 @@ QUALIFIED_QUESTION_HEADING = re.compile(
 )
 
 
-def question_headings(text: str, *, numbered=False, qualified=False):
+# The outer standalone question label anchors a code answer. A Python comment
+# such as "# Q4" within its fenced listing is part of the submitted source.
+_PROGRAM_LABEL = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?P<bold>\*\*)?(?:question|problem|q|第)[ \t]*"
+    r"(?P<number>\d+(?:\.\d+)*)(?:题)?(?(bold)\*\*)[ \t]*(?:[:：][ \t]*(?:programming(?: question)?|编程题)?)?[ \t]*(?P<title>)\r?$"
+)
+_FENCED_LISTING = re.compile(
+    r"\r?\n(?:[ \t]*\r?\n)*[ \t]{0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,})[^`~\n\r]*\r?\n"
+    r"[\s\S]*?^[ \t]{0,3}(?P=fence)(?P=mark)*[ \t]*\r?$", re.M,
+)
+
+
+def question_headings(text: str, *, numbered=False, qualified=False, programming_numbers=()):
     matches = list(QUESTION_HEADING.finditer(text))
     if numbered or qualified:
         starts = {match.start() for match in matches}
         pattern = NUMBERED_QUESTION_HEADING if numbered else QUALIFIED_QUESTION_HEADING
         matches.extend(match for match in pattern.finditer(text) if match.start() not in starts)
+    if programming_numbers:
+        labels, ends = [], []
+        for label in _PROGRAM_LABEL.finditer(text):
+            if label["number"] not in programming_numbers or ends and label.start() < ends[-1]:
+                continue
+            listing = _FENCED_LISTING.match(text, label.end())
+            if listing:
+                labels.append(label)
+                ends.append(listing.end())
+        if labels:
+            # Drop headings in a verified listing and replace its outer label
+            # with the exact original span, including optional Markdown bold.
+            starts = [m.start() for m in labels]
+            def outside_listing(match):
+                at = match.start("number")
+                index = bisect_right(starts, at) - 1
+                return index < 0 or at >= ends[index]
+            matches = [m for m in matches if outside_listing(m)] + labels
     return sorted(matches, key=lambda match: match.start())
 
 
@@ -54,7 +85,7 @@ def source_question_units(pages: dict[int, str], *, source_complete=False,
                           known_numbers: set[str] | None = None,
                           allow_repeated_numbers=False, numbered=False,
                           qualified=False, source_end_page: int | None = None,
-                          check_opening=False,
+                          check_opening=False, programming_numbers=(),
                           number_key: Callable[[str], str | None] = str) -> list[SourceQuestionUnit]:
     """Identify bounded source text, without inferring content or inventing IDs.
 
@@ -81,7 +112,7 @@ def source_question_units(pages: dict[int, str], *, source_complete=False,
             offset += len(text) + 2
         text = "\n\n".join(parts)
         matches, previous = [], None
-        for match in question_headings(text, numbered=numbered, qualified=qualified):
+        for match in question_headings(text, numbered=numbered, qualified=qualified, programming_numbers=programming_numbers):
             page = next(page for page, start, stop in offsets if start <= match.start("number") < stop)
             # Repeating a running question label on its continuation page is
             # not a new question. Keep the heading and body in the same span.
@@ -132,7 +163,7 @@ class SourcePageGroup:
 
 
 def source_page_groups(pages: dict[int, str], *, source_complete=False, source_end_page=None,
-                       numbered=True, check_opening=False,
+                       numbered=True, check_opening=False, programming_numbers=(),
                        number_key: Callable[[str], str | None] = str) -> list[SourcePageGroup]:
     """Batch the questions on a page; retain adjoining continuation pages.
 
@@ -152,7 +183,8 @@ def source_page_groups(pages: dict[int, str], *, source_complete=False, source_e
         spans[-1].append(number)
     units = [unit for span in spans for unit in source_question_units(
         {number: pages[number] for number in span}, source_complete=span[-1] == end_page,
-        allow_repeated_numbers=True, numbered=numbered, check_opening=check_opening, number_key=number_key)]
+        allow_repeated_numbers=True, numbered=numbered, check_opening=check_opening,
+        programming_numbers=programming_numbers, number_key=number_key)]
     parent = {number: number for number in numbers}
 
     def root(number):
@@ -166,7 +198,7 @@ def source_page_groups(pages: dict[int, str], *, source_complete=False, source_e
     for left, right in zip(numbers, numbers[1:]):
         if right != left + 1:
             continue
-        heading = next(iter(question_headings(pages[right], numbered=numbered)), None)
+        heading = next(iter(question_headings(pages[right], numbered=numbered, programming_numbers=programming_numbers)), None)
         if heading is None or pages[right][:heading.start()].strip():
             # Unnumbered rubrics, answers and test cases also cross pages.
             # No new question boundary means the following text may continue
@@ -184,7 +216,7 @@ def source_page_groups(pages: dict[int, str], *, source_complete=False, source_e
         closed = all(unit.complete for unit in touching) if touching else (
             group[-1] + 1 in pages or group[-1] == end_page)
         first = group[0]
-        heading = next(iter(question_headings(pages[first], numbered=numbered)), None)
+        heading = next(iter(question_headings(pages[first], numbered=numbered, programming_numbers=programming_numbers)), None)
         if (first > 1 and first - 1 not in pages
                 and (heading is None or pages[first][:heading.start()].strip())):
             # Parallel OCR may finish the continuation before its opening page.

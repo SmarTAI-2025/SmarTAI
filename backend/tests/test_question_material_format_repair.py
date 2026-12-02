@@ -290,3 +290,49 @@ async def test_single_bare_ledger_binds_only_to_a_single_known_part(monkeypatch)
         assert not await generate_missing_question_materials(_rows([{**question, "stem": stem}]), [target],
             1, provider(), allow_partial=True, repair_feedback=feedback)
         assert feedback[target["target_id"]]
+
+
+@pytest.mark.asyncio
+async def test_changed_validation_failure_uses_remaining_attempt_with_only_latest_feedback(monkeypatch):
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        first: int
+        second: int
+
+    def validate(answer):
+        field = "first" if answer.first != 4 else "second" if answer.second != 7 else None
+        if field:
+            error = StructuredOutputInvalidError("The answer conflicts with the given inputs.")
+            error.repair_context = f"{field}: compute from the original evidence."
+            raise error
+
+    monkeypatch.setattr(structured_llm.settings, "llm_max_retries", 3)
+    provider = Provider(['{"first": 0, "second": 0}', '{"first": 4, "second": 0}', '{"first": 4, "second": 7}'])
+    result, usage = await structured_llm.structured_llm_call(
+        provider, system_prompt="Check the two fields.", user_prompt="Original evidence: 4 and 7.",
+        output_model=Answer, validate_output=validate)
+    assert result.model_dump() == {"first": 4, "second": 7}
+    assert len(provider.calls) == 3 and usage.duration_ms == 3
+    assert "first: compute" in provider.calls[1][-1].content
+    assert "second: compute" in provider.calls[2][-1].content
+    assert "first: compute" not in provider.calls[2][-1].content
+    assert provider.calls[2][:-1] == provider.calls[0]
+
+
+@pytest.mark.asyncio
+async def test_same_validation_failure_stops_and_a_new_call_starts_clean(monkeypatch):
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        value: int
+
+    monkeypatch.setattr(structured_llm.settings, "llm_max_retries", 3)
+    provider = Provider(['{"wrong":1}', '{"wrong":2}', '{"value":3}'])
+    kwargs = dict(system_prompt="Return value.", user_prompt="Original evidence.", output_model=Answer)
+    with pytest.raises(StructuredOutputInvalidError):
+        await structured_llm.structured_llm_call(provider, **kwargs)
+    assert len(provider.calls) == 2
+    parsed, _ = await structured_llm.structured_llm_call(provider, **kwargs)
+    assert parsed.value == 3 and len(provider.calls) == 3
+    assert provider.calls[2] == provider.calls[0]

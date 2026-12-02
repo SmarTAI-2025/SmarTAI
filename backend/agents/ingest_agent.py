@@ -2766,6 +2766,10 @@ async def generate_missing_question_materials(
         # by a provider still fail the identity check in validate_targets.
         item.setdefault("q_id", target["q_id"])
         item.setdefault("target", target["target"])
+        if target["target"] in {"solution_code", "test_cases"}:
+            # These fields supply executable material. A sibling's scoring proposal
+            # must neither invalidate their contents nor become their saved rubric.
+            item.pop("rubric_definition", None)
         if target["target"] == "test_cases" and isinstance(item.get("test_cases"), list):
             stem = problems_data[target["q_id"]].get("stem") or ""
             if required_function_name(stem) and has_function_only_contract(stem, []):
@@ -2873,6 +2877,12 @@ async def generate_missing_question_materials(
     pending_policy_checks = {}
     verified_policy_checks = {}
 
+    def invalid_target(message: str) -> StructuredOutputInvalidError:
+        # Both the whole-response and independent-target retry paths consume this context.
+        error = StructuredOutputInvalidError(message)
+        error.repair_context = message
+        return error
+
     def validate_targets(parsed: AICompletionOutput, *, defer_policy_audit=True) -> None:
         seen = set()
         has_pending_policy = False
@@ -2880,7 +2890,7 @@ async def generate_missing_question_materials(
             expected = expected_targets.get(candidate.target_id)
             if (not expected or candidate.q_id != expected["q_id"]
                     or candidate.target != expected["target"]):
-                raise StructuredOutputInvalidError("Generated material target identity is invalid.")
+                raise invalid_target("Copy target_id, q_id and target from the same requested_targets entry.")
             candidate.rubric_draft = None  # Only the server may seal a draft.
             if candidate.target == "reference_answer":
                 source = problems_data[candidate.q_id]
@@ -2906,10 +2916,18 @@ async def generate_missing_question_materials(
                 suites = [step for step in steps if step.test_suite]
                 if programming and required_test_points is not None:
                     if [step.total_pts for step in suites] != ([required_test_points] if required_test_points else []):
-                        raise StructuredOutputInvalidError("Keep the selected test points in the revised rubric.")
-                if (suites and (not programming or any(part.deductions for part in candidate.rubric_definition.part_rubric.parts))) or (programming and required_test_points != 0 and not source.get("criterion")
+                        raise invalid_target(
+                            f"Keep the selected test allocation of {required_test_points} points. "
+                            + ("Return one test_suite step with this budget." if required_test_points
+                               else "Omit the test_suite step for a zero allocation.")
+                        )
+                if suites and not programming:
+                    raise invalid_target("Omit test_suite from non-programming scoring steps.")
+                if suites and any(part.deductions for part in candidate.rubric_definition.part_rubric.parts):
+                    raise invalid_target("Use funded steps for the test_suite allocation and code criteria. Omit deductions.")
+                if (programming and required_test_points != 0 and not source.get("criterion")
                         and (len(suites) != 1 or len(steps) < 2)):
-                    raise StructuredOutputInvalidError("A new programming rubric needs one aggregate test_suite step and separate code criteria; other types cannot use test_suite.")
+                    raise invalid_target("Return one aggregate test_suite step and separate funded steps for the code criteria.")
                 from backend.services.true_false_answers import is_decision_only
                 if (not programming and is_decision_only(source.get("stem") or "", source.get("criterion") or "") and
                         all(len(part.steps) == 1 for part in candidate.rubric_definition.part_rubric.parts)
@@ -2967,10 +2985,11 @@ async def generate_missing_question_materials(
                         verified_policy_checks.get(candidate.target_id, ())}).model_dump(mode="json")
             usable = (bool(candidate.test_cases) if candidate.target == "test_cases"
                       else bool((candidate.text_value or "").strip()))
-            if (not expected or candidate.target_id in seen or not usable
-                    or candidate.q_id != expected["q_id"]
-                    or candidate.target != expected["target"]):
-                raise StructuredOutputInvalidError("Generated material targets were missing, duplicated or invalid.")
+            if not usable:
+                field = "test_cases list" if candidate.target == "test_cases" else "text_value string"
+                raise invalid_target(f"Return a nonempty {field} for {candidate.target}.")
+            if candidate.target_id in seen:
+                raise invalid_target("Duplicate candidate: return this target exactly once.")
             if (candidate.target == "reference_answer" and not problems_data[candidate.q_id].get("reference_answer")
                     and (retraction := _withdrawn_derivation(candidate.text_value, problems_data[candidate.q_id]))):
                 error = StructuredOutputInvalidError("The generated reference contains a withdrawn derivation.")
@@ -2987,7 +3006,10 @@ async def generate_missing_question_materials(
             seen.add(candidate.target_id)
             if candidate.target == "test_cases":
                 if len(candidate.test_cases) > request_context["test_case_count"]:
-                    raise StructuredOutputInvalidError("Too many generated test cases.")
+                    raise invalid_target(
+                        f"Return at most {request_context['test_case_count']} test cases "
+                        f"(received {len(candidate.test_cases)})."
+                    )
                 try:
                     from backend.services.programming_materials import input_probes
                     candidate.test_cases = adapt_programming_cases(
@@ -2995,9 +3017,10 @@ async def generate_missing_question_materials(
                         input_probes(candidate.test_cases),
                     )
                 except ProgrammingCaseError as exc:
-                    raise StructuredOutputInvalidError(str(exc)) from exc
+                    raise invalid_target(str(exc)) from exc
         if not allow_partial and seen != set(expected_targets):
-            raise StructuredOutputInvalidError("The generated materials omitted requested targets.")
+            missing = ", ".join(sorted(set(expected_targets) - seen))
+            raise invalid_target(f"Return the missing requested targets: {missing}.")
         if (validate_candidates is not None and not has_pending_policy
                 and not any(row["target"] == "test_cases" for row in target_rows)):
             validate_candidates(parsed.candidates)
@@ -3039,6 +3062,7 @@ async def generate_missing_question_materials(
                                 details(include_input=False, include_url=False)[:8]
                             ) if callable(details) else ""
                             repair_feedback[key] = getattr(exc, "repair_context", None) or validation or (
+                                str(exc) if isinstance(exc, RubricAllocationError) else
                                 "Invalid candidate fields. Return this requested target with valid types, "
                                 "item IDs, provenance and budgets matching the question maximum.")
                     continue

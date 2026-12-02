@@ -170,6 +170,10 @@ def _scan_complexity_keywords(text: str) -> tuple[str, str] | None:
     return None
 
 
+class _InputReplacementInvalid(ValueError):
+    """The one domain correction still conflicts with the frozen input set."""
+
+
 def _format_error(message):
     error = StructuredOutputInvalidError(message)
     error.repair_context = message  # Fixed contract description, never raw student or provider text.
@@ -311,12 +315,12 @@ async def _generate_test_cases(
         domains = [input_domain(problem, case) for case in adapted]
         if original_inputs:
             if len(drafts) != len(invalid_positions) or not all(domain == "allowed" for domain in domains):
-                raise _format_error("Supply the requested number of verified legal replacements.")
+                raise _InputReplacementInvalid("The replacement inputs are unverified.")
             revised = original_inputs.copy()
             for index, replacement in zip(invalid_positions, drafts, strict=True):
                 revised[index] = replacement
             if len({runs.digest(c.model_dump(mode="json")) for c in revised}) != len(revised):
-                raise _format_error("Keep replacement inputs distinct from all retained cases.")
+                raise _InputReplacementInvalid("The replacement duplicates a retained input.")
             return revised
 
         if "outside" not in domains or "unknown" in domains:
@@ -360,7 +364,7 @@ async def _generate_test_cases(
             generated.cases = checked_new_inputs(drafts, adapted, input_rows)
             return
         if original_inputs:
-            raise _format_error("An input-only repair cannot assign expected outputs.")
+            raise _InputReplacementInvalid("A domain correction cannot supply its own expected outputs.")
         if entry and any(c.function_name and c.function_name != entry for c in generated.cases):
             raise _format_error("Use the frozen required_function_name for every function test.")
         try:
@@ -381,6 +385,9 @@ async def _generate_test_cases(
             provider, system_prompt=system, user_prompt=prompt,
             output_model=TestCaseList, validate_output=validate,
         )
+    except _InputReplacementInvalid:
+        # The caller retains the proposals and records programming_input_domain_unverified.
+        return original_inputs, None
     except Exception as exc:
         logger.warning("Programming test generation failed; exception_type=%s", type(exc).__name__)
         kind = _error_kind(exc)

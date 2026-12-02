@@ -12,7 +12,7 @@ from backend.services import submission_identity
 from backend.services.programming_submission_mapping import native_source
 from backend.services.question_sources import recognition_has_failure
 from backend.services.question_structure import _PAREN_LABEL_RE, _PURE_LABEL_RE, _is_subpart_marker
-from backend.services.source_question_units import NUMBERED_QUESTION_HEADING, QUESTION_HEADING, question_headings, source_question_units
+from backend.services.source_question_units import NUMBERED_QUESTION_HEADING, question_headings, source_question_units
 
 
 def repair_submission_identity(previous, current):
@@ -203,6 +203,13 @@ def invalidate_answer_units(result, question_ids):
 
 # Bare numbered lines may be steps of a proof. Only explicit question labels
 # or Markdown headings may split a student's document into independent calls.
+def programming_heading_numbers(problems):
+    from backend.models import is_programming_question_type
+    from backend.services.question_matching import question_number_aliases
+    return {alias for qid, aliases in question_number_aliases(problems).items()
+            if is_programming_question_type(problems[qid].get("type")) for alias in aliases}
+
+
 def split_submission_question_units(source, problems, target_ids=None):
     """Return complete, unambiguous heading-bounded units; otherwise one source.
 
@@ -217,7 +224,7 @@ def split_submission_question_units(source, problems, target_ids=None):
         coverage.get(key) for key in ("failed_pages", "unprocessed_pages", "missing_targets")
     ):
         return [(source, targets)]
-    matches = list(QUESTION_HEADING.finditer(text))
+    matches = question_headings(text, programming_numbers=programming_heading_numbers(problems))
     if len(matches) < 2 or native_source(source.filename, text, problems) is not None:
         return [(source, targets)]
     from backend.services.question_matching import resolve_question_match
@@ -306,7 +313,9 @@ def answer_boundaries_on_read_pages(read_pages, problems, coverage):
     failed_pages = set(coverage.get("failed_pages") or ())
     boundary_pages = {page: _without_page_number_header(text, page) if page - 1 in failed_pages else text
                       for page, text in read_pages.items()}
+    programming_numbers = programming_heading_numbers(problems)
     units = source_question_units(boundary_pages, known_numbers=set(aliases), number_key=aliases.get,
+                                  programming_numbers=programming_numbers,
                                   qualified=True, check_opening=True, source_end_page=coverage.get("total_pages"))
     closed, openings, leading_headings = set(), {}, {}
     for unit in units:
@@ -324,7 +333,7 @@ def answer_boundaries_on_read_pages(read_pages, problems, coverage):
             continue
         if unit.closure != "unverified_opening":
             continue
-        heading = question_headings(unit.text, qualified=True)[0]
+        heading = question_headings(unit.text, qualified=True, programming_numbers=programming_numbers)[0]
         # A continuation annotation can delimit the preceding answer.
         # A standard subpart label still allows separate opening evidence.
         title = heading.group("title").strip()

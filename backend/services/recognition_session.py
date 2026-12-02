@@ -15,26 +15,36 @@ from backend.recognition.workflow_v2 import CallEvidenceV2
 
 
 class RecognitionCallSessionV2:
-    def __init__(self, service, *, source, authorized_owner_id, truncated_read_keys=()):
+    def __init__(self, service, *, source, authorized_owner_id, truncated_read_limits=None, full_page_output_tokens=4096):
         self.source = RecognitionSourceRefV1.model_validate(source.model_dump(warnings=False))
         if service.owner != authorized_owner_id or self.source.owner_id != authorized_owner_id:
             raise RecognitionError("recognition_source_mismatch")
         if service.binding.business_id != self.source.business_id:
             raise RecognitionError("recognition_source_mismatch")
         self.service, self._records, self._pending = service, [], None
-        self.truncated_read_keys = frozenset(truncated_read_keys)
+        self.truncated_read_limits = dict(truncated_read_limits or {})
+        self.full_page_output_tokens = full_page_output_tokens
 
     def initial_request(self, request, *, policy, capabilities, budget):
-        if not self.truncated_read_keys or not capabilities.bounded_output_tokens or request.max_output_tokens != 4096:
+        if not capabilities.bounded_output_tokens:
+            return request
+        # Pin the default on operation creation so retries of older tasks keep
+        # the same cache keys for readings that already succeeded.
+        if (request.purpose != "knowledge" and request.input_mode == "page_image"
+                and request.region.as_tuple() == (0, 0, 1, 1)):
+            limit = self.full_page_output_tokens
+            if policy.version == "submission-truncated-page-v1":
+                limit *= 2
+            request = request.model_copy(update={"max_output_tokens": budget.output_limit(limit)})
+        if not self.truncated_read_limits or request.max_output_tokens not in {4096, 8192}:
             return request
         from backend.skills.recognition_reader import PROMPT_VERSION
         identity = model_cache_identity(self.source, request, capabilities=capabilities, policy=policy,
                                         prompt_version=PROMPT_VERSION)
-        if identity.key not in self.truncated_read_keys:
+        if identity.key not in self.truncated_read_limits:
             return request
-        # The user explicitly retried this exact, completed but truncated
-        # read. Keep the same call count and the existing total output budget.
-        return request.model_copy(update={"max_output_tokens": budget.output_limit(8192)})
+        limit = self.truncated_read_limits[identity.key] or 2 * request.max_output_tokens
+        return request.model_copy(update={"max_output_tokens": budget.output_limit(limit)})
 
     def records(self, kind):
         return [record.model_copy(deep=True) for record in self._records if record.kind == kind]

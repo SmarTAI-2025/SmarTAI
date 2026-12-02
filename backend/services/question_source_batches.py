@@ -1,5 +1,6 @@
 """Read a complete question PDF with bounded, independently durable page batches."""
 import asyncio
+from dataclasses import replace
 from backend.domain.errors import RecognitionError
 from backend.llm.image_capability import image_quality_failure
 from backend.recognition.local_limits import bounded_recognition_progress
@@ -31,17 +32,74 @@ def _usage(runs, attribute):
     return RecognitionUsageV1(**result).model_dump(mode="json")
 
 
+async def read_with_truncation_recovery(service, request, content, *, reserve_recovery=None, **options):
+    """Recover a confirmed truncated teacher material read once, preserving the original usage and evidence."""
+    from backend.services.recognition_runs import TEACHER_OCR_PURPOSES, TRUNCATED_READ_RETRY, truncated_visual_read_limits
+
+    run = await service.run(request, content, **options)
+    if (request.purpose not in TEACHER_OCR_PURPOSES or options.get("retry_key") or not request.policy.enable_repair
+            or run.status != "needs_review" or run.safe_error_code or not run.assembly
+            or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
+        return run
+
+    document = run.assembly.document
+    if document is None or not document.coverage.failed_pages:
+        return run
+    usage = run.operation_usage
+    if usage.output_tokens is None:
+        return run
+    remaining = max(0, request.policy.max_output_tokens - usage.output_tokens)
+    limits = truncated_visual_read_limits(run.assembly, remaining_output=remaining)
+    keys = limits.keys()
+    batch = run.assembly.raw.read_batch
+    if not keys or not batch:
+        return run
+    # A refusal, uncertain dispatch or missing source is a different failure.
+    # Keep its existing recovery contract rather than submitting it again.
+    failed_pages = set(document.coverage.failed_pages)
+    explained = set()
+    for unit, record in zip(batch.units, batch.provenance, strict=True):
+        if not failed_pages.intersection(unit.page_numbers):
+            continue
+        if record.identity.key in keys:
+            explained.update(unit.page_numbers)
+        elif (
+            unit.submission_may_exist or unit.candidate.status != "ok" or unit.candidate.finish_reason != "stop"
+        ):
+            return run
+    if not failed_pages.issubset(explained):
+        return run
+    if (len(keys) > request.policy.max_empty_recoveries - usage.empty_recovery_calls
+            or len(keys) + usage.total_calls > request.policy.max_calls):
+        return run
+    if reserve_recovery and not await reserve_recovery("empty_recovery", len(keys)):
+        return run
+
+    async def skip_additional_patches(_kind):
+        # This automatic retry is already the repair. Reuse good evidence and
+        # leave no allowance for extra semantic patch calls on this child.
+        return False
+
+    retried = await service.run(request, content, **{
+        **options, "retry_key": TRUNCATED_READ_RETRY, "repair_admission": skip_additional_patches,
+    })
+    return replace(retried, current_usage=RecognitionUsageV1(**_usage([run, retried], "current_usage")),
+                   operation_usage=RecognitionUsageV1(**_usage([run, retried], "operation_usage")),
+                   artifact_ids=tuple(dict.fromkeys((*run.artifact_ids, *retried.artifact_ids))))
+
+
 def _truncated_submission_page(run, request):
     """Only a confirmed, complete provider response can authorize a second paid read."""
-    if request.purpose != "submissions" or len(request.pages) != 1 or run.safe_error_code or not run.assembly:
+    pages = request.pages or ([1] if request.source.content_type.startswith("image/") else [])
+    if request.purpose != "submissions" or len(pages) != 1 or run.safe_error_code or not run.assembly:
         return False
     document = run.assembly.document
     batch = getattr(getattr(run.assembly, "raw", None), "read_batch", None)
     units = getattr(batch, "units", ())
-    if not document or document.coverage.failed_pages != request.pages or len(units) != 1:
+    if not document or document.coverage.failed_pages != pages or len(units) != 1:
         return False
     unit = units[0]
-    return (unit.page_numbers == request.pages and not unit.submission_may_exist
+    return (unit.page_numbers == pages and not unit.submission_may_exist
             and unit.candidate.status in {"ok", "empty"} and not unit.candidate.safe_error_code
             and unit.candidate.finish_reason == "length")
 
@@ -56,14 +114,16 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                                     timeout_profile=None, allow_partial=False, on_pages=None, output_targets=None,
                                     include_program_native=False):
     requested = request.pages or list(range(1, total_pages + 1))
-    incremental = on_pages is not None and engine is not None
+    image = request.source.content_type.startswith("image/")
+    incremental = engine is not None and (on_pages is not None or image)
     batches = [requested[offset:offset + 12] for offset in range(0, len(requested), 12)]
     runs, documents, pages = [], [], {}
     failed_pages, unprocessed_pages, page_errors, failure_codes = set(), set(), [], []
 
     panel_pages = set()
     def scoped_request(batch):
-        scoped = request.model_copy(update={"scope": "pages", "pages": batch})
+        # Preserve the operation and cache identity of an existing single-image read.
+        scoped = request if image else request.model_copy(update={"scope": "pages", "pages": batch})
         if request.purpose == "problems" and len(batch) == 1 and batch[0] in panel_pages:
             scoped = scoped.model_copy(update={"policy": scoped.policy.model_copy(update={"version": "printed-formula-panels-v2"})})
         return apply_source_timeout_profile(scoped, engine=engine, timeout_profile=timeout_profile,
@@ -75,9 +135,10 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         if scoped.policy.timeout_mode == "response_only":
             progress = bounded_recognition_progress(reporter)
         await progress.set_current_step("recognition_document_batch", message=(
-            f"Reading PDF pages {batch[0]}–{batch[-1]}; {len(pages)}/{len(requested)} pages completed"))
+            f"Reading source pages {batch[0]}–{batch[-1]}; {len(pages)}/{len(requested)} pages completed"))
         async def read(page_request):
-            return await service.run(page_request, content, engine=engine, prompt_version=PROMPT_VERSION,
+            return await read_with_truncation_recovery(service, page_request, content,
+                                     reserve_recovery=None if batch[0] in saved_rereads else repair_admission, engine=engine, prompt_version=PROMPT_VERSION,
                                      authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
                                      acknowledge_pending_retry=acknowledge_pending_retry,
                                      **({"repair_admission": repair_admission} if repair_admission is not None else {}))
@@ -170,7 +231,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     while batches:
         window = batches.pop(0)
         native = False
-        if incremental and hasattr(service, "inspect_page_window"):
+        if incremental and not image and hasattr(service, "inspect_page_window"):
             native, panel_numbers = await service.inspect_page_window(scoped_request(window), content, engine=engine,
                 authorized_owner_id=request.source.owner_id, binding=binding)
             panel_pages.update(panel_numbers)
@@ -185,13 +246,13 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         limits = {"patch": request.policy.max_patches, "empty_recovery": request.policy.max_empty_recoveries}
         allowance_lock = asyncio.Lock()
 
-        async def admit(kind):
+        async def admit(kind, count=1):
             async with allowance_lock:
-                if used[kind] >= limits[kind]:
+                if used[kind] + count > limits[kind]:
                     return False
                 # Reserve before dispatch; a cancelled or uncertain submission
                 # never refunds this window. The child also checkpoints it.
-                used[kind] += 1
+                used[kind] += count
                 return True
 
         # Bound prepared page work by the existing window. Actual model starts
@@ -222,7 +283,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             image_quality_failure("ocr_empty_result", documents[-1] if documents else None)),
             failed_pages=sorted(failed_pages | unprocessed_pages), processed_pages=sorted(pages),
             page_diagnostics=diagnostics)
-    await reporter.set_current_step("recognition_document_complete", message=f"Read {len(pages)}/{len(requested)} requested PDF pages")
+    await reporter.set_current_step("recognition_document_complete", message=f"Read {len(pages)}/{len(requested)} requested source pages")
     unique = lambda values: list(dict.fromkeys(values))
     summary = dict(
         schema_version=1, operation_id=runs[0].operation_id,

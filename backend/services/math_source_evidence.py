@@ -52,6 +52,18 @@ def source_catalog(answer: str, problem: str, criterion: str) -> dict[str, tuple
     return result
 
 
+def equivalent_math_delimiters(original: str, quoted: str) -> bool:
+    """Compare entire excerpts allowing only paired inline/display delimiter spelling."""
+    def parts(value):
+        previous = 0
+        for span in _MATH_SPAN.finditer(value):
+            yield value[previous:span.start()], span.lastgroup in {"display", "bracket"}, span[span.lastgroup]
+            previous = span.end()
+        yield value[previous:]
+
+    return list(parts(original)) == list(parts(quoted))
+
+
 def _tokens(text: str) -> list[tuple[str, int, int]]:
     # Replace only the delimiters of complete, paired spans. Their contents
     # and all source offsets remain intact, including escaped dollar signs.
