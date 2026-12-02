@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { taskKeys } from "@/api/hooks/keys";
 import { getProgrammingCases } from "@/api/tasks";
@@ -44,7 +44,10 @@ function ValueBlock({ label, value, zh }: { label: string; value: string | null;
 export function ProgrammingCaseDetails({ taskId, resultId, locale, active = false }: {
   taskId: string; resultId: string; locale: string; active?: boolean;
 }) {
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(active);
+  useEffect(() => {
+    if (active) setOpened(true);
+  }, [active]);
   const zh = locale === "zh-CN";
   const query = useQuery({
     queryKey: taskKeys.programmingCases(taskId, resultId),

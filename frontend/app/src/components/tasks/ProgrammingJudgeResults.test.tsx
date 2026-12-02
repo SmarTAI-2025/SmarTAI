@@ -1,7 +1,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { taskKeys } from "@/api/hooks/keys";
 import type { ProgrammingJudgeCase } from "@/types";
-import { ProgrammingJudgeResults } from "./ProgrammingJudgeResults";
+import { ProgrammingCaseDetails, ProgrammingJudgeResults } from "./ProgrammingJudgeResults";
 import { scoringRows } from "./resultsModel";
 
 function sample(number: number, verdict: string, overrides: Partial<ProgrammingJudgeCase> = {}): ProgrammingJudgeCase {
@@ -67,4 +69,21 @@ describe("programming case results", () => {
     expect(scoringRows([{ ...item, programming_test_suite: true }, { ...item, step_no: 2 }]).map(row => row.desc))
       .toEqual(["Of 2 test cases, 1 passed and 1 returned an incorrect answer.", "First item"]);
   });
+});
+
+it("keeps an opened result and its verdict filter while scroll activates another question", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(taskKeys.programmingCases("task", "result"), {
+    programming_judge: { evidence_id: "receipt", total_count: 2, cases: [sample(1, "AC"), sample(3, "WA")] },
+  });
+  const view = (active: boolean) => <QueryClientProvider client={client}>
+    <ProgrammingCaseDetails taskId="task" resultId="result" active={active} locale="en-US" />
+  </QueryClientProvider>;
+  const { rerender } = render(view(false));
+  expect(screen.getByRole("button", { name: "View test case results" })).toBeVisible();
+  rerender(view(true));
+  fireEvent.change(screen.getByRole("combobox", { name: "Verdict" }), { target: { value: "WA" } });
+  rerender(view(false));
+  expect(screen.getByRole("combobox", { name: "Verdict" })).toHaveValue("WA");
+  expect(screen.getByRole("textbox", { name: "Case number" })).toHaveValue("3");
 });
