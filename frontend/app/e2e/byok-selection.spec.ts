@@ -131,15 +131,42 @@ for (const width of [1280, 390]) {
     await expect(effort.locator("option")).toHaveText(["Provider default","Low","High"]);
     await effort.selectOption("high");
     await form.getByLabel("Preset name").fill("School algebra");
-    await form.getByLabel("RPM").fill("18");
-    await form.getByLabel("Maximum concurrency").fill("3");
-    await form.getByRole("button",{name:"Add preset"}).click();
+    const rpm = form.getByLabel("RPM", { exact: true });
+    const concurrency = form.getByLabel("Maximum concurrency", { exact: true });
+    const addPreset = form.getByRole("button", { name: "Add preset" });
+    await expect(addPreset).toBeEnabled();
+    for (const [field, max] of [[rpm, 10000], [concurrency, 50]] as const) {
+      await expect(field).toHaveAccessibleDescription(`Whole numbers from 1 to ${max}`);
+      for (const invalid of ["0", "-1", "1.5", "1e1", String(max + 1)]) {
+        await field.fill(invalid);
+        await expect(field).toHaveAttribute("aria-invalid", "true");
+        await expect(addPreset).toBeDisabled();
+      }
+      await expect(field).toHaveAccessibleDescription(`Enter a whole number from 1 to ${max}`);
+      await field.press("Enter");
+      for (const valid of ["1", String(max), ""]) {
+        await field.fill(valid);
+        await expect(addPreset).toBeEnabled();
+      }
+      await field.press("-");
+      await expect(addPreset).toBeDisabled();
+      await field.press("Backspace");
+      await expect(addPreset).toBeEnabled();
+    }
+    expect(choices).toHaveLength(0);
+    await rpm.fill("18");
+    await concurrency.fill("3");
+    await addPreset.click();
     await expect.poll(()=>choices[0]).toMatchObject({model:longModel,reasoning_effort:"high",save_preset:true,name:"School algebra",rpm:18,concurrency_limit:3});
     expect(defaultModel).toBe("");
     await relayCard.getByRole("button",{name:"Set default"}).filter({visible:true}).click();
     await expect.poll(()=>defaultModel).toBe("bound-0");
     await expect(relayCard.getByText("School algebra").filter({visible:true})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath("key-model-presets.png")});
+    await relayCard.getByRole("button", { name: "Edit", exact: true }).filter({ visible: true }).click();
+    await rpm.fill("1.5");
+    await expect(form.getByRole("button", { name: "Save preset" })).toBeDisabled();
+    await form.getByRole("button", { name: "Cancel" }).click();
     const officialCard=page.locator("article").filter({has:page.getByRole("button",{name:/MiniMax.*presets/})});
     await officialCard.getByRole("button",{name:/MiniMax.*presets/}).click();
     await officialCard.getByRole("button",{name:"Add model preset"}).click();
@@ -152,7 +179,7 @@ for (const width of [1280, 390]) {
     await expect(officialCard.getByRole("combobox",{name:"Reasoning effort"}).locator("option")).toHaveText(["Provider default","Low","Medium","High","Extra high","Maximum"]);
     await officialCard.getByRole("combobox",{name:"Reasoning effort"}).selectOption("max");
     await officialCard.getByRole("button",{name:"Add preset"}).click();
-    await expect.poll(()=>choices[1]).toMatchObject({model:"MiniMax-M3.1-Flash",reasoning_effort:"max"});
+    await expect.poll(()=>choices[1]).toMatchObject({model:"MiniMax-M3.1-Flash",reasoning_effort:"max",rpm:0,concurrency_limit:0});
     await page.goto("/tasks/byok-fixture/grading-setup");
     const picker=page.locator("#grading-byok").locator("xpath=ancestor::fieldset[1]");
     await picker.getByRole("combobox",{name:"Select by"}).selectOption("preset");
