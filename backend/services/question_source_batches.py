@@ -144,15 +144,15 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         await progress.set_current_step("recognition_document_batch", message=(
             f"Reading source pages {batch[0]}–{batch[-1]}; {len(pages)}/{len(requested)} pages completed"))
         async def read(page_request):
+            if len(batch) == 1 and batch[0] in restored:
+                return restored[batch[0]]
             return await read_with_truncation_recovery(service, page_request, content,
                                      reserve_recovery=None if batch[0] in saved_rereads else repair_admission, engine=engine, prompt_version=PROMPT_VERSION,
                                      authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
                                      acknowledge_pending_retry=acknowledge_pending_retry,
                                      **({"repair_admission": repair_admission} if repair_admission is not None else {}))
         try:
-            run = restored.get(batch[0]) if len(batch) == 1 else None
-            if run is None:
-                run = await read(scoped)
+            run = await read(scoped)
             if (_truncated_submission_page(run, scoped) and repair_admission is not None
                     and (batch[0] in saved_rereads or await repair_admission("empty_recovery"))):
                 # Count the initial billable read and retain its evidence. The second
