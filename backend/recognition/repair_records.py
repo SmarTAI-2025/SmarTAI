@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from backend.recognition.budget import BudgetSnapshot
 from backend.recognition.models import Code, EvidenceModel, NormalizedRegionV1
-from backend.recognition.repair_response import RepairResponseV1
+from backend.recognition.repair_response import FORMULA_PANEL_REPAIR_TOKENS, RepairResponseV1
 from backend.recognition.repair_selection import RepairSelectionV1
 from backend.tools.pdf_evidence import ImagePreparedMetadata
 
@@ -46,7 +46,7 @@ class RepairImageEvidenceV1(EvidenceModel):
 class RepairCallEvidenceV1(EvidenceModel):
     unit_id: str = Field(pattern=r"^u\d{4}$")
     image: RepairImageEvidenceV1 | None = None
-    requested_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=2048)
+    requested_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=FORMULA_PANEL_REPAIR_TOKENS)
     result: RepairResponseV1 | None = Field(default=None, repr=False)
     submission_may_exist: bool = False
     safe_error_code: Code | None = None
@@ -58,6 +58,8 @@ class RepairCallEvidenceV1(EvidenceModel):
                 raise ValueError("undispatched repair needs an explicit failure without usage")
         elif self.image is None or self.requested_output_tokens is None or self.safe_error_code is not None:
             raise ValueError("dispatched repair must retain image, output bound and raw outcome")
+        elif self.requested_output_tokens > self.result.context.output_token_limit:
+            raise ValueError("recorded repair budget exceeds the target allowance")
         return self
 
 

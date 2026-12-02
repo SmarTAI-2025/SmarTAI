@@ -19,7 +19,7 @@ from backend.recognition.models import (
     RecognitionCandidateV1,
 )
 from backend.recognition.planner import EngineCapabilitiesV1, VisualInput
-from backend.recognition.repair_response import RepairContextV1
+from backend.recognition.repair_response import DEFAULT_REPAIR_TOKENS, FORMULA_PANEL_REPAIR_TOKENS, RepairContextV1
 
 
 class EngineReadInputV1(EvidenceModel):
@@ -64,12 +64,14 @@ class RecognitionEngine(Protocol):
 
 class EngineRepairInputV1(EngineReadInputV1):
     input_mode: Literal["page_image"] = "page_image"
-    max_output_tokens: int = Field(default=2048, strict=True, ge=1, le=2048)
+    max_output_tokens: int = Field(default=DEFAULT_REPAIR_TOKENS, strict=True, ge=1, le=FORMULA_PANEL_REPAIR_TOKENS)
     repair_context: RepairContextV1
 
     @model_validator(mode="after")
     def repair_scope(self):
         context = self.repair_context
+        if self.max_output_tokens > context.output_token_limit:
+            raise ValueError("repair output budget exceeds the target allowance")
         if self.document_pages or self.purpose != context.purpose or self.page_number != context.page_number:
             raise ValueError("repair must refer to one original page and purpose")
         if not (self.region.x0 <= context.region.x0 < context.region.x1 <= self.region.x1

@@ -47,7 +47,7 @@ from backend.services.teacher_score_constraints import explicit_teacher_scores, 
 from backend.skills.question_score import resolve_question_score_policy
 from backend.tools.problem_dedup import dedupe_extracted_problems
 from backend.tools.structured_llm import StructuredOutputInvalidError, llm_attempt_budget, structured_llm_call
-from backend.services.question_preparation_diagnostics import normalize_formula_issue, preparation_review, bounded_preparation_review
+from backend.services.question_preparation_diagnostics import bounded_preparation_review, formula_conflict_rows, normalize_formula_issue, preparation_review
 
 
 class _MaterialItem(BaseModel):
@@ -1137,7 +1137,8 @@ class IncrementalQuestionPreparation:
                 incoming_counts = Counter(normalize_question_number(item.get("number")) for item in fresh.values())
                 verified = {label for label in verified if scoped_labels is not None or incoming_counts[label] <= 1}
                 items = []
-                for item in fresh.values():
+                disputed = formula_conflict_rows(fresh, formula_conflicts)
+                for key_id, item in fresh.items():
                     label = normalize_question_number(item.get("number"))
                     if label in verified or (scoped_labels is not None and (label not in scoped_labels or incoming_counts[label] != 1)):
                         continue
@@ -1147,8 +1148,7 @@ class IncrementalQuestionPreparation:
                         if complete is not False:
                             issue["details"]["reason"] = "incomplete_question_text"
                         row.setdefault("preparation_issues", []).append(issue)
-                    if any(normalize_question_number(row.get(field)) in formula_conflicts
-                           for field in ("number", "source_display_number") if row.get(field)):
+                    if key_id in disputed:
                         issue = _issue("q1", "stem", "recognition_needs_review", "warning", [draft.source_token])
                         issue["details"] = {"reason": "conflicting_printed_formula", "confidence_scope": "question"}
                         row.setdefault("preparation_issues", []).append(issue)

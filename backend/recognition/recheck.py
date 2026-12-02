@@ -83,12 +83,18 @@ def _validate_image(raw, target, unit, image):
         page, command, preparation = _pdf_recheck_render(raw, target.context)
         if image.preparation != preparation or image.image_preparation is not None:
             raise ValueError("PDF recheck cannot invent image-source metadata")
-        if (image.width, image.height) != whole_page_render_size(page.width_points, page.height_points, scale=command.scale):
+        if (image.width, image.height) != whole_page_render_size(
+                page.width_points, page.height_points, scale=command.scale, region=command.region):
             raise ValueError("PDF recheck dimensions disagree with source geometry")
     elif image.preparation != "oriented_image" or image.image_preparation != unit.image_preparation:
         raise ValueError("recheck must preserve the inspected image transformation")
-    # D2b changes the evidence prompt, not pixels. New transforms need their own
-    # explicit policy/version rather than a false quality-improvement claim.
+    if target.context.localized_formula:
+        panels = [other for other in raw.read_batch.units if other.page_numbers == unit.page_numbers
+                  and other.region == image.region and other.input_mode == "page_image"]
+        if len(panels) != 1:
+            raise ValueError("recheck panel must match one inspected region")
+        unit = panels[0]
+    # The recheck must reproduce the original inspected pixels.
     if unit.input_mode == "page_image" and (
         image.payload_sha256 != unit.payload_sha256 or image.payload_bytes != unit.payload_bytes
     ):
@@ -319,7 +325,7 @@ async def recheck_recognition(
                     break
                 if progress:
                     await progress.set_current_step("recognition_recheck", message="Rechecking uncertain source evidence")
-                token_limit = budget.output_limit(2048)
+                token_limit = budget.output_limit(target.context.output_token_limit)
                 payload, image = await _prepare_image(source_bytes, raw, target, budget, progress,
                                                       local_reader=local_reader)
                 unit = units[target.unit_id]

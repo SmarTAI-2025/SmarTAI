@@ -223,7 +223,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
     if purpose == "submissions" and media_type == "application/pdf":
         policy.version = "submission-pdf-native-raster-v1"
     elif formula_panel_scan and (locate_targets or total_pages == 1):
-        policy.version = "printed-formula-panels-v2"
+        from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
+        policy.version = PRINTED_FORMULA_POLICY
     request = RecognitionReadRequestV1(
         source=source, purpose=purpose, scope="targets" if locate_targets else "pages" if scope.pages else "document",
         targets=scope.targets if locate_targets else [], pages=[] if locate_targets else scope.pages,
@@ -398,16 +399,8 @@ def attach_recognition_review(packages, sources):
         incomplete = any(coverage.get(key) for key in ("failed_pages", "unprocessed_pages", "missing_targets"))
         conflicts = set(summary.get("formula_conflicts") or [])
         if conflicts:
-            from backend.services.teacher_score_constraints import normalize_question_number
-            matches = {}
-            for q_id, problem in packages.items():
-                labels = {normalize_question_number(problem[key]) for key in ("number","source_display_number") if problem.get(key)}
-                for label in labels & conflicts:
-                    matches.setdefault(label,set()).add(q_id)
-            # The streaming extractor can bind duplicates by source. This legacy
-            # summary has only labels; never attach a conflict to an unrelated row.
-            located = {next(iter(ids)) for ids in matches.values() if len(ids) == 1}
-            for q_id in located:
+            from backend.services.question_preparation_diagnostics import formula_conflict_rows
+            for q_id in formula_conflict_rows(packages, conflicts):
                 problem = packages[q_id]
                 issues = problem.setdefault("preparation_issues", [])
                 if any(item.get("details", {}).get("reason") == "conflicting_printed_formula" for item in issues):

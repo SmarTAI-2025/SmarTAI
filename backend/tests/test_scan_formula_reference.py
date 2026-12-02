@@ -273,8 +273,9 @@ def test_formula_summary_binds_to_the_disputed_number_and_is_idempotent():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("printed_number", ["1.10", "1.10②", "1．10②"])
 async def test_formula_disagreement_warns_without_skipping_question_materials(
-    monkeypatch,
+    monkeypatch, printed_number,
 ):
     from unittest.mock import AsyncMock
     from backend.agents import incremental_question_preparation as inc
@@ -287,7 +288,7 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
     from backend.domain.errors import ValidationError
 
     page_text = (
-        "Question 1.10\nOrder the functions.\nQuestion 1.12\nJudge these statements."
+        f"{printed_number} Order the functions.\n1.12 Judge these statements."
     )
     owner, _, op, pipeline = await setup(monkeypatch, text=page_text)
 
@@ -311,7 +312,7 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
     monkeypatch.setattr(
         inc,
         "_extract_problems_call",
-        AsyncMock(return_value=inc._rows([row("1.10"), row("1.12")])),
+        AsyncMock(return_value=inc._rows([row(printed_number), row("1.12")])),
     )
     attempted = []
 
@@ -325,12 +326,12 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
     await pipeline.run()
     _, rows = persisted(owner, op)
     by_number = {r["number"]: r for r in rows.values()}
-    assert sorted(attempted) == ["1.10", "1.12"]
-    assert by_number["1.12"]["criterion"] and by_number["1.10"]["criterion"]
+    assert set(attempted) == {printed_number, "1.12"}
+    assert by_number["1.12"]["criterion"] and by_number[printed_number]["criterion"]
     assert any(
         i["details"].get("reason") == "conflicting_printed_formula"
         and i["severity"] == "warning" and i["code"] == "recognition_needs_review"
-        for i in by_number["1.10"]["preparation_issues"]
+        for i in by_number[printed_number]["preparation_issues"]
     )
     progress = await pipeline.reporter.snapshot()
     assert progress.total_questions == 2
@@ -531,3 +532,249 @@ def test_changed_script_survives_a_merged_expression_elsewhere_in_an_aligned_lis
                                r"2.7 排列：$1,a,b,c,d,x_2,y_2,e,f$") is None
     assert conflicting_heading(whole, r"2.7 排列：$b,c,d,x_n,y^2,e$") is None
     assert conflicting_heading(r"2.7 排列：$1,x^2,a,b,f$", r"2.7 排列：$1,p,q,r^3,t,f$") is None
+
+
+@pytest.mark.parametrize(("first", "second", "expected"), [
+    (r"\log_2 n", r"\log_2^2 n", True),
+    (r"v_i^k", r"v_i", True),
+    (r"n/\log_2 n", r"n/\log_2 2", True),
+    (r"\log_2(n)", r"\log_2 n", False),
+    (r"v_i^k", r"v^k_i", False),
+    (r"\log_{2}n", r"\log_2 n", False),
+    (r"x^{2i}", r"x^{2j}", True),
+])
+def test_script_presence_on_the_same_atom(first, second, expected):
+    def section(term):
+        return "4.7  Compare: $a,b," + term + ",c,d$"
+    assert bool(conflicting_heading(section(first), section(second))) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["agrees", "third_read", "unknown", "budget", "window_limit", "token_limit"])
+async def test_recheck_uses_the_disputed_source_panel_and_preserves_raw_neighbours(decision):
+    import io
+    import pymupdf
+    from PIL import Image
+    from backend.agents.recognition_agent import RecognitionAgent
+    from backend.recognition.runtime import RecognitionCapacity
+    from backend.services.question_sources import attach_recognition_review
+    from backend.skills.recognition_reader import faithful_repair_prompt
+    from backend.tests.test_recognition_agent import Engine, request
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=640)
+        for box in [(25, 20, 350, 260), (25, 290, 350, 330)]:
+            buf = io.BytesIO()
+            Image.new("RGB", (600, 80), color="#333333").save(buf, format="PNG")
+            page.insert_image(box, stream=buf.getvalue(), keep_proportion=False)
+        data = pdf.tobytes()
+
+    prefix = "Header\n3.1 Preserve:  a  +  b\n\n4.7② Compare: "
+    original = r"$a,b,v_i,c,d$"
+    corrected = r"$a,b,v_i^k,c,d$"
+    suffix = "\nDo not omit this condition.\n4.8 Code:\nif x:\n    y()\n"
+    whole = prefix + original + suffix
+    panel = "4.7② Compare: " + corrected
+    class Reader(Engine):
+        def __init__(self):
+            super().__init__()
+            self.caps = self.caps.model_copy(update={"semantic_repair": True, "response_recheck": True})
+            self.rechecks = []
+
+        async def recognize(self, unit):
+            self.reads.append(unit)
+            return self.candidate(whole if unit.region == NormalizedRegionV1() else panel)
+
+        async def repair(self, unit):
+            self.rechecks.append(unit)
+            assert unit.region == self.reads[1].region != NormalizedRegionV1()
+            assert unit.payload == self.reads[1].payload
+            assert unit.max_output_tokens == (94 if decision == "token_limit" else 6144)
+            prompt = faithful_repair_prompt(unit)
+            assert "Do not omit this condition." not in prompt and "if x:" not in prompt
+            return self.candidate({"agrees": corrected, "third_read": r"$a,b,v_i^j,c,d$",
+                                   "unknown": "[unclear]", "token_limit": "[unclear]"}[decision])
+
+    reader = Reader()
+    policy = RecognitionPolicyV1(version="printed-formula-panels-v3", max_patches=0 if decision == "budget" else 1,
+                                 max_output_tokens=96 if decision == "token_limit" else 32768)
+    async def reserve(kind):
+        assert kind == "patch"
+        return decision != "window_limit"
+
+    result = await RecognitionAgent(reader, capacity=RecognitionCapacity(), repair_admission=reserve).recognize(
+        request(data, scope="pages", pages=[1], policy=policy), data,
+        authorized_owner_id="owner", prompt_version="faithful-reader-v3")
+    assert len(reader.reads) == 2 and len(reader.rechecks) == (0 if decision in {"budget", "window_limit"} else 1)
+    assert result.document.final_markdown == (prefix + corrected + suffix if decision == "agrees" else whole)
+    page, = result.document.pages
+    assert page.formula_conflicts == ["4.7"] and page.spans[0].confidence == "low"
+    if decision == "window_limit":
+        assert "repair_patch_limit" in result.repair_execution.stop_codes
+    if decision not in {"budget", "window_limit"}:
+        assert page.spans[0].patch.status == ("applied" if decision == "agrees" else "still_unknown")
+    rows = {"qa": {"number": "4.7"}, "qb": {"number": "4.8"}}
+    attach_recognition_review(rows, [{"recognition": {"operation_id": "capture", "formula_conflicts": page.formula_conflicts}}])
+    assert any(i["details"]["reason"] == "conflicting_printed_formula" for i in rows["qa"]["preparation_issues"])
+    assert not rows["qb"].get("preparation_issues")
+
+
+@pytest.mark.parametrize("danger", [
+    r"$a,b,x_i^2,c+d$",
+    r"$a,b,x_i^2,c-d$" + "\nA new instruction.",
+    r"$a,b,x_i^2,c.d$",
+    r"$a,b,x_i^2,c^d$",
+    r"$a,b,x_i^2,c$ $-d$",
+    r"$a,b,x_i^2,c$.$-d$",
+])
+def test_an_unwitnessed_operator_decimal_or_extra_prose_cannot_replace_source(danger):
+    from backend.recognition.formula_panel import confirmed_formula_list
+    before = r"2.7 Constants: $a,b,x_i,c-d$"
+    crop = r"2.7 Constants: $a,b,x_i^2,c-d$"
+    assert confirmed_formula_list(before, crop, "2.7", danger) is None
+
+
+def test_only_one_locatable_math_list_may_be_spliced():
+    from backend.recognition.formula_panel import confirmed_formula_list
+    crop = r"2.7 Compare: $a,x_i^2,c$"
+    observed = r"$a,x_i^2,c$"
+    for source in (
+        r"2.7 First $a,b,c$. Now consider $a,x_i,c$",
+        r"2.7 Values: $a,x_i,c$" + "\n" + r"2.7 Other values: $a,b,c$",
+        r"3.7 Values: $a,x_i,c$",
+    ):
+        assert confirmed_formula_list(source, crop, "2.7", observed) is None
+
+
+@pytest.mark.parametrize("target, expected", [("1.10", ["circle"]), ("1.102", ["digits"])])
+def test_printed_circle_does_not_change_a_decimal_question_identity(target, expected):
+    from backend.services.question_sources import attach_recognition_review
+    rows = {"circle": {"number": "1.10②"}, "digits": {"number": "1.102"}}
+    attach_recognition_review(rows, [{"recognition": {"operation_id": "scan", "formula_conflicts": [target]}}])
+    assert [key for key, row in rows.items() if row.get("preparation_issues")] == expected
+    assert [row["number"] for row in rows.values()] == ["1.10②", "1.102"]
+
+
+@pytest.mark.parametrize("rows, target, expected", [
+    ({"a": {"number": "1.10①"}, "b": {"number": "1.10②"}}, "1.10", []),
+    ({"a": {"number": "1.10②"}}, "1.102", []),
+    ({"a": {"number": "1.102", "source_display_number": "1.10②"}}, "1.102", []),
+    ({"a": {"number": "1.102", "source_display_number": "1.10②"}}, "1.10", ["a"]),
+    ({"a": {"number": "1.102"}}, "1.10", []),
+])
+def test_ambiguous_or_unwitnessed_printed_labels_do_not_acquire_formula_warnings(rows, target, expected):
+    from backend.services.question_sources import attach_recognition_review
+    attach_recognition_review(rows, [{"recognition": {"operation_id": "scan", "formula_conflicts": [target]}}])
+    assert [key for key, row in rows.items() if row.get("preparation_issues")] == expected
+
+
+@pytest.mark.parametrize("separator", [r",\ ", r",\,", r",\;", r",\!"])
+def test_tex_spacing_cannot_hide_an_exponent_conflict_in_the_source_list(separator):
+    whole = r"4.7 Compare: \(x^7\), \(x^{1/3}\), \(a_2\), \(b^4\), \(c\), \(d\)"
+    terms = ["x^7", "x^{2/3}", "a_2", "b^4", "c", "d"]
+    crop = "4.7 Compare: " + r"\(" + separator.join(terms) + r"\)"
+    assert conflicting_heading(whole, crop) == "4.7"
+    assert conflicting_heading(whole.replace("1/3", "2/3"), crop) is None
+    assert conflicting_heading(whole, crop.replace("4.7", "4.70")) is None
+
+
+def test_explicit_tex_spacing_preserves_other_commands_and_decimal_operators():
+    from backend.recognition.formula_panel import _items
+    source = r"$-1.5,\ 2 + 3,\ x\neq y,\ \frac{1}{2},\ x \\ y$"
+    terms = _items(source, explicit_tex_spacing=True)
+    assert terms == ["-1.5", "2+3", r"x\neq y", r"\frac12", r"x\\y"]
+    assert _items(r"$0,\ n^2,\ 3,\ 4$") != _items(r"$0,n^2,3,4$")
+
+
+@pytest.mark.parametrize("command,argument", [("sin", "h"), ("tan", "h"), ("log", "a"), ("max", "x")])
+@pytest.mark.parametrize("layout", [" ", r"\,", r"\quad "])
+def test_printed_formula_adoption_preserves_tex_control_word_boundaries(command, argument, layout):
+    from backend.recognition.formula_panel import confirmed_formula_list
+    divided = "\\" + command + layout + argument
+    merged = "\\" + command + argument
+    whole = r"2.7 Compare: $a,b,x_i," + divided + ",c$"
+    crop = r"2.7 Compare: $a,b,x_i^2," + merged + ",c$"
+    fresh = r"$a,b,x_{i}^{2}," + "\\" + command + "   " + argument + ",c$"
+    assert confirmed_formula_list(whole, crop, "2.7", fresh) is None
+    assert confirmed_formula_list(whole, crop, "2.7", fresh.replace(command + "   " + argument, command + argument)) == crop
+
+
+def test_script_braces_cannot_change_the_extent_of_a_control_word():
+    from backend.recognition.formula_panel import confirmed_formula_list
+    whole = r"2.7 Compare: $a,x_i,\sin h_{i},c,d$"
+    crop = r"2.7 Compare: $a,x_i^2,\sinh_{i},c,d$"
+    assert confirmed_formula_list(whole, crop, "2.7", r"$a,x_i^2,\sin h_i,c,d$") is None
+
+
+@pytest.mark.parametrize("reading,adopt", [
+    (r"$a,b,x_{i}^{2},\sin h,c$", False),
+    (r"$a,\, b,\; x_{i}^{2},\sinh , c$", True),
+    (r"$ a , b , x_i^2, \sin   h , c$", False),
+    (r"$a,b,x_i^2,\text{not equal},c$", False),
+    (r"$a,b,x_i^2,\operatorname{sin h},c$", False),
+])
+@pytest.mark.asyncio
+async def test_three_independent_formula_reads_write_only_a_wholly_confirmed_candidate(reading, adopt):
+    import io
+    import pymupdf
+    from PIL import Image
+    from backend.agents.recognition_agent import RecognitionAgent
+    from backend.recognition.runtime import RecognitionCapacity
+    from backend.tests.test_recognition_agent import Engine, request
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=640)
+        for box in [(25, 20, 350, 260), (25, 290, 350, 330)]:
+            buf = io.BytesIO()
+            Image.new("RGB", (600, 80), color="#333333").save(buf, format="PNG")
+            page.insert_image(box, stream=buf.getvalue(), keep_proportion=False)
+        data = pdf.tobytes()
+
+    prefix = "3.1 Preserve:  a  +  b\n4.7 Compare: "
+    suffix = "\n4.8 Code:\nif x:\n    print('a  b')"
+    before_term, alternate_term = r"\sin h", r"\sinh"
+    if r"\text{" in reading:
+        before_term, alternate_term = r"\text{not equal}", r"\text{notequal}"
+    elif r"\operatorname{" in reading:
+        before_term, alternate_term = r"\operatorname{sin h}", r"\operatorname{sinh}"
+    original = "$a,b,x_i," + before_term + ",c$"
+    alternative = "$a,b,x_i^2," + alternate_term + ",c$"
+    class Reader(Engine):
+        async def recognize(self, unit):
+            self.reads.append(unit)
+            return self.candidate(prefix + original + suffix if unit.region == NormalizedRegionV1()
+                                  else "4.7 Compare: " + alternative)
+        async def repair(self, unit):
+            self.reads.append(unit)
+            assert unit.region == self.reads[1].region != NormalizedRegionV1()
+            return self.candidate(reading)
+
+    reader = Reader()
+    reader.caps = reader.caps.model_copy(update={"semantic_repair": True, "response_recheck": True})
+    result = await RecognitionAgent(reader, capacity=RecognitionCapacity()).recognize(
+        request(data, scope="pages", pages=[1], policy=RecognitionPolicyV1(version="printed-formula-panels-v4")), data,
+        authorized_owner_id="owner", prompt_version="faithful-reader-v3")
+    assert len(reader.reads) == 3
+    document = result.model_dump(mode="json")["document"]
+    assert document["final_markdown"].encode() == (prefix + (alternative if adopt else original) + suffix).encode()
+    page, = document["pages"]
+    assert page["formula_conflicts"] == ["4.7"]
+    assert page["spans"][0]["patch"]["status"] == ("applied" if adopt else "still_unknown")
+
+
+@pytest.mark.parametrize("first,second", [
+    (r"\text{not equal}", r"\text{notequal}"),
+    (r"\operatorname{sin h}", r"\operatorname{sinh}"),
+    (r"\operatorname*{sin h}", r"\operatorname*{sinh}"),
+    (r"\mbox{not  equal}", r"\mbox{not equal}"),
+    (r"\text{a {b c}, d}", r"\text{a {bc}, d}"),
+])
+def test_text_mode_spacing_is_source_content_across_all_three_formula_reads(first, second):
+    from backend.recognition.formula_panel import confirmed_formula_list
+    whole = "3.6 Original.\n4.7 Match: $a,b,x_i," + first + ",d$\n4.8 Done."
+    alternative = "$a,b,x_i^2," + second + ",d$"
+    panel = "4.7 Match: " + alternative
+    mixed = "$a,b,x_i^2," + first + ",d$"
+    assert confirmed_formula_list(whole, panel, "4.7", mixed) is None
+    fully_observed = r"$ a,\, b, x_{i}^{2}, " + second + ", d $"
+    assert confirmed_formula_list(whole, panel, "4.7", fully_observed) == "3.6 Original.\n4.7 Match: " + alternative + "\n4.8 Done."
