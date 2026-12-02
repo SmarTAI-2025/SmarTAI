@@ -546,7 +546,8 @@ class WorkflowWorker:
         if ctx.operation_type in BUDGET_TYPES and code in LIMIT_CODES:
             try:
                 workflow_repository.fail_timed_out_operation(ctx.operation_id, owner_id=ctx.owner_id,
-                    expected_attempt=ctx.attempt, expected_lease_token=ctx.lease_token, code=code)
+                    expected_attempt=ctx.attempt, expected_lease_token=ctx.lease_token, code=code,
+                    pending_recognition_submit=(getattr(exc, "details", None) or {}).get("pending_recognition_submit") is True)
             except (LeaseLost, VersionConflict, InvalidTransition, NotFound):
                 pass
             return

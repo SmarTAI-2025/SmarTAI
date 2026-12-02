@@ -68,6 +68,53 @@ async def test_question_deadline_cancels_children_releases_slot_and_preserves_ch
             expected_checkpoint_revision=current.checkpoint_revision, stage="late", checkpoint={},
             expected_lease_token="stale-token")
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_question_deadline_reports_pending_read_on_first_pause(tmp_path, running_deadlines, dispatched):
+    from backend.tests.test_recognition_durable_runs import runner
+    from backend.llm.request_timeouts import current_response_scope
+
+    service, request, data, engine = runner(tmp_path)
+    owner, task = request.source.owner_id, request.source.business_id
+    flows.ensure_workflow(assignment_id=task, owner_id=owner)
+    op, _ = flows.create_operation(assignment_id=task, owner_id=owner, operation_type="question_preparation",
+                                   input_hash="question-deadline-pending-read")
+    activate(owner, task, op)
+    request = request.model_copy(update={"policy": request.policy.model_copy(update={"timeout_mode": "response_only"})})
+    entered = asyncio.Event()
+    sends = []
+
+    async def block():
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def read(unit):
+        if not dispatched:
+            await block()
+        async def send():
+            sends.append(unit.page_number)
+            await block()
+        return await current_response_scope().run_response(send)
+
+    engine.recognize = read
+    async def handler(ctx):
+        await service.run(request, data, engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=owner)
+
+    worker = _make_worker({"question_preparation": handler})
+    assert await worker.poll_once() == 1
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    running_deadlines[0].reschedule(asyncio.get_running_loop().time())
+    await _drain(worker)
+    paused = flows.get_operation(op.id, owner_id=owner)
+    flow = flows.get_workflow(task, owner_id=owner)
+    timeout = "question_preparation_wall_time_limit_reached"
+    assert paused.error_code == flow.error_code == ("provider_submit_uncertain" if dispatched else timeout)
+    assert paused.progress.get("deadline_error_code") == (timeout if dispatched else None)
+    assert sends == ([1] if dispatched else [])
+    assert paused.lease_token is None and flow.active_job_id is None
+
+
 @pytest.mark.asyncio
 async def test_queue_age_is_excluded_but_restart_cannot_reset_question_deadline(monkeypatch):
     monkeypatch.setattr(limits, "QUESTION_WALL_SECONDS", 60)

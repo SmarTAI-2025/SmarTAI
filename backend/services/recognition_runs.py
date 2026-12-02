@@ -628,6 +628,13 @@ class RecognitionRunService:
         except asyncio.CancelledError:
             # Keep the durable pending marker. A new worker may inspect it but
             # cannot infer that cancellation prevented the remote submission.
+            from backend.services.submission_work_budget import current_budget
+            budget = current_budget()
+            if (budget is not None and budget.exhausted.is_set()
+                    and request.purpose in TEACHER_OCR_PURPOSES and context.checkpoint
+                    and any(call.state == "pending" and call.kind in {"initial", "locator"}
+                            for call in context.checkpoint.calls)):
+                budget.cancelled_with_pending_read = True
             raise
         except (DomainError, ValidationError, TimeoutError) as exc:
             if response_only and isinstance(exc, LeaseLost):

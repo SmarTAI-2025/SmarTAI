@@ -113,6 +113,10 @@ async def processing_budget(job_id, *, kind, started_at=None, deadline_at=None, 
             if budget.blocked and raise_on_blocked:
                 raise RecognitionError(budget.code)
             completed = True
+    except DomainError as exc:
+        if kind == "question_preparation" and exc.code == budget.code and budget.cancelled_with_pending_read:
+            exc.details = {**(exc.details or {}), "pending_recognition_submit": True}
+        raise
     finally:
         if not completed:
             budget.expire()  # Cancelled children cannot admit replacement work.

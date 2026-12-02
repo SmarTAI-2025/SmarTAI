@@ -920,7 +920,8 @@ def supersede_workflow_operation(
 
 
 def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attempt: int,
-                             expected_lease_token: str | None, code: str = "question_preparation_wall_time_limit_reached") -> bool:
+                             expected_lease_token: str | None, code: str = "question_preparation_wall_time_limit_reached",
+                             pending_recognition_submit: bool = False) -> bool:
     """Atomically fence a timed-out recognition run and release its task marker.
 
     Keep checkpoints/artifacts and provider-submit uncertainty intact. Only the
@@ -946,7 +947,14 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
         if stopped.rowcount != 1:
             return False
         operation = session.get(WorkflowOperationRecord, operation_id)
-        operation.progress = {**(operation.progress or {}), "phase": "error", "error_detail": code, "model_waits": []}
+        progress = dict(operation.progress or {})
+        if (operation.operation_type == "question_preparation" and pending_recognition_submit
+                and code == "question_preparation_wall_time_limit_reached"):
+            # Keep the deadline as the stop reason, and surface the decision the
+            # teacher must make before an in-flight read can be submitted again.
+            progress["deadline_error_code"] = code
+            code = operation.error_code = "provider_submit_uncertain"
+        operation.progress = {**progress, "phase": "error", "error_detail": code, "model_waits": []}
         workflow = session.scalar(select(AssignmentWorkflowRecord).where(
             AssignmentWorkflowRecord.assignment_id == operation.assignment_id,
             AssignmentWorkflowRecord.owner_id == owner_id,
