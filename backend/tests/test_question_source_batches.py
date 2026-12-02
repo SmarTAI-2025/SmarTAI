@@ -418,11 +418,11 @@ async def test_submission_image_retries_confirmed_truncation_with_longer_budget(
         limits.append(unit.max_output_tokens)
 
         async def response():
-            truncated = unit.max_output_tokens == 4096
+            truncated = unit.max_output_tokens == 8192
             text = initial_text if truncated else "Q1. x = -2"
             return RecognitionCandidateV1(kind="vision", provider_route_id="selected",
                 status="ok" if text else "empty", text=text, input_tokens=10,
-                output_tokens=4096 if truncated else 9, finish_reason="length" if truncated else "stop")
+                output_tokens=8188 if truncated else 9, finish_reason="length" if truncated else "stop")
         return await current_response_scope().run_response(response)
 
     @asynccontextmanager
@@ -438,7 +438,7 @@ async def test_submission_image_retries_confirmed_truncation_with_longer_budget(
                 route=StageProviderRoute(route_id="selected", kind="llm", provider=None))
     for fresh in (True, False):
         read = await question_sources.read_question_source(**args)
-        assert limits == [4096, 8192]
+        assert limits == [8192, 16384]
         assert read.text == "Q1. x = -2"
         assert read.recognition["coverage"]["processed_pages"] == [1]
         assert len(read.recognition["operation_ids"]) == 2

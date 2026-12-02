@@ -37,6 +37,7 @@ from backend.services.recognition_results import RecognitionResultService
 from backend.tools.pdf_evidence import MAX_IMAGE_INPUT_BYTES, MAX_INPUT_BYTES
 
 OPERATION_TYPE = "recognition_harness_v2"
+TEACHER_OCR_PURPOSES = {"problems", "reference", "rubric", "test_cases"}
 TRUNCATED_READ_RETRY = "confirmed-visual-truncation-v1"
 _RENEWABLE_LEASE_SECONDS = 300
 _RENEWABLE_HEARTBEAT_SECONDS = 60
@@ -74,7 +75,7 @@ def _truncated_locator_key(row):
         last = calls[-1]
         if (last.get("kind") == "locator" and last.get("state") == "stored"
                 and last.get("submission_may_exist") is False
-                and last.get("requested_output_tokens") == last.get("output_tokens") == LOCATOR_OUTPUT_TOKENS):
+                and last.get("requested_output_tokens") == LOCATOR_OUTPUT_TOKENS):
             return last.get("identity_key")
     return None
 
@@ -83,18 +84,19 @@ def _retry_hash(key, retry_key):
     return hashlib.sha256(f"{key}:explicit-retry:{retry_key}".encode()).hexdigest()
 
 
-def truncated_visual_read_keys(assembly):
+def truncated_visual_read_limits(assembly):
     batch = assembly.raw.read_batch if assembly is not None else None
     if batch is None:
-        return []
-    return [
-        record.identity.key for unit, record in zip(batch.units, batch.provenance, strict=True)
+        return {}
+    return {
+        record.identity.key: 2 * unit.requested_output_tokens
+        for unit, record in zip(batch.units, batch.provenance, strict=True)
         if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
             and record.artifact_id and not unit.submission_may_exist
             and unit.candidate.status in {"ok", "empty"} and not unit.candidate.safe_error_code
             and unit.candidate.finish_reason == "length"
-            and unit.requested_output_tokens == unit.candidate.output_tokens == 4096)
-    ]
+            and unit.requested_output_tokens in {4096, 8192})
+    }
 
 
 async def _storage_step(awaitable, *, response_only):
@@ -311,7 +313,7 @@ class RecognitionRunService:
         retries = {key: _retry_hash(key, retry_key)
                    for key in hashes} if retry_key is not None else {}
         automatic = {key: _retry_hash(key, TRUNCATED_READ_RETRY) for key, req in zip(hashes, requests)
-                     if retry_key is None and req.purpose in {"problems", "reference"} and req.policy.enable_repair}
+                     if retry_key is None and req.purpose in TEACHER_OCR_PURPOSES and req.policy.enable_repair}
         rows = await run_in_threadpool(self.repository.find_operations_by_hashes,
             assignment_id=assignment_id, owner_id=authorized_owner_id, operation_type=OPERATION_TYPE,
             input_hashes=hashes + list(retries.values()) + list(automatic.values()))
@@ -416,7 +418,7 @@ class RecognitionRunService:
         row, _ = await _storage_step(run_in_threadpool(
             self.repository.create_operation, assignment_id=assignment_id, owner_id=authorized_owner_id,
             operation_type=OPERATION_TYPE, input_hash=identity.key, retry_existing=False,
-            payload=dict(identity_key=identity.key, binding=binding.model_dump()),
+            payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_output_tokens=8192),
         ), response_only=response_only)
         if retry_key is not None and row.status == "completed":
             restored = await self._restored(row, request, identity, status="already_done")
@@ -428,14 +430,16 @@ class RecognitionRunService:
             # artifacts keep their original identity and can still be reused.
             retry_hash = _retry_hash(identity.key, retry_key)
             retry_payload = dict(identity_key=identity.key, binding=binding.model_dump(), retry_origin_id=row.id)
+            if "full_page_output_tokens" in (row.payload or {}):
+                retry_payload["full_page_output_tokens"] = row.payload["full_page_output_tokens"]
             truncated_key = _truncated_locator_key(row)
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
-            if (request.purpose in {"problems", "reference", "submissions"} and row.status == "needs_review"
+            if (request.purpose != "knowledge" and row.status == "needs_review"
                     and caps is not None and caps.bounded_output_tokens):
                 restored = await self._restored(row, request, identity, status="needs_review")
-                if keys := truncated_visual_read_keys(restored.assembly):
-                    retry_payload["truncated_read_keys"] = keys
+                if limits := truncated_visual_read_limits(restored.assembly):
+                    retry_payload["truncated_read_keys"] = list(limits)
             row, _ = await _storage_step(run_in_threadpool(
                 self.repository.create_operation, assignment_id=assignment_id, owner_id=authorized_owner_id,
                 operation_type=OPERATION_TYPE, input_hash=retry_hash, retry_existing=False,
@@ -528,6 +532,7 @@ class RecognitionRunService:
             async with asyncio.timeout(remaining):
                 assembly = await RecognitionAgent(engine, capacity=self.capacity, progress=progress,
                                                    local_reader=local, call_service=calls,
+                                                   full_page_output_tokens=(row.payload or {}).get("full_page_output_tokens", 4096),
                                                    truncated_locator_key=(row.payload or {}).get("truncated_locator_key"),
                                                    truncated_read_keys=(row.payload or {}).get("truncated_read_keys", ()),
                                                    repair_admission=repair_admission,

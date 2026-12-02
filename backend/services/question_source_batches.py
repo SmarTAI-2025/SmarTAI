@@ -27,18 +27,20 @@ def _usage(runs, attribute):
 
 
 async def read_with_truncation_recovery(service, request, content, *, reserve_recovery=None, **options):
-    """Recover a confirmed truncated question or reference read once, preserving the original usage and evidence."""
+    """Recover a confirmed truncated teacher material read once, preserving the original usage and evidence."""
+    from backend.services.recognition_runs import TEACHER_OCR_PURPOSES, TRUNCATED_READ_RETRY, truncated_visual_read_limits
+
     run = await service.run(request, content, **options)
-    if (request.purpose not in {"problems", "reference"} or options.get("retry_key") or not request.policy.enable_repair
+    if (request.purpose not in TEACHER_OCR_PURPOSES or options.get("retry_key") or not request.policy.enable_repair
             or run.status != "needs_review" or run.safe_error_code or not run.assembly
             or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
         return run
-    from backend.services.recognition_runs import TRUNCATED_READ_RETRY, truncated_visual_read_keys
 
     document = run.assembly.document
     if document is None or not document.coverage.failed_pages:
         return run
-    keys = set(truncated_visual_read_keys(run.assembly))
+    limits = truncated_visual_read_limits(run.assembly)
+    keys = limits.keys()
     batch = run.assembly.raw.read_batch
     if not keys or not batch:
         return run
@@ -60,7 +62,7 @@ async def read_with_truncation_recovery(service, request, content, *, reserve_re
     usage = run.operation_usage
     if (len(keys) > request.policy.max_empty_recoveries - usage.empty_recovery_calls
             or len(keys) + usage.total_calls > request.policy.max_calls
-            or usage.output_tokens is None or usage.output_tokens + 8192 * len(keys) > request.policy.max_output_tokens):
+            or usage.output_tokens is None or usage.output_tokens + sum(limits.values()) > request.policy.max_output_tokens):
         return run
     if reserve_recovery and not await reserve_recovery("empty_recovery", len(keys)):
         return run
