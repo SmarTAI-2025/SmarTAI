@@ -223,8 +223,10 @@ async def test_changed_image_route_pauses_without_call_and_retry_can_recover(off
     assert recovered.status == "ready" and len(engines) == 1
 
 
-def test_task_knowledge_image_upload_and_library_reuse_remain_durable(offline_model):
-    _, engines = offline_model
+def test_task_knowledge_image_upload_and_library_reuse_remain_durable(offline_model, monkeypatch):
+    registry, engines = offline_model
+    # Inspect the queued upload and reuse before letting the worker claim it.
+    monkeypatch.setattr(ingestion.KnowledgeIngestionWorker, "run_forever", AsyncMock())
     who = owner()
     task = task_facade.create_task(owner_id=who, name="Image knowledge", semester_id=None, course_id=None,
                                   idempotency_key="image-task")
@@ -241,6 +243,11 @@ def test_task_knowledge_image_upload_and_library_reuse_remain_durable(offline_mo
         rows = client.get(f"/tasks/{task['task_id']}/kb", headers=headers).json()["docs"]
         assert len(rows) == 1 and rows[0]["status"] == "processing"
         assert not engines
+        job_id = get_document(payload["doc_id"], who).ingestion_summary["id"]
+        worker = ingestion.KnowledgeIngestionWorker(registry_factory=lambda _: registry)
+        assert client.portal.call(worker.run_once, job_id)
+        assert get_document(payload["doc_id"], who).status == "ready"
+        assert len(engines) == len(engines[0].requests) == 1
 
 
 def test_native_only_configuration_never_silently_accepts_pixel_input():
