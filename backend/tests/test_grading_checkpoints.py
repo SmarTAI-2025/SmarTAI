@@ -260,6 +260,29 @@ def test_restart_recovers_saved_expert_without_replaying_and_retry_reuses_it(cas
     assert all("grading_incomplete" not in row.initial_review_reasons for row in rows)
 
 
+def test_failed_run_exposes_saved_vote_before_teacher_retries(case):
+    run_id = start(case, "failure-after-paid-vote")["job_id"]
+    checkpoints, _, revisions, setup = prepare(case, run_id)
+    provider = setup.setup["selected_provider_ids"][0]
+    checkpoints.save_expert(revisions[0][1], "q1", provider, 0, ExpertResult(
+        provider=provider, provider_id=provider, score=0, max_score=10,
+        confidence=.9, comment="Valid zero before the grading deadline",
+    ))
+    grades.mark_failed(run_id, worker_id="checkpoint-test", error_message="grading_wall_time_limit_reached")
+
+    rows = {row.q_id: row for row in grades.list_results_for_run(run_id, include_missing=True)}
+    assert rows["q1"].effective_score == 0
+    assert rows["q1"].ai_comment == "Valid zero before the grading deadline"
+    assert "grading_incomplete" in rows["q1"].initial_review_reasons
+    assert rows["q2"].effective_score is None
+    assert task_facade._grading_progress(run_id, case[1])["grading_review_summary"]["missing_scores"] == 1
+
+    retry_id = retry(case, "retry-after-deadline")
+    manifest = workflows.get_run_setup(retry_id).input_manifest
+    assert manifest["reused_results"] == []
+    assert [item["q_id"] for item in manifest["reused_experts"]] == ["q1"]
+
+
 def test_stop_and_switch_grading_model_keeps_finalized_scores(case, monkeypatch):
     from backend.db.provider_repository import upsert_provider_config
     from backend.models import Correction, ProviderConfig

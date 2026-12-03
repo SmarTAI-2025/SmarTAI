@@ -522,7 +522,12 @@ def test_retry_uses_selected_owner_model_and_preserves_previous_results(case, mo
 
         with pytest.raises(DomainError, match="grading_provider_selection_invalid"):
             asyncio.run(grading_runs.process_run(run_id=retry, worker_id="early-failure", registry=RejectingRegistry()))
-        assert not grading.list_results_for_run(retry)
+        recovered = {row.q_id: row for row in grading.list_results_for_run(retry, include_missing=True)}
+        assert recovered["q1"].effective_score == 9
+        assert recovered["q1"].teacher_review["new_comment"] == "Keep teacher feedback"
+        assert recovered["q2"].effective_score is None
+        progress = task_facade._grading_progress(retry, owner)
+        assert progress["grading_review_summary"]["missing_scores"] == 1
         retry = request("retry-after-early-failure", replacement.id)["job_id"]
 
     monkeypatch.setattr(grading_runs, "_registry_for", REAL_REGISTRY_FOR)
