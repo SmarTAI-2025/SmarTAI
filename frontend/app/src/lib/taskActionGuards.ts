@@ -812,15 +812,22 @@ export function classifyRecoverableError(
     };
   }
 
-  if (["provider_vision_not_supported", "recognition_timeout", "recognition_result_save_timeout"].includes(code ?? "")) {
+  if (["provider_vision_not_supported", "recognition_timeout", "recognition_result_save_timeout", "recognition_result_save_unavailable"].includes(code ?? "")) {
     const failed = context.submissionSources?.filter(source => source.status === "failed" && (!context.jobId || source.job_id === context.jobId)) ?? [];
     const vision = failed.filter(source => source.reason_code === "provider_vision_not_supported").length;
-    const timeouts = failed.filter(source => source.reason_code === "recognition_timeout" || source.reason_code === "recognition_result_save_timeout").length;
+    const timeouts = failed.filter(source => source.reason_code === "recognition_timeout").length;
     if (vision && timeouts && vision + timeouts === failed.length) {
       return {
         title: tx(locale, "部分作答识别未完成", "Some submissions need further processing"),
         description: tx(locale, `${vision} 份在图片读取步骤中止，${timeouts} 份识别处理超时。原文件和已完成的识别结果已保留，可查看每份文件的详情。`,
           `Image reading stopped for ${vision} files and recognition processing timed out for ${timeouts}. Originals and completed results are retained. See each file for details.`),
+        actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
+      };
+    }
+    if (new Set(failed.map(source => source.reason_code)).size > 1) {
+      return {
+        title: tx(locale, "部分作答未完成", "Some submissions are incomplete"),
+        description: tx(locale, "请查看每份文件的详情。", "See each file’s details."),
         actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
       };
     }
