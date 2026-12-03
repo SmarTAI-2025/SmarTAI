@@ -122,6 +122,12 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
             from backend.recognition.formula_panel import conflicting_heading, formula_list_at
             label, = page.formula_conflicts
             display_math = policy_version in ITEM_CONFIRMATION_POLICIES
+            from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+            if policy_version == SUSPECT_SCRIPT_POLICY:
+                # Only the printed panel established this conflict. A containing
+                # math-region read may independently corroborate it later.
+                decision = next(d for d in initial.raw.read_batch.plan.decisions if d.page_number == number)
+                panels = [other for other in panels if other.region not in decision.math_regions]
             matches = [other for other in panels
                        if conflicting_heading(candidate.text, other.candidate.text,
                                               explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES, display_math=display_math) == label

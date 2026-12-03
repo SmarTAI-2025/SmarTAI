@@ -246,7 +246,7 @@ def _formula_interval(section):
     return matches[0].start(), matches[-1].end()
 
 
-def formula_list_at(text, heading, *, display_math=False):
+def formula_list_at(text, heading, *, display_math=False, adjacent_to_heading=False):
     if display_math:
         text = display_math_view(text)
     matches = list(_HEADING.finditer(text))
@@ -259,6 +259,12 @@ def formula_list_at(text, heading, *, display_math=False):
     interval = _formula_interval(text[start:end])
     if interval is None:
         return None
+    if adjacent_to_heading:
+        # Wider crops can include an unrecognised subheading between the
+        # question label and the list. Require an uninterrupted attribution.
+        lead = text[start : start + interval[0]]
+        if any(line.strip() for line in lead.splitlines()[1:]):
+            return None
     return start + interval[0], start + interval[1]
 
 
