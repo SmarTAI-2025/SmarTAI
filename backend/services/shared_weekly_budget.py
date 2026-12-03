@@ -13,7 +13,9 @@ from backend.db.session import get_session
 from backend.services.shared_keys import POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, reserve_key, settle_key
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
-from backend.services.shared_tariffs import CACHE_WRITE_LIFETIMES, exact_rate, rates_for, reservation_price
+from backend.services.shared_tariffs import (
+    CACHE_WRITE_LIFETIMES, exact_rate, maximum_request_fee, rates_for, reservation_price,
+)
 
 NANO_USD = 1_000_000_000
 SGT = ZoneInfo("Asia/Singapore")
@@ -273,8 +275,15 @@ def check_owner_dispatch(owner, charge_id, *, now=None):
             # before making a fresh reservation in the current period.
             raise RouteChanged()
         key = session.get(SharedKey, charge.shared_key_id)
-        if key is None or (key.limit_cents is not None and key.spent_nano_usd >= key.limit_cents * (NANO_USD // 100)):
+        if key is None:
             raise RouteChanged()
+        if key.limit_cents is not None:
+            key_limit = key.limit_cents * (NANO_USD // 100)
+            if key.spent_nano_usd >= key_limit or (
+                key.spent_nano_usd + key.held_nano_usd > key_limit and maximum_request_fee(charge.tariff or {})
+            ):
+                # Another owner's settlement may invalidate this Key's holds.
+                raise RouteChanged()
         limit = _limit(config, moment)
         spent, held, *_ = _totals(session, owner, window)
         if limit <= 0 or spent >= limit or spent + held > limit:

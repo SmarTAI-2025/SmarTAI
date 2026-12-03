@@ -672,15 +672,19 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
             await wrapper.ainvoke([HumanMessage(content="next")])
         assert paths == prior
 
-def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdraws(admin, client):
+@pytest.mark.parametrize(("key_limit_cents", "fixed_fee"), [(1, 0), (11, 50_000_000)])
+def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdraws(
+        admin, key_limit_cents, fixed_fee):
     from backend.services.shared_keys import RouteChanged, select_route
     from backend.services.shared_weekly_budget import reserve, finish, check_owner_dispatch
     from backend.tests.test_shared_weekly_budget import usage
 
     _, write = admin
     conn, (key,) = add(admin)
-    write("edit", id=key, label="shared", limit_cents=1)
-    identity = publish(admin, conn, key)
+    write("edit", id=key, label="shared", limit_cents=key_limit_cents)
+    published = write("publish", connection_id=conn, key_id=key, model="gpt-5.2",
+                      public_name="Shared model", tariff={**PRICE, "request_fee_nano_usd": fixed_fee})
+    identity = published["connections"][0]["models"][0]["id"]
     route = select_route(config=registry().get(identity).config)
     first, _ = reserve("teacher", "gpt-5.2", None, max_output_tokens=32, key_route=route)
     second, _ = reserve("other", "gpt-5.2", None, max_output_tokens=32, key_route=route)
@@ -691,7 +695,66 @@ def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdra
     with pytest.raises(RouteChanged):
         check_owner_dispatch("other", second)
     finish("other", second, rejected=True)
-    assert options() == []
+    if not fixed_fee:
+        assert options() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("owner_cents", "key_cents", "tiered", "error"), [
+    (1, 5, False, "shared_pool_weekly_limit_reached"),
+    (5, 1, True, "shared_pool_billing_unavailable"),
+    (5, 5, True, None),
+])
+async def test_uncounted_call_requires_funds_for_fixed_fee(
+        admin, client, scheduler, monkeypatch, owner_cents, key_cents, tiered, error):
+    from sqlalchemy import select
+    from backend.db.shared_key_models import SharedKey
+
+    model = "deepseek-chat"
+    _, write = admin
+    conn, (key,) = add(admin, provider="deepseek")
+    write("edit", id=key, label="fixture", limit_cents=key_cents)
+    free = dict(input_rate=0, cached_rate=0, write_rate=0, output_rate=0)
+    fixed_fee = 50_000_000
+    if tiered:
+        tariff = {**free, "context_tiers": [{**free, "max_input_tokens": 2, "request_fee_nano_usd": fixed_fee}]}
+    else:
+        tariff = {**free, "request_fee_nano_usd": fixed_fee}
+    state = write("publish", connection_id=conn, key_id=key, model=model, public_name="Shared model", tariff=tariff)
+    identity = state["connections"][0]["models"][0]["id"]
+    assert save(client, {"shared_pool_weekly_limit_cents": owner_cents}).status_code == 200
+    wrapper = registry().get(identity)
+    holds_at_send = []
+
+    async def upstream(request):
+        assert request.url.path.endswith("/chat/completions")
+        with session_scope() as session:
+            holds_at_send.append(session.scalars(select(SharedModelChargeRecord)).one().reserved_nano_usd)
+        return httpx.Response(200, json={"model": model,
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        if error:
+            with pytest.raises(SharedPoolLimitError, match=error):
+                await wrapper.ainvoke([HumanMessage(content="Q")])
+        else:
+            assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"
+
+    with session_scope() as session:
+        charges = list(session.scalars(select(SharedModelChargeRecord)))
+        ledger = session.get(SharedKey, key)
+        assert ledger.held_nano_usd == 0
+        if error:
+            assert charges == holds_at_send == []
+            assert ledger.spent_nano_usd == 0
+        else:
+            assert holds_at_send == [fixed_fee]
+            assert [charge.cost_nano_usd for charge in charges] == [fixed_fee]
+            assert ledger.spent_nano_usd == fixed_fee
 
 
 @pytest.mark.asyncio

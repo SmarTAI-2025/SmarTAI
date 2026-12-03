@@ -73,6 +73,11 @@ def exact_rate(value):
     return Fraction(str(value))
 
 
+def maximum_request_fee(tariff):
+    prices = (*tariff.get("context_tiers", ()), tariff)
+    return max(price.get("request_fee_nano_usd", 0) for price in prices)
+
+
 @dataclass(frozen=True)
 class OutputBand:
     start: int
@@ -93,7 +98,8 @@ class ReservationPrice:
     @property
     def minimum(self):
         if not self.input_counted:
-            return 1
+            # The input-dependent tier is unknown, but its fixed fee must be covered.
+            return max(1, ceil(self.bands[0].input_and_fee))
         return max(1, max(
             ceil(band.input_and_fee + min(band.end, self.minimum_output) * band.output_rate)
             for band in self.bands if band.start <= self.minimum_output
@@ -102,7 +108,8 @@ class ReservationPrice:
     def affordable(self, funds):
         if not self.input_counted:
             band = self.bands[0]
-            # A positive balance can admit a request with uncountable input.
+            # Admission already covers the fixed fee. Uncounted token costs
+            # can still exceed this output provision.
             hold = max(1, ceil(band.input_and_fee + band.end * band.output_rate))
             return band.end, min(funds, hold)
 
@@ -125,7 +132,7 @@ def reservation_price(tariff, inputs, maximum):
     tiers = tariff.get("context_tiers", ())
     if inputs is None:
         prices = (*tiers, tariff)
-        band = OutputBand(0, maximum, max(exact_rate(r.get("request_fee_nano_usd", 0)) for r in prices),
+        band = OutputBand(0, maximum, exact_rate(maximum_request_fee(tariff)),
                           max(exact_rate(r["output_rate"]) for r in prices))
         return ReservationPrice((band,), input_counted=False)
 
