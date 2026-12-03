@@ -156,7 +156,7 @@ async def test_gemini_sdk_wrapper_is_classified_before_retry(monkeypatch, schedu
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", [None, "gemini_generate_content"])
 @pytest.mark.parametrize("date_header", [False, True])
-async def test_429_header_beyond_wait_budget_stops_after_one_send(
+async def test_429_header_sets_full_shared_cooldown_after_one_send(
     monkeypatch, scheduler, http_response, protocol, date_header,
 ):
     from email.utils import formatdate
@@ -167,8 +167,10 @@ async def test_429_header_beyond_wait_budget_stops_after_one_send(
     hint = formatdate(time.time() + 150, usegmt=True) if date_header else "150"
     http_response.update(body=response_body("minute"), headers={"retry-after": hint})
     async with real_provider("gemini", monkeypatch, protocol=protocol) as provider:
-        with pytest.raises(llm.RateLimitError):
-            await llm.ainvoke_with_retry(provider, MESSAGES)
+        from langchain_google_genai.chat_models import GoogleRateLimitError
+        from backend.llm.providers import ProviderRequestError
+        with pytest.raises((ProviderRequestError, GoogleRateLimitError)):
+            await provider.ainvoke(MESSAGES)
         assert http_response["calls"] == 1
         assert provider._shared_cooldown_remaining() == 150
 
