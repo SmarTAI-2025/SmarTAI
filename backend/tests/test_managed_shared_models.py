@@ -65,6 +65,46 @@ def options():
     return registry().list_configs()
 
 
+def test_four_decimal_tariff_is_saved_reserved_and_settled(admin, keys):
+    from backend.db.shared_key_models import SharedKey
+    from backend.services.shared_keys import NANO_PER_CENT, select_route
+    from backend.services.shared_weekly_budget import finish, reserve
+    from backend.tests.test_shared_weekly_budget import usage
+
+    view, write = admin
+    connection, (key,) = add(admin)
+    tariff = dict(input_rate=90, cached_rate=9, write_rate=112.5, output_rate=450.1)
+    command = dict(action="publish", connection_id=connection, key_id=key, model="gpt-5.2",
+                   public_name="Shared model", tariff=tariff)
+    bad = change(keys, {**command, "tariff": {**tariff, "write_rate": 112.55}}, view()["version"])
+    assert bad.status_code == 422
+    published = write(**command)["connections"][0]["models"][0]
+    assert published["tariff"] == {**tariff, "served_model": None}
+    route = select_route(config=registry().get(published["id"]).config)
+
+    with session_scope() as session:
+        row = session.get(SharedKey, key)
+        row.limit_cents = 1
+        row.spent_nano_usd = NANO_PER_CENT - 8327
+
+    charge, output_budget = reserve("teacher", "gpt-5.2", 2, key_route=route, max_output_tokens=32)
+    assert output_budget == 18
+    with session_scope() as session:
+        assert session.get(SharedModelChargeRecord, charge).reserved_nano_usd == 8327
+    finish("teacher", charge, usage=usage(inputs=2, outputs=0, cached=0, written=2))
+    with session_scope() as session:
+        assert session.get(SharedModelChargeRecord, charge).cost_nano_usd == 225
+        assert session.get(SharedKey, key).held_nano_usd == 0
+
+    charge, _ = reserve("teacher", "gpt-5.2", None, key_route=route, max_output_tokens=3)
+    with session_scope() as session:
+        assert session.get(SharedModelChargeRecord, charge).reserved_nano_usd == 1351
+    finish("teacher", charge, usage=usage(inputs=1, outputs=1, cached=0, written=1))
+    with session_scope() as session:
+        assert session.get(SharedModelChargeRecord, charge).cost_nano_usd == 563
+        assert session.get(SharedKey, key).held_nano_usd == 0
+
+
 def test_exact_key_offers_and_privacy(admin):
     view, write = admin
     conn, (first, second) = add(admin, count=2)

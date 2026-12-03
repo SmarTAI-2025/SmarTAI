@@ -1,6 +1,7 @@
 """Selection across API processes. The pool row serializes selection and reservations."""
 from dataclasses import dataclass, field
 from hashlib import sha256
+from math import ceil
 
 from sqlalchemy import func, select, text
 
@@ -126,12 +127,16 @@ def bounded_output(maximum, remaining, output_rate):
     return min(maximum, remaining // output_rate) if output_rate else maximum
 
 
+def minimum_reservation(input_hold, output_rate, maximum):
+    return 1 if input_hold is None else max(1, ceil(input_hold + min(16, maximum) * output_rate))
+
+
 def reserve_key(session, route, input_hold, output_rate, maximum, owner_remaining):
     pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     if route is None or pool is None or pool.version != route.version:
         raise RouteChanged()
     from backend.services.shared_connections import active_offers
-    minimum = 1 if input_hold is None else max(1, input_hold + min(16, maximum) * output_rate)
+    minimum = minimum_reservation(input_hold, output_rate, maximum)
     if not any(k.id == route.id and m.id == route.model_id and m.tariff == route.tariff
                for k, m, _ in active_offers(session, minimum=minimum)):
         raise RouteChanged(minimum)
@@ -145,13 +150,13 @@ def reserve_key(session, route, input_hold, output_rate, maximum, owner_remainin
         # affordable output provision; the actual bill can exceed this hold.
         if available_funds <= 0:
             raise RouteChanged()
-        hold = min(available_funds, max(1, maximum * output_rate))
+        hold = min(available_funds, max(1, ceil(maximum * output_rate)))
     else:
         minimum_output = min(16, maximum)
         maximum = bounded_output(maximum, available_funds - input_hold, output_rate)
         if maximum < minimum_output:
-            raise RouteChanged(input_hold + minimum_output * output_rate)
-        hold = input_hold + maximum * output_rate
+            raise RouteChanged(minimum)
+        hold = ceil(input_hold + maximum * output_rate)
     row.held_nano_usd += hold
     return maximum, hold
 

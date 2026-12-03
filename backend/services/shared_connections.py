@@ -1,10 +1,12 @@
 """Published models and contract prices for immutable platform connections."""
 from collections import defaultdict
 from dataclasses import dataclass
+from fractions import Fraction
 from hashlib import sha256
 import json
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from backend.config import settings
@@ -15,14 +17,23 @@ from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.models import ProviderConfig
 
 
+def _validate_tariff_precision(rate: int | float) -> int | float:
+    if (Fraction(str(rate)) * 10).denominator != 1:
+        raise ValueError("use up to four decimal places in USD per million tokens")
+    return rate
+
+
+TariffRate = Annotated[int | float, Field(ge=0, le=10_000_000), AfterValidator(_validate_tariff_precision)]
+
+
 class ModelTariff(BaseModel):
-    """USD nanodollars per token, fixed across this deployment's context range."""
+    """Nanodollars per token to one decimal place, fixed across the context range."""
     model_config = ConfigDict(extra="forbid", strict=True)
     served_model: str | None = Field(default=None, min_length=1, max_length=200)
-    input_rate: int = Field(ge=0, le=10_000_000)
-    cached_rate: int = Field(ge=0, le=10_000_000)
-    write_rate: int = Field(ge=0, le=10_000_000)
-    output_rate: int = Field(ge=0, le=10_000_000)
+    input_rate: TariffRate
+    cached_rate: TariffRate
+    write_rate: TariffRate
+    output_rate: TariffRate
 
 
 @dataclass(frozen=True)

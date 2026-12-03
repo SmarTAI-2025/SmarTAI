@@ -1,5 +1,7 @@
 """Reserve recurring USD balances and settle from protocol usage and frozen tariffs."""
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
+from math import ceil
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -9,7 +11,9 @@ from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.models import UserRecord
 from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyPool
 from backend.db.session import get_session
-from backend.services.shared_keys import POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, reserve_key, settle_key
+from backend.services.shared_keys import (
+    POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, minimum_reservation, reserve_key, settle_key,
+)
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
 
@@ -57,7 +61,7 @@ def _historical_settlement_rates(model, input_tokens):
 def _charge_rates(model, inputs, tariff):
     if tariff is None:
         return _historical_settlement_rates(model, inputs)
-    return tuple(tariff[k] for k in ("input_rate", "cached_rate", "write_rate", "output_rate"))
+    return tuple(Fraction(str(tariff[k])) for k in ("input_rate", "cached_rate", "write_rate", "output_rate"))
 
 
 def actual_charge(model, usage, tariff=None):
@@ -82,7 +86,8 @@ def actual_charge(model, usage, tariff=None):
     # Persist counters only, never arbitrary upstream metadata or content.
     facts = {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": total,
              "cached_tokens": cached, "cache_write_tokens": written, "reasoning_tokens": reasoning}
-    return cost, facts
+    # Round the total once to the smallest unit the ledger can store.
+    return ceil(cost), facts
 
 
 def _lock_owner(session, owner, *, require_active=True):
@@ -133,7 +138,7 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
         raise ModelQuotaError("shared_pool_request_too_large")
     rate = _charge_rates(model, inputs, tariff)
     input_hold = None if inputs is None else inputs * max(rate[:3])
-    minimum = 1 if input_hold is None else max(1, input_hold + min(16, maximum) * rate[3])
+    minimum = minimum_reservation(input_hold, rate[3], maximum)
     with get_session() as session:
         try:
             _lock_owner(session, owner)
