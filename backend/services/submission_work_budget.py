@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import ContextVar
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 import inspect
 from functools import wraps
 
@@ -96,18 +96,26 @@ class SubmissionWorkBudget:
             for deadline in self.waiters:
                 deadline.reschedule(now)
 
-    async def wait(self, awaitable):
-        """Wake queued admission when the owner stops; do not time the wait."""
-        deadline = asyncio.timeout(None)
+    @contextmanager
+    def parked(self):
         task = asyncio.current_task()
         depth = self._working.get(task, 0)
         self._set_depth(task, 0)
         try:
-            async with deadline:
-                self.waiters.add(deadline)
-                if self.exhausted.is_set():
-                    deadline.reschedule(asyncio.get_running_loop().time())
-                return await awaitable
+            yield
+        finally:
+            self._set_depth(task, depth)
+
+    async def wait(self, awaitable, *, queued=True):
+        """Interrupt pre-dispatch work when the job closes admission."""
+        deadline = asyncio.timeout(None)
+        try:
+            with self.parked() if queued else nullcontext():
+                async with deadline:
+                    self.waiters.add(deadline)
+                    if self.exhausted.is_set():
+                        deadline.reschedule(asyncio.get_running_loop().time())
+                    return await awaitable
         except TimeoutError:
             if not deadline.expired():
                 raise
@@ -115,16 +123,23 @@ class SubmissionWorkBudget:
             raise RecognitionError(self.code)
         finally:
             self.waiters.discard(deadline)
-            self._set_depth(task, depth)
 
 
 def current_budget():
     return _current.get()
 
 
-async def wait_for_admission(awaitable):
+async def wait_for_admission(awaitable, *, queued=True):
     budget = current_budget()
-    return await budget.wait(awaitable) if budget is not None else await awaitable
+    return await budget.wait(awaitable, queued=queued) if budget is not None else await awaitable
+
+
+async def join_work(awaitable):
+    # The children own their clocks. Closing admission must still let an
+    # already-sent child finish and persist its response.
+    budget = current_budget()
+    with budget.parked() if budget is not None else nullcontext():
+        return await awaitable
 
 
 async def run_work_unit(awaitable):
@@ -153,7 +168,7 @@ async def gather_work(*awaitables, return_exceptions=False):
     if current_budget() is None:
         return await asyncio.gather(*awaitables, return_exceptions=return_exceptions)
     tasks = [create_work_task(item) if inspect.iscoroutine(item) else item for item in awaitables]
-    return await wait_for_admission(asyncio.gather(*tasks, return_exceptions=return_exceptions))
+    return await join_work(asyncio.gather(*tasks, return_exceptions=return_exceptions))
 
 
 @asynccontextmanager

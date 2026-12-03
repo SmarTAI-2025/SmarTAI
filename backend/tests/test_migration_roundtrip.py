@@ -57,7 +57,7 @@ def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkey
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0042_teacher_model_presets"]
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0043_grading_active_seconds"]
     assert {
         "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
         "user_storage_configuration", "byok_connections", "shared_keys",
@@ -262,7 +262,7 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0042_teacher_model_presets"
+        "0043_grading_active_seconds"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")

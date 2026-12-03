@@ -106,19 +106,21 @@ def _seed_legacy_imports(monkeypatch):
     return seeded
 
 
-def _business_snapshot(engine):
+def _legacy_business_columns(engine):
     from sqlalchemy import inspect
     tables = (
         "assignments", "assignment_questions", "submissions", "submission_revisions",
         "submission_answers", "grading_runs", "grading_run_submissions", "grade_results",
         "teacher_reviews", "assignment_student_presentations",
     )
+    return {table: ", ".join(column["name"] for column in inspect(engine).get_columns(table))
+            for table in tables}
+
+
+def _business_snapshot(engine, columns):
     with engine.connect() as connection:
-        # Compare every legacy business column across schema versions. The new
-        # answer identity is checked separately after its migration/backfill.
-        columns = {table: ", ".join(column["name"] for column in inspect(engine).get_columns(table)
-                                  if column["name"] != "answer_key") for table in tables}
-        return {table: connection.execute(text(f"SELECT {columns[table]} FROM {table} ORDER BY id")).all() for table in tables}
+        return {table: connection.execute(text(f"SELECT {names} FROM {table} ORDER BY id")).all()
+                for table, names in columns.items()}
 
 
 def test_upgrade_preserves_existing_work_and_only_removes_safe_placeholders(tmp_path, monkeypatch):
@@ -134,9 +136,10 @@ def test_upgrade_preserves_existing_work_and_only_removes_safe_placeholders(tmp_
     seeded = _seed_legacy_imports(monkeypatch)
     # Seed with the current ORM, then exercise the same populated 0026 schema.
     command.downgrade(config, "0026_image_capability")
-    before = _business_snapshot(engine)
+    columns = _legacy_business_columns(engine)
+    before = _business_snapshot(engine, columns)
     command.upgrade(config, "head")
-    assert _business_snapshot(engine) == before
+    assert _business_snapshot(engine, columns) == before
     removable, protected, real = [student.id for student in seeded["students"]]
     with session_scope() as session:
         assert session.get(UserRecord, removable) is None
@@ -148,13 +151,13 @@ def test_upgrade_preserves_existing_work_and_only_removes_safe_placeholders(tmp_
         assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
         assert connection.exec_driver_sql("SELECT COUNT(*) FROM submission_answers WHERE answer_key != id OR answer_key IS NULL").scalar_one() == 0
     command.downgrade(config, "0026_image_capability")
-    assert _business_snapshot(engine) == before
+    assert _business_snapshot(engine, columns) == before
     with session_scope() as session:
         restored = session.get(UserRecord, removable)
         assert restored.is_active is False
         assert restored.password_hash == "!disabled-imported-account"
     command.upgrade(config, "head")
-    assert _business_snapshot(engine) == before
+    assert _business_snapshot(engine, columns) == before
 
 
 def test_migration_accounts_for_every_remaining_user_foreign_key():

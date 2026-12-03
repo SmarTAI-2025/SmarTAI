@@ -151,7 +151,7 @@ async def run_owned_work(awaitable):
     """Bound only coordinator shutdown, retaining ownership of undrained work."""
     child = clocks.create_work_task(awaitable)
     try:
-        return await clocks.wait_for_admission(asyncio.shield(child))
+        return await clocks.join_work(asyncio.shield(child))
     finally:
         budget = clocks.current_budget()
         if not child.done() and budget is not None:

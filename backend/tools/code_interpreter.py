@@ -397,13 +397,13 @@ async def run_sandbox(
     # Each batch places at most one wave into the per-process FIFO. Other
     # students can acquire slots before this batch dispatches its next wave.
     # The OS-wide slots, per-case deadline and cleanup remain in the runner.
-    from backend.services.submission_work_budget import create_work_task, wait_for_admission
+    from backend.services.submission_work_budget import create_work_task, join_work
     jobs = [create_work_task(run_cases()) for _ in range(min(parallelism, len(test_cases)))]
     joined = asyncio.gather(*jobs)
     try:
         # The coordinator sends cancellation once, then owns child cleanup.
         # Repeated parent cancellation must not reach a child's finally block.
-        await wait_for_admission(asyncio.shield(joined))
+        await join_work(asyncio.shield(joined))
     except BaseException as failure:
         stopped = True
         for job in jobs:
