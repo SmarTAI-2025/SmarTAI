@@ -92,7 +92,7 @@ def _proof_decision(value):
                 "gap": "missed", "follow_through": "follow_through"}
     steps = [StepDecision(id=step_id, outcome=outcomes[link.result], evidence=link.evidence,
                           reason=link.reasoning, error_source=link.error_source)
-             for link in reading.inferences for step_id in link.step_ids]
+             for link in reading.inferences for step_id in dict.fromkeys(link.step_ids)]
     if reading.goal_findings:
         if steps or reading.method not in {"reference", "minor_variant"}:
             raise ValueError("For grouped proof judgments use only goal_findings on the main route.")
@@ -309,6 +309,14 @@ def charged_deductions(part, decision, base):
     return details
 
 
+class PartScoringError(ValueError):
+    """The code is safe to retain; the model-facing message can contain source data."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def settle_parts(rules, decisions, answer, question, *, require_specific_reasons=True):
     # Historical display may retain old wording. Evidence, policies and arithmetic
     # still pass every check; all new grading uses the strict default.
@@ -320,7 +328,8 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
 
     by_id = {d.part_id: d for d in decisions}
     if len(by_id) != len(decisions) or set(by_id) != {p.id for p in rules.parts}:
-        raise ValueError("Return exactly one judgment for each frozen part ID.")
+        raise PartScoringError("part_ids",
+                               "Return exactly one judgment for each frozen part ID.")
     # Step evidence may cite several source lines. Each is a possible origin
     # in its own right; the unquoted text between them is never evidence.
     verified_errors = {
@@ -348,19 +357,24 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
             groups = {r.exclusive_group for r in part.deductions}
             observed = [f.group for f in d.goal_findings]
             if d.method not in {"reference", "minor_variant"} or set(observed) != groups or len(observed) != len(groups):
-                raise ValueError(f"{part.id}: cover each frozen proof group once on the main deduction route.")
+                raise PartScoringError("proof_groups",
+                                       f"{part.id}: cover each frozen proof group once on the main deduction route.")
             if any(f.repair == "none" and not support(f.evidence) for f in d.goal_findings):
-                raise ValueError(f"{part.id}: completed proof goals require original student evidence.")
+                raise PartScoringError("proof_goal_evidence",
+                                       f"{part.id}: completed proof goals require original student evidence.")
             if d.errors != tuple(event for f in d.goal_findings if (event := f.error_event())):
-                raise ValueError(f"{part.id}: charged deductions must correspond to the proof findings.")
+                raise PartScoringError("proof_goal_deductions",
+                                       f"{part.id}: charged deductions must correspond to the proof findings.")
         if d.target_quote != f"part:{part.id}" and not match_source_quote(
             scope, d.target_quote
         ):
-            raise ValueError(
+            raise PartScoringError(
+                "target_quote",
                 f"{part.id}: use target_quote=part:{part.id} or an exact quote of this obligation."
             )
         if d.relevance != "unanswered" and not support(d.student_quote):
-            raise ValueError(
+            raise PartScoringError(
+                "student_quote",
                 f"{part.id}: student_quote did not locate submitted evidence. Use an exact "
                 "student:<line> address from source_catalog or a list of those addresses."
             )
@@ -370,12 +384,14 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
             or d.reference_method.strip().casefold()
             == d.student_method.strip().casefold()
         ):
-            raise ValueError(
+            raise PartScoringError(
+                "alternative_strategies",
                 f"{part.id}: name the two distinct strategies or classify a minor variant."
             )
         if d.method == "undetermined" and d.relevance not in {"unanswered", "unrelated", "uncertain"}:
-            raise ValueError(f"{part.id}: undetermined cannot select a scoring policy. Identify the strategy "
-                             "from the work, or use uncertain and request review.")
+            raise PartScoringError("undetermined_route",
+                                   f"{part.id}: undetermined cannot select a scoring policy. Identify the strategy "
+                                   "from the work, or use uncertain and request review.")
         maximum = _amount(part.total_pts)
         alternative = d.method == "alternative"
         cap = part.alternative.maximum.resolve(maximum) if alternative else maximum
@@ -384,9 +400,11 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
         )
         amounts = []
         if set(d.condition_results) - {step.id for step in part.steps if step.required_conditions and not alternative}:
-            raise ValueError(f"{part.id}: use condition_results only for the selected route's conditional steps.")
+            raise PartScoringError("conditional_step_ids",
+                                   f"{part.id}: use condition_results only for the selected route's conditional steps.")
         if alternative and d.steps:
-            raise ValueError(f"{part.id}: alternative must leave steps empty. Use only the alternative policy and its error IDs.")
+            raise PartScoringError("alternative_with_steps",
+                                   f"{part.id}: alternative must leave steps empty. Use only the alternative policy and its error IDs.")
         if d.relevance in {"unanswered", "unrelated", "uncertain"} or (
             d.relevance == "incorrect" and part.steps and not alternative
         ):
@@ -400,7 +418,8 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
             if ((d.errors and not observed_errors) or len(seen_steps) != len(d.steps)
                     or seen_steps - {step.id for step in part.steps}
                     or any(step.outcome != "missed" for step in d.steps)):
-                raise ValueError(
+                raise PartScoringError(
+                    "zero_credit_ledger",
                     f"{part.id}: zero credit permits only known, missed step IDs. "
                     "Omit earned steps and deduction events, or classify supported progress as partial."
                 )
@@ -424,19 +443,22 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
                 )
             actual = {s.id: s for s in decisions_for_steps}
             if d.errors and not part.deductions:
-                raise ValueError(
+                raise PartScoringError(
+                    "unfunded_deductions",
                     f"{part.id}: the points route received {len(d.errors)} deduction events. "
                     "Leave errors empty; explain each lost point in its missed step's reason."
                 )
             if len(actual) != len(decisions_for_steps) or set(actual) != {s.id for s in part.steps}:
-                raise ValueError(
+                raise PartScoringError(
+                    "step_ids",
                     f"{part.id}: required step IDs {[s.id for s in part.steps]}; received "
-                    f"{list(actual)}. Judge each listed step once."
+                    f"{[s.id for s in decisions_for_steps]}. Judge each listed step once."
                 )
             for step in part.steps:
                 awarded = actual[step.id]
                 if awarded.outcome != "missed" and not support(awarded.evidence):
-                    raise ValueError(
+                    raise PartScoringError(
+                        "positive_step_evidence",
                         f"{step.id}: positive credit needs located student evidence."
                     )
                 credit = _amount(step.total_pts)
@@ -447,7 +469,8 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
                     downstream = [span for span in support(awarded.evidence) if _span_identity(span) != origin_id]
                     if (not origin or origin_id not in verified_errors or not downstream
                             or origin.end > min(span.start for span in downstream)):
-                        raise ValueError(
+                        raise PartScoringError(
+                            "follow_through_origin",
                             f"{step.id}: cite a distinct earlier error and the sound dependent work. "
                             "On one line, quote the same erroneous excerpt in the missed step and error_source, "
                             "then quote only the later dependent work in this step's evidence."
@@ -458,7 +481,8 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
                 if step.required_conditions and awarded.outcome != "missed":
                     checks = d.condition_results.get(step.id, ())
                     if len(checks) != len(step.required_conditions):
-                        raise ValueError(f"{step.id}: judge every required condition separately in condition_results.")
+                        raise PartScoringError("required_conditions",
+                                               f"{step.id}: judge every required condition separately in condition_results.")
                     if not all(checks):
                         credit = Fraction(0)
                 amounts.append((step.id, credit, awarded.reason))
@@ -466,12 +490,14 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
         if score_deductions and not (d.relevance == "incorrect" and part.steps and not alternative):
             mixed = bool(part.steps and not alternative)
             if d.steps and not mixed:
-                raise ValueError(
+                raise PartScoringError(
+                    "deduction_route_with_steps",
                     f"{part.id}: only the chosen deduction policy can apply."
                 )
             if (d.relevance in {"partial", "incorrect"} and not d.errors
                     and not mixed and (not alternative or cap > floor)):
-                raise ValueError(
+                raise PartScoringError(
+                    "missing_deduction",
                     f"{part.id}: incomplete work cannot silently earn full credit; identify the missing obligation."
                 )
             seen = set()
@@ -480,49 +506,58 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
             counts = {}
             penalty_rules = {} if alternative else {p.id: p for p in part.deductions}
             if len({event.id for event in d.errors}) != len(d.errors):
-                raise ValueError("Duplicate deduction event ID.")
+                raise PartScoringError("duplicate_deduction_id",
+                                       "Duplicate deduction event ID.")
             for event in d.errors:
                 if require_specific_reasons and re.fullmatch(r"(?:independent\s+error|deduction\s+point|独立错误|扣分点)\s*[\d一二三四五六七八九十]*[.。:：]?", event.reason.strip(), re.IGNORECASE):
-                    raise ValueError("Describe the specific wrong statement or omitted obligation and explain why; a generic error label is not a deduction reason.")
+                    raise PartScoringError("generic_deduction_reason",
+                                           "Describe the specific wrong statement or omitted obligation and explain why; a generic error label is not a deduction reason.")
                 if not (
                     support(event.evidence)
                     or _obligation_evidence(question, scope, event.evidence, question_lines)
                 ):
-                    raise ValueError(
+                    raise PartScoringError(
+                        "deduction_evidence",
                         "A deduction must cite the student's error or the omitted source obligation."
                     )
                 location = _student_span(answer, event.origin_quote)
                 target = None if location else _obligation_span(question, scope, event.origin_quote, question_lines)
                 if not (location or target):
-                    raise ValueError(
+                    raise PartScoringError(
+                        "deduction_origin",
                         "An error origin must be grounded in the work or required target."
                     )
                 rule = penalty_rules.get(event.rule_id)
                 if (alternative and event.rule_id != "alternative") or (
                     not alternative and rule is None
                 ):
-                    raise ValueError("Use only the selected deduction rule.")
+                    raise PartScoringError("deduction_rule",
+                                           "Use only the selected deduction rule.")
                 identity = (
                     ("student", *_span_identity(location))
                     if location
                     else ("target", *_span_identity(target))
                 )
                 if identity in seen:
-                    raise ValueError(
+                    raise PartScoringError(
+                        "duplicate_deduction_origin",
                         "Duplicate error origin; do not penalize a consequence twice."
                     )
                 if rule and rule.exclusive_group:
                     if rule.exclusive_group in exclusive_groups:
-                        raise ValueError(f"{part.id}: select at most one level of loss for {rule.exclusive_group}.")
+                        raise PartScoringError("exclusive_deductions",
+                                               f"{part.id}: select at most one level of loss for {rule.exclusive_group}.")
                     exclusive_groups.add(rule.exclusive_group)
                 if rule and rule.count_by == "target_item":
                     if not event.target_id or event.target_id not in part.answer_refs:
-                        raise ValueError(
+                        raise PartScoringError(
+                            "deduction_target",
                             f"{part.id}: identify the affected target from {part.answer_refs}."
                         )
                     target = (rule.id, event.target_id)
                     if target in targets:
-                        raise ValueError(
+                        raise PartScoringError(
+                            "duplicate_deduction_target",
                             f"{part.id}: duplicate deduction for the same target."
                         )
                     targets.add(target)
@@ -531,7 +566,8 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
             if alternative:
                 rate = part.alternative.deduct_per_error
                 if d.errors and cap > floor and rate is None:
-                    raise ValueError(f"{part.id}: the frozen alternative is missing deduct_per_error. Complete the rubric before grading.")
+                    raise PartScoringError("unfunded_alternative_rate",
+                                           f"{part.id}: the frozen alternative is missing deduct_per_error. Complete the rubric before grading.")
                 losses = _amount(rate or 0) * len(d.errors)
                 if part.alternative.max_deduction is not None:
                     losses = min(losses, _amount(part.alternative.max_deduction))
@@ -559,10 +595,12 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
             deduction_bases[part.id] = float(cap)
         subtotal = sum(x[1] for x in amounts)
         if d.relevance == "complete" and (subtotal != cap or d.errors):
-            raise ValueError("Complete work must satisfy all applicable goals.")
+            raise PartScoringError("complete_ledger",
+                                   "Complete work must satisfy all applicable goals.")
         if (d.relevance == "partial" and subtotal == cap and cap > floor
                 and not (alternative and part.alternative.max_deduction == 0)):
-            raise ValueError(
+            raise PartScoringError(
+                "partial_ledger",
                 "Partial work cannot satisfy every goal; check relevance and missing progress."
             )
         step_budgets = {} if alternative else {step.id: _amount(step.total_pts) for step in part.steps}
