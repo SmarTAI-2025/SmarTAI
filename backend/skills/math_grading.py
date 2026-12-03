@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation, TypeAdapter, ValidationError, field_validator, model_validator
 
 from backend.services.part_rubric import supplied_notation
-from backend.skills.part_scoring import INSTRUCTION as PART_SCORING_INSTRUCTION, PROOF_INSTRUCTION, PartDecision, ReasonedDecision, settle_parts
+from backend.skills.part_scoring import INSTRUCTION as PART_SCORING_INSTRUCTION, PROOF_INSTRUCTION, PartDecision, PartScoringError, ReasonedDecision, settle_parts
 from backend.models import ExpertResult, GradingModelOutput, ProviderFailure, ScoreAward, ScoreDeduction, StepScore
 from backend.skills.base import (
     GradingSkill, authoritative_score_instruction, build_system_prompt,
@@ -25,7 +25,7 @@ from backend.skills.base import (
 )
 from backend.tools import knowledge as kb_tool
 from backend.tools.structured_llm import PermanentLLMError, TransientLLMError, structured_llm_call
-from backend.tools.structured_llm import StructuredOutputInvalidError
+from backend.tools.structured_llm import StructuredOutputInvalidError, capture_structured_rejections
 from backend.services.math_source_evidence import SourceMatch, match_source_quote, source_catalog
 from backend.services.math_rubric_plan import SUBPART_ALLOCATION
 from backend.services.math_proof_audit import inspect_audit, read_appendix, REVIEW_INSTRUCTION, OUTPUT_INSTRUCTION
@@ -898,6 +898,7 @@ def _assessment_validator(plan, answer, problem, *, original=None, diagnostic=No
                 preserved.update(current)
             error = StructuredOutputInvalidError("Invalid mathematical evidence or ledger.",
                                                  failure_reason="invalid_scoring_evidence")
+            error.safe_diagnostics = {"rule": exc.code if isinstance(exc, PartScoringError) else _review_error_code(exc)}
             hint = {
                 "omission_requires_original_obligation": "For kind=omission, quote must be empty, "
                     "source_quote must locate the required obligation, and verdict must be refuted or unknown, "
@@ -1694,6 +1695,7 @@ class MathGradingSkill(GradingSkill):
         chunks, evidence, draft, duration = [], [], None, 0.0
         diagnostic = {}
         response_failures = {}
+        rejected_attempts = {"assessment": [], "recovery": []}
         stage = "assessment"
         try:
             if not (answer.content or "").strip():
@@ -1776,9 +1778,10 @@ class MathGradingSkill(GradingSkill):
                     + _json(part_output.model_json_schema()), self.language, self.grading_setup)
             try:
                 await self._substep(unit, "llm_grade")
-                draft, response = await self._assess(
-                    plan, system_prompt=system, user_prompt=prompt, part_output=part_output,
-                    validator=_assessment_validator(plan, answer, problem, diagnostic=diagnostic))
+                with capture_structured_rejections(rejected_attempts[stage]):
+                    draft, response = await self._assess(
+                        plan, system_prompt=system, user_prompt=prompt, part_output=part_output,
+                        validator=_assessment_validator(plan, answer, problem, diagnostic=diagnostic))
                 duration += response.duration_ms or 0
                 score, steps = score_assessment(draft, plan, answer.content or "", problem_text=problem.stem)
             except Exception as exc:
@@ -1792,10 +1795,12 @@ class MathGradingSkill(GradingSkill):
                 if kind == "parse_failed":
                     response_failures[stage] = _response_failure_reason(exc)
                 stage = "recovery"
-                return await self._direct(problem, answer, plan, prompt, unit, chunks,
-                    started=started, repair_context=getattr(exc, "repair_context", None),
-                    fallback={"reason": "invalid_detailed_assessment", "error_type": type(exc).__name__,
-                              "draft": draft.model_dump(mode="json") if draft else diagnostic.get("draft")})
+                with capture_structured_rejections(rejected_attempts[stage]):
+                    return await self._direct(problem, answer, plan, prompt, unit, chunks,
+                        started=started, repair_context=getattr(exc, "repair_context", None),
+                        fallback={"reason": "invalid_detailed_assessment", "error_type": type(exc).__name__,
+                                  "rejected_attempts": rejected_attempts,
+                                  "draft": draft.model_dump(mode="json") if draft else diagnostic.get("draft")})
             proof_audit = (inspect_audit(read_appendix(getattr(response, "content", None)), draft, answer.content or "", problem.stem, plan)
                            if self.template_name == "proof" else None)
             scheduled, rejected_checks = _schedule_checks(draft, problem, answer, plan)
@@ -1875,6 +1880,7 @@ class MathGradingSkill(GradingSkill):
                                   "assessment": draft.model_dump(mode="json"), "evidence": evidence,
                                   "initial_assessment": diagnostic.get("first_draft"),
                                   "assessment_validation_failures": diagnostic.get("validation_failures", []),
+                                  **({"rejected_attempts": rejected_attempts} if any(rejected_attempts.values()) else {}),
                                   "tool_applicability": tool_applicability,
                                   "rejected_checks": rejected_checks,
                                   "tool_applicability_reason": "explicit_relations_scheduled" if scheduled else "no_supported_relation_identified",
@@ -1900,6 +1906,7 @@ class MathGradingSkill(GradingSkill):
                                       if self.language in {"zh", "zh-CN"} else "The model’s scoring evidence failed validation.")
                 failed = failed.model_copy(update={"raw_output": _json({
                     "version": TRACE_VERSION, "plan_id": plan.plan_id, "response_failure": response_failures,
+                    **({"rejected_attempts": rejected_attempts} if any(rejected_attempts.values()) else {}),
                 })})
             return failed
         finally:

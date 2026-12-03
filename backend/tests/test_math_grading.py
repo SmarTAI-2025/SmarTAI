@@ -293,6 +293,10 @@ async def test_exhausted_structured_grading_saves_safe_failure_reasons():
     assert trace["response_failure"] == {
         "assessment": "missing_json", "recovery": "schema_mismatch",
     }
+    attempts = trace["rejected_attempts"]
+    assert attempts["assessment"] == [{"reason": "missing_json"}] * 2
+    assert [a["reason"] for a in attempts["recovery"]] == ["schema_mismatch"] * 2
+    assert any(field["path"] == ["rationale"] for field in attempts["recovery"][0]["invalid_fields"])
     assert "PRIVATE" not in result.raw_output
     assert result.provider_failure.code == "provider_response_invalid"
 
@@ -690,3 +694,81 @@ async def test_equal_totals_opposite_items_reviewed_once_preserving_weights(monk
     result = _weighted_average_fallback(p, reviewed)
     assert sum(step.score for step in result.steps) == result.score == 8
     assert a.content in call.await_args.kwargs["user_prompt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [False, True])
+async def test_part_evidence_repair_preserves_rejected_branches_without_sources(recovered):
+    from backend.services.part_rubric import PartRubric
+    from backend.tests.test_question_material_format_repair import Provider
+
+    p, a = problem(), answer("PRIVATE_SUBMISSION")
+    rules = PartRubric.model_validate(dict(id="q1", label="1", stem=p.stem, total_pts=10, parts=[
+        dict(id="p1", total_pts=10, alternative={"deduct_per_error": 2},
+             steps=[dict(id="s1", criterion="State the product.", total_pts=10)])]))
+    plan = fallback_math_rubric_plan(p).model_copy(update={"part_rubric": rules})
+    step = dict(id="s1", outcome="earned", evidence="student:1", reason="PRIVATE_REASON")
+    part = dict(part_id="p1", method="reference", relevance="complete", target_quote="part:p1",
+                student_quote="student:1", progress="PRIVATE_PROGRESS")
+
+    def reply(steps):
+        return json.dumps(dict(comment="PRIVATE_COMMENT", confidence=.9, part_decisions=[dict(part, steps=steps)]))
+
+    # Different verdicts on the same goal cannot be merged, even if the ids and source match.
+    duplicate = reply([step, dict(step, outcome="missed")])
+    ungrounded = reply([dict(step, evidence="student:99")])
+    provider = Provider([duplicate, duplicate, ungrounded, reply([step]) if recovered else ungrounded])
+    with math_plans_context({"q1": plan}):
+        result = await CalculationSkill(provider).grade(p, a)
+
+    assert len(provider.calls) == 4
+    assert "received ['s1', 's1']" in provider.calls[1][-1].content
+    trace = grading.read_math_trace(result)
+    if recovered:
+        assert not result.error_kind and result.score == 10
+        attempts = trace["fallback"]["rejected_attempts"]
+    else:
+        assert result.error_kind == "parse_failed" and not result.steps
+        assert "PRIVATE" not in result.raw_output + result.comment
+        attempts = trace["rejected_attempts"]
+    assert "PRIVATE" not in json.dumps(attempts)
+    assert attempts == {
+        "assessment": [{"reason": "invalid_scoring_evidence", "rule": "step_ids"}] * 2,
+        "recovery": [{"reason": "invalid_scoring_evidence", "rule": "positive_step_evidence"}] * (1 if recovered else 2),
+    }
+
+
+@pytest.mark.asyncio
+async def test_successful_math_regeneration_keeps_prior_schema_failure():
+    from backend.tests.test_question_material_format_repair import Provider
+
+    valid = assessment(8, 0, text="Synthetic source.").model_dump_json()
+    provider = Provider(["PRIVATE_NOT_JSON", valid])
+    with math_plans_context({"q1": plan_for()}), grading.math_review_scope():
+        grading.defer_local_review(True)
+        result = await CalculationSkill(provider).grade(problem(), answer("Synthetic source."))
+    assert not result.error_kind and len(provider.calls) == 2
+    assert grading.read_math_trace(result)["rejected_attempts"] == {
+        "assessment": [{"reason": "missing_json"}], "recovery": [],
+    }
+
+
+def test_same_goal_repeated_in_one_proof_inference_is_settled_once():
+    from backend.services.part_rubric import PartRubric
+    from backend.skills.part_scoring import settle_parts
+
+    rules = PartRubric.model_validate(dict(id="q1", label="1", stem="Establish the result.", total_pts=10,
+        parts=[dict(id="p1", total_pts=10, steps=[dict(id="s1", criterion="Conclude.", total_pts=10)])]))
+    inference = dict(step_ids=["s1", "s1"], result="written", evidence="student:1", reasoning="Concludes the proof.")
+    part = dict(part_id="p1", target_quote="part:p1", student_quote="student:1", method="reference",
+                relevance="complete", progress="Concluded.", inferences=[inference])
+    def settle(reading):
+        candidate = grading.ProofPartAssessment.model_validate(dict(part_decisions=[reading], confidence=1, comment="OK"))
+        return settle_parts(rules, candidate.part_decisions, "The result follows.", rules.stem)
+
+    score, rows = settle(part)
+    assert score == 10 and [row.score for row in rows] == [10]
+    with pytest.raises(ValueError, match="required step IDs"):
+        settle(dict(part, inferences=[inference, dict(inference, result="gap")]))
+    with pytest.raises(ValueError, match="positive credit needs located student evidence"):
+        settle(dict(part, inferences=[dict(inference, evidence="student:99")]))

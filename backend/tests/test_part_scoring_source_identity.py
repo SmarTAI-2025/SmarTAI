@@ -161,3 +161,88 @@ async def test_validated_source_reaches_real_arithmetic_check_and_feedback(skill
     assert "APPLY SCOPED EVIDENCE" in calls[-1][-1].content
     assert trace["assessment"]["claims"][0]["quote"] == answer.content
     assert trace["review_pending"] is False
+
+
+def test_multiple_earned_readings_keep_all_source_lines_and_count_the_goal_once():
+    rules = rubric("alternative")
+    part = dict(part_id="p", method="reference", relevance="complete", target_quote="part:p",
+                student_quote="student:1", progress="The two written votes agree.")
+    first = dict(id="sum", outcome="earned", evidence="student:1, student:2", reason="First justification.")
+    second = dict(id="sum", outcome="earned", evidence="student:2, student:3", reason="Second justification.")
+    source = "First line.\nSecond line.\nThird line."
+
+    def reading(other):
+        return PartDecision(**part, steps=[first, other])
+
+    outcome = reading(second)
+    step, = outcome.steps
+    assert step.evidence == "student:1, student:2, student:3"
+    assert step.reason == "First justification.\nSecond justification."
+    assert settle_parts(rules, [outcome], source, rules.stem)[0] == 10
+    with pytest.raises(ValueError, match="positive credit needs located student evidence"):
+        settle_parts(rules, [reading(dict(second, evidence="student:99"))], source, rules.stem)
+    for conflicting in (dict(second, outcome="missed"), dict(second, evidence="unlocated prose")):
+        with pytest.raises(ValueError, match="required step IDs"):
+            settle_parts(rules, [reading(conflicting)], source, rules.stem)
+
+
+@pytest.mark.parametrize("origin,evidence,branch", [
+    ("unlocatable paraphrase", "student:2", "follow_through_origin_not_located"),
+    ("student:2", "student:3", "follow_through_origin_not_diagnosed"),
+    ("student:1", "student:1", "follow_through_dependency_not_later"),
+])
+def test_follow_through_repair_identifies_the_failed_link(origin, evidence, branch):
+    from backend.skills.part_scoring import PartScoringError
+
+    rules = PartRubric.model_validate(dict(id="q", label="1", stem="Compute, then double.", total_pts=4, parts=[
+        dict(id="p", total_pts=4, steps=[dict(id="sum", criterion="Compute", total_pts=2),
+                                         dict(id="twice", criterion="Double", total_pts=2, follow_through_pts=1)])]))
+    decision = PartDecision(part_id="p", target_quote="part:p", student_quote="student:1", relevance="partial",
+        method="reference", progress="Attempted both.", steps=[
+            dict(id="sum", outcome="missed", evidence="student:1", reason="Arithmetic error."),
+            dict(id="twice", outcome="follow_through", evidence=evidence, error_source=origin, reason="Dependent work.")])
+    with pytest.raises(PartScoringError) as exc:
+        settle_parts(rules, [decision], "Private line one.\nPrivate line two.\nPrivate line three.", rules.stem)
+    assert exc.value.code == branch
+    assert "Verified error line IDs: ['student:1']" in str(exc.value)
+    assert "Private line" not in str(exc.value)
+
+
+def test_follow_through_can_name_only_the_missed_step_with_one_matching_source():
+    rules = PartRubric.model_validate(dict(id="q", label="1", stem="Compute and double.", total_pts=4, parts=[
+        dict(id="p", total_pts=4, steps=[dict(id="sum", criterion="Compute.", total_pts=2),
+                                         dict(id="double", criterion="Double.", total_pts=2, follow_through_pts=1)])]))
+    source = "2+2=5\n2*5=10\nRepeated conclusion."
+    part = dict(part_id="p", target_quote="part:p", student_quote="student:1", relevance="partial",
+                method="reference", progress="Attempted both.")
+    first = dict(id="sum", outcome="missed", evidence="student:1", reason="Incorrect sum.")
+    second = dict(id="double", outcome="follow_through", evidence="student:2", error_step_id="sum",
+                  reason="Correctly doubles the mistaken sum.")
+
+    def settle(a, b):
+        return settle_parts(rules, [PartDecision(**part, steps=[a, b])], source, rules.stem)[0]
+
+    assert settle(first, second) == settle(first, dict(second, error_source="2+2=5")) == 1
+    for a, b, code in [
+        (first, dict(second, error_step_id="unknown"), "follow_through_unknown_step"),
+        (first, dict(second, error_step_id="double"), "follow_through_step_not_missed"),
+        (first, dict(second, error_source="student:2"), "follow_through_step_source_conflict"),
+        (first, dict(second, error_source="invented error"), "follow_through_step_source_conflict"),
+        (dict(first, evidence="student:1, student:2"), second, "follow_through_step_ambiguous"),
+        (dict(first, evidence="student:99"), second, "follow_through_step_unlocated"),
+        (dict(first, outcome="earned"), second, "follow_through_step_not_missed"),
+    ]:
+        with pytest.raises(ValueError, match="error_step_id") as exc:
+            settle(a, b)
+        assert exc.value.code == code
+    with pytest.raises(ValueError, match="distinct earlier error"):
+        settle(first, dict(second, evidence="student:1"))
+    with pytest.raises(ValueError, match="distinct earlier error"):
+        settle(dict(first, evidence="student:3"), second)
+
+    proof = grading.ProofPartAssessment.model_validate(dict(confidence=1, comment="Checked.", part_decisions=[
+        dict(part, inferences=[
+            dict(step_ids=["sum"], result="wrong", evidence="student:1", reasoning="Incorrect sum."),
+            dict(step_ids=["double"], result="follow_through", evidence="student:2", error_step_id="sum",
+                 reasoning="Correctly doubles the mistaken sum.")])]))
+    assert settle_parts(rules, proof.part_decisions, source, rules.stem)[0] == 1

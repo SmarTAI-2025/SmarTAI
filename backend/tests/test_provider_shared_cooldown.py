@@ -325,7 +325,8 @@ async def test_question_retry_charges_a_cooldown_extended_by_another_request(mon
     from backend.tools import structured_llm as llm
 
     loop = asyncio.get_running_loop()
-    now = loop.time()
+    # Whole seconds keep the frozen cooldown deadlines exactly representable.
+    now = 100.0
     monkeypatch.setattr(loop, "time", lambda: now)
     scheduler = ModelScheduler(clock=loop.time, host_capacity=FakeHost(), memory_reader=lambda: None)
     monkeypatch.setattr(providers, "get_scheduler", lambda: scheduler)

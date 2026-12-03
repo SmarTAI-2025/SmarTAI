@@ -81,6 +81,22 @@ class StructuredOutputInvalidError(ValueError):
     ):
         super().__init__(message)
         self.failure_reason = failure_reason
+        # Only application-authored codes and schema paths belong in private traces.
+        # repair_context can include the entire rejected model response.
+        self.safe_diagnostics: dict = {}
+
+
+_rejected_outputs: ContextVar[list[dict] | None] = ContextVar("structured_rejections", default=None)
+
+
+@contextmanager
+def capture_structured_rejections(attempts: list[dict]):
+    """Observe rejected outputs within this caller's stage, including successful regeneration."""
+    token = _rejected_outputs.set(attempts)
+    try:
+        yield
+    finally:
+        _rejected_outputs.reset(token)
 
 
 @dataclass
@@ -1137,6 +1153,7 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
         ]}
     else:
         diagnostics = {"json_syntax": syntax_error}
+    exc.safe_diagnostics = diagnostics
     exc.repair_context = json.dumps(diagnostics, ensure_ascii=False)
     raise exc
 
@@ -1458,6 +1475,8 @@ async def parse_with_format_repair(provider, messages, raw_response, output_mode
                 validate_output(parsed)
             return parsed, raw_response
         except StructuredOutputInvalidError as exc:
+            if (attempts := _rejected_outputs.get()) is not None:
+                attempts.append({"reason": exc.failure_reason, **exc.safe_diagnostics})
             context = getattr(exc, "repair_context", "") or ""
             # Let a changed diagnosis use the remaining call budget. Repeating the same
             # feedback or invoking an unmetered callback must never create a retry loop.
