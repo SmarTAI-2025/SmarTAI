@@ -191,11 +191,13 @@ class _GuardedSharedProvider:
                 raise ValueError("ainvoke_vision requires at least one image.")
             _validate_output_limit(max_output_tokens)
             try:
-                return await self.ainvoke(_build_vision_messages(prompt, images), max_output_tokens=max_output_tokens)
+                response = await self.ainvoke(_build_vision_messages(prompt, images), max_output_tokens=max_output_tokens)
+                self._provider._accepted_image_input = True
+                return response
             except Exception as exc:
                 if is_explicit_image_rejection(exc):
-                    self._provider._record_image_rejection()
-                    raise ProviderRequestError("provider_vision_not_supported", status_code=400) from exc
+                    code = self._provider._classify_image_rejection(images)
+                    raise ProviderRequestError(code, status_code=getattr(exc, "status_code", None) or 400) from exc
                 raise
         self._admit_demo([HumanMessage(content=prompt)], image_count=len(images))
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}

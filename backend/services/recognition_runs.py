@@ -24,7 +24,7 @@ from backend.recognition.cache_identity import final_cache_identity, model_cache
 from backend.recognition.durable_records import (
     RecognitionRunCheckpointV1, authorize_dispatch, finish_dispatch, operation_usage,
 )
-from backend.recognition.fusion import retained_formula_panel_failures
+from backend.recognition.fusion import only_optional_formula_regions_pending, retained_formula_panel_failures
 from backend.recognition.invocation import evidence_usage
 from backend.recognition.local_cache import RecognitionByteCache
 from backend.recognition.local_limits import LOCAL_STEP_SECONDS, bounded_recognition_progress
@@ -73,7 +73,7 @@ def _retained_source_after_optional_read(checkpoint, assembly, error_code):
     if not pending:
         # Older operations may have marked a settled supplemental failure as a failed source.
         return bool(batch and error_code in assembly.raw.stop_codes + batch.stop_codes
-                    and retained_formula_panel_failures(assembly))
+                    and (retained_formula_panel_failures(assembly) or only_optional_formula_regions_pending(assembly)))
     if error_code != "provider_submit_uncertain":
         return False
     if batch and any(kind == "initial" for kind, _ in pending):
@@ -646,7 +646,10 @@ class RecognitionRunService:
                                                    elapsed_seconds=max(0, self.clock() - checkpoint.started_at)).recognize(
                     request, source_bytes, authorized_owner_id=authorized_owner_id, prompt_version=prompt_version,
                 )
-                receipt = await results.record(assembly, timeout_seconds=10 if remaining is None else min(10, remaining))
+                if response_only and request.purpose == "submissions":
+                    receipt = await results.record(assembly, retry_local=True)
+                else:
+                    receipt = await results.record(assembly, timeout_seconds=10 if remaining is None else min(10, remaining))
                 checkpoint = context.checkpoint.model_copy(deep=True)
                 checkpoint.final_artifact_id = receipt.artifact_id
                 pending = any(call.state == "pending" for call in checkpoint.calls)
@@ -654,7 +657,7 @@ class RecognitionRunService:
                          *(assembly.raw.read_batch.stop_codes if assembly.raw.read_batch else [])]
                 error = "provider_submit_uncertain" if pending else assembly.safe_error_code or (codes[0] if codes else None)
                 complete = assembly.document is not None and assembly.document.coverage.complete
-                if codes and not pending and retained_formula_panel_failures(assembly):
+                if codes and not pending and (retained_formula_panel_failures(assembly) or only_optional_formula_regions_pending(assembly)):
                     error = None
                 status = "needs_review" if error or not complete else "completed"
                 await context.write(checkpoint, status=status, error=error)

@@ -146,3 +146,25 @@ async def test_saved_failed_evidence_stays_not_success_and_is_not_skipped_for_ol
     assert found.invocation is None
     row = file_repository.get_file(file_id=success.artifact_id, owner_id=service.owner)
     assert row is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
+async def test_result_save_recovers_without_replaying_model_or_completed_write(tmp_path, monkeypatch, committed):
+    from backend.domain.errors import RecognitionError
+    service, assembly, _, _ = setup(tmp_path)
+    save = service.store.save
+    attempts, written = [], []
+    async def transient(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            if committed:
+                written.append((await save(*args, **kwargs)).id)
+            raise RecognitionError("recognition_artifact_unavailable")
+        row = await save(*args, **kwargs)
+        written.append(row.id)
+        return row
+    monkeypatch.setattr(service.store, "save", transient)
+    result = await service.record(assembly, retry_local=True)
+    assert written == [result.artifact_id]
+    assert len(attempts) == (1 if committed else 2)

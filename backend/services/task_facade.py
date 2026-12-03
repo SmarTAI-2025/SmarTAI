@@ -73,6 +73,7 @@ from backend.services.question_matching import QUESTION_IDENTIFIER_CONFLICT_FLAG
 from backend.recognition.quality import has_unreadable_marker
 from backend.services.question_preparation_diagnostics import effective_question_issues as _effective_question_issues
 from backend.domain.errors import (
+    SUBMISSION_RESULT_SAVE_ERRORS,
     DomainError,
     DuplicateActiveRun,
     InvalidTransition,
@@ -3322,6 +3323,8 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
         if (result.student.get("recognition") or {}).get("missing_question_ids") is not None:
             result = replace(result, student={**result.student, "recognition": {
                 **result.student["recognition"], "missing_question_ids": sorted(missing)}})
+        if not missing:
+            result = _restore_saved_submission_answers(result, {q.q_id for q in questions})
         incomplete = bool(missing or _submission_result_incomplete(result))
         if not include_incomplete and incomplete:
             continue
@@ -3332,6 +3335,34 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
                 failure_phase=None if matched else "identity", retryable=False)
         normalized[key] = result
     return normalized
+
+
+def _restore_saved_submission_answers(result, expected):
+    """A failed page-final write can be superseded by the durable verified answers of that source."""
+    student = result.student
+    recognition = student.get("recognition") or {}
+    error = recognition.get("error_code")
+    if (error not in SUBMISSION_RESULT_SAVE_ERRORS or result.stable_error_code != error
+            or result.status != "parse_failed" or not expected or recognition.get("repair_question_ids")
+            or set(recognition.get("complete_question_ids") or ()) != expected):
+        return result
+    coverage = recognition.get("coverage") or {}
+    pages = coverage.get("processed_pages") or []
+    if (not pages or coverage.get("total_pages") != len(pages)
+            or sorted(pages) != list(range(1, len(pages) + 1))
+            or any(coverage.get(key) for key in ("failed_pages", "unprocessed_pages", "missing_targets"))
+            or any(item.get("error_code") not in SUBMISSION_RESULT_SAVE_ERRORS
+                   for item in (recognition.get("page_diagnostics") or {}).get("page_errors", ()))):
+        return result
+    answers = student.get("stu_ans", [])
+    if (len(answers) != len(expected) or {a["q_id"] for a in answers} != expected
+            or any("content" not in a or {BOUNDARY_REVIEW_FLAG, "recognition_incomplete"}.intersection(a.get("flag") or [])
+                   or _submission_answer_retry_failures(a, recognition.get("model_review_question_ids")) for a in answers)):
+        return result
+    # The old page receipt and its error stay in the origin. These independent
+    # structured answers already contain the accepted text, including formula edits.
+    return replace(result, student={**student, "recognition": {**recognition, "status": "already_done",
+        "error_code": None, "recovered_page_save_error": error}})
 
 
 def _submission_answer_retry_failures(answer, review_ids):
@@ -4945,7 +4976,8 @@ def _fail_operation(
         ))
         if workflow is None:
             raise NotFound("workflow")
-        if safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"}:
+        if ((safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"})
+                or (safe in SUBMISSION_RESULT_SAVE_ERRORS and operation.operation_type == "submission_recognition")):
             from backend.services.execution_control import current_execution
             control = current_execution()
             from backend.services.workflow_deadlines import CHECKPOINT_KEY, policy

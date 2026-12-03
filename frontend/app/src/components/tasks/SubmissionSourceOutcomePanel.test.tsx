@@ -172,7 +172,7 @@ describe("SubmissionSourceOutcomePanel", () => {
 
     expect(screen.getByText(/3 份上传 = 1 份成功 \+ 1 份失败 \+ 1 份身份待确认/)).toBeInTheDocument();
     expect(screen.getByText("student-scan.png")).toBeInTheDocument();
-    expect(screen.getByText("所选模型不支持图片输入")).toBeInTheDocument();
+    expect(screen.getByText("图片读取未完成")).toBeInTheDocument();
     expect(screen.queryByText(/job-21|src-ocr|provider_vision_not_supported/)).not.toBeInTheDocument();
     expect(screen.getByText("student-unknown.pdf")).toBeInTheDocument();
     expect(screen.getByText("学生身份需要教师确认")).toBeInTheDocument();
@@ -219,7 +219,7 @@ it.each(["zh-CN", "en-US"] as const)("renders older file records without content
   render(<MemoryRouter><SubmissionSourceOutcomePanel locale={locale} sources={[olderSource as SubmissionSourceOutcome]} /></MemoryRouter>);
   expect(screen.getByText("student-scan.png")).toBeVisible();
   expect(screen.getByText(locale === "zh-CN" ? /^文件 ·/ : /^File ·/)).toBeVisible();
-  expect(screen.getByText(locale === "zh-CN" ? "所选模型不支持图片输入" : "The selected model does not support image input")).toBeVisible();
+  expect(screen.getByText(locale === "zh-CN" ? "图片读取未完成" : "Image reading did not finish")).toBeVisible();
 });
 
 it.each(["zh-CN", "en-US"] as const)("opens successful sources with required answers without asking for reupload (%s)", locale => {

@@ -1926,9 +1926,14 @@ def test_atomic_publish_uncertain_double_click_never_resets_attempt():
     assert workflow.active_job_id is None
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["question_preparation", "submission_recognition"])
+@pytest.mark.parametrize("kind,code", [
+    ("question_preparation", "provider_submit_uncertain"),
+    ("submission_recognition", "provider_submit_uncertain"),
+    ("submission_recognition", "recognition_result_save_timeout"),
+    ("submission_recognition", "recognition_result_save_unavailable"),
+])
 @pytest.mark.parametrize("spent", [1740, 1800])
-async def test_automatic_continuation_keeps_original_thirty_minute_clock(monkeypatch, kind, spent):
+async def test_automatic_continuation_keeps_original_thirty_minute_clock(monkeypatch, kind, code, spent):
     from backend.services import workflow_deadlines as deadlines
     from backend.services.workflow_worker import _recover_missing_responses
     monkeypatch.setattr(deadlines, "QUESTION_WALL_SECONDS", 1800)
@@ -1950,7 +1955,7 @@ async def test_automatic_continuation_keeps_original_thirty_minute_clock(monkeyp
         checkpoint={**row.checkpoint, "verified_reference": "already_saved"}, artifact_refs=row.artifact_refs,
         active_seconds=spent)
     assert task_facade._fail_operation(task, owner, parent.operation_id, parent.attempt,
-        "provider_submit_uncertain", expected_lease_token=parent.lease_token)
+        code, expected_lease_token=parent.lease_token)
     await _recover_missing_responses({kind}, 10)
     wf = workflow_repository.get_workflow(task, owner_id=owner)
     saved = workflow_repository.get_operation(parent.operation_id, owner_id=owner)

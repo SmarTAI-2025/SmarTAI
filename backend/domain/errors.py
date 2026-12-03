@@ -181,7 +181,9 @@ class PdfEvidenceError(DomainError):
         super().__init__(safe_code, code=safe_code, status_code=PDF_EVIDENCE_STATUS_CODES[safe_code])
 
 
-RECOGNITION_ERROR_CODES = frozenset({
+SUBMISSION_RESULT_SAVE_ERRORS = frozenset({"recognition_result_save_timeout", "recognition_result_save_unavailable"})
+
+RECOGNITION_ERROR_CODES = SUBMISSION_RESULT_SAVE_ERRORS | frozenset({
     "invalid_source_role", "source_type_not_allowed", "submission_source_type_not_allowed",
     "source_filename_too_long", "source_empty", "submission_source_empty",
     "source_too_large", "submission_source_too_large", "submission_source_content_type_mismatch",

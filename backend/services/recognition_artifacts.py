@@ -327,6 +327,22 @@ class RecognitionArtifactStore:
             await self.progress.increment_stage_metrics(recognition_artifacts_saved=1, recognition_artifact_bytes=result.size_bytes)
         return result
 
+    async def recover_exact(self, envelope, *, binding, authorized_owner_id):
+        def find():
+            source, identity, scope = _context(envelope.source, envelope.identity, binding, authorized_owner_id)
+            if not _active_source(source, identity, scope, authorized_owner_id):
+                raise RecognitionError("recognition_artifact_unavailable")
+            name = artifact_name(envelope)
+            row = file_repository.find_latest_linked_file(owner_id=authorized_owner_id, kind=ARTIFACT_KIND,
+                original_name_prefix=name, **{f"{scope.link}_id": scope.business_id})
+            if row is None:
+                return None
+            stored = _load(self.storage, row.id, source, identity, scope, authorized_owner_id)
+            if stored.payload_sha256 != envelope.payload_sha256 or stored.payload_kind != envelope.payload_kind:
+                raise RecognitionError("recognition_artifact_invalid")
+            return row
+        return await run_in_threadpool(find)
+
     async def load_checkpoint_read(self, call, *, source, binding, authorized_owner_id):
         """Verify a settled visual receipt when interruption left no final assembly."""
         _, envelope = await run_in_threadpool(_read_bound_artifact, self.storage, call.artifact_id, binding, authorized_owner_id)

@@ -585,10 +585,20 @@ describe("background task failure guidance", () => {
       returnTo: "/tasks/t1/submissions/upload",
     });
 
-    expect(info.title).toBe("当前识别模型不能读取图片/扫描件");
+    expect(info.title).toBe("图片读取未完成");
     expect(info.description).toContain("原文件和已完成步骤均已保留");
     expect(info.actionKind).toBe("retry");
     expect(info.actionHref).toBeUndefined();
+  });
+
+  it("reports distinct image and timeout outcomes for the current recognition job", () => {
+    const row = { status: "failed", job_id: "active", reason_code: "provider_vision_not_supported" } as const;
+    const sources = [{ ...row }, { ...row, reason_code: "recognition_timeout" }, { ...row, job_id: "old" }];
+    const result = classifyRecoverableError("provider_vision_not_supported", {
+      locale: "zh-CN", jobId: "active", submissionSources: sources as NonNullable<Parameters<typeof classifyRecoverableError>[1]>["submissionSources"],
+    });
+    expect(result.title).toBe("部分作答识别未完成");
+    expect(result.description).toContain("1 份在图片读取步骤中止，1 份识别处理超时");
   });
 
   it("treats a bare rate-limit code like a 429 (retryable, with wait hint)", () => {

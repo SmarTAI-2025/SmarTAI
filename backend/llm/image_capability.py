@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import io
-import json
 import re
 import secrets
 
@@ -32,18 +31,25 @@ def explicitly_rejects_images(status: object, body: object) -> bool:
     # lookup failures as capability evidence. Only an upstream input rejection.
     if status not in (400, 422):
         return False
-    text = json.dumps(body, ensure_ascii=False).lower()
-    # Zhipu's official API rejects image blocks with an explicit text-only
-    # content-type allowlist (error 1210), rather than saying "no vision".
-    if re.search(r"messages\.content\.type.{0,60}取值范围\s*\[\s*['\"]text['\"]\s*\]", text):
-        return True
-    if re.search(r"(?:invalid|unsupported|not supported).{0,30}(?:format|mime|dimension|size|resolution)|(?:format|mime|dimension|size|resolution).{0,30}(?:invalid|unsupported|not supported)", text):
+    detail = body.get("error", body) if isinstance(body, dict) else body
+    message = detail.get("message", "") if isinstance(detail, dict) else detail
+    if not isinstance(message, str):
         return False
+    text = message.casefold()
+    # GLM 1210 explicitly enumerates the only accepted block type.
+    if re.search(r"""messages\.content\.type.{0,60}取值范围\s*\[\s*['"]text['"]\s*\]""", text):
+        return True
+    # An unsupported crop, encoding, ratio or other request attribute cannot
+    # establish that the route rejects the image modality.
+    if re.search(r"\b(?:formats?|mime|dimensions?|sizes?|resolution|aspect|ratios?|pixels?|encoding)\b|格式|尺寸|像素|宽高比", text):
+        return False
+    modality = r"(?:image inputs?|image content|image messages?|images?|image_url|vision|multimodal(?: input)?)"
+    end = r"""(?=\s*(?:[.!?,:;'"}]|$))"""
     return bool(re.search(
-        r"(?:does not support|doesn't support|not supported|unsupported|not capable|only supports? text|不支持)"
-        r".{0,90}(?:image(?:_url)?|vision|multimodal|图片|图像|视觉)"
-        r"|(?:image(?:_url)?|vision|multimodal|图片|图像|视觉).{0,90}"
-        r"(?:not supported|unsupported|not allowed|does not support|不支持)",
+        r"(?:this|the) (?:model|endpoint) (?:only supports? text|supports? only text|is text-only)\b"
+        rf"|(?:does not support|doesn't support|cannot accept)\s+{modality}{end}"
+        rf"|\b{modality}\s+(?:is |are )?(?:not supported|unsupported|not allowed)(?: (?:by|for|on) (?:this|the) (?:model|endpoint))?{end}"
+        r"|(?:模型|接口|端点).{0,18}不支持(?:图片|图像|视觉|多模态)(?:输入)?(?:[，。；！]|$)",
         text,
     ))
 

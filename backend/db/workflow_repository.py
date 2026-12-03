@@ -55,6 +55,7 @@ from backend.db.models import (  # noqa: F401
 from backend.db.session import session_scope
 from backend.domain import education
 from backend.domain.errors import (
+    SUBMISSION_RESULT_SAVE_ERRORS,
     InvalidTransition,
     LeaseLost,
     NotFound,
@@ -1939,7 +1940,7 @@ def pending_provider_recoveries(operation_types, limit):
                                       op.attempt, wf.workflow_revision, op.payload)
             .join(wf, wf.last_failed_job_id == op.id)
             .join(AssignmentRecord, AssignmentRecord.id == op.assignment_id)
-            .where(op.status == "error", op.error_code == "provider_submit_uncertain",
+            .where(op.status == "error", op.error_code.in_({"provider_submit_uncertain"} | SUBMISSION_RESULT_SAVE_ERRORS),
                    op.operation_type.in_(operation_types), op.owner_id == wf.owner_id,
                    wf.assignment_id == op.assignment_id, wf.active_job_id.is_(None),
                    AssignmentRecord.deletion_requested_at.is_(None),
