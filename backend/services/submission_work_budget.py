@@ -23,6 +23,7 @@ class SubmissionWorkBudget:
         self.active = 0
         self.waiters = set()
         self.blocked = False
+        self.cancelled_with_pending_read = False
         self.exhausted = asyncio.Event()
 
     def check(self):

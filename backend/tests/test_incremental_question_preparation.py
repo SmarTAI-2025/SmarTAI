@@ -707,3 +707,43 @@ def test_missing_score_review_is_visible_in_incremental_projection(mode):
     assert [item["code"] for item in warnings] == ({"uniform": [], "per_question": ["max_score_not_found"],
         "default_10": ["default_max_score_requires_review"]}[mode])
     assert warnings == [issue for issue in pipeline.project()["q1"]["preparation_issues"] if issue["field"] == "max_score"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_claims_complete", [True, False])
+async def test_stem_retry_keeps_source_verified_progress_after_a_shorter_reply(monkeypatch, later_claims_complete):
+    opening = "Let G be a finite group."
+    condition = "Assume x has odd order."
+    closing = "Find the order of x squared."
+    source = f"Question 1: {opening} {condition} {closing}"
+    owner, _, operation, pipeline = await setup(monkeypatch, text=source)
+    def fragment(text, partial=True):
+        return inc._rows([{**row(1, stem=text), "source_incomplete": partial}])
+    extract = AsyncMock(side_effect=[
+        fragment(f"{opening} {condition}"),
+        fragment(f"{condition} {closing}"),
+        fragment(condition, partial=not later_claims_complete),
+    ])
+    monkeypatch.setattr(inc, "_extract_problems_call", extract)
+    with pytest.raises(ValidationError):
+        await pipeline.run()
+    _, saved = persisted(owner, operation)
+    assert saved["q1"]["stem"] == f"{opening} {condition} {closing}"
+    assert inc._incomplete_stem(saved["q1"])
+    assert extract.await_count == 3
+
+
+@pytest.mark.parametrize(("old", "new", "source", "expected"), [
+    ("A B", "B C", "Question 1: A B C", "A B C"),
+    ("B C", "A B", "Question 1: A B C", "A B C"),
+    ("A B", "A", "Question 1: A B", "A B"),
+    ("A", "A B", "Question 1: A B", None),
+    ("A B", "B C", "Question 1: A B\nQuestion 2: B C", None),
+    ("A B", "B C", "Question 1: A B C\nQuestion 1: A B C", None),
+    ("A B", "B C", "Question 1: A B C and A B C", None),
+    ("aba", "bab", "Question 1: ababa", None),
+    ("wrong B", "B C", "Question 1: A B C", None),
+    ("A", "C", "Question 1: A hidden C", None),
+])
+def test_source_backed_stem_respects_literal_bounds(old, new, source, expected):
+    assert inc._source_backed_stem(old, new, source, "1") == expected

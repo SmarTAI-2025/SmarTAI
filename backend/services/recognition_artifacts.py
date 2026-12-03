@@ -327,6 +327,16 @@ class RecognitionArtifactStore:
             await self.progress.increment_stage_metrics(recognition_artifacts_saved=1, recognition_artifact_bytes=result.size_bytes)
         return result
 
+    async def load_checkpoint_read(self, call, *, source, binding, authorized_owner_id):
+        """Verify a settled visual receipt when interruption left no final assembly."""
+        _, envelope = await run_in_threadpool(_read_bound_artifact, self.storage, call.artifact_id, binding, authorized_owner_id)
+        _context(source, envelope.identity, binding, authorized_owner_id)
+        if (envelope.payload_kind != "visual_read" or envelope.source != source
+                or envelope.identity.key != call.identity_key
+                or envelope.payload.requested_output_tokens != call.requested_output_tokens):
+            raise RecognitionError("recognition_artifact_invalid")
+        return envelope
+
     async def load(self, file_id: str, *, source: RecognitionSourceRefV1, identity: RecognitionCacheIdentityV1,
                    binding: RecognitionArtifactBindingV1, authorized_owner_id: str) -> RecognitionArtifactV1:
         source, identity, binding = _context(source, identity, binding, authorized_owner_id)
