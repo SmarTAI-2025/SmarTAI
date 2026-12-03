@@ -70,8 +70,15 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
     if provider_type == "openai":
         # https://developers.openai.com/api/docs/deprecations and /api/docs/models
         family = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model)
-        return family in {
+        return model == "gpt-4o-2024-05-13" or family in {
             "o1", "o1-preview", "o1-mini", "o1-pro", "o3-mini", "o4-mini", "o3-pro",
+            "gpt-3.5-turbo", "gpt-3.5-turbo-0125", "gpt-3.5-turbo-1106", "gpt-3.5-turbo-0613",
+            "gpt-3.5-turbo-0301", "gpt-3.5-turbo-16k-0613", "gpt-3.5-turbo-instruct", "gpt-3.5-turbo-completions",
+            "gpt-4", "gpt-4-0613", "gpt-4-0314", "gpt-4-completions", "gpt-4-0613-completions",
+            "gpt-4-turbo", "gpt-4-turbo-preview", "gpt-4-turbo-completions", "gpt-4-turbo-preview-completions",
+            "gpt-4-0125-preview", "gpt-4-1106-preview", "gpt-4-vision-preview", "gpt-4-1106-vision-preview",
+            "gpt-4-32k", "gpt-4-32k-0613", "gpt-4-32k-0314", "gpt-4.1-nano", "gpt-4.5-preview",
+            "chatgpt-4o-latest", "chatgpt-image-latest", "babbage-002", "davinci-002",
             "o3-deep-research", "o4-mini-deep-research", "computer-use-preview",
             "gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro",
             "gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5.1-codex-max",
@@ -81,8 +88,8 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
             "gpt-6-rosalind", "gpt-rosalind-research", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
         } or model.startswith(("text-embedding-", "whisper-", "tts-", "dall-e-", "gpt-image-",
                                "omni-moderation-", "gpt-realtime", "gpt-live", "gpt-4o-transcribe",
-                               "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "gpt-4o-realtime-",
-                               "gpt-4o-mini-realtime-", "sora-"))
+                               "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "gpt-4o-realtime",
+                               "gpt-4o-mini-realtime", "sora-"))
     if provider_type == "gemini":
         # https://aistudio.google.com/docs/deprecations and /docs/speech-generation
         model = model.removeprefix("models/")

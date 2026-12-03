@@ -464,7 +464,9 @@ def test_pagination_with_no_usable_rows_keeps_explicit_account_exclusions(vendor
 
 
 @pytest.mark.parametrize(("vendor", "rejected", "available"), [
-    ("openai", ["gpt-5.1-codex-mini", "gpt-5.2-codex", "gpt-5.3-codex"], ["o3", "gpt-5-mini"]),
+    ("openai", ["gpt-5.1-codex-mini", "gpt-5.2-codex", "gpt-5.3-codex", "gpt-4",
+                "gpt-4.1-nano-2025-04-14", "gpt-4o-2024-05-13", "gpt-4o-mini-realtime", "gpt-3.5-turbo"],
+     ["o3", "gpt-5-mini", "gpt-4o", "gpt-4o-2024-11-20", "gpt-4.1"]),
     ("gemini", ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "gemini-2.0-flash-001",
                 "gemini-2.5-flash-preview-09-2025", "gemini-3.1-flash-lite-preview", "gemini-3.8-live"],
      ["gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.7-flash"]),
