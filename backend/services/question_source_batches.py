@@ -1,6 +1,7 @@
 """Read a complete question PDF with bounded, independently durable page batches."""
 import asyncio
 from dataclasses import replace
+from backend.services.submission_work_budget import create_work_task, gather_work
 from backend.domain.errors import RecognitionError
 from backend.llm.image_capability import image_quality_failure
 from backend.recognition.local_limits import bounded_recognition_progress
@@ -269,14 +270,14 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
 
         # Bound prepared page work by the existing window. Actual model starts
         # share grading's credential/model RPM and adaptive resource scheduler.
-        tasks = [asyncio.create_task(process([page], admit, used.get("truncated_pages", ()))) for page in window]
+        tasks = [create_work_task(process([page], admit, used.get("truncated_pages", ()))) for page in window]
         try:
-            await asyncio.gather(*tasks)
+            await gather_work(*tasks)
         finally:
             for task in tasks:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await gather_work(*tasks, return_exceptions=True)
     failed_pages.difference_update(pages)
     unprocessed_pages.difference_update(pages)
     unprocessed_pages.update(set(requested) - set(pages) - failed_pages)

@@ -861,3 +861,78 @@ async def test_timeout_with_old_429_context_uses_only_timeout_retry(scheduler, m
                 await structured_llm.ainvoke_with_rate_retry(provider, MESSAGES)
     assert len(calls) == state.attempt_count == 3 and sleeps == [0, 0]
     assert state.submission_may_exist and not state.last_attempt_rejected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_by", ["host_memory", "endpoint_concurrency"])
+async def test_question_phase_charges_provider_retry_after_long_local_queue(monkeypatch, scheduler, blocked_by):
+    from backend.config import settings
+    from backend.llm.concurrency import MEMORY_PER_CALL, quota_key
+    from backend.services.workflow_deadlines import processing_budget, run_owned_work
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    scheduler.clock = loop.time
+    total_kib, available_kib = 3988992, 224692  # Pre-reclaim sample from the 4 GiB R26 guest.
+    monkeypatch.setattr(scheduler, "memory_reader", lambda: (available_kib * 1024, total_kib * 1024))
+    monkeypatch.setattr(scheduler, "memory_reclaimer", lambda: False)
+    monkeypatch.setattr(settings, "max_concurrent_llm_per_endpoint", 1)
+    sends = []
+
+    async def invoke(_):
+        sends.append(now)
+        if len(sends) == 1:
+            return httpx.Response(429, json={"error": {"message": "rate limit"}})
+        return SimpleNamespace(content="retained result")
+
+    async def retry_wait(seconds):
+        nonlocal now
+        assert seconds == 65
+        now += seconds
+        scheduler.wake.set()
+
+    monkeypatch.setattr(structured_llm._invoke_with_rate_retry.retry, "sleep", retry_wait)
+    async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        holder = None
+        if blocked_by == "endpoint_concurrency":
+            available_kib = 1800000
+            endpoint = providers.endpoint_key(provider.config)
+            holder = await scheduler.acquire(key=quota_key(provider.config, endpoint), owner="other-task",
+                endpoint=endpoint, endpoint_limit=1, rpm=0, memory=MEMORY_PER_CALL)
+
+        async def work():
+            nonlocal now
+            async with processing_budget("question", kind="question_preparation") as phase:
+                async def recognize():
+                    with response_timeout_scope(180, response_only=True):
+                        return await structured_llm.ainvoke_with_rate_retry(provider, MESSAGES)
+                result = await run_owned_work(recognize())
+                now += 300  # Subsequent question preparation and saving.
+                return result.content, phase.elapsed
+
+        task = asyncio.create_task(work())
+        try:
+            await turns()
+            assert scheduler.queue and not sends
+            # In the memory case the last five seconds span the next sample.
+            now += 1564.5 if blocked_by == "host_memory" else 1569.5
+            scheduler.wake.set()
+            await turns()
+            assert scheduler.queue and not sends
+            if holder is not None:
+                holder.release()
+                holder = None
+            else:
+                available_kib = 1224128  # First observed R26 sample that permits a small request.
+                now += 5  # Refresh the scheduler's host-memory sample.
+            scheduler.wake.set()
+            result, spent = await task
+            assert result == "retained result"
+            assert len(sends) == 2 and sends[1] - sends[0] == 65
+            assert spent == pytest.approx(365, abs=.01)
+        finally:
+            if holder is not None:
+                holder.release()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

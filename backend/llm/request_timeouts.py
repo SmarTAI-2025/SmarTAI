@@ -67,7 +67,7 @@ class ResponseDeadlineScope:
         try:
             async with deadline:
                 from backend.services.submission_work_budget import wait_for_admission
-                return await wait_for_admission(awaitable)
+                return await wait_for_admission(awaitable, queued=False)
         except TimeoutError as exc:
             if not deadline.expired():
                 raise

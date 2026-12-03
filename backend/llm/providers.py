@@ -528,7 +528,8 @@ class BaseProvider(ABC):
                     memory=request_memory(messages),
                     ready=lambda: not self._endpoint_breaker().is_open,
                 )
-                async with scope.local_admission(lease) if scope is not None else lease:
+                from backend.services.submission_work_budget import local_slot
+                async with local_slot(lease):
                     if control is not None:
                         await control.check(self)
                     # Time spent waiting for RPM/capacity is not provider
@@ -829,9 +830,9 @@ class GeminiProvider(BaseProvider):
         stack = AsyncExitStack()
         construction = local_client = None
         try:
-            scope = current_response_scope()
             slots = get_scheduler().proxy_slots
-            await stack.enter_async_context(scope.local_admission(slots) if scope is not None else slots)
+            from backend.services.submission_work_budget import local_slot
+            await stack.enter_async_context(local_slot(slots))
             construction = asyncio.create_task(to_thread.run_sync(self._build_client_sync))
             local_client = await _wait_provider_local(asyncio.shield(construction))
             construction = None

@@ -54,6 +54,7 @@ from typing import List, Optional, Tuple, TYPE_CHECKING
 
 from pydantic import Field
 
+from backend.services.submission_work_budget import gather_work
 from backend.config import settings as _settings
 from backend.domain.grading_review import expert_disagreement_signal, programming_evidence_review_reason, programming_interface_only
 from backend.models import Correction, ExpertResult, GradingModelOutput, ProblemInfo, StudentAnswerInfo, StepScore, TaskGradingSetup
@@ -460,7 +461,7 @@ async def _run_multi_expert(
         return result
 
     t0 = time.perf_counter()
-    results: List[ExpertResult] = await asyncio.gather(
+    results: List[ExpertResult] = await gather_work(
         *[_run_one(p, idx) for p, idx in samples],
         return_exceptions=False,  # Let individual skill error handling produce _blank_result
     )
