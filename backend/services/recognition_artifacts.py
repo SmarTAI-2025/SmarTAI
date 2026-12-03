@@ -13,6 +13,7 @@ from typing import Literal, TYPE_CHECKING
 
 from pydantic import Field, ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from backend.db import assignment_repository, file_repository
@@ -333,8 +334,11 @@ class RecognitionArtifactStore:
             if not _active_source(source, identity, scope, authorized_owner_id):
                 raise RecognitionError("recognition_artifact_unavailable")
             name = artifact_name(envelope)
-            row = file_repository.find_latest_linked_file(owner_id=authorized_owner_id, kind=ARTIFACT_KIND,
-                original_name_prefix=name, **{f"{scope.link}_id": scope.business_id})
+            try:
+                row = file_repository.find_latest_linked_file(owner_id=authorized_owner_id, kind=ARTIFACT_KIND,
+                    original_name_prefix=name, **{f"{scope.link}_id": scope.business_id})
+            except SQLAlchemyError:
+                raise RecognitionError("recognition_artifact_unavailable") from None
             if row is None:
                 return None
             stored = _load(self.storage, row.id, source, identity, scope, authorized_owner_id)

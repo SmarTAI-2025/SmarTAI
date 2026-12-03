@@ -168,3 +168,93 @@ async def test_result_save_recovers_without_replaying_model_or_completed_write(t
     result = await service.record(assembly, retry_local=True)
     assert written == [result.artifact_id]
     assert len(attempts) == (1 if committed else 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_workflow", [False, True])
+async def test_slow_submission_save_waits_for_same_write_or_parent_deadline(tmp_path, monkeypatch, stop_workflow):
+    service, assembly, _, _ = setup(tmp_path)
+    entered, release = asyncio.Event(), asyncio.Event()
+    save = service.store.save
+    writes = []
+
+    async def slow_save(*args, **kwargs):
+        writes.append(1)
+        entered.set()
+        await release.wait()
+        return await save(*args, **kwargs)
+
+    monkeypatch.setattr(service.store, "save", slow_save)
+    async def run_in_workflow():
+        async with asyncio.timeout(60):
+            return await service.record(assembly, timeout_seconds=None, retry_local=True)
+
+    task = asyncio.create_task(run_in_workflow())
+    await asyncio.wait_for(entered.wait(), 5)
+    loop = asyncio.get_running_loop()
+    original_time = loop.time
+    elapsed = 31
+    monkeypatch.setattr(loop, "time", lambda: original_time() + elapsed)
+    try:
+        # Allow any expired timer to run while the original write is still blocked.
+        await asyncio.sleep(.001)
+        assert not task.done()
+        if stop_workflow:
+            elapsed = 61
+            with pytest.raises(TimeoutError):
+                await task
+        else:
+            release.set()
+            receipt = await task
+            assert file_repository.get_file(file_id=receipt.artifact_id, owner_id=service.owner)
+    finally:
+        release.set()
+        if not task.done():
+            await task
+    assert writes == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continues_failing", [False, True])
+async def test_submission_save_handles_object_store_write_failure(tmp_path, monkeypatch, continues_failing):
+    service, assembly, _, _ = setup(tmp_path)
+    save = service.store.storage.save
+    writes = []
+
+    def transient(key, content):
+        writes.append(key)
+        if len(writes) == 1 or continues_failing:
+            raise OSError("storage unavailable")
+        return save(key, content)
+
+    monkeypatch.setattr(service.store.storage, "save", transient)
+    if continues_failing:
+        with pytest.raises(RecognitionError, match="recognition_result_save_unavailable"):
+            await service.record(assembly, timeout_seconds=None, retry_local=True)
+    else:
+        receipt = await service.record(assembly, timeout_seconds=None, retry_local=True)
+        assert file_repository.get_file(file_id=receipt.artifact_id, owner_id=service.owner)
+    assert len(writes) == 2
+
+
+@pytest.mark.asyncio
+async def test_unavailable_receipt_lookup_defers_recovery_without_second_write(tmp_path, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    service, assembly, _, _ = setup(tmp_path)
+    save = service.store.save
+    writes = []
+
+    async def lost_write_confirmation(*args, **kwargs):
+        row = await save(*args, **kwargs)
+        writes.append(row.id)
+        raise RecognitionError("recognition_artifact_unavailable")
+
+    def lookup_offline(**kwargs):
+        raise OperationalError("lookup", {}, OSError("database unavailable"))
+
+    monkeypatch.setattr(service.store, "save", lost_write_confirmation)
+    monkeypatch.setattr(file_repository, "find_latest_linked_file", lookup_offline)
+    with pytest.raises(RecognitionError, match="recognition_result_save_unavailable"):
+        await service.record(assembly, timeout_seconds=None, retry_local=True)
+    assert len(writes) == 1 and file_repository.get_file(file_id=writes[0], owner_id=service.owner)

@@ -56,6 +56,7 @@ def only_optional_formula_regions_pending(assembly):
     """Classify historical and new pre-send stops without rewriting their evidence."""
     batch, doc = assembly.raw.read_batch, assembly.document
     if (not batch or not doc or assembly.safe_error_code or assembly.raw.locator_halted
+            or (assembly.repair_execution and assembly.repair_execution.stop_codes)
             or not doc.coverage.complete or not doc.final_markdown.strip() or not batch.unprocessed_regions
             or batch.failed_pages or batch.unprocessed_pages or any(_failed(unit) for unit in batch.units)
             or any(record.storage_error for record in [*assembly.raw.locator_provenance, *batch.provenance])):

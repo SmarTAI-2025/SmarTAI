@@ -414,6 +414,12 @@ async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_rece
     assert result.status == "completed" and result.safe_error_code is None
     assert result.assembly.document.final_markdown == ORIGINAL and len(reader.reads) == 1
     assert result.assembly.raw.read_batch.unprocessed_regions
+    from backend.recognition.fusion import only_optional_formula_regions_pending
+    repair = result.assembly.repair_execution
+    different_failure = result.assembly.model_copy(update={
+        "repair_execution": repair.model_copy(update={"stop_codes": ["repair_initial_persistence_failed"]}),
+    })
+    assert not only_optional_formula_regions_pending(different_failure)
     row = service.repository.get_operation(result.operation_id, owner_id=req.source.owner_id)
     old = row  # detached historical row
     old.status = "needs_review"
@@ -446,8 +452,8 @@ async def test_final_save_timeout_reassembles_from_stored_calls_without_new_mode
     })
     reader = IndexedReader(True, "$" + MATH + "$", "")
     options = dict(engine=reader, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id)
-    async def fail_before_final_write(self, assembly, *, retry_local):
-        assert retry_local
+    async def fail_before_final_write(self, assembly, *, timeout_seconds, retry_local):
+        assert timeout_seconds is None and retry_local
         raise RecognitionError("recognition_result_save_timeout")
 
     with monkeypatch.context() as failure:

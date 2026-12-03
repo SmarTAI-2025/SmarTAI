@@ -647,7 +647,8 @@ class RecognitionRunService:
                     request, source_bytes, authorized_owner_id=authorized_owner_id, prompt_version=prompt_version,
                 )
                 if response_only and request.purpose == "submissions":
-                    receipt = await results.record(assembly, retry_local=True)
+                    # The parent workflow owns the deadline while the same page write finishes.
+                    receipt = await results.record(assembly, timeout_seconds=None, retry_local=True)
                 else:
                     receipt = await results.record(assembly, timeout_seconds=10 if remaining is None else min(10, remaining))
                 checkpoint = context.checkpoint.model_copy(deep=True)

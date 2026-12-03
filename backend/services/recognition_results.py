@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from backend.agents.recognition_agent import RecognitionReadRequestV1
-from backend.domain.errors import RecognitionError
+from backend.domain.errors import RecognitionError, SourceStorageWriteFailed
 from backend.recognition.artifact_codec import build_artifact
 from backend.recognition.cache_identity import final_cache_identity
 from backend.recognition.fusion import RecognitionAssemblyV1
@@ -28,6 +28,9 @@ from backend.services.recognition_artifacts import (
     RecognitionArtifactBindingV1, RecognitionArtifactFenceV1, RecognitionArtifactStore,
 )
 from backend.tools.pdf_evidence import MAX_IMAGE_INPUT_BYTES, MAX_INPUT_BYTES
+
+
+_TRANSIENT_SAVE_ERRORS = {"recognition_artifact_unavailable", SourceStorageWriteFailed.code}
 
 
 @dataclass(frozen=True)
@@ -99,14 +102,15 @@ class RecognitionResultService:
         except TimeoutError:
             raise RecognitionError("recognition_timeout") from None
 
-    async def record(self, assembly: RecognitionAssemblyV1, *, timeout_seconds: float = 10,
+    async def record(self, assembly: RecognitionAssemblyV1, *, timeout_seconds: float | None = 10,
                      retry_local: bool = False) -> RecognitionInvocationV1:
         """Record one already-executed result, including failed/incomplete evidence.
 
         The caller must not feed a historical assembly to this method or interpret
         a persistence error as permission to rerun. D3c supplies that durable guard.
         """
-        timeout_seconds = _timeout(timeout_seconds)
+        if timeout_seconds is not None:
+            timeout_seconds = _timeout(timeout_seconds)
         try:
             assembly = assembly.model_copy(deep=True)
             binding = self.binding.model_copy(deep=True)
@@ -115,38 +119,33 @@ class RecognitionResultService:
             raise RecognitionError("recognition_request_invalid") from None
         started = time.monotonic()
 
-        async def persist():
-            assembly_type = RecognitionAssemblyV2 if assembly.schema_version == 2 else RecognitionAssemblyV1
-            validated = await run_in_threadpool(lambda: assembly_type.model_validate(assembly.model_dump(warnings=False)))
-            self._binding(validated.raw.request)
-            identity = final_cache_identity(validated.raw.request, capabilities=validated.raw.engine_capabilities,
-                                            prompt_version=validated.prompt_version, workflow_version=validated.schema_version)
-            envelope = await run_in_threadpool(build_artifact, identity=identity, source=validated.raw.request.source,
-                                               payload_kind="assembly_v2" if validated.schema_version == 2 else "assembly", payload=validated)
-            save_options = dict(binding=binding, authorized_owner_id=self.owner, fence=fence)
-            try:
-                row = await self.store.save(envelope, **save_options)
-            except RecognitionError as exc:
-                if not retry_local or exc.code != "recognition_artifact_unavailable":
-                    raise
-                # The writer returned. Reconcile an already committed object before
-                # issuing one local retry, including for non-cacheable review evidence.
-                row = await self.store.recover_exact(envelope, binding=binding, authorized_owner_id=self.owner)
-                if row is None:
-                    row = await self.store.save(envelope, **save_options)
-            receipt = await run_in_threadpool(invocation_receipt, assembly=validated, identity=identity,
-                                             artifact_id=row.id, reused=False,
-                                             artifact_io_duration_ms=(time.monotonic() - started) * 1000)
-            receipt.artifact_io_duration_ms = (time.monotonic() - started) * 1000
-            return receipt
-
         try:
-            # Busy local validation, object storage and receipt creation share this
-            # allowance. Keep one live writer and return immediately when it finishes.
-            async with asyncio.timeout(min(30, 3 * timeout_seconds) if retry_local else timeout_seconds):
-                return await persist()
-        except RecognitionError as exc:
-            if retry_local and exc.code == "recognition_artifact_unavailable":
+            async with asyncio.timeout(timeout_seconds):
+                assembly_type = RecognitionAssemblyV2 if assembly.schema_version == 2 else RecognitionAssemblyV1
+                validated = await run_in_threadpool(lambda: assembly_type.model_validate(assembly.model_dump(warnings=False)))
+                self._binding(validated.raw.request)
+                identity = final_cache_identity(validated.raw.request, capabilities=validated.raw.engine_capabilities,
+                                                prompt_version=validated.prompt_version, workflow_version=validated.schema_version)
+                envelope = await run_in_threadpool(build_artifact, identity=identity, source=validated.raw.request.source,
+                                                   payload_kind="assembly_v2" if validated.schema_version == 2 else "assembly", payload=validated)
+                save_options = dict(binding=binding, authorized_owner_id=self.owner, fence=fence)
+                try:
+                    row = await self.store.save(envelope, **save_options)
+                except (RecognitionError, SourceStorageWriteFailed) as exc:
+                    if not retry_local or exc.code not in _TRANSIENT_SAVE_ERRORS:
+                        raise
+                    # The writer returned. Reconcile an already committed object before
+                    # issuing one local retry, including for non-cacheable review evidence.
+                    row = await self.store.recover_exact(envelope, binding=binding, authorized_owner_id=self.owner)
+                    if row is None:
+                        row = await self.store.save(envelope, **save_options)
+                receipt = await run_in_threadpool(invocation_receipt, assembly=validated, identity=identity,
+                                                 artifact_id=row.id, reused=False,
+                                                 artifact_io_duration_ms=(time.monotonic() - started) * 1000)
+                receipt.artifact_io_duration_ms = (time.monotonic() - started) * 1000
+                return receipt
+        except (RecognitionError, SourceStorageWriteFailed) as exc:
+            if retry_local and exc.code in _TRANSIENT_SAVE_ERRORS:
                 raise RecognitionError("recognition_result_save_unavailable") from None
             raise
         except TimeoutError:
