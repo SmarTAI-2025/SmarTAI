@@ -194,6 +194,80 @@ def test_unknown_usage_is_not_free(usage):
         actual_charge("m",facts,PRICE)
 
 
+@pytest.mark.parametrize(("requested", "returned", "configured", "valid"), [
+    ("gpt-6.1-terra", "gpt-6.1-terra-2026-10-26", None, True),
+    ("gpt-6.1-terra", "gpt-6.1-terra", None, True),
+    ("gpt-6.1-terra", "gpt-6.1-terra-mini-2026-10-26", None, False),
+    ("gpt-6.1-terra", "gpt-6.1-terra-2026-02-30", None, False),
+    ("gpt-6.1-terra", "gpt-6.1-terra-20261026", None, False),
+    ("gpt-6.1-terra", None, None, False),
+    ("gpt-6.1-terra-2026-10-26", "gpt-6.1-terra-2026-11-02", None, False),
+    ("gpt-6.1-terra-2026-10-26", "gpt-6.1-terra-2026-10-26-2026-11-02", None, False),
+    ("gpt-6.1-terra", "gpt-6.1-terra-2026-11-02", "gpt-6.1-terra-2026-10-26", False),
+    ("gpt-6.1-terra", "published-route-2", "published-route-2", True),
+    ("relay", "relay-2026-10-26", None, False),
+])
+def test_shared_chat_receipt_model_identity(requested, returned, configured, valid):
+    tariff = {**PRICE, "served_model": configured}
+    receipt = {"model": returned, "usage": {"prompt_tokens": 10, "completion_tokens": 5,
+        "total_tokens": 15, "prompt_tokens_details": {"cached_tokens": 4}}}
+    if valid:
+        facts = normalized_usage("openai_chat_completions", receipt, requested, tariff)
+        assert actual_charge(requested, facts, tariff)[0] == 3180
+    else:
+        with pytest.raises(ModelQuotaError, match="shared_pool_usage_unavailable"):
+            normalized_usage("openai_chat_completions", receipt, requested, tariff)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_kind", ["text", "image"])
+async def test_dated_gpt_receipt_settles_through_the_shared_byok_transport(admin, monkeypatch, scheduler, input_kind):
+    from sqlalchemy import select
+    from backend.llm import shared_token_count
+    from backend.llm.providers import SafeRelayProvider
+
+    async def no_free_count(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(shared_token_count, "count_free_input", no_free_count)
+    connection, (key,) = add(admin, provider="openai")
+    model = "gpt-6.1-terra"
+    identity = publish(admin, connection, key, model=model)
+    body = {
+        "model": f"{model}-2026-10-26",
+        "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                  "prompt_tokens_details": {"cached_tokens": 4}},
+    }
+
+    def upstream(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == model
+        if input_kind == "image":
+            assert any(block["type"] == "image_url" for block in payload["messages"][0]["content"])
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def local_transport(self):
+            return http
+        monkeypatch.setattr(SafeRelayProvider, "_relay_client", local_transport)
+
+        provider = registry().get(identity)
+        if input_kind == "image":
+            stream = BytesIO()
+            Image.new("RGB", (8, 8), "white").save(stream, format="PNG")
+            result = await provider.ainvoke_vision("Reply with OK.", [VisionImage(data=stream.getvalue(), media_type="image/png")])
+        else:
+            result = await provider.ainvoke([HumanMessage(content="Reply with OK.")])
+        assert result.content == "OK"
+        assert result.model == "Shared model"
+        assert (result.input_tokens, result.output_tokens) == (10, 5)
+
+    with session_scope() as session:
+        row = session.scalars(select(SharedModelChargeRecord)).one()
+        assert row.state == "settled" and row.cost_nano_usd == 3180
+
+
 @pytest.mark.parametrize("environment", ["development", "test", "production"])
 @pytest.mark.parametrize("quota_mode", ["daily_estimated", "weekly_usd"])
 def test_retired_environment_and_old_requests_never_create_models(admin, keys, monkeypatch, environment, quota_mode):

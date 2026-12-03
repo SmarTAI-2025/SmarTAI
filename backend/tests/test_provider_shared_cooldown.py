@@ -365,7 +365,7 @@ async def test_question_retry_charges_a_cooldown_extended_by_another_request(mon
             now += 30
             scheduler.wake.set()
             assert await task == pytest.approx(95)
-            assert sends[1] - sends[0] == 95
+            assert sends[1] - sends[0] == pytest.approx(95, rel=0, abs=1e-6)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
