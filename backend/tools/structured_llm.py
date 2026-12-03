@@ -190,7 +190,7 @@ def _extract_retry_after(msg: str) -> Optional[float]:
         if m:
             try:
                 v = float(m.group(1))
-                if v > 0:
+                if math.isfinite(v) and v >= 0:
                     return v
             except (ValueError, IndexError):
                 continue
@@ -211,7 +211,8 @@ def _provider_retry_after(exc: Exception) -> float | None:
         for value in (getattr(exc, "retry_after", None), headers.get("retry-after"), headers.get("Retry-After")):
             if (seconds := _parse_retry_after_header(value)) is not None:
                 return seconds
-        text_hint = text_hint or _extract_retry_after(str(exc))
+        if text_hint is None:
+            text_hint = _extract_retry_after(str(exc))
         # The locked Google client wraps its HTTP response in an explicit cause.
         exc = exc.__cause__
     return text_hint
@@ -306,7 +307,7 @@ def _classify_exception(e: Exception) -> Exception:
         if status_code == 429:
             retry_after = _provider_retry_after(e)
             return RateLimitError(
-                "provider_rate_limited", retry_after=retry_after or _extract_retry_after(msg)
+                "provider_rate_limited", retry_after=retry_after
             )
 
     # Auth/permission errors — never retry.
@@ -1141,9 +1142,8 @@ def _retry_wait(retry_state) -> float:
 
     if isinstance(exc, RateLimitError):
         if exc.retry_after is not None:
-            base = float(exc.retry_after)
-        else:
-            base = float(settings.llm_rate_limit_retry_seconds)
+            return float(exc.retry_after)
+        base = float(settings.llm_rate_limit_retry_seconds)
         jitter = random.uniform(0.5, 2.0)
         # Never retry earlier than Retry-After. The stop predicate rejects a
         # delay beyond the budget instead of silently truncating that hint.

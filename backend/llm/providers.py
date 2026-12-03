@@ -411,17 +411,17 @@ class _EndpointBreaker:
 
 
 def _parse_retry_after_header(value: str | float | None) -> Optional[float]:
-    """Parse a positive Retry-After delay or HTTP date."""
-    if not value:
+    """Parse a nonnegative Retry-After delay or HTTP date."""
+    if value is None:
         return None
     try:
         seconds = float(value)
     except (ValueError, TypeError):
         try:
-            seconds = parsedate_to_datetime(str(value)).timestamp() - time.time()
+            seconds = max(0.0, parsedate_to_datetime(str(value)).timestamp() - time.time())
         except (ValueError, TypeError, OverflowError):
             return None
-    return seconds if 0 < seconds < float("inf") else None
+    return seconds if 0 <= seconds < float("inf") else None
 
 
 class BaseProvider(ABC):
@@ -580,7 +580,7 @@ class BaseProvider(ABC):
                             # All callers (including raw/vision calls) pass
                             # here before the rejected slot is released.
                             hint = _provider_retry_after(exc)
-                            seconds = hint or max(65.0, float(settings.llm_rate_limit_retry_seconds))
+                            seconds = hint if hint is not None else max(65.0, float(settings.llm_rate_limit_retry_seconds))
                             until = await scheduler.record_rate_limit(
                                 key, rpm, seconds,
                                 run=control.job_id if control is not None else "unscoped",
