@@ -73,7 +73,7 @@ def _view(session, owner=None):
             "email_verification_expiry_seconds": settings.email_verification_expiry_seconds,
             "password_recovery_independent_of_registration": config.registration_rules_managed,
             "history_query_llm_daily_limit": config.values["history_query_llm_daily_limit"],
-            "model_quota_note": "已开放模型共用周金额，每周一 UTC+8 00:00 重置。按上游用量和已配置单价结算，未知用量保留预留。任务 Ask 按每日次数计量。",
+            "model_quota_note": "已开放模型共用每人额度。费用按上游用量和已配置单价结算，未知用量保留预留。任务 Ask 按每日次数计量。",
         }
     return result
 

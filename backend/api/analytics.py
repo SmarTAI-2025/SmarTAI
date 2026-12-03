@@ -534,7 +534,7 @@ def _provider_error(exc: SharedPoolLimitError) -> HTTPException:
                 "analytics_quota_exceeded"
                 if limited else "analytics_provider_unavailable"
             ),
-            "message": "本周共享额度已用完，请等待每周一新加坡时间 00:00 重置或使用 BYOK。" if str(exc) == "shared_pool_weekly_limit_reached" else ("Sol 今日半额已用完，可选择 Luna、Terra 或自己的模型。"
+            "message": "本期共享额度已用完，请等待重置或使用 BYOK。" if str(exc) == "shared_pool_weekly_limit_reached" else ("Sol 今日半额已用完，可选择 Luna、Terra 或自己的模型。"
                         if sol_limited else "共享模型日额度已用完，请等待 UTC 00:00 重置、联系管理员调整或使用 BYOK。")
                         if limited else "共享模型暂不可用。"
         },

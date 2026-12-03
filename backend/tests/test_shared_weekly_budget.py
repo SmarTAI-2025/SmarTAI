@@ -1,5 +1,5 @@
 """Money, week boundaries and exclusive routing using fake official responses."""
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -9,7 +9,10 @@ from backend.db.session import session_scope
 from backend.domain.errors import RecognitionError
 from backend.llm.registry import SharedPoolLimitError
 from backend.services.model_quota import ModelQuotaError
-from backend.services.shared_weekly_budget import actual_charge, reserve, finish, week_window
+from backend.services.shared_weekly_budget import (
+    actual_charge, check_count_eligibility, check_owner_dispatch, current_remaining,
+    finish, reserve, week_window, weekly_usage,
+)
 from backend.tests.test_admin_business_config import client, save
 from backend.tests.test_provider_response_deadlines import scheduler  # noqa: F401
 
@@ -63,6 +66,58 @@ def current_route(client, monkeypatch):
     from backend.tests.shared_pool_fixtures import seed_model
     _, route = seed_model(monkeypatch)
     return route
+
+
+@pytest.mark.parametrize(("period", "before_reset", "reset"), [
+    ("daily", "2026-11-25T15:59:59+00:00", "2026-11-26T00:00:00+08:00"),
+    ("weekly", "2026-11-29T15:59:59+00:00", "2026-11-30T00:00:00+08:00"),
+    ("monthly", "2027-02-28T15:59:59+00:00", "2027-03-01T00:00:00+08:00"),
+])
+def test_real_admission_and_summary_use_the_effective_period(current_route, client, period, before_reset, reset):
+    before = datetime.fromisoformat(before_reset)
+    after = datetime.fromisoformat(reset)
+    assert save(client, {"shared_pool_quota_period": period, "shared_pool_weekly_limit_cents": 1},
+                user="teacher").status_code == 200
+
+    pending, _ = reserve("teacher", "fixture", 100, now=before, key_route=current_route, max_output_tokens=256)
+    settled, _ = reserve("teacher", "fixture", None, now=before, key_route=current_route)
+    check_owner_dispatch("teacher", pending, now=before)
+    finish("teacher", settled, usage=usage(1000, 20000), now=before)
+    with pytest.raises(ModelQuotaError, match="shared_pool_weekly_limit_reached"):
+        reserve("teacher", "fixture", None, now=before, key_route=current_route)
+    with pytest.raises(ModelQuotaError, match="shared_pool_weekly_limit_reached"):
+        check_count_eligibility("teacher", now=before)
+    with session_scope() as session:
+        summary = weekly_usage(session, "teacher", now=before)
+        assert summary["quota_period"] == period
+        assert summary["resets_at"] == reset
+        assert summary["spent_usd"] > 0.01
+        assert current_remaining(session, "teacher", now=before) == 0
+        assert current_remaining(session, "teacher", now=after) == 10_000_000
+
+    with pytest.raises(ModelQuotaError, match="shared_pool_weekly_limit_reached"):
+        check_owner_dispatch("teacher", pending, now=after)
+    check_count_eligibility("teacher", now=after)
+    finish("teacher", pending, usage=usage(), now=after)
+    reserve("teacher", "fixture", None, now=after, key_route=current_route)
+    with session_scope() as session:
+        summary = weekly_usage(session, "teacher", now=after)
+        assert summary["spent_usd"] == 0 and summary["requests"] == 1
+
+
+def test_switching_period_reuses_charges_by_original_admission_time(current_route, client):
+    moment = datetime.fromisoformat("2026-12-02T11:00:00+08:00")
+    for when in (moment - timedelta(days=2), moment - timedelta(days=1), moment):
+        charge, _ = reserve("teacher", "fixture", None, now=when, key_route=current_route)
+        finish("teacher", charge, usage=usage(), now=moment)
+
+    for period, count in (("monthly", 2), ("daily", 1), (None, 3)):
+        assert save(client, {"shared_pool_quota_period": period}).status_code == 200
+        with session_scope() as session:
+            summary = weekly_usage(session, "teacher", now=moment)
+            assert summary["quota_period"] == (period or "weekly")
+            assert summary["requests"] == count
+            assert summary["spent_usd"] == pytest.approx(count * 139500 / 1e9)
 
 
 def test_pending_settlement_is_idempotent_and_keeps_original_week(current_route):

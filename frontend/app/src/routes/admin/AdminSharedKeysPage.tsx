@@ -93,7 +93,7 @@ export function AdminSharedKeysPage() {
         <Button variant="secondary" disabled={locked} onClick={() => setEditor({ version: pool.version, kind: "connection" })}>添加连接</Button>
       </div><p className="mt-3 text-sm text-muted-foreground">{pool.mode === "sequential" ? "优先使用排在前面的可用 Key，余额不足以承接请求时顺延。" : "新请求在可用 Key 间依次分配，同一用户的连续请求也可以使用不同 Key。"}</p>
       {!pool.pool_enabled && <p className="mt-2 text-sm">部署环境中的共享池开关已关闭。</p>}
-      {pool.quota_mode !== "weekly_usd" && <p className="mt-2 text-sm">启用美元周额度模式后可管理多把密钥。</p>}</Card>
+      {pool.quota_mode !== "weekly_usd" && <p className="mt-2 text-sm">启用美元额度模式后可管理多把密钥。</p>}</Card>
       {!!pool.connections?.length && <Card className="grid gap-3"><label className="grid gap-1">供应商连接
         <select className="w-full rounded-md border bg-background p-2" value={selected?.id} disabled={locked} onChange={e => setSelectedId(e.target.value)}>
           {pool.connections.map(c => <option key={c.id} value={c.id}>{c.label} · {c.endpoint_identity}</option>)}

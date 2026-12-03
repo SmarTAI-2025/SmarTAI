@@ -27,7 +27,9 @@ DEFAULTS.update(history_query_llm_daily_limit=20)
 DEFAULTS["shared_pool_weekly_limit_cents"] = 500
 STORAGE_KEYS = frozenset(("unfinished_source_quota_bytes", "knowledge_storage_quota_bytes"))
 DEFAULTS["shared_pool_valid_through"] = ""
-USER_CONFIG_KEYS = STORAGE_KEYS | MODEL_KEYS | {"shared_pool_valid_through"}
+DEFAULTS["shared_pool_quota_period"] = "weekly"
+SHARED_POOL_QUOTA_PERIODS = ("daily", "weekly", "monthly")
+USER_CONFIG_KEYS = STORAGE_KEYS | MODEL_KEYS | {"shared_pool_valid_through", "shared_pool_quota_period"}
 BOUNDS = {
     "shared_pool_weekly_limit_cents": (0, 1000000),
     "history_query_llm_daily_limit": (-1, 1000000),
@@ -47,6 +49,10 @@ def validate_changes(changes: dict[str, Any], *, user_scope: bool = False) -> di
     for key, value in changes.items():
         if value is None:
             result[key] = None
+        elif key == "shared_pool_quota_period":
+            if value not in SHARED_POOL_QUOTA_PERIODS:
+                raise ValueError("Shared quota period must be daily, weekly or monthly")
+            result[key] = value
         elif key == "shared_pool_valid_through":
             if value != "" and (not isinstance(value, str) or date.fromisoformat(value).isoformat() != value):
                 raise ValueError("Use a calendar date YYYY-MM-DD")

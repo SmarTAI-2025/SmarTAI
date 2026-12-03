@@ -1,4 +1,4 @@
-"""Reserve weekly USD balances and settle from protocol usage and frozen tariffs."""
+"""Reserve recurring USD balances and settle from protocol usage and frozen tariffs."""
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -24,10 +24,20 @@ _HISTORICAL_SETTLEMENT_PRICES = {
 }
 
 
+def quota_window(period, now):
+    start = now.astimezone(SGT).replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "daily":
+        return start, start + timedelta(days=1)
+    if period == "monthly":
+        start = start.replace(day=1)
+        return start, (start + timedelta(days=32)).replace(day=1)
+    start -= timedelta(days=start.weekday())
+    return start, start + timedelta(days=7)
+
+
 def week_window(now=None):
-    now = (now or datetime.now(timezone.utc)).astimezone(SGT)
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
-    return start.date().isoformat(), (start + timedelta(days=7)).isoformat()
+    start, end = quota_window("weekly", now or datetime.now(timezone.utc))
+    return start.date().isoformat(), end.isoformat()
 
 
 def _number(value):
@@ -84,14 +94,24 @@ def _lock_owner(session, owner, *, require_active=True):
     return row
 
 
-def _totals(session, owner, week):
+def _totals(session, owner, window):
+    start, end = window
+    # Keep the original Monday bucket and its index; the timestamp defines
+    # which charges count if an administrator changes the allowance period.
+    first_week, _ = week_window(start)
+    last_week, _ = week_window(end - timedelta(microseconds=1))
     spent, pending, requests, unknown, unknown_amount = session.execute(select(
         func.coalesce(func.sum(case((Charge.state == "settled", Charge.cost_nano_usd), else_=0)), 0),
         func.coalesce(func.sum(case((Charge.state.in_(("reserved", "unknown")), Charge.reserved_nano_usd), else_=0)), 0),
         func.count(Charge.id),
         func.coalesce(func.sum(case((Charge.state == "unknown", 1), else_=0)), 0),
         func.coalesce(func.sum(case((Charge.state == "unknown", Charge.reserved_nano_usd), else_=0)), 0),
-    ).where(Charge.owner_id == owner, Charge.week == week)).one()
+    ).where(
+        Charge.owner_id == owner,
+        Charge.week.between(first_week, last_week),
+        Charge.created_at >= start.timestamp(),
+        Charge.created_at < end.timestamp(),
+    )).one()
     return int(spent), int(pending), int(requests), int(unknown), int(unknown_amount)
 
 
@@ -114,14 +134,17 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
     rate = _charge_rates(model, inputs, tariff)
     input_hold = None if inputs is None else inputs * max(rate[:3])
     minimum = 1 if input_hold is None else max(1, input_hold + min(16, maximum) * rate[3])
-    week, _ = week_window(now)
     with get_session() as session:
         try:
             _lock_owner(session, owner)
-            limit = _limit(read_business_config(session, owner), now)
+            moment = now or datetime.now(timezone.utc)
+            config = read_business_config(session, owner)
+            window = quota_window(config.values["shared_pool_quota_period"], moment)
+            week, _ = week_window(moment)
+            limit = _limit(config, moment)
             if limit <= 0:
                 raise ModelQuotaError("shared_pool_weekly_limit_reached")
-            spent, pending, _, _, unknown_amount = _totals(session, owner, week)
+            spent, pending, _, _, unknown_amount = _totals(session, owner, window)
             remaining = limit - spent - pending
             if remaining < minimum:
                 if pending and limit - spent >= minimum:
@@ -134,7 +157,7 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
             charge_id = uuid4().hex
             session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model, shared_key_id=key_route.id,
                 state="reserved", reserved_nano_usd=hold,
-                tariff=tariff, price_version="platform-contract-v1", created_at=(now or datetime.now(timezone.utc)).timestamp()))
+                tariff=tariff, price_version="platform-contract-v1", created_at=moment.timestamp()))
             session.commit()
             return charge_id, maximum
         except BaseException:
@@ -192,41 +215,53 @@ def finish(owner, charge_id, *, usage=None, response_id=None, rejected=False, no
 
 
 def current_remaining(session, owner, now=None):
-    week, _ = week_window(now)
-    spent, pending, *_ = _totals(session, owner, week)
-    return max(0, _limit(read_business_config(session, owner), now) - spent - pending)
+    moment = now or datetime.now(timezone.utc)
+    config = read_business_config(session, owner)
+    window = quota_window(config.values["shared_pool_quota_period"], moment)
+    spent, pending, *_ = _totals(session, owner, window)
+    return max(0, _limit(config, moment) - spent - pending)
 
 
-def check_count_eligibility(owner):
+def check_count_eligibility(owner, *, now=None):
     with get_session() as session:
-        week, _ = week_window()
-        spent, *_ = _totals(session, owner, week)
-        if spent >= _limit(read_business_config(session, owner)):
+        moment = now or datetime.now(timezone.utc)
+        config = read_business_config(session, owner)
+        window = quota_window(config.values["shared_pool_quota_period"], moment)
+        spent, *_ = _totals(session, owner, window)
+        if spent >= _limit(config, moment):
             raise ModelQuotaError("shared_pool_weekly_limit_reached")
 
 
-def check_owner_dispatch(owner, charge_id):
+def check_owner_dispatch(owner, charge_id, *, now=None):
     with get_session() as session:
         charge = session.get(Charge, charge_id)
-        week, _ = week_window()
         user = session.get(UserRecord, owner)
-        if not user or not user.is_active or not charge or charge.owner_id != owner or charge.week != week or charge.state != "reserved":
+        if not user or not user.is_active or not charge or charge.owner_id != owner or charge.state != "reserved":
             raise ModelQuotaError("model_quota_owner_unavailable")
+        moment = now or datetime.now(timezone.utc)
+        config = read_business_config(session, owner)
+        window = quota_window(config.values["shared_pool_quota_period"], moment)
+        start, end = window
+        if not start.timestamp() <= charge.created_at < end.timestamp():
+            raise ModelQuotaError("shared_pool_weekly_limit_reached")
         key = session.get(SharedKey, charge.shared_key_id)
         if key is None or (key.limit_cents is not None and key.spent_nano_usd >= key.limit_cents * (NANO_USD // 100)):
             from backend.services.shared_keys import RouteChanged
             raise RouteChanged()
-        limit = _limit(read_business_config(session, owner))
-        spent, held, *_ = _totals(session, owner, week)
+        limit = _limit(config, moment)
+        spent, held, *_ = _totals(session, owner, window)
         if limit <= 0 or spent >= limit or spent + held > limit:
             raise ModelQuotaError("shared_pool_weekly_limit_reached")
 
 
 def weekly_usage(session, owner, *, config=None, now=None):
-    week, resets = week_window(now)
+    moment = now or datetime.now(timezone.utc)
     config = config or read_business_config(session, owner)
-    limit = _limit(config, now)
-    spent, pending, requests, unknown, _ = _totals(session, owner, week)
+    period = config.values["shared_pool_quota_period"]
+    window = quota_window(period, moment)
+    week, _ = week_window(moment)
+    limit = _limit(config, moment)
+    spent, pending, requests, unknown, _ = _totals(session, owner, window)
     from backend.services.shared_connections import active_offers
     balance = limit - spent - pending
     usable = bool(active_offers(session, remaining=balance))
@@ -234,7 +269,7 @@ def weekly_usage(session, owner, *, config=None, now=None):
     configured_limit = int(config.values["shared_pool_weekly_limit_cents"]) * (NANO_USD // 100)
     overdrawn = min(0, configured_limit - spent)
     return {"available": usable, "valid_through": config.values.get("shared_pool_valid_through") or None,
-            "week": week, "timezone": "Asia/Singapore", "resets_at": resets,
+            "week": week, "quota_period": period, "timezone": "Asia/Singapore", "resets_at": window[1].isoformat(),
             "limit_usd": limit / NANO_USD if usable else 0, "spent_usd": spent / NANO_USD,
             "reserved_usd": pending / NANO_USD, "remaining_usd": (balance if usable else overdrawn) / NANO_USD,
             "requests": requests, "unknown_requests": unknown}

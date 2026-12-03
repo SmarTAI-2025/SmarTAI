@@ -293,9 +293,9 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   pdf_structure_limit_exceeded: pdfLocalLimitCopy.pdf_structure_limit_exceeded,
   provider_credentials_required: recognitionProviderCopy,
   shared_pool_weekly_limit_reached: (locale) => ({
-    title: tx(locale, "本周共享额度不足。", "Insufficient weekly allowance."),
+    title: tx(locale, "本期共享额度不足。", "Insufficient shared allowance."),
     description: tx(locale, "三个共享模型共用周金额额度。", "All three shared models use one weekly allowance."),
-    nextStep: tx(locale, "请选择自己的 BYOK 模型继续，或等待每周一新加坡时间 00:00 重置。", "Use your own BYOK model, or wait until Monday 00:00 Singapore time."),
+    nextStep: tx(locale, "请选择自己的 BYOK 模型继续，或等待共享额度重置。", "Use your own BYOK model, or wait until the shared allowance resets."),
   }),
   shared_pool_budget_pending: (locale) => ({
     title: tx(locale, "共享调用结算中。", "Shared calls are settling."),

@@ -1610,16 +1610,21 @@ def test_postgres_shared_admission_profile_races(pg_database):
     test_platform_profile_has_one_winner_for_insert_and_update()
 
 
-def test_weekly_shared_budget_reservations_and_settlements_are_atomic(pg_database,monkeypatch):
+@pytest.mark.parametrize("period", ["daily", "weekly", "monthly"])
+def test_shared_budget_reservations_and_settlements_are_atomic(pg_database, monkeypatch, period):
     from sqlalchemy import select,func
     from backend.config import settings
+    from backend.db.business_config_models import BusinessConfigRecord
     from backend.db.session import session_scope,configure_database
     from backend.db.model_quota_models import SharedModelChargeRecord,ModelDailyUsageRecord
-    from backend.services.shared_weekly_budget import reserve,finish
+    from backend.services.shared_weekly_budget import reserve, finish, weekly_usage
     from backend.services.model_quota import ModelQuotaError
     monkeypatch.setattr(settings,"shared_pool_quota_mode","weekly_usd")
     monkeypatch.setattr(settings,"shared_pool_weekly_limit_cents",500)
     owner=_seed_user("teacher")
+    with session_scope() as session:
+        session.add(BusinessConfigRecord(id="global", overrides={"shared_pool_quota_period": period},
+                                         version=1, updated_at=time.time()))
     from backend.tests.shared_pool_fixtures import seed_model
     _, route = seed_model(monkeypatch, price=dict(input_rate=0,cached_rate=0,write_rate=0,output_rate=100000))
     def admit(_):
@@ -1637,6 +1642,7 @@ def test_weekly_shared_budget_reservations_and_settlements_are_atomic(pg_databas
     with session_scope() as session:
         assert session.scalar(select(func.sum(SharedModelChargeRecord.cost_nano_usd))) == 5_000_000_000
         assert session.scalar(select(ModelDailyUsageRecord)) is None
+        assert weekly_usage(session, owner)["quota_period"] == period
 
 
 def test_weekly_unknown_hold_does_not_block_waiting_for_live_reservations(pg_database, monkeypatch):

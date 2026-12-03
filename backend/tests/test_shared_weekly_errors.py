@@ -40,7 +40,7 @@ async def test_weekly_failure_survives_skill_question_and_task_without_retry(mon
     assert correction.expert_results[0].error_kind == code
     assert '未知错误' not in correction.comment and 'BYOK' in correction.comment
     if code == 'shared_pool_weekly_limit_reached':
-        assert '每周一' in correction.comment
+        assert '共享额度重置' in correction.comment
     monkeypatch.setattr(task_facade.grading_repository, 'list_results_for_run', lambda _: [
         SimpleNamespace(effective_score=None, ai_expert_results=[e.model_dump() for e in correction.expert_results]),
     ])

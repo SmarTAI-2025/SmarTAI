@@ -1,3 +1,4 @@
+import type { SharedQuotaPeriod } from "@/lib/sharedQuota";
 /**
  * Admin API client: user management + invitations. Mirrors backend/api/admin.py.
  */
@@ -54,7 +55,7 @@ export interface AdminOverview {
   users: { total: number; active: number; with_email: number };
   education: { courses: number; assignments: number; grading_runs: number };
   usage: AdminMetricsResult;
-  shared_pool: { weekly_limit_usd: number; enabled: boolean; source: string };
+  shared_pool: { quota_period?: SharedQuotaPeriod; weekly_limit_usd: number; enabled: boolean; source: string };
 }
 
 export interface AdminMetricDefinition {
