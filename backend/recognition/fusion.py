@@ -44,6 +44,35 @@ def _failed(unit):
             or "output_truncated" in candidate.warning_codes)
 
 
+def _is_formula_panel(unit, decisions):
+    if len(unit.page_numbers) != 1 or unit.region == NormalizedRegionV1():
+        return False
+    decision = decisions.get(unit.page_numbers[0])
+    return bool(decision and (unit.region in decision.math_regions
+                or "scan_formula_crosscheck" in decision.reason_codes and unit.region in decision.regions))
+
+
+def retained_formula_panel_failures(assembly):
+    """Return failed optional calls only when every source page is accounted for."""
+    doc, batch = assembly.document, assembly.raw.read_batch
+    if (assembly.safe_error_code or assembly.raw.locator_halted or not doc or not doc.coverage.complete
+            or not doc.final_markdown.strip() or "optional_formula_read_unavailable" not in doc.warning_codes or not batch):
+        return []
+    if any(record.storage_error for record in [*assembly.raw.locator_provenance, *batch.provenance]):
+        return []
+    decisions = {d.page_number: d for d in batch.plan.decisions}
+    readable = {u.page_numbers[0] for u in batch.units if len(u.page_numbers) == 1
+                and u.region == NormalizedRegionV1() and not _failed(u) and u.candidate.text.strip()}
+    failures = [u for u in batch.units if _failed(u)]
+    if any(not _is_formula_panel(u, decisions) or u.page_numbers[0] not in readable for u in failures):
+        return []
+    causes = {u.candidate.safe_error_code or ("provider_content_blocked" if u.candidate.finish_reason == "refused"
+              else "recognition_response_invalid") for u in failures}
+    if set(assembly.raw.stop_codes + batch.stop_codes) - causes:
+        return []
+    return failures
+
+
 def _identity(raw, prompt_version):
     value = {"assembly_version": "faithful-assembly-v2" if raw.schema_version == 2 else ASSEMBLY_VERSION,
              "request": raw.request.model_dump(mode="json"),
@@ -93,18 +122,12 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
     grouped = [unit for unit in units if len(unit.page_numbers) != 1 or unit.output_mapping != "single_region"
                or unit.region != NormalizedRegionV1()]
     decisions = {item.page_number: item for item in batch.plan.decisions} if batch else {}
-    def supplemental(unit):
-        if len(unit.page_numbers) != 1 or unit.region == NormalizedRegionV1():
-            return False
-        decision = decisions.get(unit.page_numbers[0])
-        return bool(decision and (unit.region in decision.math_regions or "scan_formula_crosscheck" in decision.reason_codes and unit.region in decision.regions))
-
-    panels = [unit for unit in grouped if supplemental(unit)]
+    panels = [unit for unit in grouped if _is_formula_panel(unit, decisions)]
     unaligned = [RecognitionUnalignedUnitV1(
         unit_id=unit.unit_id, page_numbers=unit.page_numbers, region=unit.region, candidate=unit.candidate,
         submission_may_exist=unit.submission_may_exist,
         reason="document_page_alignment_unverified" if len(unit.page_numbers) > 1 else "region_composition_unverified",
-    ) for unit in grouped if not supplemental(unit)]
+    ) for unit in grouped if not _is_formula_panel(unit, decisions)]
     grouped_pages = {p for unit in unaligned for p in unit.page_numbers}
     single = {unit.page_numbers[0]: unit for unit in units if unit not in grouped}
     failed = set(batch.failed_pages if batch else []) | {p for unit in units if _failed(unit) for p in unit.page_numbers}

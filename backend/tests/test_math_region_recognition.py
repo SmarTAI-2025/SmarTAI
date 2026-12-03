@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from backend.llm.request_timeouts import current_response_scope
 from backend.recognition import math_regions as regions
-from backend.recognition.models import RecognitionPolicyV1
+from backend.recognition.models import RecognitionCandidateV1, RecognitionPolicyV1
 from backend.skills.recognition_reader import faithful_repair_prompt
 from backend.tests.test_formula_windows import Reader
 from backend.tests.test_recognition_durable_runs import runner, run
@@ -305,3 +305,72 @@ def test_opaque_edge_only_narrows_with_a_distinct_mark_and_operator_context(edge
         and quote.startswith("+")
         and quote.endswith("+")
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose,pdf,pending,fail_primary", [
+    ("problems", True, True, False),
+    ("submissions", False, True, False),
+    ("submissions", True, False, False),
+    ("problems", False, False, False),
+    ("problems", True, True, True),
+    ("submissions", False, False, True),
+])
+async def test_formula_crop_failure_keeps_complete_source(tmp_path, monkeypatch, purpose, pdf, pending, fail_primary):
+    from backend.domain.errors import RecognitionError
+    from backend.services.question_source_batches import read_with_truncation_recovery
+
+    monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file", lambda **_: synthetic_source(pdf))
+    service, req, source, _ = runner(tmp_path)
+    req = req.model_copy(update={"purpose": purpose, "scope": "pages", "pages": [1],
+        "policy": RecognitionPolicyV1(version=regions.POLICY, force_visual=True, timeout_mode="response_only")})
+    reader = IndexedReader(True, LOCAL, LOCAL)
+    normal = reader.recognize
+
+    async def read(unit):
+        is_primary = unit.math_read != "crop"
+        if is_primary != fail_primary:
+            return await normal(unit)
+
+        async def failed():
+            reader.reads.append(unit)
+            if pending:
+                raise RecognitionError("provider_upstream_unavailable", submission_may_exist=True)
+            return RecognitionCandidateV1(kind="vision", status="error", provider_route_id=reader.capabilities.route_id,
+                                          safe_error_code="provider_content_blocked", finish_reason="refused",
+                                          input_tokens=6, output_tokens=1)
+
+        return await current_response_scope().run_response(failed)
+
+    reader.recognize = read
+    opts = dict(engine=reader, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id)
+    result = await read_with_truncation_recovery(service, req, source, **opts)
+    code = "provider_submit_uncertain" if pending else "provider_content_blocked"
+    if fail_primary:
+        assert result.status == "needs_review" and result.safe_error_code == code
+        assert len(reader.reads) == 1 and not result.assembly.document.coverage.complete
+        return
+
+    assert result.status == "completed" and result.safe_error_code is None
+    assert result.assembly.document.final_markdown == ORIGINAL
+    assert "optional_formula_read_unavailable" in result.assembly.document.warning_codes
+    row = service.repository.get_operation(result.operation_id, owner_id=req.source.owner_id)
+    last = row.checkpoint["calls"][-1]
+    assert last["math_crop"] and last["state"] == ("pending" if pending else "stored")
+    if pending:
+        assert row.terminal_summary["error_code"] == code
+        assert not result.operation_usage.usage_complete
+    elif pdf:
+        # Reopen a receipt written by a version that promoted a settled crop failure to a source error.
+        from backend.db.session import session_scope
+        from backend.db.workflow_repository import WorkflowOperationRecord
+
+        with session_scope() as db:
+            prior = db.get(WorkflowOperationRecord, result.operation_id)
+            prior.status = "needs_review"
+            prior.terminal_summary = {**prior.terminal_summary, "error_code": code}
+    for key in (None, "retry-another-page"):
+        saved = await read_with_truncation_recovery(service, req, source, retry_key=key, **opts)
+        assert saved.operation_id == result.operation_id and saved.status == "already_done"
+        assert saved.current_usage.total_calls == 0 and saved.assembly.document == result.assembly.document
+    assert len(reader.reads) == 2 and not reader.rechecks
