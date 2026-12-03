@@ -42,6 +42,7 @@ for (const width of [1280, 390]) {
       suggest_corrections: true, low_confidence_threshold: .6,
     });
     let finishGradingBind: (() => void) | undefined;
+    let finishRemovedBind: (() => void) | undefined;
     await page.route(`${backend}/**`, async route => {
       const request = route.request(), path = new URL(request.url()).pathname;
       if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: {
@@ -76,6 +77,7 @@ for (const width of [1280, 390]) {
         const id = `bound-${choices.length}`;
         choices.push(choice);
         if (!choice.save_preset && choice.reasoning_effort === "low") await new Promise<void>(resolve => { finishGradingBind = resolve; });
+        if (choice.model === "anthropic/relay-unknown") await new Promise<void>(resolve => { finishRemovedBind = resolve; });
         const connection = connections.find(row => path.includes(`/${row.id}/`))!;
         experts.push({
           provider_id: id, provider_type: connection.provider_type, model: choice.model, byok_connection_id: connection.id,
@@ -182,17 +184,53 @@ for (const width of [1280, 390]) {
     await expect.poll(()=>choices[1]).toMatchObject({model:"MiniMax-M3.1-Flash",reasoning_effort:"max",rpm:0,concurrency_limit:0});
     await page.goto("/tasks/byok-fixture/grading-setup");
     const picker=page.locator("#grading-byok").locator("xpath=ancestor::fieldset[1]");
-    await picker.getByRole("combobox",{name:"Select by"}).selectOption("preset");
-    await picker.getByRole("combobox",{name:"Preset name"}).selectOption("bound-0");
+    await expect(picker.getByRole("combobox",{name:"Preset name"})).toHaveValue("bound-0");
     await expect(picker.getByRole("combobox",{name:"Model ID"})).toHaveValue(longModel);
     await expect(picker.getByRole("combobox",{name:"Reasoning effort"})).toHaveValue("high");
     await picker.getByRole("combobox",{name:"Reasoning effort"}).selectOption("low");
     await expect.poll(()=>choices[2]).toMatchObject({model:longModel,reasoning_effort:"low"});
     await expect(page.getByRole("button",{name:"Save & Review Grading"})).toBeDisabled();
     finishGradingBind!();
-    await expect(page.getByRole("button",{name:"Save & Review Grading"})).toBeEnabled();
-    await page.getByRole("button",{name:"Save & Review Grading"}).click();
-    await expect.poll(()=>gradingSelection).toMatchObject({selected_provider_ids:["bound-2"],primary_provider_id:"bound-2"});
+    const saveGrading = page.getByRole("button", { name: "Save & Review Grading" });
+    const addExpert = page.getByRole("button", { name: "Add expert model" });
+    await expect(saveGrading).toBeEnabled();
+    await expect(picker.getByRole("combobox", { name: "Key name" })).toHaveValue("relay");
+    await addExpert.click();
+    await expect(saveGrading).toBeDisabled();
+    const second = page.getByRole("group", { name: "Expert model 1", exact: true });
+    await second.getByRole("combobox", { name: "Select by" }).selectOption("key");
+    await second.getByRole("combobox", { name: "Key name" }).selectOption("relay");
+    await second.getByRole("combobox", { name: "Model ID" }).selectOption(longModel);
+    await second.getByRole("combobox", { name: "Reasoning effort" }).selectOption("low");
+    await expect(second.getByRole("alert")).toContainText("Another row already uses this model configuration");
+    await expect(saveGrading).toBeDisabled();
+    await second.getByRole("combobox", { name: "Select by" }).selectOption("preset");
+    await second.getByRole("combobox", { name: "Preset name" }).selectOption("bound-1");
+    await expect(page.getByText("Multi-model synthesis", { exact: true })).toBeVisible();
+    await addExpert.click();
+    const third = page.getByRole("group", { name: "Expert model 2", exact: true });
+    await third.getByRole("combobox", { name: "Select by" }).selectOption("key");
+    await third.getByRole("combobox", { name: "Key name" }).selectOption("relay");
+    await third.getByRole("combobox", { name: "Model ID" }).selectOption("anthropic/relay-unknown");
+    await expect.poll(() => Boolean(finishRemovedBind)).toBe(true);
+    await third.getByRole("button", { name: "Remove expert model" }).click();
+    const bindingFinished = page.waitForResponse(response => response.url().endsWith("/model"));
+    finishRemovedBind!();
+    await bindingFinished;
+    await expect(third).toHaveCount(0);
+    await expect(saveGrading).toBeEnabled();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath("grading-expert-rows.png"), fullPage: true });
+    await saveGrading.click();
+    await expect.poll(()=>gradingSelection).toMatchObject({
+      selected_provider_ids:["bound-2", "bound-1"], primary_provider_id:"bound-2", aggregation_method:"weighted_average", multi_sample_n:1,
+    });
+    await page.goto("/tasks/byok-fixture/grading-setup");
+    await expect(picker.getByRole("combobox", { name: "Reasoning effort" })).toHaveValue("low");
+    await expect(second.getByRole("combobox", { name: "Preset name" })).toHaveValue("bound-1");
+    await second.getByRole("button", { name: "Remove expert model" }).click();
+    await saveGrading.click();
+    await expect.poll(()=>gradingSelection).toMatchObject({ selected_provider_ids:["bound-2"], primary_provider_id:"bound-2", aggregation_method:"single" });
     expect(pageErrors).toEqual([]);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   });

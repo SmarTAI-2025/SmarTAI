@@ -24,7 +24,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { getAPIErrorCode, normalizeAPIError } from "@/api/client";
 import {
@@ -36,7 +36,6 @@ import {
   useUploadKBDoc,
 } from "@/api/hooks";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
-import { ProviderIcon } from "@/components/models/ProviderIcon";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
 import { RecoverableActionState } from "@/components/ui/RecoverableActionState";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -47,7 +46,7 @@ import {
   isKnowledgeStorageQuotaExceeded,
   knowledgeStorageQuotaCopy,
 } from "@/lib/knowledgeStorage";
-import { modelDisplayName, modelSecondaryLabel, sortByProvider } from "@/lib/modelPresentation";
+import { modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
 import { classifyRecoverableError, isWorkflowRevisionConflictCode } from "@/lib/taskActionGuards";
 import { canTaskBeRegraded, getSafeTaskReturnTo, getTaskGradingSetupHref } from "@/lib/taskFlow";
 import type {
@@ -60,6 +59,8 @@ import type {
   GradingSetupExpert,
 } from "@/types";
 
+// TaskGradingSetup accepts up to eight selected providers, including the primary.
+const MAX_GRADING_MODELS = 8;
 const SAMPLE_OPTIONS = [1, 2, 3, 4, 5] as const;
 
 export function GradingSetupPage() { const { taskId, jobId } = useParams(); return <GradingSetupPageForm key={`${taskId}:${jobId ?? ""}`} />; }
@@ -83,9 +84,10 @@ function GradingSetupPageForm() {
   const [saveFailure, setSaveFailure] = useState<unknown>(null);
   const [showActionHelp, setShowActionHelp] = useState(false);
   const [syncNoticeKey, setSyncNoticeKey] = useState<GradingSetupCopyKey | null>(null);
-  const [selectionNoticeKey, setSelectionNoticeKey] = useState<GradingSetupCopyKey | null>(null);
   const [savingServerKey, setSavingServerKey] = useState<string | null>(null);
-  const [applyingModel, setApplyingModel] = useState(false);
+  const [editingRow, setEditingRow] = useState<string | null>(null);
+  const [addingExpert, setAddingExpert] = useState(false);
+  const modelSelectionPending = editingRow !== null || addingExpert;
   const isSaving = saveSetup.isPending || savingServerKey !== null;
 
   const response = setupQuery.data;
@@ -95,7 +97,19 @@ function GradingSetupPageForm() {
     : null;
   const setupHref = taskId ? getTaskGradingSetupHref(taskId, returnTo ?? undefined) : null;
   const backHref = taskId ? returnTo ?? `/tasks/${taskId}/submissions` : "/";
-  const serverSetup = response?.grading_setup ?? response?.suggested_setup ?? null;
+  const pickerExperts = useMemo(() => sortByProvider(response?.available_experts ?? [])
+    .filter(expert => expert.enabled && expert.provider_kind !== "ocr")
+    .map(({ verification_status: _status, scope: _scope, ...expert }) => expert), [response?.available_experts]);
+  const canChooseModel = Boolean(connections?.length || pickerExperts.length);
+  const serverSetup = useMemo(() => {
+    if (!response) return null;
+    return response.grading_setup ?? response.suggested_setup ?? (canChooseModel ? {
+      schema_version: 1, selected_provider_ids: [], primary_provider_id: "", aggregation_method: "single",
+      expert_weights: {}, multi_sample_n: 1, knowledge_scope: response.knowledge.task_doc_count ? "all_task_docs" : "none",
+      feedback_tone: "neutral", feedback_length: "medium", feedback_language: response.default_feedback_language ?? "zh",
+      suggest_corrections: true, low_confidence_threshold: LOW_CONFIDENCE_THRESHOLD,
+    } satisfies GradingSetup : null);
+  }, [response, canChooseModel]);
   const serverKey = gradingEditorVersion(response);
 
   const serializedSetup = setup ? serializeSetup(setup) : null;
@@ -109,7 +123,7 @@ function GradingSetupPageForm() {
     if (savingServerKey !== null) return;
     if (!response || !serverKey || (appliedServerKeyRef.current === serverKey && (setup || !serverSetup))) return;
 
-    if (appliedServerKeyRef.current !== null && isDirty) {
+    if (appliedServerKeyRef.current !== null && (isDirty || modelSelectionPending)) {
       if (conflictServerKeyRef.current !== serverKey) {
         conflictServerKeyRef.current = serverKey;
         setSyncNoticeKey((current) => current ?? "serverChangedWhileEditing");
@@ -126,10 +140,10 @@ function GradingSetupPageForm() {
     initialSetupRef.current = nextSetup ? serializeSetup(nextSetup) : null;
     setActionError(null);
     if (!preserveSyncNotice) setSyncNoticeKey(null);
-    setSelectionNoticeKey(null);
-  }, [isDirty, response, serverKey, serverSetup, savingServerKey, setup]);
+    setAddingExpert(false);
+  }, [isDirty, modelSelectionPending, response, serverKey, serverSetup, savingServerKey, setup]);
 
-  const localDraft = useDraftProtection({ scope: `grading:${taskId}:${response?.task_id ?? ""}`, value: { setup, advancedOpen }, baseline: { setup: serverSetup ? cloneSetup(serverSetup) : null, advancedOpen: false }, version: savingServerKey ?? serverKey, versionsMatch: gradingDraftVersionsMatch, enabled: Boolean(response && setup), busy: isSaving, onRestore: (draft) => { setSetup(draft.setup ? cloneSetup(draft.setup) : null); setAdvancedOpen(draft.advancedOpen); } });
+  const localDraft = useDraftProtection({ scope: `grading:${taskId}:${response?.task_id ?? ""}`, value: { setup, advancedOpen }, baseline: { setup: serverSetup ? cloneSetup(serverSetup) : null, advancedOpen: false }, version: savingServerKey ?? serverKey, versionsMatch: gradingDraftVersionsMatch, enabled: Boolean(response && setup), busy: isSaving || modelSelectionPending, onRestore: (draft) => { setSetup(draft.setup ? cloneSetup(draft.setup) : null); setAdvancedOpen(draft.advancedOpen); } });
 
   const expertsById = useMemo(
     () => new Map((response?.available_experts ?? []).map((expert) => [expert.provider_id, expert])),
@@ -143,6 +157,12 @@ function GradingSetupPageForm() {
     [expertsById, setup?.selected_provider_ids],
   );
   const usesSharedPool = selectedExperts.some((expert) => expert.is_shared);
+  const selectedIds = setup?.selected_provider_ids ?? [];
+  const rowIds = addingExpert || !selectedIds.length ? [...selectedIds, ""] : selectedIds;
+  const modelsValid = selectedIds.length > 0 && selectedExperts.length === selectedIds.length
+    && selectedExperts.every(expert => expert.enabled && expert.provider_kind !== "ocr");
+  const canAddExpert = !addingExpert && !usesSharedPool && selectedIds.length < MAX_GRADING_MODELS
+    && (Boolean(connections?.length) || pickerExperts.some(expert => !expert.is_shared && !selectedIds.includes(expert.provider_id)));
   const validationMessage = setup && response
     ? validateSetup(setup, response.available_experts, response.knowledge.scope_options, locale)
     : gradingSetupText(locale, "invalidForm");
@@ -158,87 +178,45 @@ function GradingSetupPageForm() {
     : null;
   const actionDisabled = !taskId
     || !setup
-    || applyingModel || isSaving;
+    || modelSelectionPending || isSaving;
 
   function updateSetup(updater: (current: GradingSetup) => GradingSetup) {
     setActionError(null);
     setSetup((current) => current ? updater(current) : current);
   }
 
-  function toggleProvider(expert: GradingSetupExpert, checked: boolean) {
-    const selectedHasInvalidProvider = (setup?.selected_provider_ids ?? []).some((providerId) => {
-      const selectedExpert = expertsById.get(providerId);
-      return !selectedExpert?.enabled;
-    });
-    if (checked && selectedHasInvalidProvider) {
-      setSelectionNoticeKey("invalidModelsRemoved");
+  // A freshly bound API-key model may not be in the grading catalog yet.
+  async function ensureGradingModel(providerId: string) {
+    if (expertsById.get(providerId)?.enabled) return;
+    const { data } = await setupQuery.refetch({ throwOnError: true });
+    if (!data?.available_experts.some(expert => expert.provider_id === providerId && expert.enabled && expert.provider_kind !== "ocr")) {
+      throw new Error("byok_model_unavailable");
     }
-
-    updateSetup((current) => {
-      const selected = current.selected_provider_ids;
-      let nextIds: string[];
-      if (!checked) {
-        nextIds = selected.filter((providerId) => providerId !== expert.provider_id);
-      } else if (expert.is_shared) {
-        nextIds = [expert.provider_id];
-      } else {
-        nextIds = [
-          ...selected.filter((providerId) => {
-            const candidate = expertsById.get(providerId);
-            return candidate?.enabled && !candidate.is_shared;
-          }),
-          expert.provider_id,
-        ];
-        nextIds = [...new Set(nextIds)];
-      }
-      return applyProviderSelection(current, nextIds, expertsById);
-    });
   }
 
-  async function addByokModel(providerId: string) {
-    const next = await setupQuery.refetch({ throwOnError: true });
-    const fresh = next.data;
-    const freshExperts = new Map(fresh?.available_experts.map((expert) => [expert.provider_id, expert]));
-    const expert = freshExperts.get(providerId);
-    if (!expert?.enabled) throw new Error("byok_model_unavailable");
-
-    setActionError(null);
-    if (initialSetupRef.current === null && fresh?.suggested_setup) {
-      initialSetupRef.current = serializeSetup(fresh.suggested_setup);
-    }
-    setSetup((current) => {
-      const nextSetup = current ?? fresh?.suggested_setup;
-      if (!nextSetup) return current;
-      const selected = nextSetup.selected_provider_ids.filter((id) => {
-        const candidate = freshExperts.get(id);
-        return candidate?.enabled && !candidate.is_shared;
-      });
-      const sameModel = selected.find((id) => {
-        const candidate = freshExperts.get(id);
-        return candidate?.byok_connection_id === expert.byok_connection_id && candidate?.model === expert.model;
-      });
-      if (!sameModel) return applyProviderSelection(nextSetup, [...selected, providerId], freshExperts);
-      const nextIds = selected.map((id) => id === sameModel ? providerId : id);
-      const weights = nextSetup.expert_weights;
-      return applyProviderSelection({
-        ...nextSetup,
-        primary_provider_id: nextSetup.primary_provider_id === sameModel ? providerId : nextSetup.primary_provider_id,
-        expert_weights: Object.fromEntries(Object.entries(weights ?? {}).map(([id, weight]) => [id === sameModel ? providerId : id, weight])),
-      }, nextIds, freshExperts);
+  function selectModel(previousId: string, providerId: string) {
+    updateSetup(current => {
+      const ids = current.selected_provider_ids;
+      const nextIds = previousId ? ids.map(id => id === previousId ? providerId : id) : [...ids, providerId];
+      const weights = current.expert_weights;
+      const withWeights = weights && previousId in weights
+        ? { ...current, expert_weights: { ...weights, [providerId]: weights[previousId] } }
+        : current;
+      return applyProviderSelection(withWeights, nextIds, expertsById);
     });
+    if (!previousId) setAddingExpert(false);
   }
 
-  function removeMissingProvider(providerId: string) {
-    setSelectionNoticeKey("invalidModelRemoved");
-    updateSetup((current) => applyProviderSelection(
-      current,
-      current.selected_provider_ids.filter((selectedId) => selectedId !== providerId),
-      expertsById,
-    ));
+  function removeExpert(providerId: string) {
+    if (!providerId) {
+      setAddingExpert(false);
+      return;
+    }
+    updateSetup(current => applyProviderSelection(current, current.selected_provider_ids.filter(id => id !== providerId), expertsById));
   }
 
   async function handleSubmit() {
-    if (isSaving || applyingModel) return;
+    if (isSaving || modelSelectionPending) return;
     setSaveFailure(null);
     if (!taskId || !response || !setup || validationMessage || saveBlockingIssue) {
       setActionError(validationMessage ?? startBlockingMessage ?? gradingSetupText(locale, "invalidForm"));
@@ -305,11 +283,7 @@ function GradingSetupPageForm() {
         ) : setupQuery.isError ? (
           <RecoverableActionState info={classifyRecoverableError(setupQuery.error, { locale, taskId })} locale={locale} workflowRecovery={{ retry: { onClick: () => void setupQuery.refetch() }, configurationHref: backHref }} />
         ) : response && !setup ? (
-          connections?.length ? <ByokModelSelect
-            id="grading-initial-byok" locale={locale} connections={connections}
-            experts={response.available_experts.filter(e => e.enabled && !e.is_shared).map(({verification_status: _status, scope: _scope, ...expert}) => expert)}
-            onApplyingChange={setApplyingModel} onChange={addByokModel}
-          /> : <ModelRequiredState
+          <ModelRequiredState
             locale={locale}
             setupHref={setupHref ?? `/tasks/${taskId}/grading-setup`}
             backHref={backHref}
@@ -335,22 +309,44 @@ function GradingSetupPageForm() {
                   <Link to={`/settings/byok?returnTo=${encodeURIComponent(setupHref ?? `/tasks/${taskId}/grading-setup`)}`} className="mb-2 inline-flex text-sm font-semibold text-primary underline underline-offset-2">
                     {gradingSetupText(locale, "configureModels")}
                   </Link>
-                  {connections?.length ? <div className="mb-3">
-                    <ByokModelSelect
-                      id="grading-byok" locale={locale} connections={connections}
-                      experts={response.available_experts.filter(e => e.enabled && !e.is_shared).map(({verification_status: _status, scope: _scope, ...expert}) => expert)}
-                      onApplyingChange={setApplyingModel} onChange={addByokModel}
-                    />
-                  </div> : null}
-                  <ModelSection
-                    locale={locale}
-                    experts={response.available_experts.filter((expert) =>
-                      !connections?.length || !expert.byok_connection_id || setup.selected_provider_ids.includes(expert.provider_id),
-                    )}
-                    setup={setup}
-                    onToggleProvider={toggleProvider}
-                    onRemoveMissingProvider={removeMissingProvider}
-                    onPrimaryChange={(providerId) => updateSetup((current) => ({ ...current, primary_provider_id: providerId }))}
+                  {rowIds.map((providerId, index) => {
+                    const primary = index === 0;
+                    const rowKey = primary ? "grading-byok" : `grading-byok-${index}`;
+                    const expert = expertsById.get(providerId);
+                    const unavailable = providerId && (!expert?.enabled || expert.provider_kind === "ocr");
+                    const locked = editingRow !== null && editingRow !== rowKey;
+                    return <fieldset key={rowKey} disabled={locked} className="mb-3 min-w-0">
+                      <legend className="mb-1 text-[14px] font-semibold text-foreground">
+                        {primary ? gradingSetupText(locale, "primaryModel") : `${gradingSetupText(locale, "expertModel")} ${index}`}
+                      </legend>
+                      {unavailable && <p className="mb-1 text-xs text-danger">
+                        {expert ? modelDisplayName(expert) : gradingSetupText(locale, "invalidModelTitle")}
+                      </p>}
+                      <ByokModelSelect
+                        id={rowKey}
+                        locale={locale} connections={connections ?? []}
+                        experts={rowIds.length === 1 ? pickerExperts : pickerExperts.filter(candidate => !candidate.is_shared)}
+                        excludedProviderIds={selectedIds.filter(id => id !== providerId)}
+                        value={providerId}
+                        beforeApply={ensureGradingModel}
+                        onApplyingChange={pending => setEditingRow(current => pending ? rowKey : current === rowKey ? null : current)}
+                        onChange={id => selectModel(providerId, id)}
+                      />
+                      {!primary && <button type="button" onClick={() => removeExpert(providerId)}
+                        className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground hover:text-danger">
+                        <Trash2 aria-hidden="true" className="h-4 w-4" />{gradingSetupText(locale, "removeExpert")}
+                      </button>}
+                    </fieldset>;
+                  })}
+                  {usesSharedPool && <p className="text-xs text-muted-foreground">{gradingSetupText(locale, "sharedPoolRestriction")}</p>}
+                  {canAddExpert && (
+                    <button type="button" disabled={modelSelectionPending || !modelsValid}
+                      onClick={() => setAddingExpert(true)}
+                      className="inline-flex h-9 items-center rounded-[8px] border bg-card px-3 text-sm font-semibold text-foreground hover:bg-muted disabled:opacity-50">
+                      {gradingSetupText(locale, "addExpert")}
+                    </button>
+                  )}
+                  <AggregationSection locale={locale} experts={response.available_experts} setup={setup}
                     onAggregationChange={(aggregationMethod) => updateSetup((current) => ({ ...current, aggregation_method: aggregationMethod, multi_sample_n: 1 }))}
                     onWeightsChange={(expertWeights) => updateSetup((current) => ({ ...current, expert_weights: expertWeights }))}
                   />
@@ -382,7 +378,6 @@ function GradingSetupPageForm() {
 
             <div className="shrink-0 space-y-1.5" aria-live="polite">
               {syncNoticeKey ? <p className="mt-2 rounded-[6px] bg-amber-50 px-3 py-1.5 text-[11px] leading-4 text-amber-800 dark:bg-amber-950/20 dark:text-amber-200">{gradingSetupText(locale, syncNoticeKey)}</p> : null}
-              {selectionNoticeKey ? <p className="mt-2 rounded-[6px] bg-blue-50 px-3 py-1.5 text-[11px] leading-4 text-primary dark:bg-blue-950/20">{gradingSetupText(locale, selectionNoticeKey)}</p> : null}
               {validationMessage ? <p role="alert" className="mt-2 text-[11px] leading-4 text-danger">{validationMessage}</p> : null}
               {startBlockingMessage && startBlockingMessage !== validationMessage ? (
                 <p role="status" className="mt-2 rounded-[6px] bg-amber-50 px-3 py-1.5 text-[11px] leading-4 text-amber-800 dark:bg-amber-950/20 dark:text-amber-200">
@@ -431,12 +426,9 @@ function GradingSetupPageForm() {
               navigate(`/tasks/${taskId}`);
               return;
             }
-            const invalidModels = !selectedExperts.length
-              || selectedExperts.some((expert) => !expert.enabled || expert.provider_kind === "ocr")
-              || selectedExperts.length !== setup?.selected_provider_ids.length;
-            if (!invalidModels) setAdvancedOpen(true);
+            if (modelsValid) setAdvancedOpen(true);
             window.requestAnimationFrame(() => {
-              const target = document.getElementById(invalidModels ? "grading-model-selection" : "grading-strategy-settings");
+              const target = document.getElementById(modelsValid ? "grading-strategy-settings" : "grading-model-selection");
               target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
               target?.focus();
             });
@@ -447,150 +439,60 @@ function GradingSetupPageForm() {
   );
 }
 
-function ModelSection({
-  locale,
-  experts,
-  setup,
-  onToggleProvider,
-  onRemoveMissingProvider,
-  onPrimaryChange,
-  onAggregationChange,
-  onWeightsChange,
+function AggregationSection({
+  locale, experts, setup, onAggregationChange, onWeightsChange,
 }: {
   locale: Locale;
   experts: GradingSetupExpert[];
   setup: GradingSetup;
-  onToggleProvider: (expert: GradingSetupExpert, checked: boolean) => void;
-  onRemoveMissingProvider: (providerId: string) => void;
-  onPrimaryChange: (providerId: string) => void;
   onAggregationChange: (method: GradingAggregationMethod) => void;
   onWeightsChange: (weights: Record<string, number>) => void;
 }) {
-  const selectedSet = new Set(setup.selected_provider_ids);
-  const knownProviderIds = new Set(experts.map((expert) => expert.provider_id));
-  const missingProviderIds = setup.selected_provider_ids.filter((providerId) => !knownProviderIds.has(providerId));
-  const hasMultiple = setup.selected_provider_ids.length > 1;
-
+  if (setup.selected_provider_ids.length < 2) return null;
   return (
-    <fieldset className="min-w-0">
-      <legend className="text-[14px] font-semibold leading-5 text-foreground">{gradingSetupText(locale, "modelsTitle")}</legend>
-      <p className="sr-only">{gradingSetupText(locale, "modelsDescription")}</p>
-      <div className="mt-2 max-h-[156px] overflow-y-auto overscroll-contain rounded-[8px] border">
-        <ul className="divide-y">
-          {sortByProvider(experts).map((expert) => {
-            const selected = selectedSet.has(expert.provider_id);
-            const disabled = (!expert.enabled || expert.provider_kind === "ocr") && !selected;
-            const label = modelDisplayName(expert);
-            const secondaryLabel = modelSecondaryLabel(expert);
-            return (
-              <li key={expert.provider_id} className={cn(
-                "flex min-h-[68px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 sm:flex-nowrap",
-                selected && !expert.enabled && "bg-red-50/70 dark:bg-red-950/15",
-              )}>
-                <input
-                  id={`grading-expert-${expert.provider_id}`}
-                  type="checkbox"
-                  checked={selected}
-                  disabled={disabled}
-                  onChange={(event) => onToggleProvider(expert, event.target.checked)}
-                  className="h-5 w-5 shrink-0 rounded-[5px] border-border accent-primary disabled:opacity-45"
-                />
-                <ProviderIcon
-                  providerType={expert.provider_type}
-                  className={cn(!selected && "grayscale opacity-65")}
-                />
-                <label htmlFor={`grading-expert-${expert.provider_id}`} className={cn("min-w-0 flex-1 cursor-pointer", disabled && "cursor-not-allowed opacity-55")}>
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-[14px] font-semibold leading-5 text-foreground" title={label}>{label}</span>
-                    {expert.is_shared ? <span className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-[12px] font-semibold text-primary dark:bg-blue-950/30">{gradingSetupText(locale, "sharedModel")}</span> : null}
-                  </span>
-                  <span className="mt-0.5 block truncate text-[13px] leading-5 text-muted-foreground">
-                    {secondaryLabel} · {gradingSetupText(locale, expert.enabled ? "enabledConfiguration" : "disabledConfiguration")}
-                  </span>
-                  {expert.provider_kind === "ocr" ? <span className="block text-xs text-warning">{gradingSetupText(locale, "ocrGradingUnsupported")}</span> : null}
-                </label>
-                {hasMultiple && selected && expert.enabled ? (
-                  <label className="flex shrink-0 items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
-                    <input type="radio" name="primary-grading-model" checked={setup.primary_provider_id === expert.provider_id} onChange={() => onPrimaryChange(expert.provider_id)} className="h-4 w-4 accent-primary" />
-                    {gradingSetupText(locale, "primaryModel")}
-                  </label>
-                ) : !hasMultiple && selected && expert.enabled ? (
-                  <div className="flex w-full items-center gap-4 pl-8 sm:w-auto sm:pl-0">
-                    <span className="inline-flex h-10 min-w-[150px] items-center justify-between gap-4 rounded-[8px] border bg-background px-3 text-[13px] font-semibold text-foreground">
-                      {gradingSetupText(locale, "singleMethod")}
-                      <ChevronDown aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
-                    </span>
-                    <span className="hidden whitespace-nowrap text-[13px] text-muted-foreground md:inline">{gradingSetupText(locale, "singleMethodDescription")}</span>
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-          {missingProviderIds.map((providerId, index) => (
-            <li key={providerId} className="flex min-h-[46px] items-center gap-3 bg-red-50/70 px-3 py-1.5 dark:bg-red-950/15">
-              <input
-                id={`missing-grading-expert-${index}`}
-                type="checkbox"
-                checked
-                onChange={() => onRemoveMissingProvider(providerId)}
-                className="h-5 w-5 shrink-0 rounded-[5px] border-border accent-primary"
-              />
-              <label htmlFor={`missing-grading-expert-${index}`} className="min-w-0 flex-1 cursor-pointer">
-                <span className="block truncate text-[14px] font-semibold text-danger">{gradingSetupText(locale, "invalidModelTitle")}</span>
-                <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{gradingSetupText(locale, "invalidModelDescription")}</span>
-              </label>
-            </li>
-          ))}
-        </ul>
+    <div className="mt-3">
+      <p className="text-[14px] font-semibold text-foreground">{gradingSetupText(locale, "aggregationTitle")}</p>
+      <div className="mt-2 grid gap-3 sm:grid-cols-2">
+        <ChoiceButton
+          active={setup.aggregation_method === "weighted_average"}
+          title={gradingSetupText(locale, "weightedMethod")}
+          description={gradingSetupText(locale, "weightedDescription")}
+          onClick={() => onAggregationChange("weighted_average")}
+        />
+        <ChoiceButton
+          active={setup.aggregation_method === "judge_agent"}
+          title={gradingSetupText(locale, "judgeMethod")}
+          description={gradingSetupText(locale, "judgeDescription")}
+          badge={gradingSetupText(locale, "extraCall")}
+          badgeTone="warning"
+          onClick={() => onAggregationChange("judge_agent")}
+        />
       </div>
-      <p className="sr-only">{gradingSetupText(locale, "providerStatusNote")}</p>
-
-      {hasMultiple ? (
-        <div className="mt-3">
-          <p className="text-[14px] font-semibold text-foreground">{gradingSetupText(locale, "aggregationTitle")}</p>
-          <div className="mt-2 grid gap-3 sm:grid-cols-2">
-            <ChoiceButton
-              active={setup.aggregation_method === "weighted_average"}
-              title={gradingSetupText(locale, "weightedMethod")}
-              description={gradingSetupText(locale, "weightedDescription")}
-              onClick={() => onAggregationChange("weighted_average")}
-            />
-            <ChoiceButton
-              active={setup.aggregation_method === "judge_agent"}
-              title={gradingSetupText(locale, "judgeMethod")}
-              description={gradingSetupText(locale, "judgeDescription")}
-              badge={gradingSetupText(locale, "extraCall")}
-              badgeTone="warning"
-              onClick={() => onAggregationChange("judge_agent")}
-            />
-          </div>
-          <div className="mt-3 rounded-[8px] border bg-background px-4 py-3">
-            <p className="text-[13px] font-semibold text-foreground">{gradingSetupText(locale, "weightsDefault")}</p>
-            <p className="mt-1 text-[12px] leading-5 text-muted-foreground">{gradingSetupText(locale, "weightsHint")}</p>
-            <label className="mt-3 flex items-center gap-2 text-[13px] font-medium text-foreground">
-              <input type="checkbox" className="h-4 w-4 accent-primary"
-                checked={Object.keys(setup.expert_weights ?? {}).length > 0}
-                onChange={(event) => onWeightsChange(event.target.checked ? Object.fromEntries(setup.selected_provider_ids.map(id => [id, 1])) : {})} />
-              {gradingSetupText(locale, "customWeights")}
-            </label>
-            {Object.keys(setup.expert_weights ?? {}).length > 0 ? <div className="mt-2 space-y-2">
-              <p className="text-[12px] leading-5 text-muted-foreground">{gradingSetupText(locale, "customWeightsHint")}</p>
-              {setup.selected_provider_ids.map(id => {
-                const expert = experts.find(item => item.provider_id === id);
-                return <label key={id} className="flex min-w-0 items-center justify-between gap-3 text-[13px]">
-                  <span className="min-w-0 truncate text-foreground">{expert ? modelDisplayName(expert) : (locale === "zh-CN" ? "已失效模型" : "Unavailable model")}</span>
-                  <input type="number" min="0" step="any" inputMode="decimal"
-                    aria-label={`${expert ? modelDisplayName(expert) : (locale === "zh-CN" ? "已失效模型" : "Unavailable model")} ${gradingSetupText(locale, "modelWeight")}`}
-                    value={setup.expert_weights?.[id] || ""}
-                    onChange={(event) => onWeightsChange({ ...setup.expert_weights, [id]: Number(event.target.value) })}
-                    className="h-9 w-24 shrink-0 rounded-[8px] border bg-card px-3 text-right text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
-                </label>;
-              })}
-            </div> : null}
-          </div>
-        </div>
-      ) : null}
-    </fieldset>
+      <div className="mt-3 rounded-[8px] border bg-background px-4 py-3">
+        <p className="text-[13px] font-semibold text-foreground">{gradingSetupText(locale, "weightsDefault")}</p>
+        <p className="mt-1 text-[12px] leading-5 text-muted-foreground">{gradingSetupText(locale, "weightsHint")}</p>
+        <label className="mt-3 flex items-center gap-2 text-[13px] font-medium text-foreground">
+          <input type="checkbox" className="h-4 w-4 accent-primary"
+            checked={Object.keys(setup.expert_weights ?? {}).length > 0}
+            onChange={(event) => onWeightsChange(event.target.checked ? Object.fromEntries(setup.selected_provider_ids.map(id => [id, 1])) : {})} />
+          {gradingSetupText(locale, "customWeights")}
+        </label>
+        {Object.keys(setup.expert_weights ?? {}).length > 0 ? <div className="mt-2 space-y-2">
+          <p className="text-[12px] leading-5 text-muted-foreground">{gradingSetupText(locale, "customWeightsHint")}</p>
+          {setup.selected_provider_ids.map(id => {
+            const expert = experts.find(item => item.provider_id === id);
+            return <label key={id} className="flex min-w-0 items-center justify-between gap-3 text-[13px]">
+              <span className="min-w-0 truncate text-foreground">{expert ? modelDisplayName(expert) : (locale === "zh-CN" ? "已失效模型" : "Unavailable model")}</span>
+              <input type="number" min="0" step="any" inputMode="decimal"
+                aria-label={`${expert ? modelDisplayName(expert) : (locale === "zh-CN" ? "已失效模型" : "Unavailable model")} ${gradingSetupText(locale, "modelWeight")}`}
+                value={setup.expert_weights?.[id] || ""}
+                onChange={(event) => onWeightsChange({ ...setup.expert_weights, [id]: Number(event.target.value) })}
+                className="h-9 w-24 shrink-0 rounded-[8px] border bg-card px-3 text-right text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
+            </label>;
+          })}
+        </div> : null}
+      </div>
+    </div>
   );
 }
 
@@ -1058,8 +960,13 @@ function CenteredState({ title, description, action }: { title: string; descript
 }
 
 function cloneSetup(setup: GradingSetup): GradingSetup {
-  const current = { ...setup };
-  return { ...current, low_confidence_threshold: LOW_CONFIDENCE_THRESHOLD, selected_provider_ids: [...setup.selected_provider_ids], ...(setup.expert_weights ? { expert_weights: { ...setup.expert_weights } } : {}) };
+  // Older setups stored the primary independently of the selected order.
+  const ids = setup.selected_provider_ids;
+  const ordered = ids.includes(setup.primary_provider_id)
+    ? [setup.primary_provider_id, ...ids.filter(id => id !== setup.primary_provider_id)]
+    : [...ids];
+  return { ...setup, low_confidence_threshold: LOW_CONFIDENCE_THRESHOLD, selected_provider_ids: ordered,
+    ...(setup.expert_weights ? { expert_weights: { ...setup.expert_weights } } : {}) };
 }
 
 function serializeSetup(setup: GradingSetup): string {
@@ -1072,9 +979,6 @@ function applyProviderSelection(
   expertsById: ReadonlyMap<string, GradingSetupExpert>,
 ): GradingSetup {
   const nextIds = [...new Set(providerIds)];
-  const primaryProviderId = nextIds.includes(current.primary_provider_id)
-    ? current.primary_provider_id
-    : nextIds[0] ?? "";
   const aggregationMethod = nextIds.length <= 1
     ? "single"
     : current.aggregation_method === "single"
@@ -1085,7 +989,7 @@ function applyProviderSelection(
   return {
     ...current,
     selected_provider_ids: nextIds,
-    primary_provider_id: primaryProviderId,
+    primary_provider_id: nextIds[0] ?? "",
     aggregation_method: aggregationMethod,
     expert_weights: nextIds.length > 1 && Object.keys(current.expert_weights ?? {}).length > 0
       ? Object.fromEntries(nextIds.map(id => [id, current.expert_weights?.[id] ?? 1])) : {},

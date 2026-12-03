@@ -110,6 +110,8 @@ export function ModelFields({ connection, choice, experts, locale, onChoose, onR
 interface Props {
   id: string; locale: Locale; connections: ByokConnection[]; experts?: ExpertConfig[]; value?: string;
   disabled?: boolean; allowEmpty?: boolean; placeholder?: string;
+  excludedProviderIds?: string[];
+  beforeApply?: (providerId: string) => Promise<void>;
   onApplyingChange?: (pending:boolean) => void;
   onChange: (id:string) => void | Promise<void>;
 }
@@ -122,11 +124,13 @@ function initialSelection(selected?:ExpertConfig):Selection {
 }
 
 export function ByokModelSelect({id, locale, connections, experts=[], value, disabled, allowEmpty,
-  placeholder, onChange, onApplyingChange}: Props) {
+  placeholder, onChange, onApplyingChange, excludedProviderIds = [], beforeApply}: Props) {
   const zh = locale === "zh-CN";
   const selected = experts.find(e => e.provider_id === value);
+  const presets = experts.filter(e => e.enabled && !excludedProviderIds.includes(e.provider_id)
+    && (!e.byok_connection_id || e.byok_saved_preset !== false));
   const [draft,setDraft] = useState<Selection>(() => selected ? initialSelection(selected)
-    : {...initialSelection(), mode:experts.length ? "preset" : "key"});
+    : {...initialSelection(), mode:presets.length || !connections.length ? "preset" : "key"});
   const [error,setError] = useState<string|null>(null);
   const [saving,setSaving] = useState(false);
   const version = useRef(0);
@@ -147,7 +151,6 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     setDraft(initialSelection(selected)); setSaving(false); setError(null); pending.current?.(false);
   },[value, selected?.provider_id]);
   const bind = useBindByokModel();
-  const presets = experts.filter(e => e.enabled && (!e.byok_connection_id || e.byok_saved_preset !== false));
   const connection = connections.find(c => c.id === draft.connectionId);
   const fixed = experts.find(e => e.provider_id === draft.presetId);
   function change(next:Selection, complete=false, direct?:string) {
@@ -164,6 +167,14 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
         const result = direct ?? match?.provider_id ?? (await bind.mutateAsync({connectionId:next.connectionId,
           model:next.model.trim(), effort:next.effort || null})).provider_id;
         if (rev !== version.current) return;
+        if (excludedProviderIds.includes(result)) {
+          setError(zh ? "该模型配置已在另一行使用，请选择其他配置。" : "Another row already uses this model configuration. Choose a different one.");
+          return;
+        }
+        if (beforeApply) {
+          await beforeApply(result);
+          if (rev !== version.current) return;
+        }
         const update = writer.current.catch(() => {}).then(async () => {
           if (rev !== version.current) return;
           applied.current = result;
@@ -184,7 +195,7 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
       <label className="grid min-w-0 gap-1 text-xs">{zh ? "选择方式" : "Select by"}
         <select className={selectStyle} value={draft.mode} onChange={e => change({...initialSelection(),mode:e.target.value as Selection["mode"]})}>
-          <option value="key">{zh ? "API 密钥" : "API key"}</option>
+          <option value="key" disabled={!connections.length}>{zh ? "API 密钥" : "API key"}</option>
           <option value="preset">{zh ? "模型配置" : "Model preset"}</option>
         </select>
       </label>
@@ -203,7 +214,10 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
         </select>
       </label>
       {connection ? <ModelFields locale={locale} connection={connection} choice={draft} experts={experts}
-        onChoose={(choice,complete)=>change({...draft,...choice},complete)} /> : fixed && draft.mode==="preset" ? <>
+        onChoose={(choice,complete) => {
+          const leavesPreset = draft.mode === "preset" && (choice.model !== fixed?.model || choice.effort !== (fixed.reasoning_effort ?? ""));
+          change(leavesPreset ? { ...draft, ...choice, mode: "key", presetId: "" } : { ...draft, ...choice }, complete);
+        }} /> : fixed && draft.mode==="preset" ? <>
         <label className="grid gap-1 text-xs">{zh ? "模型 ID" : "Model ID"}<input className={selectStyle} value={fixed.model} readOnly /></label>
         <label className="grid gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}<select className={selectStyle}
           value={fixed.provider_id} onChange={e=>{const p=presets.find(x=>x.provider_id===e.target.value);if(p)change(initialSelection(p),true,p.provider_id);}}>

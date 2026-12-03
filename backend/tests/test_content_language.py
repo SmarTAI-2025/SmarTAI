@@ -28,6 +28,7 @@ def test_first_entry_default_is_durable_and_does_not_save_or_overwrite_grading(l
     assert client.put(path, json={"language": opposite}).json() == {"language": language}
     response = client.get(f"/tasks/{task_id}/grading-setup").json()
     assert response["suggested_setup"]["feedback_language"] == language
+    assert response["default_feedback_language"] == language
     assert response["grading_setup"] is None
     assert response["workflow_revision"] == workflow.workflow_revision
     # A later explicit feedback choice remains independent of generation defaults.
