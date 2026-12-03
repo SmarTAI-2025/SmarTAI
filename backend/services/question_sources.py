@@ -192,13 +192,9 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
             text = await text_reader(content, filename, purpose=purpose, reporter=reporter)
         return QuestionSourceRead(text, stored_file_id=stored_file_id)
     total_pages = None
-    formula_panel_scan = False
     if media_type == "application/pdf":
         index = await read_pdf_evidence(content, PdfIndexRequest(window_pages=1), progress=reporter, wait_for_slot=True)
         total_pages = index.total_pages
-        formula_panel_scan = purpose == "problems" and any(
-            getattr(getattr(page, "observation", None), "formula_panels", ()) for page in getattr(index, "pages", ())
-        )
         if scope.pages and max(scope.pages) > index.total_pages:
             raise RecognitionError("question_source_pages_out_of_range")
     if not allow_vision and media_type.startswith("image/"):
@@ -220,12 +216,9 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
     # the teacher's target IDs. Never silently truncate an explicit page range.
     locate_targets = bool(scope.targets) and len(scope.pages) <= 24
     policy = RecognitionPolicyV1(allow_native_fallback=allow_vision, execution_scope=execution_scope)
-    if purpose == "submissions" and media_type == "application/pdf":
-        from backend.recognition.submission_fraction import POLICY as SUBMISSION_FORMULA_POLICY
-        policy.version = SUBMISSION_FORMULA_POLICY
-    elif formula_panel_scan and (locate_targets or total_pages == 1):
-        from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
-        policy.version = PRINTED_FORMULA_POLICY
+    if purpose in {"problems","submissions"} and allow_vision:
+        from backend.recognition.math_regions import POLICY
+        policy.version = POLICY
     request = RecognitionReadRequestV1(
         source=source, purpose=purpose, scope="targets" if locate_targets else "pages" if scope.pages else "document",
         targets=scope.targets if locate_targets else [], pages=[] if locate_targets else scope.pages,

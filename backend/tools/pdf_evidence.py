@@ -340,7 +340,11 @@ def decode_image_payload(result: ImagePreparedResult) -> bytes:
     return decode_pdf_payload(result)
 
 
-def recognition_page_render(page: PdfDetailPage, region: Region, purpose: str) -> PdfRenderRequest:
+def recognition_page_render(page: PdfDetailPage, region: Region, purpose: str, *, math_crop=False) -> PdfRenderRequest:
+    if math_crop:
+        width = page.width_points * (region[2] - region[0])
+        height = page.height_points * (region[3] - region[1])
+        return PdfRenderRequest(page_number=page.page_number, region=region, scale=fit_full_page_scale(width,height,4))
     request = PdfRenderRequest(page_number=page.page_number, region=region)
     if purpose == "problems" and region in [panel.as_tuple() for panel in page.observation.formula_panels]:
         width = page.width_points * (region[2] - region[0])

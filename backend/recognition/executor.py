@@ -17,7 +17,7 @@ from backend.recognition.budget import RecognitionBudget
 from backend.recognition.engine import EngineReadInputV1, RecognitionEngine
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.formula_focus import FormulaWindow, FormulaView, make_window
-from backend.recognition import submission_fraction
+from backend.recognition import submission_fraction, math_regions
 from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
 from backend.recognition.models import (
     Code, EvidenceModel, NormalizedRegionV1, RecognitionCandidateV1,
@@ -163,6 +163,14 @@ class RecognitionReadBatchV1(EvidenceModel):
             raise ValueError("all requested pages need an outcome")
         if self.formula_windows or self.submission_views:
             self._validate_formula_views()
+        for decision in self.plan.decisions:
+            if decision.math_regions:
+                primary = next((u for u in self.units if u.page_numbers==[decision.page_number]
+                                and u.region==NormalizedRegionV1()),None)
+                if (primary is None or not math_regions.successful(primary.candidate) or self.plan.policy.version!=math_regions.POLICY or primary.submission_may_exist
+                        or any(not any(h.region==r and math_regions.interval(primary.candidate.text,h.quote)
+                                       for h in primary.candidate.math_regions) for r in decision.math_regions)):
+                    raise ValueError("math crop lacks its successful whole-page source")
         self._validate_accounting()
         planned = {(page.page_number, page.input_mode, region.as_tuple())
                    for page in self.plan.decisions for region in page.regions}
@@ -192,13 +200,13 @@ class RecognitionReadBatchV1(EvidenceModel):
             size = whole_page_render_size(page.width_points, page.height_points, scale=command.scale, region=command.region)
             view.check_geometry(unit.region, size)
 
-        if self.submission_views and (self.plan.purpose != "submissions" or self.plan.policy.version != submission_fraction.POLICY):
+        if self.submission_views and (self.plan.purpose != "submissions" or self.plan.policy.version not in {submission_fraction.POLICY,math_regions.POLICY}):
             raise ValueError("unexpected handwritten formula views")
         for unit_id, view in self.submission_views.items():
             check(units.get(unit_id), view)
             if units[unit_id].region != NormalizedRegionV1():
                 raise ValueError("handwritten formula requires its full page")
-        if self.formula_windows and (self.plan.purpose != "problems" or self.plan.policy.version != PRINTED_FORMULA_POLICY):
+        if self.formula_windows and (self.plan.purpose != "problems" or self.plan.policy.version not in {PRINTED_FORMULA_POLICY,math_regions.POLICY}):
             raise ValueError("unexpected printed formula windows")
         for window in self.formula_windows:
             parent, whole = units.get(window.panel_id), units.get(window.whole_id)
@@ -238,7 +246,7 @@ async def read_pdf_plan(
     progress: ProgressReporter | None = None,
     budget: RecognitionBudget | None = None,
     local_reader: RecognitionLocalEvidenceReader | None = None,
-    call_session=None,
+    call_session=None, math_admission=None,
 ) -> RecognitionReadBatchV1:
     """Read a bounded, owner-authorized PDF batch, preserving both evidence paths.
 
@@ -325,7 +333,10 @@ checks here do not replace the caller's storage ACL and operation lease.
                 else:
                     calls.extend(([page.page_number], region, page.input_mode) for region in page.regions)
 
+        decisions = {d.page_number:d for d in visual}
         for numbers, region, mode in calls:
+            decision = decisions[numbers[0]]
+            math_read = math_regions.mode(plan,decision,region)
             budget.remaining("read")
             if len(units) >= min(plan.initial_calls, plan.policy.max_initial_calls, plan.policy.max_calls):
                 raise RecognitionError("recognition_budget_exhausted")
@@ -333,12 +344,14 @@ checks here do not replace the caller's storage ACL and operation lease.
                 raise RecognitionError("recognition_route_changed")
             token_limit = budget.output_limit(8192 if plan.purpose == "submissions"
                                               and plan.policy.version == "submission-truncated-page-v1" else 4096)
+            if math_read == "crop":
+                token_limit = budget.output_limit(8192)
             if mode == "document":
                 rendered = await pdf_read(PdfPagesRequest(operation="export_pages", pages=numbers))
                 if not isinstance(rendered, PdfExportResult):
                     raise RecognitionError("recognition_response_invalid")
             else:
-                command = recognition_page_render(by_number[numbers[0]], region.as_tuple(), plan.purpose)
+                command = recognition_page_render(by_number[numbers[0]], region.as_tuple(), plan.purpose, math_crop=math_read == "crop")
                 try:
                     rendered = await pdf_read(command)
                 except PdfEvidenceError as exc:
@@ -349,7 +362,7 @@ checks here do not replace the caller's storage ACL and operation lease.
                     raise RecognitionError("recognition_response_invalid")
             payload = decode_pdf_payload(rendered)
             request = EngineReadInputV1(
-                purpose=plan.purpose, input_mode=mode, page_number=numbers[0], region=region,
+                math_read="crop" if math_read == "crop" else None, purpose=plan.purpose, input_mode=mode, page_number=numbers[0], region=region,
                 document_pages=numbers if mode == "document" else [],
                 content_type=rendered.content_type, payload=payload, max_output_tokens=token_limit,
             )
@@ -364,6 +377,8 @@ checks here do not replace the caller's storage ACL and operation lease.
                 call_session=call_session,
             )
             candidate = outcome.candidate
+            if math_read == "index" and math_regions.successful(candidate) and not outcome.submission_may_exist:
+                candidate = candidate.model_copy(update={"math_regions": math_regions.source_rows(payload, candidate.text, by_number[numbers[0]].native_text)})
             units.append(ReadUnitV1(
                 unit_id=f"u{len(units):04d}", page_numbers=numbers, region=region,
                 input_mode=mode, payload_sha256=hashlib.sha256(payload).hexdigest(), payload_bytes=len(payload),
@@ -376,12 +391,15 @@ checks here do not replace the caller's storage ACL and operation lease.
                 if error:
                     stops.append(error)
                     break
+            if math_read == "index" and not outcome.submission_may_exist:
+                for extra in await math_regions.extend_plan(plan,decision,candidate,math_admission):
+                    calls.append((numbers,extra,"page_image"))
             if (plan.policy.enable_repair and plan.policy.max_patches and capabilities.semantic_repair
                     and capabilities.response_recheck and capabilities.region_reads and mode == "page_image"
                     and candidate.status == "ok" and candidate.finish_reason not in {"length", "refused"}
                     and not candidate.warning_codes and not outcome.submission_may_exist):
                 detail = by_number[numbers[0]]
-                if (plan.policy.version == PRINTED_FORMULA_POLICY and plan.purpose == "problems"
+                if (plan.policy.version in {PRINTED_FORMULA_POLICY,math_regions.POLICY} and plan.purpose == "problems"
                         and plan.policy.max_patches >= 2 and region in detail.observation.formula_panels):
                     whole = next((u for u in units if u.page_numbers == numbers and u.region == NormalizedRegionV1()
                                   and u.candidate.status == "ok" and not u.candidate.warning_codes
@@ -390,7 +408,7 @@ checks here do not replace the caller's storage ACL and operation lease.
                         window = make_window(whole, units[-1], payload)
                         if window:
                             formula_windows.append(window)
-                elif (plan.policy.version == submission_fraction.POLICY and plan.purpose == "submissions"
+                elif (plan.policy.version in {submission_fraction.POLICY,math_regions.POLICY} and plan.purpose == "submissions"
                       and region == NormalizedRegionV1()):
                     view = submission_fraction.chain_view(units[-1], payload, detail.native_text)
                     if view:

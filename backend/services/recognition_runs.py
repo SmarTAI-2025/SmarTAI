@@ -314,7 +314,7 @@ class _GuardedCalls(RecognitionCallService):
         checkpoint = authorize_dispatch(
             ctx.checkpoint, kind=options["kind"], identity_key=identity.key, region_keys=region_keys,
             max_output_tokens=request.max_output_tokens, policy=ctx.policy,
-            capabilities=ctx.capabilities, now=ctx.clock(),
+            capabilities=ctx.capabilities, now=ctx.clock(), math_crop=getattr(request, "math_read", None) == "crop",
         )
         # A failed or cancelled checkpoint write never reaches provider dispatch.
         await ctx.write(checkpoint)
@@ -380,6 +380,8 @@ class RecognitionRunService:
                 continue
             checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
             for call in checkpoint.calls:
+                if call.math_crop:
+                    counts.setdefault("math_regions", []).extend(call.region_keys)
                 if call.kind in counts:
                     counts[call.kind] += 1
         return counts

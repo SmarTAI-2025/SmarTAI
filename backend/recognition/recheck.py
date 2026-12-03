@@ -71,7 +71,7 @@ def _records(raw):
 
 def _pdf_recheck_render(raw, context):
     page = next(page for page in raw.read_batch.pages if page.page_number == context.page_number)
-    command = recognition_page_render(page, context.region.as_tuple(), raw.request.purpose)
+    command = recognition_page_render(page, context.region.as_tuple(), raw.request.purpose, math_crop=context.formula_view=="math_region" and any(context.region in d.math_regions for d in raw.read_batch.plan.decisions if d.page_number == page.page_number))
     preparation = "pdf_render_scale_2" if command.scale == 2 else "pdf_render_fitted"
     return page, command, preparation
 
@@ -92,7 +92,7 @@ def _validate_image(raw, target, unit, image):
     if (image.source_sha256 != raw.request.source.input_sha256
             or image.page_number != target.context.page_number or image.region != target.context.region):
         raise ValueError("recheck image must retain its source page and exact region")
-    if target.context.formula_view:
+    if target.context.formula_view in {"focus","confirm","handwritten"}:
         parent, view = _focused_view(raw, target)
         x0,y0,x1,y1 = view.box
         if (image.preparation != "formula_window" or view.region != image.region or image.payload_sha256 != view.sha256
@@ -242,6 +242,61 @@ def _apply_printed_view(page, span, call, first_witness, failed_storage):
             unresolved_codes=_codes([*span.issues,*result.reason_codes]))
 
 
+def _apply_math_calls(batch, page, span, calls, failed_writes):
+    from backend.recognition.math_regions import conflicts, interval
+
+    before = span.visual.text
+    original = span.model_copy(update={"final_text": before})
+    pending = set(conflicts(batch, page.page_number, original))
+    revised = span.final_text
+    any_settled = False
+    for call in calls:
+        result = call.result
+        if (
+            call.submission_may_exist
+            or call.unit_id in failed_writes
+            or result.parse_status != "ok"
+            or result.decision not in {"keep_visual", "replace"}
+        ):
+            continue
+        quote = result.context.math_quote
+        old = interval(before, quote)
+        current = interval(revised, quote)
+        # Another bounded repair may already have edited this region.
+        if not old or not current:
+            continue
+        if result.decision == "replace":
+            replacement = result.final_text[old[0] : len(result.final_text) - (len(before) - old[1])]
+            revised = revised[: current[0]] + replacement + revised[current[1] :]
+        any_settled = True
+        pending.discard(call.unit_id)
+    if len(revised) > 8000:
+        return
+    changed = revised != before
+    settled = any_settled or span.patch.status == "applied"
+    remaining = list(span.patch.unresolved_codes)
+    remaining = [c for c in remaining if c != "formula_region_conflict"]
+    if pending:
+        remaining.append("formula_region_conflict")
+    span.patch = RecognitionPatchV1(
+        status="applied" if settled else "still_unknown",
+        attempt_count=span.patch.attempt_count + len(calls),
+        decision="replace" if changed else "keep_visual" if settled else "still_unknown",
+        before_text=before,
+        final_text=revised,
+        proposed_text=revised if settled else "",
+        unresolved_codes=_codes(remaining),
+    )
+    if changed:
+        span.final_text, span.adopted_from = revised, "repair"
+    if not pending:
+        span.issues = [i for i in span.issues if i != "formula_region_conflict"]
+        span.confidence_reasons = _codes(
+            [i for i in span.confidence_reasons if i != "formula_region_conflict"]
+            + ["formula_region_confirmed"]
+        )
+
+
 def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairExecutionV1):
     """Re-derive final output from original evidence and explicit bounded changes."""
     execution_type = RepairExecutionV1
@@ -257,12 +312,16 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
     recovered = set()
     failed_writes = {r.original.unit_id for r in getattr(execution, "provenance", ()) if r.storage_error}
     first_witness = {}
+    math_calls={}
     for call in execution.calls:
         if call.result is None:
             continue
         result = call.result
         span = next(span for span in pages[result.context.page_number].spans if span.span_id == result.context.span_id)
         failed_storage = call.unit_id in failed_writes
+        if result.context.formula_view == "math_region":
+            math_calls.setdefault(span.span_id,[]).append(call)
+            continue
         if result.context.formula_view in {"focus", "confirm"}:
             _apply_printed_view(pages[result.context.page_number], span, call, first_witness, failed_storage)
             continue
@@ -283,6 +342,10 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
         span.confidence = "low"
         span.confidence_reasons = _codes([*span.confidence_reasons, *result.reason_codes, "repair_fidelity_unverified"])
         span.issues = _codes([*span.issues, "repair_fidelity_unverified"])
+    for page in pages.values():
+        for span in page.spans:
+            if span.span_id in math_calls:
+                _apply_math_calls(initial.raw.read_batch,page,span,math_calls[span.span_id],failed_writes)
     # A complete-region recheck can recover an empty read, not missing targets,
     # unaligned page groups or unprocessed regions (selection excludes them).
     if recovered:
@@ -312,7 +375,7 @@ async def _prepare_image(source_bytes, raw, target, budget, progress, *, local_r
     context = target.context
     if source.content_type == "application/pdf":
         original_context = context
-        if context.formula_view:
+        if context.formula_view in {"focus","confirm","handwritten"}:
             parent, view = _focused_view(raw, target)
             original_context = context.model_copy(update={"region":parent.region})
         _, command, preparation = _pdf_recheck_render(raw, original_context)
@@ -327,7 +390,10 @@ async def _prepare_image(source_bytes, raw, target, budget, progress, *, local_r
             raise RecognitionError("recognition_response_invalid")
         metadata, region = None, result.region
     else:
-        command = ImagePrepareRequest(content_type=source.content_type, region=context.region.as_tuple())
+        region = context.region
+        if context.formula_view == "math_region":
+            region = next(u.region for u in raw.read_batch.units if u.unit_id==target.unit_id)
+        command = ImagePrepareRequest(content_type=source.content_type, region=region.as_tuple())
         if local_reader is not None:
             result = (await local_reader.read(source_bytes, command, timeout_seconds=budget.local_timeout(10, "read"))).evidence
         else:
@@ -339,7 +405,7 @@ async def _prepare_image(source_bytes, raw, target, budget, progress, *, local_r
         metadata = ImagePreparedMetadata.model_validate({name: getattr(result, name) for name in ImagePreparedMetadata.model_fields})
         preparation, region = "oriented_image", metadata.effective_region
     payload = decode_pdf_payload(result)
-    if context.formula_view:
+    if context.formula_view in {"focus","confirm","handwritten"}:
         from io import BytesIO
         from PIL import Image
         from backend.recognition.formula_focus import encode_crop

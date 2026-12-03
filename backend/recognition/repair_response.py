@@ -42,7 +42,8 @@ class RepairContextV1(EvidenceModel):
     formula_comparisons: list[Annotated[str, Field(max_length=6000)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
     formula_token_comparison: Literal["tex-control-words-v1"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
-    formula_view: Literal["focus", "confirm", "handwritten"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    math_quote: str | None = Field(default=None, max_length=1200, exclude_if=lambda v: v is None)
+    formula_view: Literal["focus", "confirm", "handwritten", "math_region"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def localized_formula(self):
@@ -59,6 +60,14 @@ class RepairContextV1(EvidenceModel):
 
     @model_validator(mode="after")
     def preserve_source_context(self):
+        if self.formula_view == "math_region":
+            from backend.recognition.math_regions import interval
+            if (self.purpose not in {"problems","submissions"} or self.before_text != self.visual_text
+                    or self.region == NormalizedRegionV1() or len(self.formula_comparisons)!=1
+                    or not interval(self.before_text,self.math_quote)):
+                raise ValueError("math confirmation must retain its located original and independent reading")
+        elif self.math_quote is not None:
+            raise ValueError("math quote requires a grounded crop")
         if self.formula_view == "handwritten" and (self.purpose != "submissions" or self.region == NormalizedRegionV1()
                 or self.formula_headings or self.formula_comparisons or self.before_text != self.visual_text):
             raise ValueError("handwritten recheck requires the original submission transcription")
@@ -132,6 +141,13 @@ def _interpret(candidate: RecognitionCandidateV1, context: RepairContextV1) -> _
     if len(candidate.text) > MAX_RESPONSE_CHARS or size > MAX_RESPONSE_BYTES:
         return _rejected(context, "invalid", "repair_response_too_large")
     text = candidate.text.strip()
+    if context.formula_view == "math_region":
+        from backend.recognition.math_regions import confirmed
+        final = confirmed(context.before_text,context.math_quote,context.formula_comparisons[0],text)
+        if final is None:
+            return _rejected(context,"ok","formula_region_unresolved")
+        return _Parsed("ok","keep_visual" if final==context.before_text else "replace",final,final,
+                       "Confirmed from the same localized source.",["formula_region_confirmed"])
     if context.formula_view == "handwritten":
         from backend.recognition.submission_fraction import confirmed_read
         final = confirmed_read(context.before_text, text)

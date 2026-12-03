@@ -30,6 +30,7 @@ class EngineReadInputV1(EvidenceModel):
     content_type: Literal["application/pdf", "image/png", "image/jpeg", "image/webp"]
     payload: bytes = Field(min_length=1, max_length=10 * 1024 * 1024, repr=False, exclude=True)
     max_output_tokens: int = Field(default=4096, ge=1, le=32768)
+    math_read: Literal["crop"] | None = Field(default=None, exclude_if=lambda v: v is None)
     # Input mapping, not a claim that the returned Markdown has page boundaries.
     document_pages: list[int] = Field(default_factory=list, max_length=24)
 
@@ -37,6 +38,9 @@ class EngineReadInputV1(EvidenceModel):
     def input_shape(self):
         if (self.input_mode == "document") != (self.content_type == "application/pdf"):
             raise ValueError("input mode and media type disagree")
+        if self.math_read and (self.input_mode != "page_image" or self.region == NormalizedRegionV1()
+                or self.purpose not in {"problems", "submissions"}):
+            raise ValueError("a math crop requires a localized question or answer image")
         if self.input_mode == "document" and self.region != NormalizedRegionV1():
             raise ValueError("document input must represent a full mapped page")
         if self.document_pages and (

@@ -97,7 +97,7 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
         if len(unit.page_numbers) != 1 or unit.region == NormalizedRegionV1():
             return False
         decision = decisions.get(unit.page_numbers[0])
-        return bool(decision and "scan_formula_crosscheck" in decision.reason_codes and unit.region in decision.regions)
+        return bool(decision and (unit.region in decision.math_regions or "scan_formula_crosscheck" in decision.reason_codes and unit.region in decision.regions))
 
     panels = [unit for unit in grouped if supplemental(unit)]
     unaligned = [RecognitionUnalignedUnitV1(
@@ -113,7 +113,7 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
     # Uncertain provider submissions remain in the raw call ledger.
     for number, unit in single.items():
         decision = decisions.get(number)
-        if decision and "scan_formula_crosscheck" in decision.reason_codes and not _failed(unit):
+        if decision and ("scan_formula_crosscheck" in decision.reason_codes or decision.math_regions) and not _failed(unit):
             failed.discard(number)
             partial.discard(number)
     processed, pages = [], []
@@ -138,7 +138,7 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
         if panels and unit is not None and not _failed(unit):
             from backend.recognition.formula_panel import conflicting_heading
             for panel in panels:
-                if panel.page_numbers == [number] and not _failed(panel):
+                if panel.page_numbers == [number] and not _failed(panel) and panel.region not in decision.math_regions:
                     label = conflicting_heading(unit.candidate.text, panel.candidate.text,
                         compare_layout=policy_version in SOURCE_PANEL_RECHECK_POLICIES,
                         explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES)
@@ -150,6 +150,12 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
             if policy_version in SOURCE_PANEL_RECHECK_POLICIES:
                 spans[0] = spans[0].model_copy(update={"confidence": "low", "confidence_reasons":
                     list(dict.fromkeys([*spans[0].confidence_reasons, "conflicting_printed_formula"]))[:32]})
+        if batch and spans:
+            from backend.recognition.math_regions import conflicts as region_conflicts
+            if region_conflicts(batch,number,spans[0]):
+                spans[0].issues = _codes([*spans[0].issues,"formula_region_conflict"])
+                spans[0].confidence = "low"
+                spans[0].confidence_reasons = _codes([*spans[0].confidence_reasons,"formula_region_conflict"])
         page = RecognitionPageV1(
             formula_conflicts=conflicts,
             page_index=number - 1, page_number=number, **geometry, native_text=detail.native_text,

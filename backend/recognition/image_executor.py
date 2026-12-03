@@ -6,6 +6,7 @@ import time
 from typing import TYPE_CHECKING
 
 from backend.domain.errors import PdfEvidenceError, RecognitionError
+from backend.recognition import math_regions
 from backend.recognition.budget import RecognitionBudget
 from backend.recognition.engine import EngineReadInputV1, RecognitionEngine
 from backend.recognition.executor import (
@@ -35,7 +36,7 @@ async def read_image_plan(
     progress: ProgressReporter | None = None,
     budget: RecognitionBudget | None = None,
     local_reader: RecognitionLocalEvidenceReader | None = None,
-    call_session=None,
+    call_session=None, math_admission=None,
 ) -> RecognitionReadBatchV1:
     source, plan = _snapshot(source, plan, engine)
     if plan.policy.timeout_mode == "response_only":
@@ -66,6 +67,9 @@ async def read_image_plan(
                     raise RecognitionError("recognition_route_changed")
                 token_limit = budget.output_limit(8192 if plan.purpose == "submissions"
                                                   and plan.policy.version == "submission-truncated-page-v1" else 4096)
+                math_read = math_regions.mode(plan,decision,region)
+                if math_read == "crop":
+                    token_limit = budget.output_limit(8192)
                 command = ImagePrepareRequest(content_type=source.content_type, region=region.as_tuple())
                 if local_reader is not None:
                     prepared = (await local_reader.read(
@@ -83,7 +87,7 @@ async def read_image_plan(
                 payload = decode_image_payload(prepared)
                 effective_region = NormalizedRegionV1(**dict(zip(("x0", "y0", "x1", "y1"), prepared.effective_region)))
                 request = EngineReadInputV1(
-                    purpose=plan.purpose, input_mode="page_image", page_number=1,
+                    math_read="crop" if math_read == "crop" else None, purpose=plan.purpose, input_mode="page_image", page_number=1,
                     region=effective_region, content_type="image/png", payload=payload,
                     max_output_tokens=token_limit,
                 )
@@ -97,6 +101,8 @@ async def read_image_plan(
                     call_session=call_session,
                 )
                 candidate = outcome.candidate
+                if math_read == "index" and math_regions.successful(candidate) and not outcome.submission_may_exist:
+                    candidate = candidate.model_copy(update={"math_regions": math_regions.source_rows(payload, candidate.text)})
                 units.append(ReadUnitV1(
                     unit_id=f"u{len(units):04d}", page_numbers=[1], region=region, input_mode="page_image",
                     payload_sha256=hashlib.sha256(payload).hexdigest(), payload_bytes=len(payload),
@@ -109,6 +115,8 @@ async def read_image_plan(
                     if error:
                         stops.append(error)
                         break
+                if math_read == "index" and not outcome.submission_may_exist:
+                    await math_regions.extend_plan(plan,decision,candidate,math_admission)
                 if candidate.status == "error":
                     failed.add(1)
                     stops.append(candidate.safe_error_code or "recognition_response_invalid")

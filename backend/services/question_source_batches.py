@@ -135,7 +135,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     def scoped_request(batch):
         # Preserve the operation and cache identity of an existing single-image read.
         scoped = request if image else request.model_copy(update={"scope": "pages", "pages": batch})
-        if request.purpose == "problems" and len(batch) == 1 and batch[0] in panel_pages:
+        if request.purpose == "problems" and request.policy.version != "source-math-regions-v1" and len(batch) == 1 and batch[0] in panel_pages:
             scoped = scoped.model_copy(update={"policy": scoped.policy.model_copy(update={"version": PRINTED_FORMULA_POLICY})})
         return apply_source_timeout_profile(scoped, engine=engine, timeout_profile=timeout_profile,
                                              total_pages=total_pages)
@@ -256,10 +256,19 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key)
             if hasattr(service, "saved_page_extras") else {"patch": 0, "empty_recovery": 0})
         limits = {"patch": request.policy.max_patches, "empty_recovery": request.policy.max_empty_recoveries}
+        admitted_math = set(used.get("math_regions", ()))
         allowance_lock = asyncio.Lock()
 
         async def admit(kind, count=1):
             async with allowance_lock:
+                if kind.startswith("math_region:"):
+                    key = kind.removeprefix("math_region:")
+                    if key in admitted_math:
+                        return True
+                    if len(admitted_math) >= limits["patch"]:
+                        return False
+                    admitted_math.add(key)
+                    return True
                 if used[kind] + count > limits[kind]:
                     return False
                 # Reserve before dispatch; a cancelled or uncertain submission

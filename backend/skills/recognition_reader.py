@@ -70,6 +70,9 @@ def _snapshot(request: EngineReadInputV1) -> EngineReadInputV1:
 
 def faithful_repair_prompt(request: EngineRepairInputV1) -> str:
     context = request.repair_context
+    if context.formula_view == "math_region":
+        from backend.recognition.math_regions import CROP_PROMPT
+        return CROP_PROMPT
     if context.formula_view == "handwritten":
         return (
             "Transcribe exactly the handwritten math visible in this crop, including comparison signs at its edges. "
@@ -221,9 +224,11 @@ class LLMRecognitionEngine:
         request = _snapshot(request)
         if request.input_mode != "page_image":
             raise RecognitionError("recognition_input_unsupported")
+        from backend.recognition.math_regions import CROP_PROMPT
+        prompt = (CROP_PROMPT if request.math_read == "crop" else
+                  faithful_reader_prompt(request.purpose) + self._submission_code_context(request.purpose))
         return await self._call_vision(
-            faithful_reader_prompt(request.purpose) + self._submission_code_context(request.purpose),
-            [VisionImage(data=request.payload, media_type=request.content_type, filename="source-image")],
+            prompt, [VisionImage(data=request.payload, media_type=request.content_type, filename="source-image")],
             request.max_output_tokens,
         )
 
@@ -244,7 +249,7 @@ class LLMRecognitionEngine:
             raise RecognitionError("recognition_request_invalid")
         request = freeze_engine_input(request)
         return await self._call_vision(
-            faithful_repair_prompt(request) + ("" if request.repair_context.formula_view == "handwritten"
+            faithful_repair_prompt(request) + ("" if request.repair_context.formula_view in {"handwritten","math_region"}
                                               else self._submission_code_context(request.purpose)),
             [VisionImage(data=request.payload, media_type=request.content_type, filename="source-recheck")],
             request.max_output_tokens,

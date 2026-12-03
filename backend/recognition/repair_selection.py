@@ -96,7 +96,7 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
     if span.patch.attempt_count:
         return None, "repair_already_attempted"
     view = initial.raw.read_batch.submission_views.get(unit.unit_id)
-    if view and (span.final_text != candidate.text or set(span.issues)-{"transcription_conflict"}):
+    if view and (span.final_text != candidate.text or set(span.issues)-{"transcription_conflict", "formula_region_conflict"}):
         view = None
     if candidate.status == "empty":
         kind = "empty_recovery"
@@ -186,14 +186,76 @@ def select_repair_targets(initial: RecognitionAssemblyV1) -> RepairSelectionV1:
     counts = {"empty_recovery": 0, "patch": 0}
     limits = {"empty_recovery": policy.max_empty_recoveries, "patch": policy.max_patches}
     targets, skipped, selected_regions = [], [], set()
+    from backend.recognition.math_regions import POLICY, conflicts, native_difference
+
+    region_targets = {}
+    located_pages = set()
+    preserve_primary = set()
+    for number, page in pages.items():
+        if policy.version != POLICY or number in incomplete_pages or len(page.spans) != 1:
+            continue
+        span = page.spans[0]
+        if max(len(span.final_text), len(page.native_text)) > 6000:
+            continue
+        primary = next(
+            (u for u in batch.units if u.page_numbers == [number] and u.region == NormalizedRegionV1()), None
+        )
+        if primary is None:
+            continue
+        baseline, _ = _target(primary, initial, pages, details, unaligned, incomplete_pages)
+        if baseline:
+            # Keep established, more precise source windows. Substantive native
+            # conflicts and packaging repairs still own their full-page target.
+            if not (baseline.context.localized_formula or baseline.context.formula_view):
+                native = "".join(page.native_text.split()).casefold()
+                if (
+                    native not in {"", "扫描全能王创建", "camscanner", "scannedwithcamscanner"}
+                    and not native_difference(span.final_text, page.native_text)
+                ) or (
+                    _ACTIONABLE.intersection(span.issues) - {"transcription_conflict", "source_form_uncertain"}
+                ):
+                    continue
+            else:
+                preserve_primary.add(number)
+        disagreements = conflicts(batch, number, span)
+        for source_id, (local, hint) in disagreements.items():
+            if sum(h.quote == hint.quote for _, h in disagreements.values()) > 1:
+                # Competing local readings remain visible in the original evidence.
+                continue
+            if len(local.candidate.text) > 6000:
+                continue
+            region = local.region
+            if local.image_preparation:
+                region = NormalizedRegionV1(
+                    **dict(zip(("x0", "y0", "x1", "y1"), local.image_preparation.effective_region))
+                )
+            context = RepairContextV1(
+                purpose=initial.raw.request.purpose,
+                span_id=span.span_id,
+                page_number=number,
+                region=region,
+                native_text=page.native_text,
+                visual_text=span.visual.text,
+                before_text=span.final_text,
+                issue_codes=list(span.issues),
+                formula_view="math_region",
+                math_quote=hint.quote,
+                formula_comparisons=[local.candidate.text],
+            )
+            region_targets[source_id] = RepairTargetV1(unit_id=source_id, kind="patch", context=context)
+            located_pages.add(number)
     focused = {}
     for unit in batch.units:
-        if unit.unit_id in focused:
+        if unit.unit_id in region_targets:
+            target, reason = region_targets[unit.unit_id], None
+        elif unit.page_numbers[0] in located_pages and unit.page_numbers[0] not in preserve_primary:
+            target, reason = None, "repair_local_math_selected"
+        elif unit.unit_id in focused:
             target, reason = focused.pop(unit.unit_id), None
         else:
             target, reason = _target(unit, initial, pages, details, unaligned, incomplete_pages)
         if (target and not target.context.formula_view and target.context.localized_formula
-                and policy.version == PRINTED_FORMULA_POLICY and len(targets)+2 <= min(remaining, 6)
+                and policy.version in {PRINTED_FORMULA_POLICY,"source-math-regions-v1"} and len(targets)+2 <= min(remaining, 6)
                 and counts["patch"]+2 <= limits["patch"]):
             windows = [w for w in batch.formula_windows if w.whole_id == unit.unit_id
                        and w.heading == target.context.formula_headings[0] and w.page == target.context.page_number]

@@ -116,6 +116,7 @@ class RecognitionPlanRequestV1(EvidenceModel):
 
 
 class PageDecisionV1(EvidenceModel):
+    math_regions: list[NormalizedRegionV1] = Field(default_factory=list,max_length=4,exclude_if=lambda v: not v)
     page_number: int = Field(ge=1, le=10000)
     action: Literal["native", "blank", "visual", "blocked", "deferred"]
     input_mode: VisualInput | None = None
@@ -129,6 +130,10 @@ class PageDecisionV1(EvidenceModel):
 
     @model_validator(mode="after")
     def consistent_action(self):
+        if self.math_regions and (self.input_mode != "page_image" or NormalizedRegionV1() not in self.regions
+                or any(r not in self.regions or r == NormalizedRegionV1() for r in self.math_regions)
+                or len(set(r.as_tuple() for r in self.math_regions)) != len(self.math_regions)):
+            raise ValueError("math crops require a whole-page source and distinct planned regions")
         if len({region.as_tuple() for region in self.regions}) != len(self.regions):
             raise ValueError("call regions must be unique within a page")
         if self.action == "visual":
@@ -308,7 +313,7 @@ def plan_recognition(
         )
         regions = page.regions if region_safe else [NormalizedRegionV1()]
         verification = []
-        if (request.purpose == "problems" and policy.version in {"printed-formula-panels-v1", "printed-formula-panels-v2", "printed-formula-panels-v3", "printed-formula-panels-v4", "printed-formula-panels-v5"}
+        if (request.purpose == "problems" and policy.version in {"printed-formula-panels-v1", "printed-formula-panels-v2", "printed-formula-panels-v3", "printed-formula-panels-v4", "printed-formula-panels-v5","source-math-regions-v1"}
                 and len(request.requested_pages) == 1 and mode == "page_image" and engine.region_reads
                 and not region_safe and page.native_quality == "missing"):
             # This is a single-page budget. Always reserve the ordinary full

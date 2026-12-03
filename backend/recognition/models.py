@@ -52,7 +52,13 @@ class RecognitionSourceRefV1(EvidenceModel):
     input_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class MathRegion(EvidenceModel):
+    region: NormalizedRegionV1
+    quote: str = Field(min_length=1, max_length=1200, repr=False)
+
+
 class RecognitionCandidateV1(EvidenceModel):
+    math_regions: list[MathRegion] = Field(default_factory=list, max_length=4, exclude_if=lambda v: not v)
     kind: Literal["native", "vision", "ocr"]
     status: Literal["not_run", "ok", "empty", "error"]
     text: str = Field(default="", max_length=400_000)
@@ -80,6 +86,10 @@ class RecognitionCandidateV1(EvidenceModel):
     def error_is_not_content(self):
         if self.status in {"error", "not_run", "empty"} and (self.text or self.normalized_text is not None):
             raise ValueError("failed candidates cannot contain response bodies")
+        if self.math_regions and (self.kind != "vision" or self.status != "ok" or self.warning_codes
+                or self.safe_error_code or self.finish_reason in {"refused", "length"}
+                or len({h.region.as_tuple() for h in self.math_regions}) != len(self.math_regions)):
+            raise ValueError("only a complete visual reading can supply distinct math regions")
         if self.status == "ok" and not self.text.strip():
             raise ValueError("successful candidates require content")
         if self.normalized_text is not None and _formatting_payload(self.text) != _formatting_payload(self.normalized_text):
@@ -89,7 +99,7 @@ class RecognitionCandidateV1(EvidenceModel):
 
 class RecognitionPatchV1(EvidenceModel):
     status: Literal["not_needed", "not_available", "applied", "rejected", "still_unknown"] = "not_needed"
-    attempt_count: int = Field(default=0, ge=0, le=2)
+    attempt_count: int = Field(default=0, ge=0, le=4)
     decision: Literal["keep_native", "keep_visual", "replace", "still_unknown", "none"] = "none"
     before_text: str = Field(default="", max_length=400_000)
     proposed_text: str = Field(default="", max_length=8000)
@@ -101,7 +111,7 @@ class RecognitionPatchV1(EvidenceModel):
         if self.status in {"not_needed", "not_available"}:
             if self.attempt_count or self.decision != "none" or self.proposed_text:
                 raise ValueError("an unattempted patch cannot contain a decision")
-        elif self.attempt_count not in (1, 2):
+        elif not 1 <= self.attempt_count <= 4:
             raise ValueError("patch result requires its bounded attempt count")
         if self.status == "applied" and (self.decision in {"none", "still_unknown"} or not self.final_text.strip()):
             raise ValueError("applied patch requires a final candidate")
