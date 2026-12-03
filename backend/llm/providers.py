@@ -580,12 +580,12 @@ class BaseProvider(ABC):
                             # All callers (including raw/vision calls) pass
                             # here before the rejected slot is released.
                             hint = _provider_retry_after(exc)
-                            seconds = max(65.0, float(settings.llm_rate_limit_retry_seconds), hint or 0.0)
+                            seconds = hint or max(65.0, float(settings.llm_rate_limit_retry_seconds))
                             until = await scheduler.record_rate_limit(
                                 key, rpm, seconds,
                                 run=control.job_id if control is not None else "unscoped",
                                 started_at=admitted_at, active=active_at_start,
-                                extend=hint is not None and hint > 65.0, learner=learner,
+                                extend=hint is not None, learner=learner,
                             )
                             if control is not None:
                                 control.rate_limited(self, started_at=admitted_at, until=until)

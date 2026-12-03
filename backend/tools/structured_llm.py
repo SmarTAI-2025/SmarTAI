@@ -1141,7 +1141,7 @@ def _retry_wait(retry_state) -> float:
 
     if isinstance(exc, RateLimitError):
         if exc.retry_after is not None:
-            base = max(float(settings.llm_rate_limit_retry_seconds), float(exc.retry_after))
+            base = float(exc.retry_after)
         else:
             base = float(settings.llm_rate_limit_retry_seconds)
         jitter = random.uniform(0.5, 2.0)

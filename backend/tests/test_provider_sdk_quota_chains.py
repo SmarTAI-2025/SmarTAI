@@ -174,7 +174,7 @@ async def test_429_header_beyond_wait_budget_stops_after_one_send(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hint,expected", [(None, 65), ("80", 80)])
+@pytest.mark.parametrize("hint,expected", [(None, 65), ("20", 20), ("80", 80)])
 async def test_gemini_429_header_paces_the_original_three_attempts(
     monkeypatch, scheduler, http_response, hint, expected,
 ):
