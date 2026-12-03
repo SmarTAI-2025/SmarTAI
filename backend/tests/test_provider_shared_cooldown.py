@@ -14,7 +14,7 @@ from backend.tests.test_provider_response_deadlines import MESSAGES, ROUTES, pro
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
-@pytest.mark.parametrize("retry_after", [None, 120])
+@pytest.mark.parametrize("retry_after", [None, 20, 120])
 async def test_429_freezes_queued_calls_but_preserves_inflight_success(monkeypatch, route, retry_after):
     clock = FakeClock()
     scheduler = ModelScheduler(clock=clock, host_capacity=FakeHost(), memory_reader=lambda: None)
@@ -58,7 +58,7 @@ async def test_429_freezes_queued_calls_but_preserves_inflight_success(monkeypat
             assert (await active).content == "complete answer"
             await turns()
             assert not queued.done(), "an old in-flight success cleared the cooldown"
-            delay = max(65, retry_after or 0)
+            delay = retry_after or 65
             clock.advance(delay - 0.01, scheduler)
             await turns()
             assert not queued.done()

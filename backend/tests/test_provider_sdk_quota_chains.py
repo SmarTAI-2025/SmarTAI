@@ -65,7 +65,7 @@ def http_response(monkeypatch, scheduler):
         # inside the SDK, or outside admission, has no new permit for its send.
         assert scheduler.active == 1 and grants == state["calls"]
         module = httpx2 if isinstance(request, httpx2.Request) else httpx
-        return module.Response(429, request=request, json=state["body"], headers={"retry-after": "1"})
+        return module.Response(429, request=request, json=state["body"], headers=state.get("headers", {"retry-after": "1"}))
 
     async def asend(self, request, **kwargs):
         return send(self, request, **kwargs)
@@ -151,6 +151,60 @@ async def test_gemini_sdk_wrapper_is_classified_before_retry(monkeypatch, schedu
         error = await run_controlled("next-click", lambda: False, round())
         assert http_response["calls"] == 2 * calls
         assert classify_background_error(error, "workflow_failed") == code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", [None, "gemini_generate_content"])
+@pytest.mark.parametrize("date_header", [False, True])
+async def test_429_header_sets_full_shared_cooldown_after_one_send(
+    monkeypatch, scheduler, http_response, protocol, date_header,
+):
+    from email.utils import formatdate
+    import time
+
+    monkeypatch.setattr(time, "time", lambda: 1800000000)
+    scheduler.clock = lambda: 100.0
+    hint = formatdate(time.time() + 150, usegmt=True) if date_header else "150"
+    http_response.update(body=response_body("minute"), headers={"retry-after": hint})
+    async with real_provider("gemini", monkeypatch, protocol=protocol) as provider:
+        from langchain_google_genai.chat_models import GoogleRateLimitError
+        from backend.llm.providers import ProviderRequestError
+        with pytest.raises((ProviderRequestError, GoogleRateLimitError)):
+            await provider.ainvoke(MESSAGES)
+        assert http_response["calls"] == 1
+        assert provider._shared_cooldown_remaining() == 150
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hint,expected", [(None, 65), ("invalid", 65), ("0", 0), ("20", 20), ("80", 80)])
+async def test_gemini_429_header_paces_the_original_three_attempts(
+    monkeypatch, scheduler, http_response, hint, expected,
+):
+    scheduler.clock = lambda: 100.0
+    waits = []
+
+    async def advance(seconds):
+        waits.append(float(seconds))
+        await advance_test_round(scheduler)
+
+    monkeypatch.setattr(llm._invoke_with_rate_retry.retry, "sleep", advance)
+    http_response.update(body=response_body("minute"), headers={"retry-after": hint} if hint else {})
+    async with real_provider("gemini", monkeypatch) as provider:
+        with response_timeout_scope(180, response_only=True):
+            with pytest.raises(llm.RateLimitError):
+                await llm.ainvoke_vision_with_rate_retry(provider, "Read", [IMAGE])
+    assert http_response["calls"] == 3
+    assert waits == pytest.approx([expected, expected])
+
+
+def test_retry_after_ignores_unrelated_context_and_cyclic_causes():
+    from backend.llm.providers import ProviderRequestError
+
+    stale = ProviderRequestError("provider_rate_limited", status_code=429, retry_after=160)
+    current = RuntimeError("connection lost")
+    current.__context__ = stale
+    current.__cause__ = current
+    assert llm._provider_retry_after(current) is None
 
 
 OTHER_PROVIDERS = sorted(set(providers.PROVIDER_CLASSES) - {"gemini"})

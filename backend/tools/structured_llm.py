@@ -23,7 +23,6 @@ from contextlib import contextmanager
 from backend.llm.concurrency import admission_order, ordered_call
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from email.utils import parsedate_to_datetime
 from typing import Type, TypeVar, Optional, List, Dict, Any, Callable, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -197,7 +196,7 @@ def _extract_retry_after(msg: str) -> Optional[float]:
         if m:
             try:
                 v = float(m.group(1))
-                if v > 0:
+                if math.isfinite(v) and v >= 0:
                     return v
             except (ValueError, IndexError):
                 continue
@@ -205,22 +204,24 @@ def _extract_retry_after(msg: str) -> Optional[float]:
 
 
 def _provider_retry_after(exc: Exception) -> float | None:
-    value = getattr(exc, "retry_after", None)
-    if value is None:
-        response = getattr(exc, "response", None)
-        headers = getattr(response, "headers", {}) or {}
-        value = headers.get("retry-after") or headers.get("Retry-After")
-    if value is not None:
-        try:
-            seconds = float(value)
-        except (TypeError, ValueError):
-            try:
-                seconds = parsedate_to_datetime(str(value)).timestamp() - time.time()
-            except (TypeError, ValueError, OverflowError):
-                seconds = 0
-        if math.isfinite(seconds) and seconds > 0:
-            return seconds
-    return _extract_retry_after(str(exc))
+    from backend.llm.providers import _parse_retry_after_header
+    from backend.domain.errors import DomainError
+    from fastapi import HTTPException
+    seen = set()
+    text_hint = None
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, (DomainError, HTTPException)):
+            return None
+        seen.add(id(exc))
+        headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
+        for value in (getattr(exc, "retry_after", None), headers.get("retry-after"), headers.get("Retry-After")):
+            if (seconds := _parse_retry_after_header(value)) is not None:
+                return seconds
+        if text_hint is None:
+            text_hint = _extract_retry_after(str(exc))
+        # The locked Google client wraps its HTTP response in an explicit cause.
+        exc = exc.__cause__
+    return text_hint
 
 
 def _block_exhausted_provider(provider, code: str) -> None:
@@ -315,7 +316,7 @@ def _classify_exception(e: Exception) -> Exception:
         if status_code == 429:
             retry_after = _provider_retry_after(e)
             return RateLimitError(
-                "provider_rate_limited", retry_after=retry_after or _extract_retry_after(msg)
+                "provider_rate_limited", retry_after=retry_after
             )
 
     # Auth/permission errors — never retry.
@@ -1150,9 +1151,8 @@ def _retry_wait(retry_state) -> float:
 
     if isinstance(exc, RateLimitError):
         if exc.retry_after is not None:
-            base = max(float(settings.llm_rate_limit_retry_seconds), float(exc.retry_after))
-        else:
-            base = float(settings.llm_rate_limit_retry_seconds)
+            return float(exc.retry_after)
+        base = float(settings.llm_rate_limit_retry_seconds)
         jitter = random.uniform(0.5, 2.0)
         # Never retry earlier than Retry-After. The stop predicate rejects a
         # delay beyond the budget instead of silently truncating that hint.

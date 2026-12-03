@@ -24,6 +24,7 @@ from collections import deque
 from contextlib import asynccontextmanager, nullcontext
 from typing import List, Optional, Dict, Any, Deque, Callable
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from contextlib import AsyncExitStack
 
 import httpx
@@ -409,15 +410,18 @@ class _EndpointBreaker:
             await asyncio.sleep(min(remaining, 2.0) + random.uniform(0.5, 1.5))
 
 
-def _parse_retry_after_header(value: Optional[str]) -> Optional[float]:
-    """Parse a `Retry-After: <seconds>` header; ignore the HTTP-date form."""
-    if not value:
+def _parse_retry_after_header(value: str | float | None) -> Optional[float]:
+    """Parse a nonnegative Retry-After delay or HTTP date."""
+    if value is None:
         return None
     try:
-        seconds = float(value.strip())
-    except ValueError:
-        return None
-    return seconds if 0 < seconds < float("inf") else None
+        seconds = float(value)
+    except (ValueError, TypeError):
+        try:
+            seconds = max(0.0, parsedate_to_datetime(str(value)).timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return seconds if 0 <= seconds < float("inf") else None
 
 
 class BaseProvider(ABC):
@@ -576,12 +580,12 @@ class BaseProvider(ABC):
                             # All callers (including raw/vision calls) pass
                             # here before the rejected slot is released.
                             hint = _provider_retry_after(exc)
-                            seconds = max(65.0, float(settings.llm_rate_limit_retry_seconds), hint or 0.0)
+                            seconds = hint if hint is not None else max(65.0, float(settings.llm_rate_limit_retry_seconds))
                             until = await scheduler.record_rate_limit(
                                 key, rpm, seconds,
                                 run=control.job_id if control is not None else "unscoped",
                                 started_at=admitted_at, active=active_at_start,
-                                extend=hint is not None and hint > 65.0, learner=learner,
+                                extend=hint is not None, learner=learner,
                             )
                             if control is not None:
                                 control.rate_limited(self, started_at=admitted_at, until=until)
