@@ -317,7 +317,7 @@ async def test_grading_final_persistence_cannot_publish_success_after_total_dead
 
 def test_whole_task_policies_cover_auxiliary_question_entrypoints():
     for kind in limits.QUESTION_TYPES:
-        assert limits.policy(kind) == (2700, "question_preparation")
+        assert limits.policy(kind) == (1800, "question_preparation")
     assert limits.policy("submission_recognition") == (3600, "submission")
     assert limits.policy("grading") == (5400, "grading")
     assert limits.policy("knowledge_ingestion") == (1800, "knowledge")

@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # Raise only after measuring file-processing memory under concurrent load.
     workload_max_in_flight: int = Field(default=2, ge=1)
     # Whole-workflow limits, measured after the worker first claims the job.
-    question_preparation_timeout_minutes: int = Field(default=45, ge=1)
+    question_preparation_timeout_minutes: int = Field(default=30, ge=1)
     submission_recognition_timeout_minutes: int = Field(default=60, ge=1)
     grading_timeout_minutes: int = Field(default=90, ge=1)
     knowledge_ingestion_timeout_minutes: int = Field(default=30, ge=1)
