@@ -56,7 +56,7 @@ const taskData = vi.hoisted(() => ({
       stem: "Proof question one. (a) Establish the base case. (b) Complete the proof.",
       max_score: 10,
       max_score_source: "default_10",
-      max_score_review_status: "needs_review",
+      max_score_review_status: "confirmed",
       criterion: "Rubric one",
       question_structure: {
         contract_version: 1,
@@ -482,8 +482,9 @@ describe("QuestionPreparationDetailPage navigation", () => {
     await renderPage();
 
     expect((await screen.findAllByText("本题满分与评分标准")).length).toBeGreaterThan(0);
-    expect(screen.getByText(/系统暂按默认 10 分/)).toBeInTheDocument();
+    expect(screen.getByText(/系统默认 10 分/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "修改第 1 题满分与评分标准" }));
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
     const input = screen.getByRole("spinbutton", { name: "第 1 题满分" });
     await user.clear(input);
     await user.type(input, "5");

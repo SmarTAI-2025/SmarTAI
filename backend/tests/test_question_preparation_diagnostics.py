@@ -174,6 +174,22 @@ def test_optional_answers_do_not_displace_conflicts_from_the_twenty_question_pre
     assert len(preview) == 20 and all(r["q_id"].startswith("conflict-") for r in preview)
 
 
+def test_legacy_default_score_notice_is_removed_without_hiding_other_issues():
+    from backend.services.question_preparation_diagnostics import preparation_review, public_preparation_review
+
+    retired = dict(issue_id="legacy-score", field="max_score", code="default_max_score_requires_review",
+                   severity="warning", status="open")
+    unmatched = {**retired, "issue_id": "unmatched", "code": "max_score_not_found"}
+    conflict = {**retired, "issue_id": "conflict", "field": "rubric", "code": "source_conflict"}
+    rows = {"q1": {"number": "1", "preparation_issues": [retired]},
+            "q2": {"number": "2", "preparation_issues": [retired, unmatched, conflict]}}
+    saved = [dict(q_id=q_id, number=row["number"], issues=row["preparation_issues"]) for q_id, row in rows.items()]
+
+    for projected in (preparation_review(rows), public_preparation_review(saved)):
+        assert [row["q_id"] for row in projected] == ["q2"]
+        assert [issue["code"] for issue in projected[0]["issues"]] == ["max_score_not_found", "source_conflict"]
+
+
 @pytest.mark.parametrize("details", ["PRIVATE_BAD_DETAILS", {"required_fields": None}, {"raw_response": "PRIVATE"}])
 def test_public_review_normalizes_only_sanitized_persisted_issue_details(details):
     from backend.services.question_preparation_diagnostics import public_preparation_review

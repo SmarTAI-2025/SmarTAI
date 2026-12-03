@@ -687,7 +687,7 @@ def test_stem_repair_keeps_ambiguous_source_and_respects_repeated_labels(source,
 
 
 @pytest.mark.parametrize("mode", ["default_10", "uniform", "per_question"])
-def test_missing_score_review_is_visible_in_incremental_projection(mode):
+def test_only_unmatched_scores_require_review_in_incremental_projection(mode):
     from backend.models import QuestionScorePolicy
     options = {"uniform_max_score": 8} if mode == "uniform" else {"per_question_text": "Q2 is 8 points"} if mode == "per_question" else {}
     policy = QuestionScorePolicy(mode=mode, **options)
@@ -704,8 +704,8 @@ def test_missing_score_review_is_visible_in_incremental_projection(mode):
     first = pipeline.project()["q1"]
     warnings = [issue for issue in first["preparation_issues"] if issue["field"] == "max_score"]
     assert first["max_score"] == (8 if mode == "uniform" else 10)
-    assert [item["code"] for item in warnings] == ({"uniform": [], "per_question": ["max_score_not_found"],
-        "default_10": ["default_max_score_requires_review"]}[mode])
+    assert first["max_score_review_status"] == ("needs_review" if mode == "per_question" else "confirmed")
+    assert [item["code"] for item in warnings] == (["max_score_not_found"] if mode == "per_question" else [])
     assert warnings == [issue for issue in pipeline.project()["q1"]["preparation_issues"] if issue["field"] == "max_score"]
 
 

@@ -1114,14 +1114,14 @@ function openRiskCount(problem: ProblemInfo) {
 function riskShortLabel(code: string, locale: string) {
   if (code === "recognition_partial") return tx(locale, "识别覆盖或内容尚待核对", "Recognition coverage or content needs review");
   if (code === "recognition_needs_review") return tx(locale, "转写内容需对照原件", "Check transcription against the source");
-  const zh: Record<string, string> = { low_confidence: "低置信匹配", source_conflict: "来源冲突", ai_source_conflict: "SmarTAI 与原文件冲突", parse_anomaly: "解析异常", generation_failed: "生成失败", invalid_test_case: "测试样例无效", reference_solution_failed_case: "参考解未通过测试", rubric_step_reference_conflict: "评分步骤未对应", default_max_score_requires_review: "默认 10 分待确认", max_score_not_found: "未匹配到本题满分，暂按 10 分" };
-  const en: Record<string, string> = { low_confidence: "Low confidence", source_conflict: "Source conflict", ai_source_conflict: "SmarTAI/source conflict", parse_anomaly: "Parse anomaly", generation_failed: "Generation failed", invalid_test_case: "Invalid test case", reference_solution_failed_case: "Reference solution failed", rubric_step_reference_conflict: "Rubric alignment issue", default_max_score_requires_review: "Default 10-point score needs confirmation", max_score_not_found: "No matched score; temporarily 10" };
+  const zh: Record<string, string> = { low_confidence: "低置信匹配", source_conflict: "来源冲突", ai_source_conflict: "SmarTAI 与原文件冲突", parse_anomaly: "解析异常", generation_failed: "生成失败", invalid_test_case: "测试样例无效", reference_solution_failed_case: "参考解未通过测试", rubric_step_reference_conflict: "评分步骤未对应", max_score_not_found: "未匹配到本题满分，暂按 10 分" };
+  const en: Record<string, string> = { low_confidence: "Low confidence", source_conflict: "Source conflict", ai_source_conflict: "SmarTAI/source conflict", parse_anomaly: "Parse anomaly", generation_failed: "Generation failed", invalid_test_case: "Invalid test case", reference_solution_failed_case: "Reference solution failed", rubric_step_reference_conflict: "Rubric alignment issue", max_score_not_found: "No matched score; temporarily 10" };
   return (locale === "zh-CN" ? zh[code] : en[code]) ?? tx(locale, "资料有待核对，请对照原件确认。", "Check the material against the source and confirm.");
 }
 
 function maxScoreSourceLabel(source: ProblemInfo["max_score_source"], locale: string) {
   const labels = {
-    default_10: ["系统暂按默认 10 分", "System default of 10 points"],
+    default_10: ["系统默认 10 分", "System default of 10 points"],
     uniform: ["来自统一满分设置", "From the uniform score setting"],
     per_question_text: ["来自每题分值说明的识别结果", "Interpreted from the per-question score note"],
     teacher_edited: ["已由教师手动修改", "Manually edited by the teacher"],

@@ -37,9 +37,7 @@ class ResolvedQuestionScore(BaseModel):
     max_score: float = Field(gt=0, le=10_000, allow_inf_nan=False)
     source: Literal["default_10", "uniform", "per_question_text"]
     review_status: Literal["needs_review", "confirmed"]
-    issue_code: Optional[
-        Literal["default_max_score_requires_review", "max_score_not_found"]
-    ] = None
+    issue_code: Optional[Literal["max_score_not_found"]] = None
 
 
 _SCORE_POLICY_SYSTEM_PROMPT = """You map an authenticated teacher's score-allocation note to known scored major questions.
@@ -80,8 +78,7 @@ async def resolve_question_score_policy(
             q_id: ResolvedQuestionScore(
                 max_score=DEFAULT_MAX_SCORE,
                 source="default_10",
-                review_status="needs_review",
-                issue_code="default_max_score_requires_review",
+                review_status="confirmed",
             )
             for q_id in problems_data
         }

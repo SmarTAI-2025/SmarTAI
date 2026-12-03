@@ -674,7 +674,7 @@ class IncrementalQuestionPreparation:
             if self.policy.mode == "uniform":
                 row.update(max_score=self.policy.uniform_max_score, max_score_source="uniform", max_score_review_status="confirmed")
             elif self.policy.mode == "default_10":
-                row.update(max_score=10, max_score_source="default_10", max_score_review_status="needs_review")
+                row.update(max_score=10, max_score_source="default_10", max_score_review_status="confirmed")
             else:
                 allocation = self.outline.get(number)
                 if allocation and allocation.maximum is not None:
@@ -694,12 +694,12 @@ class IncrementalQuestionPreparation:
         result = _rows(items) if items else {}
         if unmatched:
             result = _rows([*result.values(), *unmatched])
-        for q_id, row in result.items():
-            if row.get("max_score_source") == "default_10" and row.get("max_score_review_status") == "needs_review":
-                code = "max_score_not_found" if self.policy.mode == "per_question" else "default_max_score_requires_review"
-                issues = row.setdefault("preparation_issues", [])
-                if not any(issue.get("field") == "max_score" and issue.get("code") == code for issue in issues):
-                    issues.append(_issue(q_id, "max_score", code, "warning", []))
+        if self.policy.mode == "per_question":
+            for q_id, row in result.items():
+                if row.get("max_score_source") == "default_10" and row.get("max_score_review_status") == "needs_review":
+                    issues = row.setdefault("preparation_issues", [])
+                    if not any(issue.get("field") == "max_score" and issue.get("code") == "max_score_not_found" for issue in issues):
+                        issues.append(_issue(q_id, "max_score", "max_score_not_found", "warning", []))
         return result
 
     def _ready_source_plans(self):

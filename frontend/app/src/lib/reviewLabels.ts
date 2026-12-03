@@ -119,7 +119,6 @@ export function questionIssueCodeLabel(code: string, locale: string) {
     reference_solution_failed_case: ["参考解未通过测试样例", "Reference solution failed a test"],
     material_parser_provider_required: ["请为资料解析选择文本模型。", "Choose a text model for material parsing."],
     material_recognition_review_required: ["资料识别结果尚未核实，请对照原文件核对。", "Check the recognized material against the original."],
-    default_max_score_requires_review: ["当前使用默认 10 分，请确认题目满分", "Default 10-point maximum; confirm the score"],
     max_score_not_found: ["未从每题分值说明中匹配到本题，已暂按 10 分", "No score matched this question; temporarily set to 10"],
     recognition_partial: ["识别覆盖或内容尚待核对，请对照原文", "Recognition coverage or content needs review against the source"],
     recognition_needs_review: ["识别结果存在不确定内容，请对照原文", "Uncertain recognition content; compare with the source"],

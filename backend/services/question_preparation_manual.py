@@ -120,7 +120,8 @@ def blank_manual_question_packages(operation, count):
         marker = _issue(q_id, "source", "manual_completion_required", "warning", [])
         marker["details"] = {"required_fields": ["stem", "criterion"], "reason": operation.error_code}
         allocation = outline.get(str(index + 1))
-        maximum, source, review = 10, "default_10", "needs_review"
+        maximum, source = 10, "default_10"
+        review = "needs_review" if policy.mode == "per_question" else "confirmed"
         if policy.mode == "uniform":
             maximum, source, review = policy.uniform_max_score, "uniform", "confirmed"
         elif allocation is not None and allocation.maximum is not None:

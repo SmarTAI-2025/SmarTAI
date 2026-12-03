@@ -51,6 +51,7 @@ def test_empty_manual_rows_keep_frozen_teacher_score_policy(policy, maximum, sou
     operation = SimpleNamespace(payload={"score_policy": policy}, error_code="operation_cancelled")
     saved = blank_manual_question_packages(operation, 1)["manual-1"]
     assert saved["max_score"] == maximum and saved["max_score_source"] == source
+    assert saved["max_score_review_status"] == ("needs_review" if policy["mode"] == "per_question" else "confirmed")
     assert saved["type"] == "" and saved["stem"] == "" and saved["criterion"] == ""
 
 
