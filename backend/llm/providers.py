@@ -24,6 +24,7 @@ from collections import deque
 from contextlib import asynccontextmanager, nullcontext
 from typing import List, Optional, Dict, Any, Deque, Callable
 from dataclasses import dataclass
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 from contextlib import AsyncExitStack
 
@@ -418,7 +419,10 @@ def _parse_retry_after_header(value: str | float | None) -> Optional[float]:
         seconds = float(value)
     except (ValueError, TypeError):
         try:
-            seconds = max(0.0, parsedate_to_datetime(str(value)).timestamp() - time.time())
+            date = parsedate_to_datetime(str(value))
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)  # HTTP asctime-date is UTC.
+            seconds = max(0.0, date.timestamp() - time.time())
         except (ValueError, TypeError, OverflowError):
             return None
     return seconds if 0 <= seconds < float("inf") else None
