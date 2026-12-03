@@ -80,6 +80,14 @@ def policy(kind):
     raise ValueError("Unsupported timed workflow")
 
 
+def continuation_checkpoint(origin):
+    """Seed a new automatic operation from its frozen parent's last charged interval."""
+    clock = (origin.checkpoint or {}).get(CHECKPOINT_KEY)
+    if not clock or clock.get("attempt") != origin.attempt:
+        raise DomainError("Automatic recovery has no valid processing clock.", code="workflow_failed")
+    return {CHECKPOINT_KEY: {**clock, "attempt": 1}}
+
+
 @asynccontextmanager
 async def execution_deadline(deadline_at, code, *, budget=None, limit_seconds=None, spent=0.0):
     remaining = deadline_at - time.time() if budget is None else limit_seconds - spent

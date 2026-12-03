@@ -1924,3 +1924,44 @@ def test_atomic_publish_uncertain_double_click_never_resets_attempt():
     assert persisted.checkpoint_revision == 1
     assert workflow.workflow_revision == claimed_revision
     assert workflow.active_job_id is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["question_preparation", "submission_recognition"])
+@pytest.mark.parametrize("spent", [1740, 1800])
+async def test_automatic_continuation_keeps_original_thirty_minute_clock(monkeypatch, kind, spent):
+    from backend.services import workflow_deadlines as deadlines
+    from backend.services.workflow_worker import _recover_missing_responses
+    monkeypatch.setattr(deadlines, "QUESTION_WALL_SECONDS", 1800)
+    monkeypatch.setattr(deadlines, "SUBMISSION_WALL_SECONDS", 1800)
+    owner, task = _seed_task(with_question=kind == "submission_recognition")
+    registry = _RecoveryRegistry()
+    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
+    if kind == "question_preparation":
+        _, started, _ = await _queue_question_preparation(owner, task)
+    else:
+        started = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner, filename="saved.txt",
+            content=b"question one", content_type="text/plain", registry=registry)
+    parent = _claim(owner, started["job_id"], "original")
+    assert parent.checkpoint_data[deadlines.CHECKPOINT_KEY]["active_seconds"] == 0
+    row = workflow_repository.get_operation(parent.operation_id, owner_id=owner)
+    workflow_repository.save_operation_checkpoint(parent.operation_id, owner_id=owner,
+        expected_attempt=parent.attempt, expected_lease_token=parent.lease_token,
+        expected_checkpoint_revision=row.checkpoint_revision, stage="reading_sources",
+        checkpoint={**row.checkpoint, "verified_reference": "already_saved"}, artifact_refs=row.artifact_refs,
+        active_seconds=spent)
+    assert task_facade._fail_operation(task, owner, parent.operation_id, parent.attempt,
+        "provider_submit_uncertain", expected_lease_token=parent.lease_token)
+    await _recover_missing_responses({kind}, 10)
+    wf = workflow_repository.get_workflow(task, owner_id=owner)
+    saved = workflow_repository.get_operation(parent.operation_id, owner_id=owner)
+    assert saved.checkpoint["verified_reference"] == "already_saved" and saved.artifact_refs == row.artifact_refs
+    if spent == 1800:
+        assert wf.active_job_id is None
+        assert wf.error_code == deadlines.policy(kind)[1] + "_wall_time_limit_reached"
+        return
+    child = _claim(owner, wf.active_job_id, "after-restart")
+    clock = child.checkpoint_data[deadlines.CHECKPOINT_KEY]
+    assert clock["active_seconds"] == 1740
+    assert clock["deadline_at"] == parent.checkpoint_data[deadlines.CHECKPOINT_KEY]["deadline_at"]
+    async with deadlines.operation_budget(child):
+        assert 59 < child.work_clock.limit - child.work_clock.elapsed <= 60
