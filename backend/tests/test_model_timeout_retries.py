@@ -332,6 +332,32 @@ async def test_missing_gateway_response_reuses_original_budget(monkeypatch, sche
 
 
 @pytest.mark.asyncio
+async def test_synchronous_question_source_preflight_recovers_a_dispatched_read(monkeypatch, scheduler):
+    from backend.api.task_preparation import _timed_question_request
+    from backend.llm.request_timeouts import retryable_missing_response
+
+    calls = []
+    async def invoke(_options):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(502, json={"error": {"message": "gateway unavailable"}})
+        return SimpleNamespace(content="recovered")
+
+    async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        @_timed_question_request
+        async def preflight():
+            with response_timeout_scope(180, response_only=True):
+                gateway = ProviderRequestError("provider_upstream_unavailable", status_code=502)
+                assert retryable_missing_response(gateway) is None
+                return await llm.ainvoke_with_rate_retry(provider, [])
+
+        response = await preflight()
+    assert calls == [1, 1]
+    assert response.content == "recovered"
+    assert response.input_tokens is None and response.output_tokens is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["provider_daily_quota_exceeded", "provider_quota_exceeded",
                                   "provider_recitation_blocked", "provider_auth_failed", "provider_submit_uncertain"])
 async def test_normalized_stop_with_503_cause_cannot_authorize_replay(code):

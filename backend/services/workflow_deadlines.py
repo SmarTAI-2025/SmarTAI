@@ -101,7 +101,7 @@ async def execution_deadline(deadline_at, code):
 @asynccontextmanager
 async def processing_budget(job_id, *, kind, started_at=None, deadline_at=None, raise_on_blocked=True):
     wall_seconds, prefix = policy(kind)
-    budget = clocks.SubmissionWorkBudget(job_id, code=f"{prefix}_wall_time_limit_reached")
+    budget = clocks.SubmissionWorkBudget(job_id, code=f"{prefix}_wall_time_limit_reached", operation_type=kind)
     token = clocks._current.set(budget)
     started_at = time.time() if started_at is None else started_at
     deadline_at = started_at + wall_seconds if deadline_at is None else min(deadline_at, started_at + wall_seconds)

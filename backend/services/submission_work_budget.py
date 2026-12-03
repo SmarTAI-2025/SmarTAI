@@ -17,8 +17,9 @@ _current = ContextVar("submission_work_budget", default=None)
 
 
 class SubmissionWorkBudget:
-    def __init__(self, job_id, *, code=CODE):
+    def __init__(self, job_id, *, code=CODE, operation_type=None):
         self.job_id = job_id
+        self.operation_type = operation_type
         self.code = code
         self.active = 0
         self.waiters = set()

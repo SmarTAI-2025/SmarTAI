@@ -158,12 +158,19 @@ def retryable_missing_response(exc: BaseException) -> str | None:
     from backend.domain.errors import DomainError
     from backend.llm.provider_errors import upstream_http_status
     from backend.services.execution_control import current_execution
+    from backend.services.submission_work_budget import current_budget
     from backend.services.workflow_deadlines import QUESTION_TYPES
 
     control = current_execution()
-    if control is None or control.operation_type not in QUESTION_TYPES | {"submission_recognition", "grading"}:
-        return None
     scope = current_response_scope()
+    if control is None:
+        # Synchronous source preflight uses the question stage clock without a
+        # worker. Only a confirmed dispatch in that ongoing read can be replayed.
+        budget = current_budget()
+        if scope is None or budget is None or budget.operation_type not in QUESTION_TYPES:
+            return None
+    elif control.operation_type not in QUESTION_TYPES | {"submission_recognition", "grading"}:
+        return None
     if scope is not None and (not scope.ever_started or not scope.submission_may_exist or scope.last_attempt_rejected):
         return None
     from backend.llm.providers import ProviderRequestError
