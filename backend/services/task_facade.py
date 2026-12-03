@@ -2849,6 +2849,7 @@ def queue_task_submission_parsing(
         replacement_group_id = None
     # Freeze this choice on the parent operation. Old or retried work must
     # keep its child OCR identity and any uncertain-submission checkpoint.
+    initial_clock = {}
     timeout_profile = SOURCE_TIMEOUT_PROFILE
     execution_scope = f"{task_id}:{digest}"
     if replay is not None:
@@ -2877,6 +2878,9 @@ def queue_task_submission_parsing(
             raise InvalidTransition("Recognition recovery inputs changed.", code="recognition_plan_changed")
         if (origin.checkpoint or {}).get("structure_inflight") and not acknowledged_restart_from:
             raise InvalidTransition("A repeated model call may be billed.", code="provider_submit_uncertain")
+        if automatic_recovery_attempt:
+            from backend.services.workflow_deadlines import continuation_checkpoint
+            initial_clock = continuation_checkpoint(origin)
         timeout_profile = (origin.payload or {}).get("recognition_timeout_profile")
         if retry_from:
             execution_scope = (origin.payload or {}).get("recognition_execution_scope")
@@ -2970,7 +2974,7 @@ def queue_task_submission_parsing(
             expected_attempt=operation.attempt,
             expected_checkpoint_revision=operation.checkpoint_revision,
             stage="submission_source_saved",
-            checkpoint={"input_file_id": stored.id},
+            checkpoint={"input_file_id": stored.id, **initial_clock},
             artifact_refs=[stored.id],
         )
         claimed_revision = activate_workflow_operation_atomic(
@@ -4944,9 +4948,26 @@ def _fail_operation(
         if safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"}:
             from backend.services.execution_control import current_execution
             control = current_execution()
-            attempts = (operation.payload or {}).get("automatic_recovery_attempt", 0)
-            if attempts < 3 and not (control and (control.stopped or control.transport_limit_reached or control.blocked)):
-                operation.progress = {**(operation.progress or {}), "automatic_recovery": "pending"}
+            from backend.services.workflow_deadlines import CHECKPOINT_KEY, policy
+            from backend.services.submission_work_budget import current_budget
+            clock = (operation.checkpoint or {}).get(CHECKPOINT_KEY)
+            if clock and clock.get("attempt") == operation.attempt:
+                # A failure between heartbeats still owes its last active interval.
+                budget = current_budget()
+                spent = clock.get("active_seconds", max(0.0, now - clock["started_at"]))
+                if budget is not None and budget.job_id == job_id:
+                    spent = max(spent, budget.elapsed)
+                operation.checkpoint = {**operation.checkpoint, CHECKPOINT_KEY: {**clock, "active_seconds": spent}}
+                limit, prefix = policy(operation.operation_type)
+                if spent >= min(limit, clock["deadline_at"] - clock["started_at"]):
+                    safe = prefix + "_wall_time_limit_reached"
+                    operation.error_code = safe
+                    operation.progress = {**(operation.progress or {}), "phase": "error", "error_detail": safe,
+                                          "deadline_error_code": safe, "automatic_recovery": "time_limit_reached"}
+                elif (operation.payload or {}).get("automatic_recovery_attempt", 0) < 3 and not (
+                    control and (control.stopped or control.transport_limit_reached or control.blocked)
+                ):
+                    operation.progress = {**(operation.progress or {}), "automatic_recovery": "pending"}
         if expected_lease_token is not None:
             operation.lease_owner = None
             operation.lease_token = None
