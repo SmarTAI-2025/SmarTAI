@@ -418,14 +418,14 @@ export function classifyRecoverableError(
       }
     }
     return {
-      title: cause?.title ?? tx(locale, "模型调用未完成，重试需确认", "The model call did not complete; confirm before retrying"),
+      title: cause?.title ?? tx(locale, "未收到模型结果", "No model result was received"),
       description: (cause ? `${cause.description} ` : tx(locale,
         "本次未取得可用结果，现有记录无法确定具体原因。",
         "No usable result was received, and the available records do not identify the cause. ",
       )) + tx(
         locale,
-        "上次调用是否计费尚无法确认，重试可能再次消耗额度。原文件和已保存结果保留。",
-        "The previous call’s billing status is unknown. Retrying may use additional quota. Originals and saved results are retained.",
+        "原文件和已保存的结果均已保留。",
+        "Originals and saved results are retained.",
       ),
       actionLabel: tx(locale, "刷新任务状态", "Refresh task state"),
       actionKind: "refresh",
@@ -1236,7 +1236,7 @@ export function classifyRecoverableError(
 
   if (code === "operation_cancelled") {
     return { title: tx(locale, "本次运行已停止", "This run has stopped"),
-      description: tx(locale, "按原配置继续未完成部分，保留已保存结果，并按新的提交时间重新排队。未完成的模型请求可能再次计费。", "Continue unfinished work with saved settings and results, rejoining the queue with a new submission time. Unfinished model requests may be billed again."),
+      description: tx(locale, "按原配置继续未完成部分，保留已保存结果，并按新的提交时间重新排队。", "Continue unfinished work with saved settings and results, rejoining the queue with a new submission time."),
       actionLabel: tx(locale, "继续处理", "Continue processing"), actionKind: "retry", tone: "warning", technicalDetails };
   }
   if (code === "provider_zero_quota") {

@@ -70,6 +70,7 @@ class ExecutionControl:
     rate_cycles: dict[str, _RateCycles] = field(default_factory=dict)
     configuration_failures: dict[str, tuple[str, int]] = field(default_factory=dict)
     operation_type: str | None = None
+    transport_limit_reached: bool = False
 
     def record_configuration_result(self, provider, code: str | None = None) -> None:
         """Three consecutive matching configuration refusals stop this run only.

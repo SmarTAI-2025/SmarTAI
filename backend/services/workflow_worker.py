@@ -285,6 +285,30 @@ class LeasedOperation:
 OperationHandler = Callable[[LeasedOperation], Awaitable[None]]
 
 
+async def _recover_missing_responses(operation_types, limit):
+    """Publish a new fenced attempt from the frozen input, also after restart."""
+    from backend.api import task_preparation, tasks
+    from backend.services import task_facade
+    from backend.state import get_user_store
+
+    for op in workflow_repository.pending_provider_recoveries(operation_types, limit):
+        user = get_user_store().get(op.owner_id)
+        state = "source_unavailable"
+        if user and user.is_active and not user.is_read_only:
+            registry = task_facade._registry_for_owner(op.owner_id)
+            values = dict(expected_workflow_revision=op.workflow_revision,
+                          recognition_provider_id=(op.payload or {}).get("recognition_provider_id"))
+            if op.operation_type == "question_preparation":
+                recover = task_preparation._retry_question_preparation
+                request = task_preparation.RetryQuestionPreparationRequest(**values)
+            else:
+                recover = tasks._retry_submission_recognition
+                request = tasks.RetrySubmissionRecognitionRequest(**values)
+            response = await recover(op.assignment_id, op.id, request, None, user, registry, automatic=True)
+            state = "requeued" if isinstance(response, dict) and response.get("job_id") else "input_changed"
+        workflow_repository.finish_provider_recovery(op.id, op.owner_id, op.attempt, state)
+
+
 class WorkflowWorker:
     """Polls registered operation types and dispatches one handler per claim.
 
@@ -413,6 +437,12 @@ class WorkflowWorker:
         if capacity <= 0:
             return 0
         limit = min(self._claim_batch_size, capacity)
+        recoverable = self._handlers.keys() & {"question_preparation", "submission_recognition"}
+        if recoverable:
+            try:
+                await _recover_missing_responses(recoverable, limit)
+            except Exception:
+                logger.exception("Could not reconcile unfinished provider requests")
         rows = workflow_repository.list_claimable_operations(
             tuple(self._handlers), limit=limit
         )

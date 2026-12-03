@@ -277,6 +277,8 @@ def _classify_exception(e: Exception) -> Exception:
         return DailyQuotaError() if quota_code == "provider_daily_quota_exceeded" else PermanentLLMError(quota_code)
     if getattr(e, "retryable", True) is False:
         return PermanentLLMError(quota_code or "non_retryable_provider_limit")
+    if is_preconnection_error(e):
+        return ConnectionNotEstablished("provider_unreachable")
     if is_response_timeout(e):
         scope = current_response_scope()
         uncertain = scope.submission_may_exist if scope is not None else getattr(e, "submission_may_exist", True)
@@ -1196,6 +1198,14 @@ def _retry_limit(error=None, *, shared_cooldown=False) -> int:
         return 4  # Initial send plus three retries with a provider hint.
     if isinstance(error, UnhintedGatewayError) and not shared_cooldown:
         return 11  # Initial send plus ten retries for this specific failure.
+    if isinstance(error, ResponseTimeoutError):
+        from backend.llm.provider_errors import upstream_http_status
+        if upstream_http_status(error.__cause__) is None:
+            return 4
+    if isinstance(error, ConnectionNotEstablished) or (
+        isinstance(error, MissingProviderResponse) and str(error) == "provider_unreachable"
+    ):
+        return 4
     return ordinary
 
 
@@ -1211,6 +1221,10 @@ def _retry_stop(retry_state) -> bool:
         retry_state.attempt_number >= limit
         or (budget is not None and budget.used >= limit)
     )
+    if stop and isinstance(exc, (MissingProviderResponse, ConnectionNotEstablished)):
+        from backend.services.execution_control import current_execution
+        if (control := current_execution()) is not None:
+            control.transport_limit_reached = True
     if stop and budget is not None and budget.waited:
         logger.info("Model attempts exhausted: attempts=%d scheduled_retry_wait_seconds=%.1f",
                     budget.used, budget.waited)
@@ -1386,7 +1400,7 @@ async def ainvoke_vision_with_rate_retry(provider, prompt, images, *, max_output
 
 async def ainvoke_with_rate_retry(provider, messages, **kwargs):
     with llm_attempt_budget():
-        return await _invoke_with_rate_retry(provider.ainvoke, messages, **kwargs)
+        return await _invoke_with_rate_retry(provider.ainvoke, messages, retry_preconnection=True, **kwargs)
 
 
 async def structured_llm_call(

@@ -1923,6 +1923,31 @@ def reschedule_operation(
         return _detach_operation(row)
 
 
+def pending_provider_recoveries(operation_types, limit):
+    """Only the latest failed input of a live, inactive assignment may resume."""
+    op, wf = WorkflowOperationRecord, AssignmentWorkflowRecord
+    with session_scope() as session:
+        return session.execute(select(op.id, op.assignment_id, op.owner_id, op.operation_type,
+                                      op.attempt, wf.workflow_revision, op.payload)
+            .join(wf, wf.last_failed_job_id == op.id)
+            .join(AssignmentRecord, AssignmentRecord.id == op.assignment_id)
+            .where(op.status == "error", op.error_code == "provider_submit_uncertain",
+                   op.operation_type.in_(operation_types), op.owner_id == wf.owner_id,
+                   wf.assignment_id == op.assignment_id, wf.active_job_id.is_(None),
+                   AssignmentRecord.deletion_requested_at.is_(None),
+                   op.progress["automatic_recovery"].as_string() == "pending")
+            .order_by(op.updated_at).limit(limit)).all()
+
+
+def finish_provider_recovery(operation_id, owner_id, attempt, state):
+    with session_scope() as session:
+        op = session.scalar(select(WorkflowOperationRecord).where(
+            WorkflowOperationRecord.id == operation_id, WorkflowOperationRecord.owner_id == owner_id,
+            WorkflowOperationRecord.attempt == attempt, WorkflowOperationRecord.status == "error").with_for_update())
+        if op and (op.progress or {}).get("automatic_recovery") == "pending":
+            op.progress = {**op.progress, "automatic_recovery": state}
+
+
 def list_claimable_operations(
     operation_types: Iterable[str],
     *,

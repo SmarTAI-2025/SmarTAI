@@ -50,7 +50,7 @@ async def test_vision_timeout_retries_three_times_and_retains_uncertainty():
     provider = SimpleNamespace(ainvoke_vision=AsyncMock(side_effect=ProviderRequestError("provider_timeout")))
     with pytest.raises(llm.ResponseTimeoutError) as caught:
         await llm.ainvoke_vision_with_rate_retry(provider, "read", [], max_output_tokens=100)
-    assert provider.ainvoke_vision.await_count == 3
+    assert provider.ainvoke_vision.await_count == 4
     assert caught.value.submission_may_exist
 
 

@@ -97,3 +97,30 @@ async def test_shared_cooldown_does_not_grant_extra_gateway_attempts(monkeypatch
         await run_controlled("shared-cooldown", lambda: False, work(), operation_type="grading")
     assert sends == [1, 1, 1] and waits == [17, 17]
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", [httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.ReadTimeout])
+@pytest.mark.parametrize("method", ["text", "vision", "structured"])
+async def test_fourth_transport_attempt_completes_without_intervention(monkeypatch, scheduler, transport, method):
+    attempts = []
+    async def send(_):
+        attempts.append(1)
+        if len(attempts) < 4:
+            raise transport("test network interruption")
+        return SimpleNamespace(content="completed")
+    async def sleep(_):
+        pass
+    monkeypatch.setattr(llm._invoke_with_rate_retry.retry, "sleep", sleep)
+    monkeypatch.setattr(llm._ainvoke_with_retry.retry, "sleep", sleep)
+    async with provider_for("relay_openai_chat_completions", send, monkeypatch) as provider:
+        async def work():
+            with response_timeout_scope(180, response_only=True):
+                if method == "structured":
+                    reply = await llm.ainvoke_with_retry(provider, MESSAGES)
+                elif method == "vision":
+                    reply = await llm.ainvoke_vision_with_rate_retry(provider, "Read", [VisionImage(b"sample", "image/png")])
+                else:
+                    reply = await llm.ainvoke_with_rate_retry(provider, MESSAGES)
+                assert reply.content == "completed"
+        await run_controlled("transport-recovery", lambda: False, work(), operation_type="grading")
+    assert len(attempts) == 4

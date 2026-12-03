@@ -2766,6 +2766,7 @@ def queue_task_submission_parsing(
     roster_name: str | None = None, recognition_provider_id: str | None = None,
     replace_confirmed: bool = False,
     acknowledged_restart_from: str | None = None,
+    automatic_recovery_attempt: int = 0,
     retry_from: dict | None = None,
     expected_workflow_revision: int | None = None,
     manual_saved_sources: dict | None = None,
@@ -2869,6 +2870,11 @@ def queue_task_submission_parsing(
                 or origin.attempt != origin_attempt):
             raise ValidationError("Recognition inputs changed.", code="recognition_plan_changed")
         require_current_submission_pipeline(origin.payload)
+        if automatic_recovery_attempt and (
+            origin.payload.get("provider_configuration_fingerprint") != route_fingerprint
+            or origin.payload.get("question_snapshot") != [[q.id, q.version] for q in questions]
+        ):
+            raise InvalidTransition("Recognition recovery inputs changed.", code="recognition_plan_changed")
         if (origin.checkpoint or {}).get("structure_inflight") and not acknowledged_restart_from:
             raise InvalidTransition("A repeated model call may be billed.", code="provider_submit_uncertain")
         timeout_profile = (origin.payload or {}).get("recognition_timeout_profile")
@@ -2985,6 +2991,7 @@ def queue_task_submission_parsing(
                 "provider_configuration_fingerprint": route_fingerprint,
                 "question_snapshot": question_snapshot,
                 "replace_confirmed": replace_confirmed,
+                **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
                 **({"acknowledged_restart_from": acknowledged_restart_from} if acknowledged_restart_from else {}),
                 **({"retry_from": retry_from} if retry_from else {}),
             },
@@ -4934,6 +4941,12 @@ def _fail_operation(
         ))
         if workflow is None:
             raise NotFound("workflow")
+        if safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"}:
+            from backend.services.execution_control import current_execution
+            control = current_execution()
+            attempts = (operation.payload or {}).get("automatic_recovery_attempt", 0)
+            if attempts < 3 and not (control and (control.stopped or control.transport_limit_reached or control.blocked)):
+                operation.progress = {**(operation.progress or {}), "automatic_recovery": "pending"}
         if expected_lease_token is not None:
             operation.lease_owner = None
             operation.lease_token = None
