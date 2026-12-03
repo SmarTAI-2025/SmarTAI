@@ -37,9 +37,9 @@ import {
   useVerifyExpertImage,
 } from "@/api/hooks";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { refreshByokConnection, removeByokConnection } from "@/api/experts";
+import { removeByokConnection } from "@/api/experts";
 import { expertKeys } from "@/api/hooks/keys";
-import { useByokConnections, useSaveByokConnection } from "@/api/hooks/byok";
+import { useByokConnections, useRefreshByokConnection, useSaveByokConnection } from "@/api/hooks/byok";
 import { ApiKeyCard } from "@/components/models/ApiKeyCard";
 import { byokCatalogLabel, byokConnectionLabel, byokError } from "@/components/models/ByokModelSelect";
 import { LibraryDialog } from "@/components/knowledge-base/LibraryDialog";
@@ -68,6 +68,7 @@ const providerOptions: Array<{ value: ProviderType; label: string; defaultModel:
   { value: "gemini", label: "Google Gemini", defaultModel: "gemini-3.5-flash-lite" },
   { value: "openai", label: "GPT (OpenAI)", defaultModel: "gpt-6-luna" },
   { value: "anthropic", label: "Anthropic Claude", defaultModel: "claude-sonnet-5-5" },
+  { value: "xai", label: "xAI Grok", defaultModel: "grok-4.7" },
   { value: "deepseek", label: "DeepSeek", defaultModel: "deepseek-flash" },
   { value: "zhipu", label: "Zhipu (智谱)", defaultModel: "glm-5.3-flash" },
   { value: "moonshot", label: "Kimi (Moonshot)", defaultModel: "kimi-k3" },
@@ -112,10 +113,7 @@ export function ExpertsPage() {
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
   const [editPreset, setEditPreset] = useState<ExpertConfig>();
   const queryClient = useQueryClient();
-  const refreshConnection = useMutation({
-    mutationFn: refreshByokConnection,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: expertKeys.connections() }),
-  });
+  const refreshConnection = useRefreshByokConnection();
   const removeConnection = useMutation({
     mutationFn: removeByokConnection,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: expertKeys.all }),

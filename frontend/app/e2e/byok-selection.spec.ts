@@ -29,7 +29,13 @@ for (const width of [1280, 390]) {
       unavailable_model_ids: ["fixture-no-text-output"],
       manual_model_efforts: { "MiniMax-M3.1-Flash": ["low", "medium", "high", "xhigh", "max"] },
     };
+    const grok: ByokConnection = {
+      ...manual, id: "grok", provider_type: "xai", display_name: "xAI Grok",
+      base_url: null, endpoint_identity: "https://api.x.ai/v1", catalog_status: "ready",
+      models: [{ id: "grok-4.3", reasoning_efforts: ["none", "low", "medium", "high", "xhigh"] }],
+    };
     const connections: ByokConnection[] = [manual, official];
+    let grokRefreshes = 0;
     const choices: unknown[] = [];
     const saved: unknown[] = [];
     let defaultModel = "";
@@ -56,20 +62,39 @@ for (const width of [1280, 390]) {
         shared_sol: { requests: 0, request_limit: 0, estimated_input_tokens: 0, estimated_token_limit: 0 },
         history: { requests: 0, request_limit: 0 },
       });
-      if (path === "/experts/catalog") return json([{
-        provider_type: "openai", display_name: "OpenAI", default_base_url: "https://api.openai.com/v1",
+      if (path === "/experts/catalog") return json([
+        { provider_type: "deepseek", display_name: "DeepSeek", default_base_url: "https://api.deepseek.com/v1" },
+        { provider_type: "gemini", display_name: "Google Gemini", default_base_url: "https://generativelanguage.googleapis.com" },
+        { provider_type: "anthropic", display_name: "Anthropic Claude", default_base_url: "https://api.anthropic.com" },
+        { provider_type: "openai", display_name: "OpenAI", default_base_url: "https://api.openai.com/v1" },
+        { provider_type: "xai", display_name: "xAI Grok", default_base_url: "https://api.x.ai/v1",
+          console_url: "https://console.x.ai/team/default/api-keys", usage_url: "https://console.x.ai/team/default/usage",
+          docs_url: "https://docs.grok.com/developers/quickstart" },
+        { provider_type: "zhipu", display_name: "Zhipu AI" },
+        { provider_type: "moonshot", display_name: "Moonshot (Kimi)" },
+        { provider_type: "qwen", display_name: "Qwen (通义千问)" },
+        { provider_type: "tencent", display_name: "Tencent (TokenHub)" },
+        { provider_type: "doubao", display_name: "Doubao (火山方舟)" },
+        { provider_type: "minimax", display_name: "MiniMax" },
+      ].map(entry => ({
+        console_url: "https://console.example", usage_url: "https://usage.example", docs_url: "https://docs.example",
         wire_protocol: "openai_chat_completions", custom_base_url_supported: true, custom_base_url_enabled: true,
-      }, {
-        provider_type: "deepseek", display_name: "DeepSeek", default_base_url: "https://api.deepseek.com/v1",
-        wire_protocol: "openai_chat_completions", custom_base_url_supported: true, custom_base_url_enabled: true,
-      }]);
+        ...entry,
+      })));
       if (path === "/experts/connections") {
         if (request.method() === "POST") {
-          saved.push(request.postDataJSON());
-          connections.push(relay);
-          return json(relay);
+          const submitted = request.postDataJSON();
+          saved.push(submitted);
+          const connection = submitted.provider_type === "xai" ? grok : relay;
+          connections.push(connection);
+          return json(connection);
         }
         return json(connections);
+      }
+      if (path === "/experts/connections/grok/refresh") {
+        grokRefreshes += 1;
+        grok.models = [...grok.models, { id: "grok-4.7", reasoning_efforts: ["low", "medium", "high", "xhigh"] }];
+        return json(grok);
       }
       if (path.endsWith("/model")) {
         const choice = request.postDataJSON();
@@ -112,6 +137,24 @@ for (const width of [1280, 390]) {
 
     await page.goto("/settings/byok");
     await expect(page.getByRole("heading", { name: "My API keys" })).toBeVisible();
+    const links = page.locator("section").filter({ has: page.getByRole("heading", { name: "Official provider links" }) });
+    await expect(links.locator("span.font-semibold")).toHaveText([
+      "Google Gemini", "OpenAI", "Anthropic Claude", "xAI Grok", "DeepSeek", "Zhipu AI",
+      "Moonshot (Kimi)", "Qwen (通义千问)", "Tencent (TokenHub)", "Doubao (火山方舟)", "MiniMax", "Baidu Unlimited-OCR",
+    ]);
+    const googleCard = links.getByText("Google Gemini", { exact: true }).locator("..");
+    const grokLinkCard = links.getByText("xAI Grok", { exact: true }).locator("..");
+    const [firstCardBox, grokLinkBox] = await Promise.all([googleCard.boundingBox(), grokLinkCard.boundingBox()]);
+    expect(firstCardBox).not.toBeNull();
+    expect(grokLinkBox).not.toBeNull();
+    if (width >= 1280) {
+      expect(grokLinkBox!.y).toBe(firstCardBox!.y);
+      expect(grokLinkBox!.x).toBeGreaterThan(firstCardBox!.x);
+    } else {
+      expect(grokLinkBox!.x).toBe(firstCardBox!.x);
+      expect(grokLinkBox!.y).toBeGreaterThan(firstCardBox!.y);
+    }
+    await links.screenshot({ path: testInfo.outputPath("official-provider-links.png") });
     await page.getByRole("button", { name: "Add API key" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("combobox", { name: "Provider", exact: true }).selectOption("openai");
@@ -180,6 +223,15 @@ for (const width of [1280, 390]) {
     await officialCard.getByRole("combobox",{name:"Reasoning effort"}).selectOption("max");
     await officialCard.getByRole("button",{name:"Add preset"}).click();
     await expect.poll(()=>choices[1]).toMatchObject({model:"MiniMax-M3.1-Flash",reasoning_effort:"max",rpm:0,concurrency_limit:0});
+    await page.getByRole("button", { name: "Add API key" }).click();
+    await dialog.getByRole("combobox", { name: "Provider", exact: true }).selectOption("xai");
+    await expect(dialog.getByLabel(/API Base URL/)).toHaveValue("https://api.x.ai/v1");
+    await dialog.getByLabel(/API key/).fill("synthetic-grok-key");
+    await dialog.getByRole("button", { name: "Save configuration" }).click();
+    const grokCard = page.locator("article").filter({ has: page.getByRole("button", { name: /xAI Grok.*presets/ }) });
+    await expect(grokCard.getByRole("button", { name: /xAI Grok.*presets/ })).toHaveAttribute("aria-expanded", "true");
+    await expect(grokCard.getByText("1 model available")).toBeVisible();
+    expect(saved[1]).toMatchObject({ provider_type: "xai", base_url: "https://api.x.ai/v1" });
     await page.goto("/tasks/byok-fixture/grading-setup");
     const picker=page.locator("#grading-byok").locator("xpath=ancestor::fieldset[1]");
     await picker.getByRole("combobox",{name:"Select by"}).selectOption("preset");
@@ -193,6 +245,23 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("button",{name:"Save & Review Grading"})).toBeEnabled();
     await page.getByRole("button",{name:"Save & Review Grading"}).click();
     await expect.poll(()=>gradingSelection).toMatchObject({selected_provider_ids:["bound-2"],primary_provider_id:"bound-2"});
+    await expect(page).toHaveURL(/\/grading\/preflight$/);
+    await page.goto("/tasks/byok-fixture/grading-setup");
+    await picker.getByRole("combobox", { name: "Select by" }).selectOption("key");
+    await picker.getByRole("combobox", { name: "Key name" }).selectOption("grok");
+    const grokModel = picker.getByRole("combobox", { name: "Model ID" });
+    await expect(grokModel.getByRole("option", { name: "grok-4.3" })).toHaveCount(1);
+    await expect(grokModel.getByRole("option", { name: "grok-4.7" })).toHaveCount(0);
+    await picker.getByRole("button", { name: "Refresh" }).click();
+    await expect(grokModel.getByRole("option", { name: "grok-4.7" })).toHaveCount(1);
+    expect(grokRefreshes).toBe(1);
+    await grokModel.selectOption("grok-4.7");
+    await expect.poll(() => choices[3]).toMatchObject({ model: "grok-4.7", reasoning_effort: null });
+    const grokEffort = picker.getByRole("combobox", { name: "Reasoning effort" });
+    await expect(grokEffort.locator("option")).toHaveText(["Provider default", "Low", "Medium", "High", "Extra high"]);
+    await grokEffort.selectOption("xhigh");
+    await expect.poll(() => choices[4]).toMatchObject({ model: "grok-4.7", reasoning_effort: "xhigh" });
+    await picker.screenshot({ path: testInfo.outputPath("grok-grading-selector.png") });
     expect(pageErrors).toEqual([]);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   });

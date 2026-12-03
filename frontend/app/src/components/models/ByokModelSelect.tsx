@@ -1,7 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getAPIErrorCode } from "@/api/client";
-import { useBindByokModel } from "@/api/hooks/byok";
+import { useBindByokModel, useRefreshByokConnection } from "@/api/hooks/byok";
 import { modelDisplayName, providerDisplayName } from "@/lib/modelPresentation";
 import type { ByokConnection, ExpertConfig, ReasoningEffort } from "@/types";
 
@@ -61,9 +61,9 @@ const effortLabels: Record<ReasoningEffort, [string, string]> = {
 
 export type ModelChoice = { model: string; effort: ReasoningEffort | ""; manual?: boolean };
 
-export function ModelFields({ connection, choice, experts, locale, onChoose, onRefresh }: {
+export function ModelFields({ connection, choice, experts, locale, onChoose, onRefresh, refreshPending }: {
   connection: ByokConnection; choice: ModelChoice; experts: ExpertConfig[]; locale: Locale;
-  onChoose: (choice: ModelChoice, complete: boolean) => void; onRefresh?: () => void;
+  onChoose: (choice: ModelChoice, complete: boolean) => void; onRefresh?: () => void; refreshPending?: boolean;
 }) {
   const zh = locale === "zh-CN";
   const model = choice.model.trim();
@@ -79,7 +79,7 @@ export function ModelFields({ connection, choice, experts, locale, onChoose, onR
     <div className="min-w-0">
       <div className="mb-1 flex items-center justify-between text-xs">
         <span className="model-field-label">{zh ? "模型 ID" : "Model ID"}</span>
-        {onRefresh && <button type="button" onClick={onRefresh} className="inline-flex items-center gap-1 text-primary">
+        {onRefresh && <button type="button" onClick={onRefresh} disabled={refreshPending} className="inline-flex items-center gap-1 text-primary disabled:opacity-60">
           <RefreshCw size={12} aria-hidden />{zh ? "刷新" : "Refresh"}</button>}
       </div>
       {manual ? <input aria-label={zh ? "模型 ID" : "Model ID"} className={selectStyle} value={choice.model} maxLength={200}
@@ -147,6 +147,7 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     setDraft(initialSelection(selected)); setSaving(false); setError(null); pending.current?.(false);
   },[value, selected?.provider_id]);
   const bind = useBindByokModel();
+  const refresh = useRefreshByokConnection();
   const presets = experts.filter(e => e.enabled && (!e.byok_connection_id || e.byok_saved_preset !== false));
   const connection = connections.find(c => c.id === draft.connectionId);
   const fixed = experts.find(e => e.provider_id === draft.presetId);
@@ -203,7 +204,8 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
         </select>
       </label>
       {connection ? <ModelFields locale={locale} connection={connection} choice={draft} experts={experts}
-        onChoose={(choice,complete)=>change({...draft,...choice},complete)} /> : fixed && draft.mode==="preset" ? <>
+        onChoose={(choice,complete)=>change({...draft,...choice},complete)}
+        onRefresh={() => refresh.mutate(connection.id)} refreshPending={refresh.isPending} /> : fixed && draft.mode==="preset" ? <>
         <label className="grid gap-1 text-xs">{zh ? "模型 ID" : "Model ID"}<input className={selectStyle} value={fixed.model} readOnly /></label>
         <label className="grid gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}<select className={selectStyle}
           value={fixed.provider_id} onChange={e=>{const p=presets.find(x=>x.provider_id===e.target.value);if(p)change(initialSelection(p),true,p.provider_id);}}>
@@ -211,6 +213,11 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
             <option key={p.provider_id} value={p.provider_id}>{p.reasoning_effort ? effortLabels[p.reasoning_effort][zh?0:1] : (zh?"服务商默认":"Provider default")}</option>)}</select></label>
       </> : null}
     </fieldset>
+    {connection && refresh.variables === connection.id && (
+      refresh.isPending ? <span role="status" className="text-xs text-muted-foreground">{zh ? "正在刷新模型目录…" : "Refreshing model catalog…"}</span>
+        : refresh.isError ? <p role="alert" className="mt-1 text-xs text-danger">{byokError(refresh.error, locale)}</p>
+        : refresh.data && <span role="status" className="text-xs text-muted-foreground">{byokCatalogLabel(connection.catalog_status, locale)}</span>
+    )}
     {saving && <span role="status" className="text-xs text-muted-foreground">{zh?"正在选择模型…":"Selecting model…"}</span>}
     {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
   </div>;

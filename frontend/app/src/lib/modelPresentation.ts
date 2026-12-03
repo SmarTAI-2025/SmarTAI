@@ -16,6 +16,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   anthropic: "Claude (Anthropic)",
   gemini: "Google Gemini",
   openai: "GPT (OpenAI)",
+  xai: "xAI Grok",
   zhipu: "Zhipu (智谱)",
   deepseek: "DeepSeek",
   moonshot: "Kimi (Moonshot)",
@@ -63,7 +64,10 @@ export function modelSecondaryLabel(expert: ModelPresentationSource): string {
 }
 
 // Stable within each provider; sorting must not change the selected/default model.
-export const PROVIDER_ORDER = ["gemini", "openai", "anthropic", "deepseek", "zhipu", "moonshot", "qwen", "baidu_unlimited_ocr", "tencent", "doubao", "minimax"] as const;
+export const PROVIDER_ORDER = [
+  "gemini", "openai", "anthropic", "xai", "deepseek", "zhipu",
+  "moonshot", "qwen", "tencent", "doubao", "minimax", "baidu_unlimited_ocr",
+] as const;
 
 export function sortByProvider<T extends { provider_type?: string | null }>(items: readonly T[]): T[] {
   const rank = (item: T) => {

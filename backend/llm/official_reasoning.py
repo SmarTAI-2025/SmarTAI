@@ -45,6 +45,15 @@ OFFICIAL_MODEL_EFFORTS = {
                          "gemini-4-carbon"), _LOW_MEDIUM_HIGH),
         **dict.fromkeys(("gemini-4-neon", "gemini-4-hydrogen"), (*_LOW_MEDIUM_HIGH, "xhigh")),
     },
+    # https://docs.grok.com/developers/model-capabilities/text/reasoning
+    "xai": {
+        **dict.fromkeys(
+            ("grok-4.7", "grok-4.7-latest", "grok-4.6", "grok-4.6-latest",
+             "grok-4.5", "grok-4.5-latest", "grok-build-latest"),
+            (*_LOW_MEDIUM_HIGH, "xhigh"),
+        ),
+        **dict.fromkeys(("grok-4.3", "grok-4.3-latest"), _OFF_THROUGH_XHIGH),
+    },
     # https://api-docs.deepseek.com/api/list-models/ and /api/create-chat-completion/
     "deepseek": dict.fromkeys(("deepseek-flash", "deepseek-v4-pro"), _OFF_LOW_HIGH_MAX),
     # https://platform.claude.com/docs/en/build-with-claude/effort

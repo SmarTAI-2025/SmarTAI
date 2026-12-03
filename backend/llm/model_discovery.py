@@ -119,12 +119,14 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
         }
     if provider_type == "tencent":
         return model in {"hy-image-v3", "hy-video-v1.5"}
+    if provider_type == "xai":
+        return model.startswith(("grok-imagine-", "grok-voice")) or model in {"grok-build-0.1", "grok-2-image"}
     return False
 
 
 def current_model_efforts(provider_type: str, model: str, cached: list[str], *, official: bool) -> list[str]:
     """Refresh static tables on read while preserving per-account directory restrictions."""
-    if not official or provider_type == "anthropic":
+    if not official or provider_type in {"anthropic", "xai"}:
         return cached
     known = OFFICIAL_MODEL_EFFORTS.get(provider_type, {}).get(model, ())
     if provider_type == "deepseek":
@@ -137,10 +139,12 @@ def current_model_efforts(provider_type: str, model: str, cached: list[str], *, 
 
 
 def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official: bool, openrouter: bool) -> ModelCatalog:
-    items = payload.get("models" if protocol == "gemini_generate_content" else "data")
+    xai_language_catalog = official and provider_type == "xai"
+    items = payload.get("models" if xai_language_catalog or protocol == "gemini_generate_content" else "data")
     if not isinstance(items, list):
         raise ValueError("invalid_model_catalog")
     models = {}
+    xai_aliases: dict[str, tuple[list, list[str] | None]] = {}
     excluded = set()
     incomplete = payload.get("has_more") is True or bool(payload.get("nextPageToken")) or len(items) >= MAX_CATALOG_MODELS
     for item in items:
@@ -175,6 +179,14 @@ def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official:
             metadata = item["effort"]
             supported = metadata.get("supported_levels") if isinstance(metadata, dict) else None
             efforts = [level for level in EFFORT_LEVELS if level in supported] if isinstance(supported, list) else []
+        elif xai_language_catalog:
+            capabilities = item.get("capabilities")
+            supported = capabilities.get("reasoning_effort") if isinstance(capabilities, dict) else None
+            confirmed = [level for level in EFFORT_LEVELS if level in supported] if isinstance(supported, list) else None
+            if confirmed is not None:
+                efforts = confirmed
+            if isinstance(item.get("aliases"), list):
+                xai_aliases[model] = (item["aliases"], confirmed)
         elif protocol == "anthropic_messages":
             capabilities = item.get("capabilities")
             capability = capabilities.get("effort") if isinstance(capabilities, dict) else None
@@ -195,6 +207,19 @@ def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official:
         models[model] = {"id": model, "reasoning_efforts": current_model_efforts(
             provider_type, model, list(efforts), official=official,
         )}
+    # Canonical records take precedence over advertised aliases.
+    for model, (aliases, confirmed) in xai_aliases.items():
+        if model not in models:
+            continue
+        for alias in aliases:
+            if (not isinstance(alias, str) or not valid_model_id(alias)
+                    or alias in models or alias in excluded or unavailable_official_model("xai", alias)):
+                continue
+            if len(models) + len(excluded) >= MAX_CATALOG_MODELS:
+                incomplete = True
+                break
+            known = OFFICIAL_MODEL_EFFORTS["xai"].get(alias, models[model]["reasoning_efforts"])
+            models[alias] = {"id": alias, "reasoning_efforts": list(known) if confirmed is None else confirmed}
     status = "partial" if incomplete else "ready" if models else "empty"
     return ModelCatalog(list(models.values()), status, sorted(excluded))
 
@@ -219,7 +244,9 @@ def _catalog_url(base_url: str, protocol: str) -> str:
 def discover_models(provider_type: str, base_url: str | None, protocol: str, api_key: str) -> ModelCatalog:
     base = effective_provider_base_url(provider_type, base_url).rstrip("/")
     official = not is_user_defined_provider_endpoint(provider_type, base_url, protocol)
-    target = _catalog_url(base, protocol)
+    # xAI's language-only directory keeps generation-only models out of BYOK
+    # and includes each model's reasoning capabilities.
+    target = base + "/language-models" if official and provider_type == "xai" else _catalog_url(base, protocol)
     known_router = is_openrouter(base, protocol)
     params = None
     if official:
@@ -230,7 +257,7 @@ def discover_models(provider_type: str, base_url: str | None, protocol: str, api
     try:
         if official:
             from backend.llm.providers import _configured_proxy_url
-            proxy = _configured_proxy_url() if provider_type in {"openai", "gemini", "anthropic"} else None
+            proxy = _configured_proxy_url() if provider_type in {"openai", "gemini", "anthropic", "xai"} else None
             client = httpx.Client(proxy=proxy, trust_env=False, follow_redirects=False, timeout=_TIMEOUT)
         else:
             client = build_safe_provider_catalog_client(base, target, timeout_seconds=_TIMEOUT)

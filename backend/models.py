@@ -574,6 +574,7 @@ ProviderType = Literal[
     "tencent",
     "doubao",
     "minimax",
+    "xai",
 ]
 WireProtocol = Literal[
     "openai_chat_completions",

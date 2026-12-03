@@ -910,10 +910,14 @@ class OpenAIProvider(BaseProvider):
             timeout=settings.llm_timeout,
             max_retries=0,
             api_key=self.config.api_key,
-            base_url=self.config.base_url or "https://api.openai.com/v1",
+            base_url=effective_provider_base_url(self.provider_type, self.config.base_url),
             http_client=http_client,
             http_async_client=http_async_client,
         )
+
+
+class XAIProvider(OpenAIProvider):
+    provider_type = "xai"
 
 
 class ZhipuProvider(BaseProvider):
@@ -1554,6 +1558,7 @@ class SafeRelayProvider(BaseProvider):
 PROVIDER_CLASSES: Dict[str, type[BaseProvider]] = {
     "gemini": GeminiProvider,
     "openai": OpenAIProvider,
+    "xai": XAIProvider,
     "zhipu": ZhipuProvider,
     "anthropic": AnthropicProvider,
     "deepseek": DeepSeekProvider,

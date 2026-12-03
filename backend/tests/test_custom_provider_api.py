@@ -268,10 +268,11 @@ def test_catalog_describes_all_supported_vendors_without_frontend_hardcoding(mon
 
     assert {item["provider_type"] for item in catalog} == {
         "openai", "zhipu", "deepseek", "moonshot", "qwen", "anthropic", "gemini",
-        "tencent", "doubao", "minimax",
+        "tencent", "doubao", "minimax", "xai",
     }
     expected_protocols = {
         "openai": "openai_chat_completions",
+        "xai": "openai_chat_completions",
         "zhipu": "openai_chat_completions",
         "deepseek": "openai_chat_completions",
         "moonshot": "openai_chat_completions",
@@ -309,6 +310,7 @@ def test_production_flag_hides_editing_and_rejects_non_official_url(monkeypatch)
     ("tencent", "hy-vision-2.0-instruct", "https://tokenhub.tencentmaas.com/v1"),
     ("doubao", "doubao-seed-2-1-pro-260915", "https://ark.cn-beijing.volces.com/api/v3"),
     ("minimax", "MiniMax-M3", "https://api.minimax.cn/v1"),
+    ("xai", "grok-4.7", "https://api.x.ai/v1"),
 ])
 def test_guide_vendors_save_and_reload_without_a_probe(monkeypatch, provider_type, model, base_url):
     owner = f"guide-{provider_type}"

@@ -102,6 +102,48 @@ def test_catalog_connects_once_and_materializes_owner_scoped_model_and_effort(mo
     assert "replacement-key" not in rotated.text
 
 
+def test_xai_refresh_updates_supported_model_routes(monkeypatch):
+    client = TestClient(app)
+    headers = _teacher("grok-owner")
+    other = _teacher("grok-other")
+    answers = iter((
+        ModelCatalog([{"id": "grok-4.3", "reasoning_efforts": ["none", "high"]}], "ready"),
+        ModelCatalog([{"id": "grok-4.7", "reasoning_efforts": ["low", "xhigh"]}], "ready"),
+    ))
+
+    def discovery(provider_type, base_url, protocol, api_key):
+        assert (provider_type, base_url, protocol, api_key) == (
+            "xai", "https://api.x.ai/v1", "openai_chat_completions", "grok-fixture-key",
+        )
+        return next(answers)
+
+    monkeypatch.setattr(experts, "discover_models", discovery)
+    created = client.post("/experts/connections", headers=headers, json={
+        "provider_type": "xai", "base_url": "https://api.x.ai/v1", "api_key": "grok-fixture-key",
+    })
+    assert created.status_code == 201
+    assert created.json()["models"] == [{"id": "grok-4.3", "reasoning_efforts": ["none", "high"]}]
+    path = f"/experts/connections/{created.json()['id']}"
+    assert client.post(f"{path}/refresh", headers=other).status_code == 404
+    refreshed = client.post(f"{path}/refresh", headers=headers)
+    assert refreshed.status_code == 200
+    assert refreshed.json()["models"] == [{"id": "grok-4.7", "reasoning_efforts": ["low", "xhigh"]}]
+    assert "grok-fixture-key" not in refreshed.text
+    assert client.post(f"{path}/model", headers=headers, json={
+        "model": "grok-4.7", "reasoning_effort": "medium",
+    }).json()["detail"]["code"] == "byok_effort_unsupported"
+    assert client.post(f"{path}/model", headers=headers, json={
+        "model": "grok-4.3",
+    }).json()["detail"]["code"] == "byok_model_not_listed"
+    chosen = client.post(f"{path}/model", headers=headers, json={
+        "model": "grok-4.7", "reasoning_effort": "xhigh",
+    })
+    assert chosen.status_code == 200
+    routes = client.get("/experts/stage-options", headers=headers).json()
+    route = next(item for item in routes if item["provider_id"] == chosen.json()["provider_id"])
+    assert (route["provider_type"], route["model"], route["reasoning_effort"]) == ("xai", "grok-4.7", "xhigh")
+
+
 def test_missing_catalog_preserves_manual_model_ids_without_synthetic_efforts(monkeypatch):
     client = TestClient(app)
     headers = _teacher("byok-fallback")
@@ -128,6 +170,23 @@ def test_missing_catalog_preserves_manual_model_ids_without_synthetic_efforts(mo
 @pytest.mark.parametrize(("provider_type", "base_url", "protocol", "payload", "path", "key_header", "expected"), [
     ("openai", None, "openai_chat_completions", {"data": [{"id": "gpt-5.4"}, {"id": "text-embedding-3-small"}]},
      "/v1/models", "authorization", {"gpt-5.4": ["none", "low", "medium", "high", "xhigh"]}),
+    ("xai", None, "openai_chat_completions", {"models": [
+        {"id": "grok-4.7", "capabilities": {"reasoning_effort": ["xhigh", "low", "unknown", "low"]},
+         "aliases": ["grok-4.7-latest", "grok-test", "not an id"]},
+        {"id": "grok-test", "capabilities": {"reasoning_effort": []}},
+        {"id": "grok-4.3"},
+        {"id": "grok-imagine-image-2.0"},
+        {"id": "audio-output", "output_modalities": ["audio"], "aliases": ["audio-alias"]},
+    ]}, "/v1/language-models", "authorization", {
+        "grok-4.7": ["low", "xhigh"], "grok-4.7-latest": ["low", "xhigh"], "grok-test": [],
+        "grok-4.3": ["none", "low", "medium", "high", "xhigh"],
+    }),
+    ("xai", "https://relay.example.com/v1", "openai_chat_completions", {"data": [
+        {"id": "custom/grok-4.7", "capabilities": {"reasoning_effort": ["xhigh"]}},
+    ]}, "/v1/models", "authorization", {"custom/grok-4.7": []}),
+    ("xai", "https://openrouter.ai/api/v1", "openai_chat_completions", {"data": [
+        {"id": "x-ai/grok-4.7", "reasoning": {"supported_efforts": ["low", "high", "xhigh"], "mandatory": True}},
+    ]}, "/api/v1/models", "authorization", {"x-ai/grok-4.7": ["low", "high", "xhigh"]}),
     ("deepseek", None, "openai_chat_completions", {"data": [
         {"id": "deepseek-flash", "effort": {"supported_levels": ["high", "new", "high"]}},
         {"id": "deepseek-v4-pro", "effort": {"supported_levels": []}},
@@ -171,6 +230,9 @@ def test_catalog_reads_native_paths_and_only_confirmed_metadata(
 
 @pytest.mark.parametrize(("provider_type", "kwargs", "expected"), [
     ("openai", {"model": "gpt-5.4"}, {"reasoning_effort": "high"}),
+    ("xai", {"model": "grok-4.7"}, {"reasoning_effort": "high"}),
+    ("xai", {"model": "x-ai/grok-4.7", "base_url": "https://openrouter.ai/api/v1"},
+     {"reasoning": {"effort": "high"}}),
     ("anthropic", {"model": "claude-sonnet-5-5"}, {"output_config": {"effort": "high"}}),
     ("openai", {"model": "anthropic/claude-example", "base_url": "https://openrouter.ai/api/v1"},
      {"reasoning": {"effort": "high"}}),
@@ -209,6 +271,10 @@ def test_gemini_effort_is_serializable_with_max_output_tokens():
 
 @pytest.mark.parametrize(("provider", "model", "choices"), [
     ("openai", "gpt-5.2", "none low medium high xhigh"),
+    ("xai", "grok-4.7", "low medium high xhigh"),
+    ("xai", "grok-4.5-latest", "low medium high xhigh"),
+    ("xai", "grok-4.3", "none low medium high xhigh"),
+    ("xai", "grok-unknown", ""),
     ("openai", "gpt-5.4-nano-2026-03-17", "none low medium high xhigh"),
     ("openai", "gpt-5.6", "none low medium high xhigh max"),
     ("openai", "gpt-5.6-sol-preview", ""),
@@ -236,7 +302,11 @@ def test_exact_documented_efforts_for_listed_and_manual_models(provider, model, 
     from backend.llm.official_reasoning import manual_model_efforts
     from backend.llm.provider_catalog import PROVIDER_CATALOG_BY_TYPE
     protocol = PROVIDER_CATALOG_BY_TYPE[provider].wire_protocol
-    catalog = {"models": [{"name": f"models/{model}"}]} if provider == "gemini" else {"data": [{"id": model}]}
+    catalog = {"data": [{"id": model}]}
+    if provider == "gemini":
+        catalog = {"models": [{"name": f"models/{model}"}]}
+    elif provider == "xai":
+        catalog = {"models": [{"id": model}]}
     expected = choices.split()
     assert _catalog_page(catalog, provider, protocol, official=True, openrouter=False).models == [
         {"id": model, "reasoning_efforts": expected},
