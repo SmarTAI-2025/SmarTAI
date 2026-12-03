@@ -125,13 +125,16 @@ def containing_list_read(batch, page_number, region, used_hashes, before, headin
                 or unit.submission_may_exist or not successful(unit.candidate)
                 or not (box.x0 <= region.x0 < region.x1 <= box.x1 and box.y0 <= region.y0 < region.y1 <= box.y1)):
             continue
-        for match in panel._FORMULA.finditer(panel.display_math_view(unit.candidate.text)):
-            reading = re.sub(r"\\displaystyle(?=\s)", "", match[0], count=1)
-            items = _items(reading)
-            if items and len(items) == len(original) and 3 * sum(
-                a.key == b.key for a, b in zip(items, original)
-            ) >= 2 * len(items):
-                eligible.append(reading)
+        text = unit.candidate.text
+        bounds = panel.formula_list_at(text, heading, display_math=True, adjacent_to_heading=True)
+        if not bounds:
+            continue
+        reading = re.sub(r"\\displaystyle(?=\s)", "", text[slice(*bounds)])
+        items = _items(reading)
+        if items and len(items) == len(original) and 3 * sum(
+            a.key == b.key for a, b in zip(items, original)
+        ) >= 2 * len(items):
+            eligible.append(reading)
     return eligible[0] if len(eligible) == 1 else None
 
 

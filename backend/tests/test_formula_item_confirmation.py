@@ -238,7 +238,7 @@ def test_independent_overlapping_crop_confirms_one_disputed_item_without_regradi
     smallest = NormalizedRegionV1(x0=.2, y0=.4, x1=.7, y1=.5)
     larger = NormalizedRegionV1(x0=.1, y0=.3, x1=.8, y1=.6)
     printed = PANEL.replace(r"x/\log_t 2", r"x/\log_3 2")
-    text = "$u=v$\n" + FRESH
+    text = "4.7 Sort:\n" + FRESH
     read = SimpleNamespace(page_numbers=[1], input_mode="page_image", region=larger,
         payload_sha256="distinct", submission_may_exist=False, candidate=SimpleNamespace(
             text=text, status="ok", warning_codes=[], safe_error_code=None, finish_reason="stop"))
@@ -249,3 +249,69 @@ def test_independent_overlapping_crop_confirms_one_disputed_item_without_regradi
     assert containing_list_read(batch, 2, smallest, set(), FIRST, "4.7") is None
     assert containing_list_read(batch, 1, smallest, {"distinct"}, FIRST, "4.7") is None
     assert containing_list_read(batch, 1, larger, set(), FIRST, "4.7") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "larger, confirmed",
+    [
+        ("4.7 Sort:\n" + FRESH, True),
+        ("4.8 Sort:\n" + FRESH, False),
+        (FRESH, False),
+        ("4.7 Sort:\n4.8 Sort:\n" + FRESH, False),
+        ("4.7 Sort:\n" + FRESH + "\n4.7 More:\n" + FRESH, False),
+        ("4.7 Sort:\n$a,b,c,d,e,f,g,h,i$", False),
+        ("4.7 Sort:\n第 4.8 题\n" + FRESH, False),
+        ("4.7 Sort:\n" + FRESH + "\nAnother list:\n" + FRESH, False),
+        ("4.7 Sort:\n" + FRESH + "\n4.8 Sort:\n" + FRESH, True),
+    ],
+    ids=["same-question", "next-question", "unlabelled", "empty-target",
+         "repeated-target", "different-list", "intervening-label", "two-lists", "two-labelled-questions"],
+)
+async def test_containing_crop_attribution_survives_reopen(tmp_path, monkeypatch, larger, confirmed):
+    from backend.llm.request_timeouts import current_response_scope
+    from backend.recognition import math_regions
+    from backend.recognition.models import MathRegion, NormalizedRegionV1
+
+    class Reader(windows.Reader):
+        async def recognize(self, request):
+            if request.math_read != "crop":
+                return await super().recognize(request)
+
+            async def read():
+                self.reads.append(request)
+                return self.candidate(larger)
+
+            return await current_response_scope().run_response(read)
+
+    original = FIRST.replace("Code:\n    keep  this", "Sort:\n" + FRESH)
+    crop = PANEL.replace(r"x/\log_t 2", r"x/\log_2 t")
+    monkeypatch.setattr(windows, "ORIGINAL", original)
+    monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file",
+                        lambda **_: windows.pdf_with_panel())
+    region = MathRegion(region=NormalizedRegionV1(x0=.01, y0=.02, x1=.99, y1=.98),
+                        quote=r"x/\log_2 t")
+    monkeypatch.setattr(math_regions, "source_rows", lambda *args, **kwargs: [region])
+    service, request, source, _ = runner(tmp_path)
+    request = request.model_copy(update={
+        "scope": "pages", "pages": [1],
+        "policy": RecognitionPolicyV1(version=math_regions.POLICY,
+                                      timeout_mode="response_only", max_patches=2),
+    })
+    reader = Reader(crop, [FRESH, "[unclear]"])
+    result = await run(service, request, source, reader)
+    assert result.assembly and result.assembly.document, result.safe_error_code
+    doc = result.assembly.document
+    assert (len(reader.reads), len(reader.rechecks)) == (3, 2)
+    span = doc.pages[0].spans[0]
+    target, adjacent = doc.final_markdown.split("4.8 Sort:\n")
+    assert adjacent == FRESH + "\n"
+    assert "z^6" in target  # The independently settled last entry survives.
+    assert (r"x/\log_2 t" in target) == (not confirmed)
+    assert (6 in span.patch.confirmed_formula_items) == confirmed
+    assert (6 in span.patch.pending_formula_items) == (not confirmed)
+    assert ("4.7" in doc.pages[0].formula_conflicts) == (not confirmed)
+    assert ("conflicting_printed_formula" in span.issues) == (not confirmed)
+    reopened = await run(service, request, None, reader)
+    assert reopened.assembly == result.assembly
+    assert (len(reader.reads), len(reader.rechecks)) == (3, 2)
