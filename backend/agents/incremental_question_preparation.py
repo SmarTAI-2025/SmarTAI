@@ -171,6 +171,31 @@ def _stem_repair_request(text, saved):
     return "\n".join(sections).strip(), reason, verified
 
 
+def _source_backed_stem(old, new, source, label):
+    """Recover overlapping literal reads within one unambiguous source question."""
+    from backend.services.source_question_units import question_headings
+
+    if not label or not old or not new or old in new:
+        return None
+    headings = list(question_headings(source, numbered=True))
+    matches = [i for i, heading in enumerate(headings)
+               if normalize_question_number(heading.group("number")) == label]
+    if len(matches) != 1:
+        return None
+    index = matches[0]
+    end = headings[index + 1].start() if index + 1 < len(headings) else len(source)
+    section = source[headings[index].start():end]
+    old_start, new_start = section.find(old), section.find(new)
+    if old_start < 0 or new_start < 0:
+        return None
+    if section.find(old, old_start + 1) >= 0 or section.find(new, new_start + 1) >= 0:
+        return None
+    old_end, new_end = old_start + len(old), new_start + len(new)
+    if old_end < new_start or new_end < old_start:
+        return None
+    return section[min(old_start, new_start):max(old_end, new_end)]
+
+
 def _merge_extraction_retry(previous, fresh, *, full_response, source_text, verified_numbers=()):
     """Replace repaired fragments, keeping verified siblings and omitted evidence."""
     if not previous:
@@ -182,6 +207,18 @@ def _merge_extraction_retry(previous, fresh, *, full_response, source_text, veri
     def repaired(old, new):
         row = {**new, **{field: old[field] for field in ("criterion", "reference_answer")
                          if old.get(field) and not new.get(field)}}
+        # A shorter retry can call itself complete while omitting words already
+        # verified in this source. Keep the union of the two literal intervals
+        # and leave the question open until one response covers the full stem.
+        if _incomplete_stem(old) and number(old) == number(new):
+            stem = _source_backed_stem(str(old.get("stem") or "").strip(),
+                                       str(new.get("stem") or "").strip(), source_text, number(old))
+            if stem:
+                row["stem"] = stem
+                if not _incomplete_stem(row):
+                    pending = [issue for issue in old.get("preparation_issues", [])
+                               if issue.get("field") == "stem" and issue.get("code") == "recognition_partial"]
+                    row["preparation_issues"] = [*row.get("preparation_issues", []), *pending]
         if not (is_programming_question_type(old.get("type")) and is_programming_question_type(row.get("type"))):
             return row
         code = old.get("solution_code")
