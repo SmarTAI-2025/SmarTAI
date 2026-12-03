@@ -25,6 +25,14 @@ function source(overrides: Partial<SubmissionSourceOutcome>): SubmissionSourceOu
 }
 
 describe("submission source reason copy", () => {
+  it.each(["zh-CN", "en-US"] as const)("explains the shared allowance for the current period (%s)", locale => {
+    const item = source({ reason_code: "shared_pool_weekly_limit_reached" });
+    const copy = getSubmissionSourceReasonCopy(item, locale);
+    expect(copy.description).toBe(locale === "zh-CN"
+      ? "已开放的共享模型共用你本期的额度。"
+      : "Available shared models use your allowance for the current period.");
+  });
+
   it.each(["zh-CN", "en-US"] as const)("explains saved partial transcriptions on both failure cards (%s)", locale => {
     const pages = { total_pages: 2, processed_pages: [1, 2], failed_pages: [], unprocessed_pages: [], page_errors: [] };
     const item = source({ page_diagnostics: pages, answer_diagnostics: [

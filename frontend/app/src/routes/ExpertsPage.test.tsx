@@ -287,7 +287,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const dialog = screen.getByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: locale === "zh-CN" ? "发起连通性验证" : "Run connectivity check" }));
     await waitFor(() => expect(failureToast).toHaveBeenCalledWith(expect.any(String), {
-      description: expect.stringMatching(locale === "zh-CN" ? /每周一.*BYOK/ : /Monday.*BYOK/),
+      description: expect.stringMatching(locale === "zh-CN" ? /共享额度重置.*BYOK/ : /resets.*BYOK/),
     }));
     failureToast.mockRestore();
   });

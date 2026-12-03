@@ -22,9 +22,9 @@ LIMIT_CODES = frozenset({"provider_rate_limited", "provider_daily_quota_exceeded
 # Stable platform-budget reasons, kept distinct from upstream rate limits.
 SHARED_WEEKLY_FAILURES = {
     "shared_pool_weekly_limit_reached": (
-        "本周共享额度不足。", "Insufficient weekly shared allowance.",
-        "请等待每周一新加坡时间 00:00 重置，或使用自己的 BYOK 模型。",
-        "Wait until Monday 00:00 Singapore time or use your own BYOK model."),
+        "本期共享额度不足。", "Insufficient shared allowance.",
+        "请等待共享额度重置，或使用自己的 BYOK 模型。",
+        "Wait until the shared allowance resets or use your own BYOK model."),
     "shared_pool_budget_pending": (
         "共享额度正在被其他请求占用。", "Other requests are using the shared allowance.",
         "请等待正在运行的请求完成后重试，或使用自己的 BYOK 模型。",

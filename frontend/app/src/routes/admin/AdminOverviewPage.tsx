@@ -1,9 +1,11 @@
 import { useAdminOverview } from "@/api/hooks/admin";
 import type { AdminOverview } from "@/api/admin";
+import { sharedQuotaPeriod } from "@/lib/sharedQuota";
 import { Card, SectionHeader } from "@/components/ui/Card";
 
 export function AdminOverviewPage() {
   const overview = useAdminOverview();
+  const period = sharedQuotaPeriod(overview.data?.shared_pool.quota_period);
   return (
     <div className="space-y-6">
       <SectionHeader title="运营概览" description="只展示数据库中已经存在的事实；尚未采集的使用与费用指标保持未知。" />
@@ -18,7 +20,7 @@ export function AdminOverviewPage() {
           <Card>
             <h2 className="font-semibold">平台共用额度</h2>
             <p className="mt-2 text-sm text-muted-foreground">{overview.data.shared_pool.enabled ? "已由运行配置开启" : "已关闭"}。页面只读。额度按用户持久化计量，支持跨进程限额；共享池开关仍由部署设置控制。模型与存储额度可在“业务配置”调整。</p>
-            <p className="mt-4 text-sm">每人每周配置 ${overview.data.shared_pool.weekly_limit_usd.toFixed(2)}，每周一 UTC+8 00:00 重置。</p>
+            <p className="mt-4 text-sm">每人{period.zh}配置 ${overview.data.shared_pool.weekly_limit_usd.toFixed(2)}，{period.resetZh} 重置。</p>
           </Card>
           <UsageSummary usage={overview.data.usage} />
         </>

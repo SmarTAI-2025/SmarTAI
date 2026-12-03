@@ -194,18 +194,28 @@ it("explicitly saves and restores admin input without a configuration mutation",
 
 });
 
-it("weekly configuration displays dollars, persists cents and hides legacy daily controls", async () => {
-  const config: BusinessConfiguration = {...globalConfig, shared_quota_mode:"weekly_usd", fields:{...globalConfig.fields,
-    shared_pool_weekly_limit_cents:{effective:500,override:null,source:"settings",bounds:[0,1000000]}}};
+it("edits inherited dollars directly and saves a monthly allowance in cents", async () => {
+  const config: BusinessConfiguration = { ...globalConfig, shared_quota_mode: "weekly_usd", fields: {
+    ...globalConfig.fields,
+    shared_pool_weekly_limit_cents: { effective: 500, override: null, source: "settings", bounds: [0, 1000000] },
+    shared_pool_quota_period: { effective: "weekly", override: null, source: "default", bounds: null },
+  } };
   vi.mocked(getBusinessConfig).mockResolvedValue(config);
-  vi.mocked(saveBusinessConfig).mockResolvedValue(updated(config,"shared_pool_weekly_limit_cents",625));
+  vi.mocked(saveBusinessConfig).mockResolvedValue(updated(updated(config, "shared_pool_weekly_limit_cents", 625), "shared_pool_quota_period", "monthly"));
   mount();
-  const input=await screen.findByLabelText("共享模型每周金额（美元）");
+  const input = await screen.findByLabelText("每人共享额度（美元）");
+  expect(input).toBeEnabled();
   expect(input).toHaveValue("5");
-  expect(screen.queryByLabelText("共享模型每日请求次数")).not.toBeInTheDocument();
-  const user=await edit("共享模型每周金额（美元）","6.25");
-  await user.type(screen.getByLabelText("修改原因"),"调整周额度");
-  await user.click(screen.getByRole("button",{name:"保存全局配置"}));
+  expect(screen.getByRole("combobox", { name: "额度重置周期" })).toHaveValue("");
+  const user = await edit("每人共享额度（美元）", "6.25");
+  await user.selectOptions(screen.getByRole("combobox", { name: "额度重置周期" }), "monthly");
+  await user.type(screen.getByLabelText("修改原因"), "调整共享额度");
+  await user.click(screen.getByRole("button", { name: "保存全局配置" }));
   await screen.findByText("配置已保存，后续请求使用新设置。");
-  expect(saveBusinessConfig).toHaveBeenCalledWith({expected_version:0,changes:{shared_pool_weekly_limit_cents:625},reason:"调整周额度"},expect.any(String),undefined);
+  expect(saveBusinessConfig).toHaveBeenCalledWith({
+    expected_version: 0,
+    changes: { shared_pool_weekly_limit_cents: 625, shared_pool_quota_period: "monthly" },
+    reason: "调整共享额度",
+  }, expect.any(String), undefined);
+  expect(screen.getByText(/当前生效：每月/)).toBeInTheDocument();
 });

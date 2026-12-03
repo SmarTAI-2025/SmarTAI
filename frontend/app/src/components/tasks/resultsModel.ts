@@ -450,7 +450,7 @@ const GRADING_FAILURE_LABELS: Record<string, [string, string]> = {
   provider_content_blocked: ["模型因内容策略停止输出", "The model stopped under its content policy"],
   provider_recitation_blocked: ["模型因原文复述限制停止输出", "The model stopped under its recitation policy"],
   provider_submit_uncertain: ["服务商是否接收请求尚未确认", "It is unclear whether the provider received the request"],
-  shared_pool_weekly_limit_reached: ["本周共享额度不足", "The weekly shared allowance is exhausted"],
+  shared_pool_weekly_limit_reached: ["本期共享额度不足", "The shared allowance is exhausted"],
   shared_pool_budget_pending: ["共享额度正在被其他请求占用", "Other requests are using the shared allowance"],
   shared_pool_usage_unavailable: ["共享模型用量暂时无法结算", "Shared model usage could not be settled"],
   shared_pool_billing_unavailable: ["共享模型计费配置暂不可用", "Shared model billing is unavailable"],

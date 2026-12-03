@@ -20,6 +20,7 @@ from backend.db.session import session_scope
 from backend.services.business_config import DEFAULTS, read_business_config
 from backend.services.email_registration import RegistrationError, request_registration, resend_registration, verify_registration
 from backend.services.password_reset import PasswordResetError, request_password_reset
+from backend.services.frontier_demo import USER_PREFIX
 
 
 class Sender:
@@ -98,6 +99,7 @@ def test_authorization_and_required_reason_key(client):
     {"knowledge_storage_quota_bytes": -1}, {"knowledge_storage_quota_bytes": 1099511627777},
     {"unfinished_source_quota_bytes": True}, {"unfinished_source_quota_bytes": "42"},
     {"unfinished_source_quota_bytes": 1.5}, {"email_verification_hourly_ip_limit": ""},
+    {"shared_pool_quota_period": "hourly"}, {"shared_pool_quota_period": True},
     {"jwt_secret": "never"}, {"shared_pool_enabled": True}, {},
 ])
 def test_invalid_settings_are_rejected_without_partial_save(client, changes):
@@ -133,6 +135,30 @@ def test_version_audit_idempotency_and_no_aba_after_inheritance(client):
         assert records[0].before_state == {"version": 0, "overrides": {}}
         assert records[0].after_state["version"] == 1
         assert records[1].after_state["overrides"] == {}
+
+
+def test_shared_quota_amount_and_period_are_independent_audited_overrides(client):
+    period, amount = "shared_pool_quota_period", "shared_pool_weekly_limit_cents"
+    result = save(client, {period: "monthly", amount: 625})
+    assert result.status_code == 200, result.text
+    assert result.json()["fields"][period]["effective"] == "monthly"
+    user = save(client, {period: "daily"}, user="teacher").json()
+    assert user["fields"][period]["source"] == "user_override"
+    assert user["fields"][amount]["effective"] == 625
+    assert user["model_usage"]["shared_weekly"]["quota_period"] == "daily"
+    restored = save(client, {period: None, amount: 0}, user="teacher").json()
+    assert restored["fields"][period]["effective"] == "monthly"
+    assert restored["fields"][period]["source"] == "global_override"
+    assert restored["fields"][amount]["effective"] == 0
+    with session_scope() as session:
+        audits = session.scalars(select(AdminAuditLogRecord).order_by(AdminAuditLogRecord.created_at)).all()
+        assert audits[1].after_state["overrides"] == {period: "daily"}
+        assert audits[2].after_state["overrides"] == {amount: 0}
+        demo = USER_PREFIX + "a" * 32
+        session.add(UserRecord(id=demo, username=demo, role="teacher", password_hash="", is_active=True))
+    assert save(client, {period: "daily"}, user=demo).status_code == 422
+    snapshot = client.get(f"/admin/business-config/users/{demo}", headers=headers()).json()
+    assert period not in snapshot["fields"] and amount not in snapshot["fields"]
 
 
 def test_two_writers_cannot_lose_an_update(client):

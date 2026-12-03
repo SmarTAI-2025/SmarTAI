@@ -382,6 +382,7 @@ def admin_overview(current: User = Depends(require_admin)):
         "shared_pool": {
             "enabled": settings.shared_pool_enabled and settings.shared_pool_quota_mode == "weekly_usd",
             "weekly_limit_usd": config.values["shared_pool_weekly_limit_cents"] / 100,
+            "quota_period": config.values["shared_pool_quota_period"],
             "source": "resolved_business_configuration",
         },
     }
