@@ -4,8 +4,13 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
-PRINTED_FORMULA_POLICY = "printed-formula-panels-v4"
-SOURCE_PANEL_RECHECK_POLICIES = {"printed-formula-panels-v3", PRINTED_FORMULA_POLICY}
+PRINTED_FORMULA_POLICY = "printed-formula-panels-v5"
+ITEM_CONFIRMATION_POLICY = "source-math-regions-v2"
+SUSPECT_SCRIPT_POLICY = "source-math-regions-v3"
+ITEM_CONFIRMATION_POLICIES = {ITEM_CONFIRMATION_POLICY, SUSPECT_SCRIPT_POLICY}
+MATH_REGION_POLICIES = {"source-math-regions-v1", *ITEM_CONFIRMATION_POLICIES}
+TEX_TOKEN_POLICIES = {"printed-formula-panels-v4", PRINTED_FORMULA_POLICY, *MATH_REGION_POLICIES}
+SOURCE_PANEL_RECHECK_POLICIES = {"printed-formula-panels-v3", *TEX_TOKEN_POLICIES}
 
 _HEADING = re.compile(
     r"(?m)^[ \t#*$]*(\d+(?:[ \t]*[.．][ \t]*\d+)+)(?=[①-⑳\s.:：、$（(])"
@@ -185,7 +190,14 @@ def _difference(whole, panel, compare_layout, explicit_tex_spacing):
     return False
 
 
-def conflicting_heading(whole, panel, *, compare_layout=True, explicit_tex_spacing=True):
+def display_math_view(text):
+    """Equivalent-width delimiters for parsing only; source byte slices stay unchanged."""
+    return text.replace(r"\[", r"\(").replace(r"\]", r"\)")
+
+
+def conflicting_heading(whole, panel, *, compare_layout=True, explicit_tex_spacing=True, display_math=False):
+    if display_math:
+        whole, panel = display_math_view(whole), display_math_view(panel)
     cropped = list(_sections(panel))
     if len(cropped) > 1:
         return None
@@ -234,7 +246,9 @@ def _formula_interval(section):
     return matches[0].start(), matches[-1].end()
 
 
-def formula_list_at(text, heading):
+def formula_list_at(text, heading, *, display_math=False):
+    if display_math:
+        text = display_math_view(text)
     matches = list(_HEADING.finditer(text))
     sections = [(item.end(), matches[i + 1].start() if i + 1 < len(matches) else len(text))
                 for i, item in enumerate(matches)
