@@ -9,7 +9,7 @@ from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.models import UserRecord
 from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyPool
 from backend.db.session import get_session
-from backend.services.shared_keys import POOL_ID, apply_key_cost, closed_hold_id, reserve_key, settle_key
+from backend.services.shared_keys import POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, reserve_key, settle_key
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
 
@@ -243,10 +243,11 @@ def check_owner_dispatch(owner, charge_id, *, now=None):
         window = quota_window(config.values["shared_pool_quota_period"], moment)
         start, end = window
         if not start.timestamp() <= charge.created_at < end.timestamp():
-            raise ModelQuotaError("shared_pool_weekly_limit_reached")
+            # Dispatch has not started. The normal route retry releases this hold
+            # before making a fresh reservation in the current period.
+            raise RouteChanged()
         key = session.get(SharedKey, charge.shared_key_id)
         if key is None or (key.limit_cents is not None and key.spent_nano_usd >= key.limit_cents * (NANO_USD // 100)):
-            from backend.services.shared_keys import RouteChanged
             raise RouteChanged()
         limit = _limit(config, moment)
         spent, held, *_ = _totals(session, owner, window)
