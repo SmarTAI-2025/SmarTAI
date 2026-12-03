@@ -35,7 +35,7 @@ from backend.config import settings
 from backend.llm.concurrency import (
     HARD_LIMIT, get_scheduler, initial_concurrency, quota_key, request_memory,
 )
-from backend.llm.model_discovery import relay_reasoning_fields
+from backend.llm.model_discovery import official_model_error, relay_reasoning_fields
 from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
 from backend.llm.endpoint_policy import (
     build_safe_provider_clients,
@@ -1574,14 +1574,13 @@ def build_provider(config: ProviderConfig) -> BaseProvider:
     """Construct a protocol adapter. Product callers use registry.build_configured_provider."""
     protocol = effective_wire_protocol(config.provider_type, config.wire_protocol)
     normalized_config = config.model_copy(update={"wire_protocol": protocol})
+    custom_endpoint = is_user_defined_provider_endpoint(config.provider_type, config.base_url, protocol)
+    if not custom_endpoint and (error := official_model_error(config.provider_type, config.model)):
+        raise ProviderRequestError(error, status_code=422)
     if config.shared_model_id:
         from backend.llm.managed_shared import ManagedSharedProvider
         return ManagedSharedProvider(normalized_config)
-    if is_user_defined_provider_endpoint(
-        normalized_config.provider_type,
-        normalized_config.base_url,
-        protocol,
-    ):
+    if custom_endpoint:
         if not settings.custom_provider_endpoints_available:
             raise ValueError("custom_provider_endpoints_disabled")
         return SafeRelayProvider(normalized_config)

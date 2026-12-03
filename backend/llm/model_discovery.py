@@ -22,6 +22,7 @@ EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MAX_CATALOG_MODELS = 1000
 _MAX_BYTES = 2 * 1024 * 1024
 _TIMEOUT = 8.0
+_OFFICIAL_MODEL_ID = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:/-]{0,198}[A-Za-z0-9])?")
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ def valid_model_id(value: str) -> bool:
 
 def unavailable_official_model(provider_type: str, model: str) -> bool:
     """IDs retired or served only on endpoints other than this worker's text API."""
+    model = model.lower()
     if provider_type == "openai":
         # https://developers.openai.com/api/docs/deprecations and /api/docs/models
         family = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model)
@@ -79,9 +81,11 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
             "gpt-6-rosalind", "gpt-rosalind-research", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
         } or model.startswith(("text-embedding-", "whisper-", "tts-", "dall-e-", "gpt-image-",
                                "omni-moderation-", "gpt-realtime", "gpt-live", "gpt-4o-transcribe",
-                               "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "sora-"))
+                               "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "gpt-4o-realtime-",
+                               "gpt-4o-mini-realtime-", "sora-"))
     if provider_type == "gemini":
         # https://aistudio.google.com/docs/deprecations and /docs/speech-generation
+        model = model.removeprefix("models/")
         return model.startswith(("gemini-embedding-", "text-embedding-", "embedding-", "imagen-", "veo-")) or (
             model.startswith("gemini-") and any(part in model.split("-") for part in ("tts", "live"))
         ) or model in {
@@ -105,10 +109,15 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
             "claude-3-sonnet-20240229", "claude-2.0", "claude-2.1", "claude-1.0", "claude-1.1",
             "claude-1.2", "claude-1.3", "claude-instant-1.0", "claude-instant-1.1", "claude-instant-1.2",
         }
+    if provider_type == "deepseek":
+        # https://api-docs.deepseek.com/updates/
+        return model in {"deepseek-chat", "deepseek-reasoner"}
     if provider_type == "doubao":
         # https://console.volcengine.com/ark/region%3Acn-beijing/docs/model-deprecation-notice
-        return model in {"doubao-seed-2-0-lite-260215", "doubao-seed-2-0-mini-260215",
-                         "doubao-seed-2-0-code-preview-260215"}
+        # https://www.volcengine.com/product/ark/
+        return model.startswith(("doubao-seedream-", "doubao-seedance-", "doubao-embedding-")) or model in {
+            "doubao-seed-2-0-lite-260215", "doubao-seed-2-0-mini-260215", "doubao-seed-2-0-code-preview-260215",
+        }
     if provider_type == "moonshot":
         # https://platform.kimi.com/docs/models
         return model in {
@@ -118,10 +127,45 @@ def unavailable_official_model(provider_type: str, model: str) -> bool:
             "moonshot-v1-8k-vision-preview", "moonshot-v1-32k-vision-preview", "moonshot-v1-128k-vision-preview",
         }
     if provider_type == "tencent":
-        return model in {"hy-image-v3", "hy-video-v1.5"}
+        # https://cloud.tencent.com/document/product/1823/130051
+        return model.startswith(("kinfra-text-embedding-", "kinfra-vl-embedding-")) or model in {
+            "hy-image-v3", "hy-video-v1.5",
+        }
+    if provider_type == "qwen":
+        # https://help.aliyun.com/en/model-studio/models
+        return model == "qwen-image" or model.startswith(("qwen-image-", "wan2.", "wan3.", "wanx-", "text-embedding-",
+                                 "multimodal-embedding-", "tongyi-embedding-", "gte-rerank")) or bool(
+            re.fullmatch(r"qwen[\d.]+-(?:(?:text|vl)-)?(?:embedding|rerank)(?:-.+)?", model)
+        )
+    if provider_type == "zhipu":
+        # https://docs.bigmodel.cn/cn/guide/models/embedding/embedding-3
+        return model.startswith(("embedding-", "rerank-", "cogview-", "cogvideox", "glm-asr-")) or model == "rerank"
+    if provider_type == "minimax":
+        # https://platform.minimax.io/docs/api-reference/image-generation-t2i
+        return model.startswith(("speech-", "music-", "minimax-hailuo-")) or model == "image-01"
     if provider_type == "xai":
-        return model.startswith(("grok-imagine-", "grok-voice")) or model in {"grok-build-0.1", "grok-2-image"}
+        # https://docs.grok.com/developers/model-capabilities/text/multi-agent#limitations
+        return model.startswith(("grok-imagine-", "grok-voice", "grok-4.20-multi-agent-")) or model in {
+            "grok-4.20-multi-agent", "grok-build-0.1", "grok-2-image",
+        }
     return False
+
+
+def official_model_error(provider_type: str, model: str) -> str | None:
+    """Validate a model ID after establishing that the route is official."""
+    if not _OFFICIAL_MODEL_ID.fullmatch(model):
+        return "byok_model_invalid"
+    if unavailable_official_model(provider_type, model):
+        return "byok_model_endpoint_unsupported"
+    return None
+
+
+def legacy_model_error(provider_type: str, model: str, base_url: str | None, protocol: str | None) -> str | None:
+    """Apply the official model policy to saved routes without a catalog."""
+    error = official_model_error(provider_type, model)
+    if error and not is_user_defined_provider_endpoint(provider_type, base_url, protocol):
+        return error
+    return None
 
 
 def current_model_efforts(provider_type: str, model: str, cached: list[str], *, official: bool) -> list[str]:
@@ -159,7 +203,10 @@ def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official:
         if len(models) + len(excluded) >= MAX_CATALOG_MODELS and model not in models and model not in excluded:
             incomplete = True
             break
-        if official and unavailable_official_model(provider_type, model):
+        aliases = item.get("aliases")
+        if xai_language_catalog and isinstance(aliases, list):
+            xai_aliases[model] = (aliases, None)
+        if official and official_model_error(provider_type, model):
             excluded.add(model)
             continue
         methods = item.get("supportedGenerationMethods") if protocol == "gemini_generate_content" else None
@@ -167,6 +214,7 @@ def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official:
         outputs = architecture.get("output_modalities") if isinstance(architecture, dict) else None
         if (isinstance(methods, list) and "generateContent" not in methods
                 or isinstance(outputs, list) and "text" not in outputs
+                or official and provider_type == "anthropic" and item.get("lifecycle") == "retired"
                 or official and provider_type == "tencent" and item.get("status") == "offline"):
             models.pop(model, None)
             excluded.add(model)
@@ -185,8 +233,8 @@ def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official:
             confirmed = [level for level in EFFORT_LEVELS if level in supported] if isinstance(supported, list) else None
             if confirmed is not None:
                 efforts = confirmed
-            if isinstance(item.get("aliases"), list):
-                xai_aliases[model] = (item["aliases"], confirmed)
+            if isinstance(aliases, list):
+                xai_aliases[model] = (aliases, confirmed)
         elif protocol == "anthropic_messages":
             capabilities = item.get("capabilities")
             capability = capabilities.get("effort") if isinstance(capabilities, dict) else None
@@ -207,17 +255,18 @@ def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official:
         models[model] = {"id": model, "reasoning_efforts": current_model_efforts(
             provider_type, model, list(efforts), official=official,
         )}
-    # Canonical records take precedence over advertised aliases.
-    for model, (aliases, confirmed) in xai_aliases.items():
-        if model not in models:
-            continue
+    # Canonical records take precedence. Record aliases of excluded models
+    # before adding selectable aliases so a partial directory cannot revive them.
+    for model, (aliases, confirmed) in sorted(xai_aliases.items(), key=lambda pair: pair[0] not in excluded):
         for alias in aliases:
-            if (not isinstance(alias, str) or not valid_model_id(alias)
-                    or alias in models or alias in excluded or unavailable_official_model("xai", alias)):
+            if not isinstance(alias, str) or not valid_model_id(alias) or alias in models or alias in excluded:
                 continue
             if len(models) + len(excluded) >= MAX_CATALOG_MODELS:
                 incomplete = True
                 break
+            if model in excluded or official_model_error("xai", alias):
+                excluded.add(alias)
+                continue
             known = OFFICIAL_MODEL_EFFORTS["xai"].get(alias, models[model]["reasoning_efforts"])
             models[alias] = {"id": alias, "reasoning_efforts": list(known) if confirmed is None else confirmed}
     status = "partial" if incomplete else "ready" if models else "empty"

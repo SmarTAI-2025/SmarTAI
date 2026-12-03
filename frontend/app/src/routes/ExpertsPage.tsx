@@ -1628,6 +1628,8 @@ function expertErrorMessage(code: string | null | undefined, locale: "zh-CN" | "
     provider_auth_failed: ["API key 无效或没有调用权限。", "The API key is invalid or lacks permission."],
     provider_model_or_endpoint_not_found: ["模型名称或中转站接口路径不存在。", "The model or relay endpoint was not found."],
     byok_model_not_listed: ["当前连接已无法使用这个模型，请重新选择模型。", "This connection no longer offers this model. Select another model."],
+    byok_model_endpoint_unsupported: ["当前官方接口不支持此模型，请选择其他模型。", "This model is unavailable on the official endpoint. Choose another model."],
+    byok_model_invalid: ["模型 ID 格式无效，请核对后重试。", "Enter a valid model ID."],
     byok_effort_unsupported: ["当前模型已不支持此思考强度，请重新选择档位。", "This model no longer supports the saved reasoning effort. Select another effort."],
     provider_rate_limited: ["模型服务触发限流，请稍后重试。", "The model service rate-limited this request. Try again later."],
     provider_timeout: ["模型服务响应超时；配置和任务数据均已保留。", "The model service timed out; your configuration and task data are preserved."],

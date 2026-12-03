@@ -61,7 +61,7 @@ from backend.llm.registry import (
 from backend.llm.providers import ProviderRequestError, VisionImage, validate_provider_api_key
 from backend.llm.image_capability import make_image_challenge, IMAGE_CHALLENGE_PROMPT, is_explicit_image_rejection
 from backend.models import ProviderConfig, ProviderType, ReasoningEffort, User, WireProtocol
-from backend.llm.model_discovery import ModelCatalog, discover_models, valid_model_id
+from backend.llm.model_discovery import ModelCatalog, discover_models, official_model_error, valid_model_id
 from backend.llm.official_reasoning import manual_model_efforts
 from backend.services.stage_provider_routing import list_stage_provider_options
 
@@ -145,6 +145,8 @@ def _validate_provider_request(
     provider_type: str,
     base_url: str | None,
     wire_protocol: str | None,
+    *,
+    model: str | None = None,
 ) -> tuple[str | None, str, str]:
     normalized, endpoint_identity, effective_protocol = _validated_provider_base_url(
         provider_type,
@@ -169,6 +171,8 @@ def _validate_provider_request(
                 _verification_http_status(exc.code),
                 detail={"code": exc.code},
             ) from exc
+    elif model is not None and (error := official_model_error(provider_type, model)):
+        raise HTTPException(422, detail={"code": error})
     return normalized, endpoint_identity, effective_protocol
 
 
@@ -231,7 +235,11 @@ class ByokModelChoice(BaseModel):
 
 
 def _connection_view(record):
-    excluded = [entry["id"] for entry in record.models if entry.get("unavailable")]
+    custom = is_user_defined_provider_endpoint(record.provider_type, record.base_url, record.wire_protocol)
+    excluded = [
+        entry["id"] for entry in record.models if entry.get("unavailable")
+        or (not custom and official_model_error(record.provider_type, entry["id"]))
+    ]
     return {
         "id": record.id, "provider_type": record.provider_type,
         "base_url": record.base_url, "endpoint_identity": record.endpoint_identity,
@@ -243,9 +251,7 @@ def _connection_view(record):
                 record.provider_type, record.base_url, record.wire_protocol,
             ).items() if model not in excluded
         } if record.catalog_status != "ready" else {},
-        "enabled": settings.custom_provider_endpoints_available or not is_user_defined_provider_endpoint(
-            record.provider_type, record.base_url, record.wire_protocol,
-        ),
+        "enabled": settings.custom_provider_endpoints_available or not custom,
     }
 
 
@@ -362,7 +368,8 @@ def choose_byok_model(connection_id: str, request: ByokModelChoice, current: Use
         raise HTTPException(404, detail={"code": "byok_connection_not_found"}) from None
     except ValueError as exc:
         code = str(exc)
-        if code not in {"byok_model_not_listed", "byok_effort_unsupported", "byok_model_disabled"}:
+        if code not in {"byok_model_not_listed", "byok_model_invalid", "byok_model_endpoint_unsupported",
+                        "byok_effort_unsupported", "byok_model_disabled"}:
             raise
         raise HTTPException(422, detail={"code": code}) from None
     return {"provider_id": provider_id}
@@ -386,6 +393,7 @@ def add_key(
         request.provider_type,
         request.base_url,
         request.wire_protocol,
+        model=model,
     )
     config = ProviderConfig(
         provider_type=request.provider_type,
@@ -492,6 +500,8 @@ def select_provider(
         if settings.provider_encryption_key
         else None
     )
+    if request.enabled and stored and stored.selection_error:
+        raise HTTPException(422, detail={"code": stored.selection_error})
     if (
         request.enabled
         and stored is not None
@@ -590,6 +600,7 @@ def update_provider(
         existing.config.provider_type,
         request.base_url,
         requested_protocol,
+        model=model,
     )
     config = ProviderConfig(
         provider_type=existing.config.provider_type,

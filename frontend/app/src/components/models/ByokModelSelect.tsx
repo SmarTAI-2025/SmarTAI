@@ -18,6 +18,10 @@ export function byokError(error: unknown, locale: Locale) {
   switch (getAPIErrorCode(error)) {
     case "byok_model_not_listed":
       return zh ? "该模型已不在目录中，请刷新模型后重选。" : "This model is no longer in the catalog. Refresh and choose again.";
+    case "byok_model_endpoint_unsupported":
+      return zh ? "当前官方接口不支持此模型。请选择其他模型。" : "This model is unavailable on the official endpoint. Choose another model.";
+    case "byok_model_invalid":
+      return zh ? "模型 ID 格式无效，请核对后重试。" : "Enter a valid model ID.";
     case "byok_effort_unsupported":
       return zh ? "该模型不支持所选档位，请重新选择。" : "This model does not support that effort. Choose again.";
     case "byok_model_disabled":
@@ -74,7 +78,8 @@ export function ModelFields({ connection, choice, experts, locale, onChoose, onR
   const options = listed?.reasoning_efforts ?? [...new Set([...(connection.manual_model_efforts?.[model] ?? []),
     ...known.flatMap(e => e.enabled && e.reasoning_effort ? [e.reasoning_effort] : [])])];
   const invalid = Boolean(connection.unavailable_model_ids?.includes(model)
-    || (!listed && known.some(e => e.verification_error_code === "byok_model_not_listed")));
+    || (!listed && known.some(e => e.verification_error_code === "byok_model_not_listed"
+      || e.verification_error_code === "byok_model_endpoint_unsupported")));
   return <>
     <div className="min-w-0">
       <div className="mb-1 flex items-center justify-between text-xs">

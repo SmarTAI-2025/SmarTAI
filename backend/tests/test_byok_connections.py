@@ -167,6 +167,82 @@ def test_missing_catalog_preserves_manual_model_ids_without_synthetic_efforts(mo
     assert get_provider_config("byok-fallback", provider_id, master_key=settings.provider_encryption_key) is None
 
 
+@pytest.mark.parametrize(("vendor", "blocked", "available"), [
+    ("xai", "grok-4.20-multi-agent", "grok-4.7"),
+    ("openai", "gpt-4o-mini-realtime-preview-2024-12-17", "gpt-4o-mini"),
+    ("gemini", "models/gemini-embedding-001", "gemini-3.5-flash-lite"),
+    ("anthropic", "claude-sonnet-4-20250514", "claude-sonnet-5-5"),
+    ("deepseek", "deepseek-reasoner", "deepseek-v4-flash"),
+    ("zhipu", "embedding-3", "glm-5.3-flash"),
+    ("moonshot", "moonshot-v1-32k", "kimi-k3"),
+    ("qwen", "qwen3.7-text-rerank", "qwen3.8-flash"),
+    ("tencent", "kinfra-text-embedding-0.6b", "hy3"),
+    ("doubao", "doubao-seedance-2-0-mini", "ep-20261203-fixture"),
+    ("minimax", "image-01", "MiniMax-M3"),
+])
+def test_official_manual_fallback_rejects_known_incompatible_and_malformed_model_ids(
+    monkeypatch, vendor, blocked, available,
+):
+    client = TestClient(app)
+    headers = _teacher(f"manual-guard-{vendor}")
+    monkeypatch.setattr(experts, "discover_models", lambda *_: ModelCatalog([], "timeout"))
+    saved = client.post("/experts/connections", headers=headers, json={
+        "provider_type": vendor, "api_key": "fixture-key",
+    })
+    assert saved.status_code == 201
+    path = f"/experts/connections/{saved.json()['id']}/model"
+    for model, expected in (
+        (blocked, "byok_model_endpoint_unsupported"),
+        ("bad?id", "byok_model_invalid"),
+    ):
+        for preset in (True, False):
+            result = client.post(path, headers=headers, json={"model": model, "save_preset": preset})
+            assert result.status_code == 422
+            assert result.json()["detail"]["code"] == expected
+    assert client.get("/experts/stage-options", headers=headers).json() == []
+    assert client.post(path, headers=headers, json={"model": available}).status_code == 200
+
+
+def test_grok_multi_agent_and_aliases_are_excluded_only_on_official_chat(monkeypatch):
+    from backend.llm.model_discovery import _catalog_page
+    from backend.llm.providers import ProviderRequestError, SafeRelayProvider, build_provider
+    from backend.models import ProviderConfig
+
+    protocol = "openai_chat_completions"
+    official_model = "grok-4.20-multi-agent-0309"
+    alias = "agent-for-this-team"
+    page = _catalog_page({"models": [
+        {"id": "grok-4.7", "aliases": [alias]},
+        {"id": official_model, "aliases": [alias, "grok-4.20-multi-agent-beta-latest"]},
+    ], "has_more": True}, "xai", protocol, official=True, openrouter=False)
+    assert page.status == "partial"
+    assert [item["id"] for item in page.models] == ["grok-4.7"]
+    assert set(page.excluded_ids) == {official_model, alias, "grok-4.20-multi-agent-beta-latest"}
+    client = TestClient(app)
+    headers = _teacher("grok-advertised-alias")
+    monkeypatch.setattr(experts, "discover_models", lambda *_: page)
+    connection = client.post("/experts/connections", headers=headers, json={
+        "provider_type": "xai", "api_key": "fixture-key",
+    }).json()
+    assert client.post(f"/experts/connections/{connection['id']}/model", headers=headers, json={
+        "model": alias,
+    }).json()["detail"]["code"] == "byok_model_not_listed"
+
+    config = ProviderConfig(provider_type="xai", api_key="fixture-key", model=official_model)
+    for blocked in (official_model, "grok-4.20-multi-agent", "grok-4.20-multi-agent-latest",
+                    "grok-4.20-multi-agent-beta-0309", "grok-4.20-multi-agent-beta-latest",
+                    "grok-4.20-multi-agent-experimental-beta-0304", "grok-4.20-multi-agent-experimental-beta-latest"):
+        with pytest.raises(ProviderRequestError, match="byok_model_endpoint_unsupported"):
+            build_provider(config.model_copy(update={"model": blocked}))
+    monkeypatch.setattr(settings, "runtime_environment", "development")
+    relay = build_provider(config.model_copy(update={"base_url": "https://relay.example.com/v1"}))
+    assert isinstance(relay, SafeRelayProvider)
+    assert relay.model == official_model
+    relayed = _catalog_page({"data": [{"id": official_model}, {"id": "grok/any:relay@revision"}]},
+                            "xai", protocol, official=False, openrouter=False)
+    assert [item["id"] for item in relayed.models] == [official_model, "grok/any:relay@revision"]
+
+
 @pytest.mark.parametrize(("provider_type", "base_url", "protocol", "payload", "path", "key_header", "expected"), [
     ("openai", None, "openai_chat_completions", {"data": [{"id": "gpt-5.4"}, {"id": "text-embedding-3-small"}]},
      "/v1/models", "authorization", {"gpt-5.4": ["none", "low", "medium", "high", "xhigh"]}),
