@@ -402,7 +402,7 @@ async def test_explicit_exhaustion_never_sleeps(monkeypatch, detail, code):
 
 
 @pytest.mark.asyncio
-async def test_long_retry_after_is_honored_twice_within_three_attempts(monkeypatch):
+async def test_long_retry_after_is_honored_three_times(monkeypatch):
     error = ProviderRequestError("provider_rate_limited", status_code=429)
     error.retry_after = 86400
     provider = LimitedProvider(error)
@@ -410,7 +410,7 @@ async def test_long_retry_after_is_honored_twice_within_three_attempts(monkeypat
     monkeypatch.setattr(llm._ainvoke_with_retry.retry, "sleep", sleep)
     with pytest.raises(llm.RateLimitError):
         await llm.ainvoke_with_retry(provider, [])
-    assert provider.calls == 3 and sleep.await_count == 2
+    assert provider.calls == 4 and sleep.await_count == 3
     assert all(call.args[0] >= 86400 for call in sleep.await_args_list)
 
 

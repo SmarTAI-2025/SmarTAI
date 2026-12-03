@@ -91,6 +91,8 @@ class TestGatewayErrorClassification:
         assert state.upcoming_sleep == hint
         assert not _retry_stop(state)
         state.attempt_number = 3
+        assert not _retry_stop(state)
+        state.attempt_number = 4
         assert _retry_stop(state)
 
     def test_plain_500_stays_generic_transient(self):

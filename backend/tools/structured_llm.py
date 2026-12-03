@@ -146,13 +146,17 @@ class MissingProviderResponse(TransientLLMError):
     submission_may_exist = True
 
 
+class UnhintedGatewayError(MissingProviderResponse):
+    """A replayable HTTP 502/503 with no usable provider retry hint."""
+
+
 class ResponseTimeoutError(MissingProviderResponse):
     """An authorized retry does not establish whether the attempt was billed."""
 
     code = "provider_timeout"
 
-    def __init__(self, *, submission_may_exist: bool):
-        super().__init__(self.code)
+    def __init__(self, *, submission_may_exist: bool, retry_after=None):
+        super().__init__(self.code, retry_after=retry_after)
         self.submission_may_exist = submission_may_exist
 
 
@@ -232,6 +236,17 @@ def _block_exhausted_provider(provider, code: str) -> None:
             control.block(provider, code)
 
 
+def _missing_response_error(exc: Exception) -> MissingProviderResponse | None:
+    from backend.llm.request_timeouts import retryable_missing_response
+    code = retryable_missing_response(exc)
+    if code is None:
+        return None
+    hint = _provider_retry_after(exc)
+    if code == "provider_upstream_unavailable" and hint is None:
+        return UnhintedGatewayError(code)
+    return MissingProviderResponse(code, retry_after=hint)
+
+
 def _classify_exception(e: Exception) -> Exception:
     """Map provider exceptions to transient/permanent for retry logic.
 
@@ -265,10 +280,9 @@ def _classify_exception(e: Exception) -> Exception:
     if is_response_timeout(e):
         scope = current_response_scope()
         uncertain = scope.submission_may_exist if scope is not None else getattr(e, "submission_may_exist", True)
-        return ResponseTimeoutError(submission_may_exist=uncertain)
-    from backend.llm.request_timeouts import retryable_missing_response
-    if missing := retryable_missing_response(e):
-        return MissingProviderResponse(missing, retry_after=_provider_retry_after(e))
+        return ResponseTimeoutError(submission_may_exist=uncertain, retry_after=_provider_retry_after(e))
+    if missing := _missing_response_error(e):
+        return missing
     if quota_code == "provider_rate_limited":
         return RateLimitError(quota_code, retry_after=_provider_retry_after(e))
 
@@ -1137,11 +1151,10 @@ def _shared_retry_delay(provider) -> float | None:
 def _retry_wait(retry_state) -> float:
     """tenacity wait callable.
 
-    - Managed providers use the remaining shared cooldown (normally 65s).
-      Legacy callers retain their existing jitter and Retry-After fallback.
+    - Honor a valid provider wait (including zero) and any longer shared cooldown.
+    - Authorized 502/503 retries without a vendor hint wait one second.
     - On a response timeout: immediately re-enter normal provider admission.
-    - On any other transient: exponential backoff (1, 2, 4 … capped at 30s),
-      or a longer Retry-After hint. A 5xx hint does not make it a rate limit.
+    - Other transient failures use exponential backoff (1, 2, 4 … capped at 30s).
     """
     outcome = retry_state.outcome
     exc = outcome.exception() if (outcome and outcome.failed) else None
@@ -1149,19 +1162,21 @@ def _retry_wait(retry_state) -> float:
     remaining = _shared_retry_delay(_retry_provider(retry_state))
     if isinstance(exc, RateLimitError) and remaining is not None:
         return remaining
+    if getattr(exc, "retry_after", None) is not None:
+        return max(float(exc.retry_after), remaining or 0.0)
+    if isinstance(exc, UnhintedGatewayError):
+        return max(1.0, remaining or 0.0)
     if isinstance(exc, ResponseTimeoutError):
         return remaining or 0.0
 
     if isinstance(exc, RateLimitError):
-        if exc.retry_after is not None:
-            return float(exc.retry_after)
         base = float(settings.llm_rate_limit_retry_seconds)
         jitter = random.uniform(0.5, 2.0)
         return base + jitter
 
-    # Generic transient: exponential 1, 2, 4, 8, ... cap 30s
+    # Generic transient without a provider hint.
     n = max(1, retry_state.attempt_number)
-    return max(float(min(30, 2 ** (n - 1))), float(getattr(exc, "retry_after", None) or 0), remaining or 0)
+    return max(float(min(30, 2 ** (n - 1))), remaining or 0)
 
 
 def _retry_provider(retry_state):
@@ -1173,8 +1188,15 @@ def _retry_provider(retry_state):
 _MAX_ATTEMPTS = 3
 
 
-def _retry_limit() -> int:
-    return min(_MAX_ATTEMPTS, max(1, int(settings.llm_max_retries)))
+def _retry_limit(error=None, *, shared_cooldown=False) -> int:
+    ordinary = min(_MAX_ATTEMPTS, max(1, int(settings.llm_max_retries)))
+    if ordinary < _MAX_ATTEMPTS:
+        return ordinary
+    if getattr(error, "retry_after", None) is not None:
+        return 4  # Initial send plus three retries with a provider hint.
+    if isinstance(error, UnhintedGatewayError) and not shared_cooldown:
+        return 11  # Initial send plus ten retries for this specific failure.
+    return ordinary
 
 
 def _retry_stop(retry_state) -> bool:
@@ -1182,9 +1204,12 @@ def _retry_stop(retry_state) -> bool:
     outcome = retry_state.outcome
     exc = outcome.exception() if (outcome and outcome.failed) else None
     budget = _attempt_budget.get()
+    remaining = _shared_retry_delay(_retry_provider(retry_state))
+    limit = _retry_limit(exc, shared_cooldown=bool(remaining and remaining > 0))
+    retry_state.next_attempt_limit = limit
     stop = (
-        retry_state.attempt_number >= _retry_limit()
-        or (budget is not None and budget.used >= _retry_limit())
+        retry_state.attempt_number >= limit
+        or (budget is not None and budget.used >= limit)
     )
     if stop and budget is not None and budget.waited:
         logger.info("Model attempts exhausted: attempts=%d scheduled_retry_wait_seconds=%.1f",
@@ -1198,11 +1223,10 @@ def _retry_stop(retry_state) -> bool:
             # A fresh Tenacity state belongs to one invocation. Three sibling
             # first refusals or a text-only quota hint cannot trip the batch.
             retry_state.rate_limit_failures = getattr(retry_state, "rate_limit_failures", 0) + 1
-            if (retry_state.rate_limit_failures == _MAX_ATTEMPTS
+            if (retry_state.rate_limit_failures >= limit
                     and not hasattr(_retry_provider(retry_state), "_shared_cooldown_remaining")):
                 # Persisted BYOK admission owns shared cooling and recovery.
-                # This logical call still stops at three attempts, but must
-                # not cancel unrelated queued calls after a transient refusal.
+                # Do not cancel unrelated queued calls after one transient refusal.
                 control.block(_retry_provider(retry_state), "provider_rate_limited")
     return stop
 
@@ -1215,19 +1239,22 @@ async def _before_retry_attempt(retry_state) -> None:
     if control is not None:
         await control.check(provider)
     budget = _attempt_budget.get()
+    # Only this Tenacity retry was authorized. A new format-repair wrapper
+    # shares the count but starts with the ordinary limit.
+    limit = getattr(retry_state, "next_attempt_limit", _retry_limit())
     if getattr(retry_state, "retrying_rate_limit", False) and current_budget() is not None:
         # Another request can extend the vendor's hold while this retry sleeps.
         # Charge the extension before this attempt enters the local capacity queue.
         while (remaining := _shared_retry_delay(provider)) is not None and remaining > 0:
             if control is not None:
-                await control.waiting(provider, retry_state.attempt_number, _retry_limit(), remaining)
+                await control.waiting(provider, (budget.used + 1) if budget else retry_state.attempt_number, limit, remaining)
             if budget is not None:
                 budget.waited += remaining
             await wait_for_admission(_sleep_before_retry(remaining), queued=False)
             if control is not None:
                 await control.check(provider)
     if budget is not None:
-        if budget.used >= _retry_limit():
+        if budget.used >= limit:
             raise StructuredOutputInvalidError("The structured response attempt limit was reached.")
         budget.used += 1
 
@@ -1237,6 +1264,7 @@ async def _before_retry_sleep(retry_state) -> None:
     if budget is not None:
         budget.waited += float(retry_state.next_action.sleep)
     exc = retry_state.outcome.exception()
+    limit = getattr(retry_state, "next_attempt_limit", _retry_limit(exc))
     if isinstance(exc, MissingProviderResponse):
         if budget is not None:
             budget.uncertain_attempt |= exc.submission_may_exist
@@ -1246,7 +1274,7 @@ async def _before_retry_sleep(retry_state) -> None:
     await provider_local_step(report_provider_state(
         _retry_provider(retry_state), "retrying",
         attempt=(budget.used if budget is not None else retry_state.attempt_number) + 1,
-        max_attempts=_retry_limit(), retry_at=time.time() + float(retry_state.next_action.sleep),
+        max_attempts=limit, retry_at=time.time() + float(retry_state.next_action.sleep),
         reason="rate_limit" if isinstance(exc, RateLimitError) else (
             "timeout" if any("timeout" in type(error).__name__.lower() or getattr(error, "code", None) == "provider_timeout"
                              for error in (exc, exc.__cause__)) else "unavailable"
@@ -1258,13 +1286,13 @@ async def _before_retry_sleep(retry_state) -> None:
     seconds = float(retry_state.next_action.sleep)
     next_attempt = (budget.used if budget is not None else retry_state.attempt_number) + 1
     logger.info("Rate-limit retry: waiting %.1fs; attempt=%s/%s", seconds,
-                next_attempt, _retry_limit())
+                next_attempt, limit)
     from backend.services.execution_control import current_execution
     control = current_execution()
     if control is not None:
         provider = _retry_provider(retry_state)
         await control.waiting(
-            provider, next_attempt, _retry_limit(), seconds,
+            provider, next_attempt, limit, seconds,
         )
 
 
@@ -1330,9 +1358,8 @@ async def _invoke_with_rate_retry(invoke, *args, retry_preconnection=False, **kw
             raise
         if is_response_timeout(exc):
             raise _classify_exception(exc) from exc
-        from backend.llm.request_timeouts import retryable_missing_response
-        if missing := retryable_missing_response(exc):
-            raise MissingProviderResponse(missing, retry_after=_provider_retry_after(exc)) from exc
+        if missing := _missing_response_error(exc):
+            raise missing from exc
         if ((scope := current_response_scope()) is not None
                 and scope.submission_may_exist and not scope.last_attempt_rejected):
             # A previous 429 in an SDK exception context cannot authorize even

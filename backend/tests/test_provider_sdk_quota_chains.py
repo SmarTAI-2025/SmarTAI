@@ -24,7 +24,7 @@ IMAGE = VisionImage(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HA
 CASES = [
     ("daily", "provider_daily_quota_exceeded", 1),
     ("zero", "provider_zero_quota", 1),
-    ("minute", "provider_rate_limited", 3),
+    ("minute", "provider_rate_limited", 4),  # The HTTP fixture defaults to Retry-After: 1.
 ]
 
 
@@ -65,7 +65,8 @@ def http_response(monkeypatch, scheduler):
         # inside the SDK, or outside admission, has no new permit for its send.
         assert scheduler.active == 1 and grants == state["calls"]
         module = httpx2 if isinstance(request, httpx2.Request) else httpx
-        return module.Response(429, request=request, json=state["body"], headers=state.get("headers", {"retry-after": "1"}))
+        return module.Response(state.get("status", 429), request=request, json=state["body"],
+                               headers=state.get("headers", {"retry-after": "1"}))
 
     async def asend(self, request, **kwargs):
         return send(self, request, **kwargs)
@@ -176,9 +177,9 @@ async def test_429_header_sets_full_shared_cooldown_after_one_send(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hint,expected", [(None, 65), ("invalid", 65), ("0", 0), ("20", 20), ("80", 80)])
-async def test_gemini_429_header_paces_the_original_three_attempts(
-    monkeypatch, scheduler, http_response, hint, expected,
+@pytest.mark.parametrize("hint,expected,retries", [(None, 65, 2), ("invalid", 65, 2), ("0", 0, 3), ("20", 20, 3), ("80", 80, 3)])
+async def test_gemini_429_header_controls_wait_and_retry_count(
+    monkeypatch, scheduler, http_response, hint, expected, retries,
 ):
     scheduler.clock = lambda: 100.0
     waits = []
@@ -193,8 +194,8 @@ async def test_gemini_429_header_paces_the_original_three_attempts(
         with response_timeout_scope(180, response_only=True):
             with pytest.raises(llm.RateLimitError):
                 await llm.ainvoke_vision_with_rate_retry(provider, "Read", [IMAGE])
-    assert http_response["calls"] == 3
-    assert waits == pytest.approx([expected, expected])
+    assert http_response["calls"] == retries + 1
+    assert waits == pytest.approx([expected] * retries)
 
 
 def test_retry_after_ignores_unrelated_context_and_cyclic_causes():
@@ -205,6 +206,27 @@ def test_retry_after_ignores_unrelated_context_and_cyclic_causes():
     current.__context__ = stale
     current.__cause__ = current
     assert llm._provider_retry_after(current) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["gemini", "openai", "anthropic"])
+@pytest.mark.parametrize("vision", [False, True])
+@pytest.mark.parametrize("hint,calls", [(None, 11), ("0", 4)])
+async def test_sdk_gateway_retry_budget(monkeypatch, scheduler, http_response, kind, vision, hint, calls):
+    http_response.update(status=503, body={"error": {"code": 503, "message": "temporarily unavailable"}},
+                         headers={"retry-after": hint} if hint is not None else {})
+    async with real_provider(kind, monkeypatch) as provider:
+        monkeypatch.setattr(provider._endpoint_breaker(), "_threshold", 20)
+        async def work():
+            with response_timeout_scope(180, response_only=True) as scope:
+                with pytest.raises(llm.MissingProviderResponse):
+                    if vision:
+                        await llm.ainvoke_vision_with_rate_retry(provider, "Read", [IMAGE])
+                    else:
+                        await llm.ainvoke_with_retry(provider, MESSAGES)
+                assert scope.attempt_count == calls
+        await run_controlled("sdk-gateway", lambda: False, work(), operation_type="grading")
+    assert http_response["calls"] == calls
 
 
 OTHER_PROVIDERS = sorted(set(providers.PROVIDER_CLASSES) - {"gemini"})

@@ -298,10 +298,10 @@ async def test_recognition_accepts_recovered_content_but_not_invented_usage(purp
     "question_stem_save", "submission_recognition", "grading", "knowledge_ingestion",
 ])
 @pytest.mark.parametrize("last_status", [200, 503])
-async def test_missing_gateway_response_reuses_original_budget(monkeypatch, scheduler, operation, last_status):
+async def test_unhinted_gateway_response_retries_up_to_ten_times(monkeypatch, scheduler, operation, last_status):
     import httpx
 
-    statuses = [502, 503, last_status]
+    statuses = [502, 503] * 5 + [last_status]
     calls, waits = [], []
     async def invoke(_options):
         status = statuses[len(calls)]
@@ -315,6 +315,8 @@ async def test_missing_gateway_response_reuses_original_budget(monkeypatch, sche
     monkeypatch.setattr(llm._invoke_with_rate_retry.retry, "sleep", sleep)
     enable = operation != "knowledge_ingestion"
     async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        # Isolate one logical request from the independently tested shared endpoint breaker.
+        monkeypatch.setattr(provider._endpoint_breaker(), "_threshold", 20)
         async def work():
             with response_timeout_scope(180, response_only=True) as state:
                 if enable and last_status == 200:
@@ -328,7 +330,7 @@ async def test_missing_gateway_response_reuses_original_budget(monkeypatch, sche
                     assert state.submission_may_exist
         await run_controlled("gateway-recovery", lambda: False, work(), operation_type=operation)
     assert calls == (statuses if enable else [502])
-    assert waits == ([1, 2] if enable else [])
+    assert waits == ([1] * 10 if enable else [])
 
 
 @pytest.mark.asyncio

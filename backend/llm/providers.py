@@ -589,7 +589,7 @@ class BaseProvider(ABC):
                                 extend=hint is not None, learner=learner,
                             )
                             if control is not None:
-                                control.rate_limited(self, started_at=admitted_at, until=until)
+                                control.rate_limited(self, started_at=admitted_at, until=until, hinted=hint is not None)
                         elif learner is not None:
                             learner.finished(admitted_at, success=False)
                         if failure is not exc:
