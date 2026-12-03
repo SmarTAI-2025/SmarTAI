@@ -21,11 +21,20 @@ class FormulaView(EvidenceModel):
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     size: int = Field(gt=0, le=10 * 1024 * 1024)
 
+    zoom: int = Field(default=1, strict=True, ge=1, le=3, exclude_if=lambda value: value == 1)
+
+    @property
+    def pixel_size(self):
+        x0, y0, x1, y1 = self.box
+        return (x1 - x0) * self.zoom, (y1 - y0) * self.zoom
+
     def check_geometry(self, parent, size):
         x0, y0, x1, y1 = self.box
         width, height = size
         if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
             raise ValueError("formula crop outside its source")
+        if self.zoom > 1 and max(self.pixel_size) > 2048:
+            raise ValueError("enlarged formula crop exceeds its pixel limit")
         if self.region != relative_region(parent, size, self.box):
             raise ValueError("formula crop disagrees with its source coordinates")
 
@@ -208,9 +217,16 @@ def _bands(bits):
             yield indexes[0], indexes[-1] + 1
 
 
-def encode_crop(image, box):
+def encode_crop(image, box, zoom=1):
+    from PIL import Image
+    crop = image.crop(box)
+    if zoom > 1:
+        size = (crop.width * zoom, crop.height * zoom)
+        if max(size) > 2048:
+            raise ValueError("enlarged formula crop exceeds its pixel limit")
+        crop = crop.resize(size, Image.Resampling.LANCZOS)
     output = BytesIO()
-    image.crop(box).save(output, format="PNG")
+    crop.save(output, format="PNG")
     return output.getvalue()
 
 
@@ -224,13 +240,13 @@ def relative_region(parent, size, box):
     )
 
 
-def source_view(image, parent, box):
-    data = encode_crop(image, box)
+def source_view(image, parent, box, *, zoom=1):
+    data = encode_crop(image, box, zoom)
     return FormulaView(
         box=box,
         region=relative_region(parent, image.size, box),
         sha256=hashlib.sha256(data).hexdigest(),
-        size=len(data),
+        size=len(data), zoom=zoom,
     )
 
 
@@ -314,12 +330,8 @@ def make_window(whole, other, png, *, split_spans=False):
             start = boundaries[change.panel_start - 1 - offset]
             end = boundaries[change.panel_stop + 1 - offset]
         else:
-            # Do not guess item positions from average glyph width. Use the
-            # existing item-wise reader when both lists can be aligned. For an
-            # insertion or omission, keep the whole row around the two anchors.
-            complete = list_window(whole, other, png)
-            if complete is not None:
-                return complete
+            # The complete row keeps both anchors without assuming that terms
+            # (or the blanks between them) have equal widths.
             start, end = x0, x1
         views = []
         # Distinct crops of the same original raster, with the same text anchors.
@@ -335,7 +347,9 @@ def make_window(whole, other, png, *, split_spans=False):
                 min(image.width, end + pad) if end == x1 else end,
                 min(floor, bottom + pad),
             )
-            views.append(source_view(image, r, box))
+            long_edge = max(box[2] - box[0], box[3] - box[1])
+            zoom = max(1, min(3, 2048 // long_edge))
+            views.append(source_view(image, r, box, zoom=zoom))
         if views[0].region == views[1].region:
             return None
         return FormulaWindow(

@@ -94,9 +94,8 @@ def _validate_image(raw, target, unit, image):
         raise ValueError("recheck image must retain its source page and exact region")
     if target.context.formula_view in {"focus","confirm","handwritten","list_read","list_confirm"}:
         parent, view = _focused_view(raw, target)
-        x0,y0,x1,y1 = view.box
         if (image.preparation != "formula_window" or view.region != image.region or image.payload_sha256 != view.sha256
-                or image.payload_bytes != view.size or (image.width,image.height) != (x1-x0,y1-y0)):
+                or image.payload_bytes != view.size or (image.width,image.height) != view.pixel_size):
             raise ValueError("focused reading must retain its exact witnessed subimage")
         return
     if raw.request.source.content_type == "application/pdf":
@@ -516,13 +515,13 @@ async def _prepare_image(source_bytes, raw, target, budget, progress, *, local_r
             raise RecognitionError("recognition_source_mismatch")
         with Image.open(BytesIO(payload)) as panel_image:
             view.check_geometry(parent.region, panel_image.size)
-            payload = encode_crop(panel_image, view.box)
+            payload = encode_crop(panel_image, view.box, view.zoom)
         if hashlib.sha256(payload).hexdigest() != view.sha256 or len(payload) != view.size:
             raise RecognitionError("recognition_source_mismatch")
-        x0,y0,x1,y1 = view.box
+        width, height = view.pixel_size
         return payload, RepairImageEvidenceV1(source_sha256=source.input_sha256, page_number=context.page_number,
             region=context.region, payload_sha256=hashlib.sha256(payload).hexdigest(), payload_bytes=len(payload),
-            width=x1-x0,height=y1-y0,preparation="formula_window")
+            width=width,height=height,preparation="formula_window")
     image = RepairImageEvidenceV1(
         source_sha256=source.input_sha256, page_number=context.page_number,
         region=NormalizedRegionV1(**dict(zip(("x0", "y0", "x1", "y1"), region))),

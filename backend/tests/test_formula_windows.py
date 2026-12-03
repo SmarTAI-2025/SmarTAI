@@ -302,11 +302,11 @@ def test_layout_command_without_a_math_atom_cannot_form_an_anchor():
     )
 
 
-@pytest.mark.parametrize("positions,full_list", [
+@pytest.mark.parametrize("positions,whole_row", [
     ([(20, 31), (61, 165), (197, 206), (235, 244), (270, 281)], False),
     ([(20, 31), (61, 165), (167, 175), (235, 244), (270, 281)], True),
 ])
-def test_nonuniform_printed_terms_keep_both_anchors(positions, full_list):
+def test_nonuniform_printed_terms_keep_both_anchors(positions, whole_row):
     from types import SimpleNamespace
     from backend.recognition.formula_focus import make_window
 
@@ -324,12 +324,15 @@ def test_nonuniform_printed_terms_keep_both_anchors(positions, full_list):
 
     # The third term differs; its unique neighbors are the second and fourth.
     window = make_window(unit("u0000", ORIGINAL), unit("u0001", PANEL), out.getvalue(), split_spans=True)
-    assert window and window.full_list == full_list
+    assert window and not window.full_list
     for view in window.views:
         left, top, right, bottom = view.box
         assert left <= positions[1][0] and right > positions[3][1]
         assert top <= 46 and bottom > 65
-        if not full_list:
+        assert view.zoom > 1 and max(view.pixel_size) <= 2048
+        if whole_row:
+            assert left <= positions[0][0] and right > positions[-1][1]
+        else:
             assert left > positions[0][1] and right <= positions[4][0]
 
 
