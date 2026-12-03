@@ -1118,6 +1118,12 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
 # ─── The unified call ────────────────────────────────────────────────────────
 
 
+def _shared_retry_delay(provider) -> float | None:
+    shared_wait = getattr(provider, "_shared_cooldown_remaining", None)
+    remaining = shared_wait() if callable(shared_wait) and not inspect.iscoroutinefunction(shared_wait) else None
+    return remaining if type(remaining) in (int, float) and math.isfinite(remaining) else None
+
+
 def _retry_wait(retry_state) -> float:
     """tenacity wait callable.
 
@@ -1130,10 +1136,7 @@ def _retry_wait(retry_state) -> float:
     outcome = retry_state.outcome
     exc = outcome.exception() if (outcome and outcome.failed) else None
 
-    shared_wait = getattr(_retry_provider(retry_state), "_shared_cooldown_remaining", None)
-    remaining = shared_wait() if callable(shared_wait) and not inspect.iscoroutinefunction(shared_wait) else None
-    if type(remaining) not in (int, float) or not math.isfinite(remaining):
-        remaining = None
+    remaining = _shared_retry_delay(_retry_provider(retry_state))
     if isinstance(exc, RateLimitError) and remaining is not None:
         return remaining
     if isinstance(exc, ResponseTimeoutError):
@@ -1197,10 +1200,23 @@ def _retry_stop(retry_state) -> bool:
 
 async def _before_retry_attempt(retry_state) -> None:
     from backend.services.execution_control import current_execution
+    from backend.services.submission_work_budget import current_budget, wait_for_admission
     control = current_execution()
+    provider = _retry_provider(retry_state)
     if control is not None:
-        await control.check(_retry_provider(retry_state))
+        await control.check(provider)
     budget = _attempt_budget.get()
+    if getattr(retry_state, "retrying_rate_limit", False) and current_budget() is not None:
+        # Another request can extend the vendor's hold while this retry sleeps.
+        # Charge the extension before this attempt enters the local capacity queue.
+        while (remaining := _shared_retry_delay(provider)) is not None and remaining > 0:
+            if control is not None:
+                await control.waiting(provider, retry_state.attempt_number, _retry_limit(), remaining)
+            if budget is not None:
+                budget.waited += remaining
+            await wait_for_admission(_sleep_before_retry(remaining), queued=False)
+            if control is not None:
+                await control.check(provider)
     if budget is not None:
         if budget.used >= _retry_limit():
             raise StructuredOutputInvalidError("The structured response attempt limit was reached.")
@@ -1227,7 +1243,8 @@ async def _before_retry_sleep(retry_state) -> None:
                              for error in (exc, exc.__cause__)) else "unavailable"
         ),
     ), best_effort=True)
-    if not isinstance(exc, RateLimitError):
+    retry_state.retrying_rate_limit = isinstance(exc, RateLimitError)
+    if not retry_state.retrying_rate_limit:
         return
     seconds = float(retry_state.next_action.sleep)
     next_attempt = (budget.used if budget is not None else retry_state.attempt_number) + 1

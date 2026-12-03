@@ -296,3 +296,56 @@ async def test_early_retry_wakeup_still_queues_until_cooldown_expires(monkeypatc
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_question_retry_charges_a_cooldown_extended_by_another_request(monkeypatch):
+    from backend.llm.concurrency import quota_key
+    from backend.llm.providers import endpoint_key
+    from backend.services.workflow_deadlines import processing_budget, run_owned_work
+    from backend.tools import structured_llm as llm
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    scheduler = ModelScheduler(clock=loop.time, host_capacity=FakeHost(), memory_reader=lambda: None)
+    monkeypatch.setattr(providers, "get_scheduler", lambda: scheduler)
+    sends = []
+    original_wait_finished = asyncio.Event()
+
+    async def invoke(_):
+        sends.append(now)
+        if len(sends) == 1:
+            raise ProviderRequestError("provider_rate_limited", status_code=429)
+        return SimpleNamespace(content="done")
+
+    async with provider_for("openai", invoke, monkeypatch) as provider:
+        key = quota_key(provider.config, endpoint_key(provider.config))
+
+        async def first_wait(seconds):
+            nonlocal now
+            assert seconds == 65
+            now += 10
+            await scheduler.record_rate_limit(key, 0, 85, extend=True)
+            now += 55
+            original_wait_finished.set()
+
+        monkeypatch.setattr(llm._invoke_with_rate_retry.retry, "sleep", first_wait)
+
+        async def job():
+            async with processing_budget("question", kind="question_preparation") as phase:
+                await run_owned_work(llm.ainvoke_with_rate_retry(provider, MESSAGES))
+                return phase.elapsed
+
+        task = asyncio.create_task(job())
+        try:
+            await original_wait_finished.wait()
+            await turns()
+            assert len(sends) == 1
+            now += 30
+            scheduler.wake.set()
+            assert await task == pytest.approx(95)
+            assert sends[1] - sends[0] == 95
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
