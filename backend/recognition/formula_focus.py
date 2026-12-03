@@ -81,14 +81,16 @@ def literal(value):
     return items[0] if not stack and items and len(items) == 1 else None
 
 
-def difference(whole, comparison, heading):
+def difference(whole, comparison, heading, *, split_spans=True):
     bounds = panel.formula_list_at(whole, heading)
     if not bounds:
         return None
     # Preserve the author's original wrappers, separators and surrounding text.
     # Only edit substrings when every term lies inside the same math span.
     span = panel._FORMULA.fullmatch(whole[slice(*bounds)])
-    if not span:
+    if not span or (split_spans and len(list(panel._FORMULA.finditer(whole[slice(*bounds)]))) > 1):
+        if split_spans:
+            return _split_span_difference(whole, comparison, heading, bounds)
         return None
     group = 1 if span[1] is not None else 2
     body = span[group]
@@ -131,6 +133,33 @@ def difference(whole, comparison, heading):
     return ListDifference(
         start, end, left[a - 1], left[b], c, d, tuple(left[a:b]), vocabulary
     )
+
+
+def _split_span_difference(whole, comparison, heading, bounds):
+    from backend.recognition.formula_items import _items
+    alt = panel.formula_list_at(comparison, heading, display_math=True)
+    if not alt:
+        return None
+    original, other = whole[slice(*bounds)], comparison[slice(*alt)]
+    left, right = _items(original), _items(other)
+    if not left or not right or len(left) != len(right):
+        return None
+    changed = [i for i, (a, b) in enumerate(zip(left, right)) if a.key != b.key]
+    if len(changed) != 1 or not 0 < changed[0] < len(left)-1:
+        return None
+    i, = changed
+    for j in (i-1, i+1):
+        if any(sum(item.key == left[j].key for item in row) != 1 for row in (left, right)):
+            return None
+    def terms(item):
+        return literal(original[item.start:item.end])
+    anchors = terms(left[i-1]), terms(left[i+1])
+    value = terms(left[i])
+    alternate = literal(other[right[i].start:right[i].end])
+    if not all((*anchors, value, alternate)):
+        return None
+    return ListDifference(bounds[0]+left[i].start, bounds[0]+left[i].end,
+                          *anchors, i, i+1, (value,), frozenset((*value, *alternate, "{", "}")))
 
 
 def witnessed(text, change):
@@ -225,14 +254,14 @@ def list_window(whole, other, png):
             views=(source_view(im, other.region, full), source_view(im, other.region, box)))
 
 
-def make_window(whole, other, png):
+def make_window(whole, other, png, *, split_spans=False):
     from PIL import Image
     import numpy as np
 
     heading = panel.conflicting_heading(whole.candidate.text, other.candidate.text)
     if not heading:
         return None
-    change = difference(whole.candidate.text, other.candidate.text, heading)
+    change = difference(whole.candidate.text, other.candidate.text, heading, split_spans=split_spans)
     if not change:
         return None
     lines = [s for s in other.candidate.text.splitlines() if s.strip()]

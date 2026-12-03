@@ -374,3 +374,16 @@ async def test_formula_crop_failure_keeps_complete_source(tmp_path, monkeypatch,
         assert saved.operation_id == result.operation_id and saved.status == "already_done"
         assert saved.current_usage.total_calls == 0 and saved.assembly.document == result.assembly.document
     assert len(reader.reads) == 2 and not reader.rechecks
+
+
+def test_script_suspicion_selects_a_crop_and_writes_only_a_corroborated_read():
+    source = r"a^k(b^{-1})^k=a^{k-1}a b^{-1}(b^{-1})^{k-1}=a^k(b^{-1})^{k-1}"
+    fixed = source.replace("=a^k(", "=a^{k-1}(")
+    text = "Heading\n$" + source + "$\nNext"
+    image, _ = synthetic_source(False)
+    assert not regions.source_rows(image, text, verify_suspects=False)
+    hint, = regions.source_rows(image, text)
+    assert hint.quote == source
+    crop = r"\[\begin{aligned}&\text{then }" + fixed + r"\\ &p=q\end{aligned}\]"
+    assert regions.confirmed(text, source, crop, "$" + fixed + "$") == text.replace(source, fixed)
+    assert regions.confirmed(text, source, crop, "$" + source + "$") == text

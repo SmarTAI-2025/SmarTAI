@@ -10,7 +10,7 @@ from typing import Literal, TYPE_CHECKING
 from pydantic import Field, ValidationError, model_validator
 
 from backend.domain.errors import RecognitionError
-from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, ITEM_CONFIRMATION_POLICY, MATH_REGION_POLICIES
+from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, ITEM_CONFIRMATION_POLICIES, MATH_REGION_POLICIES
 from backend.recognition.models import Code, EvidenceModel, NormalizedRegionV1
 from backend.recognition.repair_response import RepairContextV1
 
@@ -121,7 +121,7 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
                 return None, "repair_formula_region_unaligned"
             from backend.recognition.formula_panel import conflicting_heading, formula_list_at
             label, = page.formula_conflicts
-            display_math = policy_version == ITEM_CONFIRMATION_POLICY
+            display_math = policy_version in ITEM_CONFIRMATION_POLICIES
             matches = [other for other in panels
                        if conflicting_heading(candidate.text, other.candidate.text,
                                               explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES, display_math=display_math) == label
@@ -129,7 +129,7 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
             if len(matches) != 1 or not formula_list_at(candidate.text, label, display_math=display_math):
                 return None, "repair_formula_region_unaligned"
             region = matches[0].region
-            if policy_version == ITEM_CONFIRMATION_POLICY:
+            if policy_version in ITEM_CONFIRMATION_POLICIES:
                 formula_token_comparison = "source-list-items-v2"
             elif policy_version in TEX_TOKEN_POLICIES:
                 formula_token_comparison = "tex-control-words-v1"

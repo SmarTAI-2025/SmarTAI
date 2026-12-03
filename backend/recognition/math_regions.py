@@ -8,7 +8,7 @@ import re
 
 from backend.recognition.models import MathRegion, NormalizedRegionV1
 
-from backend.recognition.formula_panel import ITEM_CONFIRMATION_POLICY as POLICY, MATH_REGION_POLICIES
+from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY as POLICY, ITEM_CONFIRMATION_POLICIES, MATH_REGION_POLICIES
 CROP_PROMPT = (
     "Copy the visible math into LaTeX. Preserve the writer's symbols and mistakes. "
     "Use [unclear] for unreadable or crossed-out ink. Do not reconstruct it or solve the problem. "
@@ -189,16 +189,34 @@ def math_edits(quote, reading):
     return edits
 
 
+def _aligned_reading(quote, raw):
+    """Locate a unique literal interval inside a crop returned as an aligned display."""
+    body = crop_body(raw)
+    block = re.fullmatch(r"\s*\\begin\{aligned\}(.*?)\\end\{aligned\}\s*", body or "", re.S)
+    if not block or re.search(r"\\(?:begin|end)\{", block[1]):
+        return None
+    body = re.sub(r"\\\\|(?<!\\)&", " ", block[1])
+    source = [t.key for t in tokens(quote)]
+    scanned = tokens(body)
+    if not 8 <= len(source) <= 512 or len(scanned) > 1024:
+        return None
+    keys = [t.key for t in scanned]
+    first = [i for i in range(len(keys)-3) if keys[i:i+4] == source[:4]]
+    last = [i+3 for i in range(len(keys)-3) if keys[i:i+4] == source[-4:]]
+    if len(first) != 1 or len(last) != 1 or last[0]-first[0] < 7:
+        return None
+    return "$" + body[scanned[first[0]].start:scanned[last[0]].end] + "$"
+
+
 def reading_for(quote, raw):
     """Allow a panel to include a heading or several displays; require a unique match."""
-    matches = [
-        m[0]
-        for m in _MATH.finditer(raw)
-        if not any(
-            c.start() < m.end() and m.start() < c.end() for c in _CODE.finditer(raw)
-        )
-        and math_edits(quote, m[0]) is not None
-    ]
+    matches = []
+    for match in _MATH.finditer(raw or ""):
+        if any(c.start() < match.end() and match.start() < c.end() for c in _CODE.finditer(raw)):
+            continue
+        reading = _aligned_reading(quote, match[0]) or match[0]
+        if math_edits(quote, reading) is not None:
+            matches.append(reading)
     return matches[0] if len(matches) == 1 else None
 
 
@@ -387,7 +405,25 @@ def native_difference(text, native):
     return changed[0] if len(changed) == 1 else None
 
 
-def source_rows(payload, text, native=""):
+# A script attached to the same base changes across an equality chain. This
+# selects ink to inspect and supplies no proposed replacement to either reader.
+_SCRIPT = re.compile(r"([A-Za-z0-9)\]}]|\\[A-Za-z]+)\s*([_^])\s*(\{[^{}\n]{1,18}\}|[A-Za-z0-9])")
+_DOUBT = re.compile(r"\[(?:uncertain|ambiguous|blurr(?:ed|y)|不清(?:楚|晰)?|模糊|无法辨认|疑似|看不清)[^\]\n]{0,30}\]", re.I)
+
+
+def varying_script(quote):
+    seen = {}
+    for part in quote.split("="):
+        current = {}
+        for base, operator, value in _SCRIPT.findall(part):
+            current.setdefault((base, operator), set()).add(value.strip("{} "))
+        if any(key in seen and seen[key] != values for key, values in current.items()):
+            return True
+        seen.update(current)
+    return False
+
+
+def source_rows(payload, text, native="", *, verify_suspects=True):
     """Pair suspect, line-local math with plausible source rows, without changing the primary prompt.
 
     Line wrapping varies, so the rectangle alone never licenses a correction.
@@ -399,7 +435,7 @@ def source_rows(payload, text, native=""):
     from backend.recognition.formula_focus import _bands
 
     native_quote = native_difference(text, native)
-    if len(text) > 6000 or not (_UNCERTAIN.search(text) or native_quote):
+    if len(text) > 6000 or not (verify_suspects or _UNCERTAIN.search(text) or native_quote):
         return []
     lines = [
         (m.start(), m.end())
@@ -409,8 +445,12 @@ def source_rows(payload, text, native=""):
     items = []
     for match in _MATH.finditer(text):
         quote = match[match.lastindex].strip()
+        after = text[match.end():].split("\n", 1)[0].lstrip()
+        before = text[:match.start()].rsplit("\n", 1)[-1].rstrip()
+        adjacent_doubt = after.startswith("[unclear]") or before.endswith("[unclear]") or _DOUBT.match(after)
+        suspect = verify_suspects and (varying_script(quote) or _DOUBT.search(quote) or adjacent_doubt)
         if (
-            not (_UNCERTAIN.search(quote) or quote == native_quote)
+            not (_UNCERTAIN.search(quote) or quote == native_quote or suspect)
             or len(quote) > 1200
             or not interval(text, quote)
         ):
@@ -427,7 +467,7 @@ def source_rows(payload, text, native=""):
                 ),
                 row,
             )
-            items.append((row, last, quote))
+            items.append((row, last, quote, bool(suspect)))
     if not items:
         return []
     with Image.open(BytesIO(payload)) as image:
@@ -447,10 +487,17 @@ def source_rows(payload, text, native=""):
         if b - t >= gap + 2 and ink[t:b].sum() >= max(8, width * 0.015)
     ]
     # Grossly different layouts (e.g. two columns) cannot be placed by row.
-    if not bands or abs(len(bands) - len(lines)) > max(1, min(3, len(lines) // 5)):
+    aligned = abs(len(bands) - len(lines)) <= max(1, min(3, len(lines) // 5))
+    if not bands or (not aligned and (not verify_suspects or len(bands) < 3 or not 0.45 <= len(bands) / len(lines) <= 2)):
         return []
     result = []
-    for row, last, quote in items:
+    for row, last, quote, suspect in sorted(items, key=lambda item: not item[3]):
+        if not aligned:
+            # OCR may wrap one physical line into several lines of Markdown.
+            # Include neighboring bands. Exact quotation and two independent
+            # crop readings still fence every write into the transcript.
+            scale = len(bands) / len(lines)
+            row, last = max(0, int(row * scale) - 1), min(len(bands) - 1, int(last * scale) + 2)
         if last >= len(bands):
             continue
         top, bottom = bands[row][0], bands[last][1]

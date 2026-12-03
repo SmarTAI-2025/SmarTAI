@@ -378,7 +378,7 @@ checks here do not replace the caller's storage ACL and operation lease.
             )
             candidate = outcome.candidate
             if math_read == "index" and math_regions.successful(candidate) and not outcome.submission_may_exist:
-                candidate = candidate.model_copy(update={"math_regions": math_regions.source_rows(payload, candidate.text, by_number[numbers[0]].native_text)})
+                candidate = candidate.model_copy(update={"math_regions": math_regions.source_rows(payload, candidate.text, by_number[numbers[0]].native_text, verify_suspects=plan.policy.version == math_regions.POLICY)})
             units.append(ReadUnitV1(
                 unit_id=f"u{len(units):04d}", page_numbers=numbers, region=region,
                 input_mode=mode, payload_sha256=hashlib.sha256(payload).hexdigest(), payload_bytes=len(payload),
@@ -405,8 +405,8 @@ checks here do not replace the caller's storage ACL and operation lease.
                                   and u.candidate.status == "ok" and not u.candidate.warning_codes
                                   and not u.submission_may_exist and u.candidate.finish_reason not in {"length", "refused"}), None)
                     if whole and max(len(whole.candidate.text), len(candidate.text)) <= 6000:
-                        window = make_window(whole, units[-1], payload)
-                        if window is None and plan.policy.version == math_regions.POLICY:
+                        window = make_window(whole, units[-1], payload, split_spans=plan.policy.version == math_regions.POLICY)
+                        if window is None and plan.policy.version in math_regions.ITEM_CONFIRMATION_POLICIES:
                             from backend.recognition.formula_focus import list_window
                             window = list_window(whole, units[-1], payload)
                         if window:

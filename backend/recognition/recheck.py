@@ -127,12 +127,18 @@ def _witness(result):
     return change, witnessed(result.candidate.text, change) if change and result.parse_status == "ok" else None
 
 
-def _no_confirmation(target, calls):
+def _no_confirmation(target, calls, policy_version):
     if target.context.formula_view == "list_confirm" and calls:
         result = calls[-1].result
         if not result or result.context.formula_view != "list_read" or result.context.span_id != target.context.span_id:
             return True
         observation = _item_confirmation(result)
+        from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+        if policy_version == SUSPECT_SCRIPT_POLICY:
+            # A malformed list can still contain readable ink. The reserved
+            # independently bounded view may confirm previously disputed items.
+            return calls[-1].submission_may_exist or not (result.candidate.status == "ok" and
+                result.candidate.finish_reason != "refused" and (not observation or observation.pending))
         return not (result.parse_status == "ok" and observation and observation.needs_witness)
     if target.context.formula_view != "confirm" or not calls:
         return False
@@ -160,7 +166,7 @@ def _validate_execution(initial, execution):
         image = call.image
         if image is not None:
             _validate_image(raw, target, unit, image)
-        if _no_confirmation(target, execution.calls[:index]):
+        if _no_confirmation(target, execution.calls[:index], raw.execution_policy.version):
             reason = "formula_list_confirmation_not_needed" if target.context.formula_view == "list_confirm" else "formula_first_view_inconclusive"
             if call.safe_error_code != reason or image is not None or call.result is not None:
                 raise ValueError("an unreadable first view cannot authorize its confirming read")
@@ -363,7 +369,14 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
             # changes back when the second call is declined, fails or disagrees.
             first = list_reads.get(span.span_id)
             if first and not (failed_storage or call.submission_may_exist) and result.parse_status == "ok":
-                confirmed = _item_confirmation(first, result.candidate.text.strip())
+                from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+                if initial.raw.execution_policy.version == SUSPECT_SCRIPT_POLICY:
+                    from backend.recognition.formula_items import combine_confirmations
+                    ctx = first.context
+                    confirmed = combine_confirmations(ctx.before_text, ctx.formula_comparisons[0], ctx.formula_headings[0],
+                                                      first.candidate.text.strip(), result.candidate.text.strip())
+                else:
+                    confirmed = _item_confirmation(first, result.candidate.text.strip())
                 if confirmed and confirmed.confirmed and len(confirmed.final_text) <= 8000:
                     final = confirmed.final_text
                     changed = final != first.context.before_text
@@ -406,6 +419,32 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
         span.confidence = "low"
         span.confidence_reasons = _codes([*span.confidence_reasons, *result.reason_codes, "repair_fidelity_unverified"])
         span.issues = _codes([*span.issues, "repair_fidelity_unverified"])
+    from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+    if initial.raw.execution_policy.version == SUSPECT_SCRIPT_POLICY:
+        from backend.recognition.formula_items import Confirmation, containing_list_read, combine_confirmations, merge_confirmations
+        for span_id, first in list_reads.items():
+            ctx = first.context
+            page = pages[ctx.page_number]
+            span = next(s for s in page.spans if s.span_id == span_id)
+            heading, = ctx.formula_headings
+            if heading not in page.formula_conflicts or first.parse_status != "ok":
+                continue
+            used = {c.image.payload_sha256 for c in execution.calls if c.image and c.result and c.result.context.span_id == span_id}
+            independent = containing_list_read(initial.raw.read_batch, ctx.page_number, ctx.region, used, ctx.before_text, heading)
+            if not independent:
+                continue
+            evidence = combine_confirmations(ctx.before_text, ctx.formula_comparisons[0], heading, first.candidate.text, independent)
+            previous = Confirmation(span.final_text, tuple(span.patch.confirmed_formula_items), tuple(span.patch.pending_formula_items), ())
+            merged = merge_confirmations(previous, evidence, heading)
+            if not merged or not merged.confirmed or len(merged.final_text) > 8000:
+                continue
+            span.final_text = merged.final_text
+            changed = span.final_text != ctx.before_text
+            span.patch = span.patch.model_copy(update={"status": "applied", "decision": "replace" if changed else "keep_visual",
+                "final_text": span.final_text, "proposed_text": span.final_text})
+            if changed:
+                span.adopted_from = "repair"
+            _record_printed_items(page, span, first, True, merged)
     for page in pages.values():
         for span in page.spans:
             if span.span_id in math_calls:
@@ -540,7 +579,7 @@ async def recheck_recognition(
     else:
         units = {unit.unit_id: unit for unit in raw.read_batch.units} if raw.read_batch else {}
         for target in selection.targets:
-            if _no_confirmation(target, calls):
+            if _no_confirmation(target, calls, raw.execution_policy.version):
                 reason = "formula_list_confirmation_not_needed" if target.context.formula_view == "list_confirm" else "formula_first_view_inconclusive"
                 calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=reason))
                 continue

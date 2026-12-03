@@ -109,7 +109,61 @@ class Confirmation:
     needs_witness: tuple[int, ...]
 
 
-def reconcile(before, comparison, heading, observed, independent=None):
+def containing_list_read(batch, page_number, region, used_hashes, before, heading):
+    """Return one attributed list from a different crop of the same page."""
+    from backend.recognition.math_regions import successful
+    from backend.recognition.models import NormalizedRegionV1
+    bounds = panel.formula_list_at(before, heading, display_math=True)
+    original = _items(before[slice(*bounds)]) if bounds else None
+    if not original:
+        return None
+    eligible = []
+    for unit in batch.units:
+        box = unit.region
+        if (unit.page_numbers != [page_number] or unit.input_mode != "page_image"
+                or box in (region, NormalizedRegionV1()) or unit.payload_sha256 in used_hashes
+                or unit.submission_may_exist or not successful(unit.candidate)
+                or not (box.x0 <= region.x0 < region.x1 <= box.x1 and box.y0 <= region.y0 < region.y1 <= box.y1)):
+            continue
+        for match in panel._FORMULA.finditer(panel.display_math_view(unit.candidate.text)):
+            reading = re.sub(r"\\displaystyle(?=\s)", "", match[0], count=1)
+            items = _items(reading)
+            if items and len(items) == len(original) and 3 * sum(
+                a.key == b.key for a, b in zip(items, original)
+            ) >= 2 * len(items):
+                eligible.append(reading)
+    return eligible[0] if len(eligible) == 1 else None
+
+
+def combine_confirmations(before, comparison, heading, first, independent):
+    """Keep settled source slices and use a fresh bounded view for open items."""
+    previous = reconcile(before, comparison, heading, first, independent)
+    following = reconcile(before, comparison, heading, independent, disputed=previous.pending if previous else ())
+    return merge_confirmations(previous, following, heading)
+
+
+def merge_confirmations(previous, following, heading):
+    if not following or not following.confirmed:
+        return previous
+    if not previous or not previous.confirmed:
+        return following
+    missing = set(previous.pending) & set(following.confirmed)
+    if not missing:
+        return previous
+    old_bounds = panel.formula_list_at(previous.final_text, heading, display_math=True)
+    new_bounds = panel.formula_list_at(following.final_text, heading, display_math=True)
+    old = previous.final_text[slice(*old_bounds)]
+    new = following.final_text[slice(*new_bounds)]
+    old_items, new_items = _items(old), _items(new)
+    for index in sorted(missing, reverse=True):
+        a, b = old_items[index - 1], new_items[index - 1]
+        old = old[:a.start] + new[b.start:b.end] + old[a.end:]
+    return Confirmation(previous.final_text[:old_bounds[0]] + old + previous.final_text[old_bounds[1]:],
+                        tuple(sorted(set(previous.confirmed) | missing)),
+                        tuple(sorted(set(previous.pending) - missing)), ())
+
+
+def reconcile(before, comparison, heading, observed, independent=None, *, disputed=()):
     bounds = panel.formula_list_at(before, heading, display_math=True)
     alternative = panel.formula_list_at(comparison, heading, display_math=True)
     if not bounds or not alternative:
@@ -140,7 +194,7 @@ def reconcile(before, comparison, heading, observed, independent=None):
     ) >= 2 * len(positions)
     edits, confirmed, pending, needs_witness = [], [], [], []
     for i, (a, b, c) in enumerate(positions):
-        if a == b == c:
+        if a == b == c and i + 1 not in disputed:
             continue
         # Interior positions need stable immediate neighbours. At a list edge,
         # require two consecutive unique anchors on the one available side.

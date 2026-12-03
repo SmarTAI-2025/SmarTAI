@@ -209,3 +209,43 @@ async def test_complete_first_confirmation_does_not_send_second_view(
     assert result.assembly and result.assembly.document
     assert result.assembly.document.pages[0].formula_conflicts == []
     assert result.assembly.document.usage.patch_calls == len(reader.rechecks) == 1
+
+
+@pytest.mark.asyncio
+async def test_reserved_view_checks_remaining_items_after_a_joined_list_entry(tmp_path, monkeypatch):
+    from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+    monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file", lambda **_: windows.pdf_with_panel())
+    monkeypatch.setattr(windows, "ORIGINAL", FIRST)
+    service, request, source, _ = runner(tmp_path)
+    request = request.model_copy(update={"scope": "pages", "pages": [1], "policy": RecognitionPolicyV1(
+        version=SUSPECT_SCRIPT_POLICY, timeout_mode="response_only", max_patches=2)})
+    joined = FRESH.replace(r"\log_t 2", r"\log_3 2").replace("e,z^6", r"e\cdot z^6")
+    reader = windows.Reader(PANEL, [joined, FRESH])
+    result = await run(service, request, source, reader)
+    assert len(reader.rechecks) == 2
+    assert reader.rechecks[0].payload != reader.rechecks[1].payload
+    span = result.assembly.document.pages[0].spans[0]
+    assert span.final_text == FIRST.replace(r"x/\log_2 t", r"x/\log_t 2").replace("z^5", "z^6")
+    assert span.patch.pending_formula_items == []
+    assert (await run(service, request, None, reader)).assembly == result.assembly
+    assert len(reader.rechecks) == 2
+
+
+def test_independent_overlapping_crop_confirms_one_disputed_item_without_regrading():
+    from types import SimpleNamespace
+    from backend.recognition.formula_items import containing_list_read, combine_confirmations
+    from backend.recognition.models import NormalizedRegionV1
+    smallest = NormalizedRegionV1(x0=.2, y0=.4, x1=.7, y1=.5)
+    larger = NormalizedRegionV1(x0=.1, y0=.3, x1=.8, y1=.6)
+    printed = PANEL.replace(r"x/\log_t 2", r"x/\log_3 2")
+    text = "$u=v$\n" + FRESH
+    read = SimpleNamespace(page_numbers=[1], input_mode="page_image", region=larger,
+        payload_sha256="distinct", submission_may_exist=False, candidate=SimpleNamespace(
+            text=text, status="ok", warning_codes=[], safe_error_code=None, finish_reason="stop"))
+    batch = SimpleNamespace(units=[read])
+    extra = containing_list_read(batch, 1, smallest, set(), FIRST, "4.7")
+    result = combine_confirmations(FIRST, printed, "4.7", FRESH, extra)
+    assert r"\log_t 2" in result.final_text and 6 in result.confirmed
+    assert containing_list_read(batch, 2, smallest, set(), FIRST, "4.7") is None
+    assert containing_list_read(batch, 1, smallest, {"distinct"}, FIRST, "4.7") is None
+    assert containing_list_read(batch, 1, larger, set(), FIRST, "4.7") is None
