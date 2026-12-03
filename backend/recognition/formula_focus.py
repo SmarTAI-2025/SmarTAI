@@ -37,6 +37,7 @@ class FormulaWindow(EvidenceModel):
     heading: str = Field(min_length=1, max_length=120)
     parent_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     views: tuple[FormulaView, FormulaView]
+    full_list: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,40 @@ def source_view(image, parent, box):
         sha256=hashlib.sha256(data).hexdigest(),
         size=len(data),
     )
+
+
+def list_window(whole, other, png):
+    """Two complete source views; the second removes only verified blank margin."""
+    from PIL import Image
+    from backend.recognition.formula_items import _items
+
+    text, alternative = whole.candidate.text, other.candidate.text
+    heading = panel.conflicting_heading(text, alternative, display_math=True)
+    if not heading:
+        return None
+    leaves = []
+    for read in (text, alternative):
+        bounds = panel.formula_list_at(read, heading, display_math=True)
+        if not bounds:
+            return None
+        leaves.append(_items(read[slice(*bounds)]))
+    if not all(leaves) or len(leaves[0]) != len(leaves[1]):
+        return None
+    with Image.open(BytesIO(png)) as im:
+        if im.width > 2048 or im.height > 768:
+            return None
+        # Keep every nonwhite glyph, including faint ink; if a scanner border
+        # fills the image there is no independently bounded second view.
+        ink = im.convert("L").point(lambda p: 255 if p < 245 else 0).getbbox()
+        if not ink:
+            return None
+        full = (0, 0, im.width, im.height)
+        box = (max(0, ink[0]-2), max(0, ink[1]-2), min(im.width, ink[2]+2), min(im.height, ink[3]+2))
+        if box == full:
+            return None
+        return FormulaWindow(page=other.page_numbers[0], whole_id=whole.unit_id, panel_id=other.unit_id,
+            heading=heading, parent_sha256=other.payload_sha256, full_list=True,
+            views=(source_view(im, other.region, full), source_view(im, other.region, box)))
 
 
 def make_window(whole, other, png):

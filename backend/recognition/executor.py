@@ -167,7 +167,7 @@ class RecognitionReadBatchV1(EvidenceModel):
             if decision.math_regions:
                 primary = next((u for u in self.units if u.page_numbers==[decision.page_number]
                                 and u.region==NormalizedRegionV1()),None)
-                if (primary is None or not math_regions.successful(primary.candidate) or self.plan.policy.version!=math_regions.POLICY or primary.submission_may_exist
+                if (primary is None or not math_regions.successful(primary.candidate) or self.plan.policy.version not in math_regions.MATH_REGION_POLICIES or primary.submission_may_exist
                         or any(not any(h.region==r and math_regions.interval(primary.candidate.text,h.quote)
                                        for h in primary.candidate.math_regions) for r in decision.math_regions)):
                     raise ValueError("math crop lacks its successful whole-page source")
@@ -200,13 +200,13 @@ class RecognitionReadBatchV1(EvidenceModel):
             size = whole_page_render_size(page.width_points, page.height_points, scale=command.scale, region=command.region)
             view.check_geometry(unit.region, size)
 
-        if self.submission_views and (self.plan.purpose != "submissions" or self.plan.policy.version not in {submission_fraction.POLICY,math_regions.POLICY}):
+        if self.submission_views and (self.plan.purpose != "submissions" or self.plan.policy.version not in {submission_fraction.POLICY, *math_regions.MATH_REGION_POLICIES}):
             raise ValueError("unexpected handwritten formula views")
         for unit_id, view in self.submission_views.items():
             check(units.get(unit_id), view)
             if units[unit_id].region != NormalizedRegionV1():
                 raise ValueError("handwritten formula requires its full page")
-        if self.formula_windows and (self.plan.purpose != "problems" or self.plan.policy.version not in {PRINTED_FORMULA_POLICY,math_regions.POLICY}):
+        if self.formula_windows and (self.plan.purpose != "problems" or self.plan.policy.version not in {PRINTED_FORMULA_POLICY, *math_regions.MATH_REGION_POLICIES}):
             raise ValueError("unexpected printed formula windows")
         for window in self.formula_windows:
             parent, whole = units.get(window.panel_id), units.get(window.whole_id)
@@ -399,16 +399,19 @@ checks here do not replace the caller's storage ACL and operation lease.
                     and candidate.status == "ok" and candidate.finish_reason not in {"length", "refused"}
                     and not candidate.warning_codes and not outcome.submission_may_exist):
                 detail = by_number[numbers[0]]
-                if (plan.policy.version in {PRINTED_FORMULA_POLICY,math_regions.POLICY} and plan.purpose == "problems"
+                if (plan.policy.version in {PRINTED_FORMULA_POLICY, *math_regions.MATH_REGION_POLICIES} and plan.purpose == "problems"
                         and plan.policy.max_patches >= 2 and region in detail.observation.formula_panels):
                     whole = next((u for u in units if u.page_numbers == numbers and u.region == NormalizedRegionV1()
                                   and u.candidate.status == "ok" and not u.candidate.warning_codes
                                   and not u.submission_may_exist and u.candidate.finish_reason not in {"length", "refused"}), None)
                     if whole and max(len(whole.candidate.text), len(candidate.text)) <= 6000:
                         window = make_window(whole, units[-1], payload)
+                        if window is None and plan.policy.version == math_regions.POLICY:
+                            from backend.recognition.formula_focus import list_window
+                            window = list_window(whole, units[-1], payload)
                         if window:
                             formula_windows.append(window)
-                elif (plan.policy.version in {submission_fraction.POLICY,math_regions.POLICY} and plan.purpose == "submissions"
+                elif (plan.policy.version in {submission_fraction.POLICY, *math_regions.MATH_REGION_POLICIES} and plan.purpose == "submissions"
                       and region == NormalizedRegionV1()):
                     view = submission_fraction.chain_view(units[-1], payload, detail.native_text)
                     if view:

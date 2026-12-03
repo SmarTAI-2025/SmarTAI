@@ -105,6 +105,8 @@ class RecognitionPatchV1(EvidenceModel):
     proposed_text: str = Field(default="", max_length=8000)
     final_text: str = Field(default="", max_length=400_000)
     unresolved_codes: list[Code] = Field(default_factory=list, max_length=32)
+    confirmed_formula_items: list[Annotated[int, Field(ge=1, le=96)]] = Field(default_factory=list, max_length=96, exclude_if=lambda v: not v)
+    pending_formula_items: list[Annotated[int, Field(ge=1, le=96)]] = Field(default_factory=list, max_length=96, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def valid_attempt(self):

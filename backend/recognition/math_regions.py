@@ -8,7 +8,7 @@ import re
 
 from backend.recognition.models import MathRegion, NormalizedRegionV1
 
-POLICY = "source-math-regions-v1"
+from backend.recognition.formula_panel import ITEM_CONFIRMATION_POLICY as POLICY, MATH_REGION_POLICIES
 CROP_PROMPT = (
     "Copy the visible math into LaTeX. Preserve the writer's symbols and mistakes. "
     "Use [unclear] for unreadable or crossed-out ink. Do not reconstruct it or solve the problem. "
@@ -255,7 +255,7 @@ def confirmed(before, quote, comparison, witness):
 def mode(plan, decision, region):
     caps = plan.engine_capabilities
     if (
-        plan.policy.version != POLICY
+        plan.policy.version not in MATH_REGION_POLICIES
         or plan.purpose not in {"problems", "submissions"}
         or not decision.repair_allowed
         or not caps
@@ -319,7 +319,7 @@ async def extend_plan(plan, decision, candidate, admission=None):
 def conflicts(batch, page, span):
     """Find independent, attributable full/region discrepancies on one page."""
     if (
-        batch.plan.policy_version != POLICY
+        batch.plan.policy_version not in MATH_REGION_POLICIES
         or not span.visual
         or span.final_text != span.visual.text
     ):

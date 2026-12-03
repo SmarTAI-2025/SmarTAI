@@ -145,7 +145,7 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
         warnings.extend(unit.reason for unit in unaligned)
     if any(_failed(unit) for unit in panels):
         warnings.append("optional_formula_read_unavailable")
-    from backend.recognition.formula_panel import TEX_TOKEN_POLICIES, SOURCE_PANEL_RECHECK_POLICIES
+    from backend.recognition.formula_panel import TEX_TOKEN_POLICIES, SOURCE_PANEL_RECHECK_POLICIES, ITEM_CONFIRMATION_POLICY
     policy_version = raw.execution_policy.version
     for number, detail in sorted(details.items()):
         decision, unit = decisions.get(number), single.get(number)
@@ -164,7 +164,8 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
                 if panel.page_numbers == [number] and not _failed(panel) and panel.region not in decision.math_regions:
                     label = conflicting_heading(unit.candidate.text, panel.candidate.text,
                         compare_layout=policy_version in SOURCE_PANEL_RECHECK_POLICIES,
-                        explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES)
+                        explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES,
+                        display_math=policy_version == ITEM_CONFIRMATION_POLICY)
                     if label and label not in conflicts:
                         conflicts.append(label)
         if conflicts and spans and (policy_version == "printed-formula-panels-v2" or policy_version in SOURCE_PANEL_RECHECK_POLICIES):

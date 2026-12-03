@@ -4,7 +4,7 @@ from dataclasses import replace
 from backend.domain.errors import RecognitionError
 from backend.llm.image_capability import image_quality_failure
 from backend.recognition.local_limits import bounded_recognition_progress
-from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
+from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, MATH_REGION_POLICIES
 from backend.recognition.models import RecognitionCoverageV1, RecognitionUsageV1
 from backend.services.recognition_timeouts import apply_source_timeout_profile
 from backend.skills.recognition_reader import PROMPT_VERSION
@@ -134,7 +134,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     def scoped_request(batch):
         # Preserve the operation and cache identity of an existing single-image read.
         scoped = request if image else request.model_copy(update={"scope": "pages", "pages": batch})
-        if request.purpose == "problems" and request.policy.version != "source-math-regions-v1" and len(batch) == 1 and batch[0] in panel_pages:
+        if request.purpose == "problems" and request.policy.version not in MATH_REGION_POLICIES and len(batch) == 1 and batch[0] in panel_pages:
             scoped = scoped.model_copy(update={"policy": scoped.policy.model_copy(update={"version": PRINTED_FORMULA_POLICY})})
         return apply_source_timeout_profile(scoped, engine=engine, timeout_profile=timeout_profile,
                                              total_pages=total_pages)

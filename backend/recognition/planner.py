@@ -6,10 +6,12 @@ Execution, deadlines, credential lookup and provider fallback belong elsewhere.
 """
 from __future__ import annotations
 
+
 from typing import Literal
 
 from pydantic import Field, model_validator
 
+from backend.recognition.formula_panel import MATH_REGION_POLICIES
 from backend.recognition.models import (
     Code,
     EvidenceModel,
@@ -313,7 +315,7 @@ def plan_recognition(
         )
         regions = page.regions if region_safe else [NormalizedRegionV1()]
         verification = []
-        if (request.purpose == "problems" and policy.version in {"printed-formula-panels-v1", "printed-formula-panels-v2", "printed-formula-panels-v3", "printed-formula-panels-v4", "printed-formula-panels-v5","source-math-regions-v1"}
+        if (request.purpose == "problems" and policy.version in {"printed-formula-panels-v1", "printed-formula-panels-v2", "printed-formula-panels-v3", "printed-formula-panels-v4", "printed-formula-panels-v5", *MATH_REGION_POLICIES}
                 and len(request.requested_pages) == 1 and mode == "page_image" and engine.region_reads
                 and not region_safe and page.native_quality == "missing"):
             # This is a single-page budget. Always reserve the ordinary full

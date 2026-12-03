@@ -40,10 +40,10 @@ class RepairContextV1(EvidenceModel):
     issue_codes: list[Code] = Field(default_factory=list, max_length=32)
     formula_headings: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
     formula_comparisons: list[Annotated[str, Field(max_length=6000)]] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
-    formula_token_comparison: Literal["tex-control-words-v1"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    formula_token_comparison: Literal["tex-control-words-v1", "source-list-items-v2"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     math_quote: str | None = Field(default=None, max_length=1200, exclude_if=lambda v: v is None)
-    formula_view: Literal["focus", "confirm", "handwritten", "math_region"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    formula_view: Literal["focus", "confirm", "handwritten", "math_region", "list_read", "list_confirm"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def localized_formula(self):
@@ -52,6 +52,8 @@ class RepairContextV1(EvidenceModel):
 
     @property
     def output_token_limit(self):
+        if self.formula_view in {"list_read", "list_confirm"}:
+            return FORMULA_PANEL_REPAIR_TOKENS
         if self.formula_view == "handwritten":
             return DEFAULT_REPAIR_TOKENS
         if self.formula_view:
@@ -71,7 +73,7 @@ class RepairContextV1(EvidenceModel):
         if self.formula_view == "handwritten" and (self.purpose != "submissions" or self.region == NormalizedRegionV1()
                 or self.formula_headings or self.formula_comparisons or self.before_text != self.visual_text):
             raise ValueError("handwritten recheck requires the original submission transcription")
-        if self.formula_view in {"focus", "confirm"} and not self.localized_formula:
+        if self.formula_view in {"focus", "confirm", "list_read", "list_confirm"} and not self.localized_formula:
             raise ValueError("a focused view requires a located printed list")
         if int(self.span_id.split("-")[0][1:]) != self.page_number:
             raise ValueError("repair span belongs to another page")
@@ -155,11 +157,22 @@ def _interpret(candidate: RecognitionCandidateV1, context: RepairContextV1) -> _
             return _Parsed("ok", "still_unknown", "", context.before_text, "", ["repair_still_unknown"])
         return _Parsed("ok", "keep_visual" if final == context.before_text else "replace", final, final,
                        "The adjacent term and both visible comparison signs bound the reread fraction.", ["repair_fidelity_unverified"])
-    if context.formula_view:
+    if context.formula_view and context.formula_view not in {"list_read", "list_confirm"}:
         # Only the assembly can compare two settled, independently dispatched crops.
         return _Parsed("ok", "still_unknown", "", context.before_text, "", ["formula_window_read"])
     if context.localized_formula:
         from backend.recognition.formula_panel import confirmed_formula_list
+        if context.formula_token_comparison == "source-list-items-v2":
+            from backend.recognition.formula_items import reconcile
+            confirmation = reconcile(context.before_text, context.formula_comparisons[0],
+                                     context.formula_headings[0], text)
+            if confirmation and len(confirmation.final_text) <= MAX_RESPONSE_CHARS:
+                if confirmation.pending and not confirmation.confirmed:
+                    return _rejected(context, "ok", "formula_items_unresolved")
+                final = confirmation.final_text
+                reason = "formula_items_partially_confirmed" if confirmation.pending else "formula_items_confirmed"
+                return _Parsed("ok", "keep_visual" if final == context.before_text else "replace", final, final,
+                               "Disputed list entries matched the independently transcribed source crop.", [reason])
         final = confirmed_formula_list(context.before_text, context.formula_comparisons[0],
                                        context.formula_headings[0], text, tex_tokens=context.formula_token_comparison is not None)
         if final is None or len(final) > MAX_RESPONSE_CHARS:

@@ -10,7 +10,7 @@ from typing import Literal, TYPE_CHECKING
 from pydantic import Field, ValidationError, model_validator
 
 from backend.domain.errors import RecognitionError
-from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY
+from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, ITEM_CONFIRMATION_POLICY, MATH_REGION_POLICIES
 from backend.recognition.models import Code, EvidenceModel, NormalizedRegionV1
 from backend.recognition.repair_response import RepairContextV1
 
@@ -121,14 +121,17 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
                 return None, "repair_formula_region_unaligned"
             from backend.recognition.formula_panel import conflicting_heading, formula_list_at
             label, = page.formula_conflicts
+            display_math = policy_version == ITEM_CONFIRMATION_POLICY
             matches = [other for other in panels
                        if conflicting_heading(candidate.text, other.candidate.text,
-                                              explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES) == label
-                       and formula_list_at(other.candidate.text, label)]
-            if len(matches) != 1 or not formula_list_at(candidate.text, label):
+                                              explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES, display_math=display_math) == label
+                       and formula_list_at(other.candidate.text, label, display_math=display_math)]
+            if len(matches) != 1 or not formula_list_at(candidate.text, label, display_math=display_math):
                 return None, "repair_formula_region_unaligned"
             region = matches[0].region
-            if policy_version in TEX_TOKEN_POLICIES:
+            if policy_version == ITEM_CONFIRMATION_POLICY:
+                formula_token_comparison = "source-list-items-v2"
+            elif policy_version in TEX_TOKEN_POLICIES:
                 formula_token_comparison = "tex-control-words-v1"
             panels = matches
         comparisons = [other.candidate.text for other in panels[:2]]
@@ -186,13 +189,13 @@ def select_repair_targets(initial: RecognitionAssemblyV1) -> RepairSelectionV1:
     counts = {"empty_recovery": 0, "patch": 0}
     limits = {"empty_recovery": policy.max_empty_recoveries, "patch": policy.max_patches}
     targets, skipped, selected_regions = [], [], set()
-    from backend.recognition.math_regions import POLICY, conflicts, native_difference
+    from backend.recognition.math_regions import conflicts, native_difference
 
     region_targets = {}
     located_pages = set()
     preserve_primary = set()
     for number, page in pages.items():
-        if policy.version != POLICY or number in incomplete_pages or len(page.spans) != 1:
+        if policy.version not in MATH_REGION_POLICIES or number in incomplete_pages or len(page.spans) != 1:
             continue
         span = page.spans[0]
         if max(len(span.final_text), len(page.native_text)) > 6000:
@@ -255,7 +258,7 @@ def select_repair_targets(initial: RecognitionAssemblyV1) -> RepairSelectionV1:
         else:
             target, reason = _target(unit, initial, pages, details, unaligned, incomplete_pages)
         if (target and not target.context.formula_view and target.context.localized_formula
-                and policy.version in {PRINTED_FORMULA_POLICY,"source-math-regions-v1"} and len(targets)+2 <= min(remaining, 6)
+                and policy.version in {PRINTED_FORMULA_POLICY, *MATH_REGION_POLICIES} and len(targets)+2 <= min(remaining, 6)
                 and counts["patch"]+2 <= limits["patch"]):
             windows = [w for w in batch.formula_windows if w.whole_id == unit.unit_id
                        and w.heading == target.context.formula_headings[0] and w.page == target.context.page_number]
@@ -267,9 +270,10 @@ def select_repair_targets(initial: RecognitionAssemblyV1) -> RepairSelectionV1:
                 if (other and other.unit_id == window.panel_id and other.region == target.context.region
                         and other.payload_sha256 == window.parent_sha256
                         and other.candidate.text == target.context.formula_comparisons[0]):
+                    roles = ("list_read", "list_confirm") if window.full_list else ("focus", "confirm")
                     targets_for_window = [RepairTargetV1(unit_id=source_id, kind="patch",
                         context=target.context.model_copy(update={"formula_view": role, "region": view.region}))
-                        for source_id,role,view in zip((unit.unit_id,other.unit_id),("focus","confirm"),window.views)]
+                        for source_id,role,view in zip((unit.unit_id,other.unit_id),roles,window.views)]
                     target, focused[other.unit_id] = targets_for_window
         if target is not None:
             region = target.context.page_number, target.context.region.as_tuple()
