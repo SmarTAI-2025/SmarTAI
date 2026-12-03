@@ -21,11 +21,10 @@ async def finish(job_id, owner):
     await task_facade.run_durable_submission_recognition(LeasedOperation(row, worker_id="retry-policy", lease_seconds=60))
 
 
-async def retry(task, owner, snapshot, *, acknowledge=False):
+async def retry(task, owner, snapshot):
     return await tasks.retry_submission_recognition_endpoint(
         task_id=task, job_id=snapshot["parse_job_id"],
-        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=snapshot["workflow_revision"],
-            acknowledge_possible_duplicate_call=acknowledge),
+        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=snapshot["workflow_revision"]),
         background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=_Registry(),
     )
 
@@ -157,12 +156,8 @@ async def test_mixed_upload_recovers_model_failure_keeps_success_and_then_blocks
         return next(result.student["stu_ans"] for result in task_facade._load_submission_results(artifact)
                     if result.filename == "success.txt")
     successful_answers = saved_answers(original)
-    if failure_code == "provider_submit_uncertain":
-        blocked = await retry(task, owner, before)
-        assert blocked.status_code == 409 and "provider_submit_uncertain" in blocked.body.decode()
-        assert task_facade.get_task(task_id=task, owner_id=owner)["workflow_revision"] == before["workflow_revision"]
     round_number = 1
-    restarted = await retry(task, owner, before, acknowledge=failure_code == "provider_submit_uncertain")
+    restarted = await retry(task, owner, before)
     assert isinstance(restarted, dict), getattr(restarted, "body", restarted)
     await finish(restarted["job_id"], owner)
     assert sorted(calls) == ["recover.txt", "recover.txt", "success.txt"]

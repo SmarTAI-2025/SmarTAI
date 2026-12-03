@@ -54,8 +54,8 @@ async def test_timeout_retries_reenter_admission_and_preserve_unknown_usage(rout
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sequence", [("timeout", "429", "timeout"), ("429", "timeout", "429")])
-async def test_mixed_failures_share_three_attempts_without_erasing_uncertainty(sequence, scheduler, monkeypatch):
+@pytest.mark.parametrize("sequence", [("timeout", "429", "timeout", "timeout"), ("429", "timeout", "429")])
+async def test_mixed_failures_share_one_budget_without_erasing_uncertainty(sequence, scheduler, monkeypatch):
     calls, sleeps = [], []
     from backend.tests.test_automatic_model_scheduling import FakeClock
     clock = FakeClock()
@@ -80,8 +80,8 @@ async def test_mixed_failures_share_three_attempts_without_erasing_uncertainty(s
                 assert not current_execution().blocked
         await run_controlled("mixed-timeouts", lambda: False, work())
     assert calls == list(sequence)
-    assert len(sleeps) == 2
-    assert [seconds == 0 for seconds in sleeps] == [failure == "timeout" for failure in sequence[:2]]
+    assert len(sleeps) == len(sequence) - 1
+    assert [seconds == 0 for seconds in sleeps] == [failure == "timeout" for failure in sequence[:-1]]
     assert all(seconds == 0 or seconds >= 65 for seconds in sleeps)
 
 
@@ -140,22 +140,24 @@ async def test_model_stop_interrupts_queued_timeout_retry_without_erasing_uncert
 
 
 @pytest.mark.asyncio
-async def test_guarded_material_generation_timeout_retries_without_losing_billing_warning():
+async def test_guarded_material_generation_timeout_retries_preserve_unknown_usage():
     class Provider:
         calls = 0
+        succeed = True
         async def ainvoke(self, messages):
             self.calls += 1
-            if self.calls < 3:
+            if not self.succeed or self.calls < 3:
                 raise httpx.ReadTimeout("unknown response")
             return LLMResponse("complete", "fake", "fake", 1, 10, 5)
     provider = Provider()
     response = await llm.ainvoke_with_retry(_SubmissionSafeProvider(provider), MESSAGES)
     assert provider.calls == 3 and response.content == "complete"
     assert response.input_tokens is response.output_tokens is None
-    provider.calls = -10
+    provider.calls = 0
+    provider.succeed = False
     with pytest.raises(llm.ResponseTimeoutError) as caught:
         await llm.ainvoke_with_retry(_SubmissionSafeProvider(provider), MESSAGES)
-    assert provider.calls == -7 and provider_submission_is_uncertain(caught.value)
+    assert provider.calls == 4 and provider_submission_is_uncertain(caught.value)
 
 
 @pytest.mark.asyncio
@@ -172,7 +174,7 @@ async def test_timeout_and_format_repair_do_not_multiply_attempts():
     provider = Provider()
     with pytest.raises(llm.ResponseTimeoutError):
         await llm.structured_llm_call(provider, system_prompt="system", user_prompt="source", output_model=Output)
-    assert provider.calls == 3
+    assert provider.calls == 4
 
 
 @pytest.mark.asyncio
@@ -253,7 +255,7 @@ async def test_timeout_retries_observe_normal_send_spacing(scheduler, monkeypatc
         provider.config.rpm = 600  # One send every 0.1 seconds.
         with pytest.raises(llm.ResponseTimeoutError):
             await llm.ainvoke_with_retry(provider, MESSAGES)
-    assert len(sent) == 3
+    assert len(sent) == 4
     assert all(later - earlier >= .08 for earlier, later in zip(sent, sent[1:]))
 
 

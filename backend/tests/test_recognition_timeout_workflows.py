@@ -6,7 +6,6 @@ source reader. They never submit OCR or structure requests to a model.
 from __future__ import annotations
 
 import hashlib
-import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -133,22 +132,11 @@ async def test_question_retry_inherits_timeout_profile_and_preserves_uncertainty
         current=SimpleNamespace(id=owner),
         registry=_RecoveryRegistry("changed-model" if retry_kind == "new_configuration" else "test-model"),
     )
-    if uncertain:
-        denied = await task_preparation.retry_question_preparation(
-            **kwargs,
-            request=task_preparation.RetryQuestionPreparationRequest(
-                expected_workflow_revision=workflow.workflow_revision,
-            ),
-        )
-        assert denied.status_code == 409
-        assert json.loads(denied.body)["error"]["code"] == "provider_submit_uncertain"
-
     retried = await task_preparation.retry_question_preparation(
         **kwargs,
         request=task_preparation.RetryQuestionPreparationRequest(
             expected_workflow_revision=workflow.workflow_revision,
             use_current_configuration=retry_kind == "new_configuration",
-            acknowledge_possible_duplicate_call=uncertain,
         ),
     )
     assert isinstance(retried, dict), getattr(retried, "body", retried)
@@ -248,8 +236,8 @@ async def test_submission_configuration_restart_uses_new_profile_and_execution_s
 
 @pytest.mark.asyncio
 @TIMEOUT_PROFILES
-@pytest.mark.parametrize("uncertain", [False, True], ids=["safe_retry", "acknowledged_retry"])
-async def test_submission_retry_from_inherits_profile_without_bypassing_ack(monkeypatch, profile, uncertain):
+@pytest.mark.parametrize("uncertain", [False, True], ids=["safe_retry", "uncertain_retry"])
+async def test_submission_retry_from_inherits_profile_for_safe_and_uncertain_calls(monkeypatch, profile, uncertain):
     owner, task = _seed_task(with_question=True)
     registry = _Registry()
     queued = task_facade.queue_task_submission_parsing(
@@ -267,22 +255,10 @@ async def test_submission_retry_from_inherits_profile_without_bypassing_ack(monk
     monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _owner: registry)
     kwargs = dict(task_id=task, job_id=failed.id, background_tasks=_BackgroundTasks(),
                   current=SimpleNamespace(id=owner), registry=registry)
-    if uncertain:
-        denied = await tasks.retry_submission_recognition_endpoint(
-            **kwargs,
-            request=tasks.RetrySubmissionRecognitionRequest(
-                expected_workflow_revision=workflow.workflow_revision,
-            ),
-        )
-        assert denied.status_code == 409
-        assert json.loads(denied.body)["error"]["code"] == "provider_submit_uncertain"
-        read.assert_not_awaited()
-
     retried = await tasks.retry_submission_recognition_endpoint(
         **kwargs,
         request=tasks.RetrySubmissionRecognitionRequest(
             expected_workflow_revision=workflow.workflow_revision,
-            acknowledge_possible_duplicate_call=uncertain,
         ),
     )
     assert isinstance(retried, dict), getattr(retried, "body", retried)

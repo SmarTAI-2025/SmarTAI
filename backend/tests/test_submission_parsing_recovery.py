@@ -413,6 +413,7 @@ async def test_page_failure_details_survive_worker_restart_and_retry_is_explicit
     assert load_source_states(persisted)[row["file_id"]]["page_diagnostics"] == diagnostics
 
     from backend.services.workflow_worker import _recover_missing_responses
+    monkeypatch.setattr("backend.llm.registry.get_scoped_expert_registry", lambda _: _Registry())
     for attempt in range(1, 4):
         await _recover_missing_responses({"submission_recognition"}, 10)
         workflow = workflow_repository.get_workflow(task, owner_id=owner)

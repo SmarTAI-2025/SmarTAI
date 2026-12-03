@@ -293,7 +293,7 @@ def test_another_teacher_cannot_start_or_read_the_saved_draft(edit):
 
 
 @pytest.mark.asyncio
-async def test_worker_reclaim_preserves_uncertain_model_call_and_explicit_retry(edit, monkeypatch):
+async def test_worker_reclaims_interrupted_edit_once_without_manual_retry(edit, monkeypatch):
     import time
     from sqlalchemy import update
     from backend.db import workflow_repository as repo
@@ -316,9 +316,6 @@ async def test_worker_reclaim_preserves_uncertain_model_call_and_explicit_retry(
     provider = Provider([response()])
     second = worker(monkeypatch, provider)
     await run_once(second)
-    assert status(edit)["error_code"] == "provider_submit_uncertain"
-    assert provider.calls == []
-    retry = submit(edit, retry_of=receipt["id"])
-    assert retry["id"] != receipt["id"]
-    await run_once(second)
+    assert status(edit)["id"] == receipt["id"]
+    assert await second.poll_once() == 0
     assert status(edit)["status"] == "done" and len(provider.calls) == 1
