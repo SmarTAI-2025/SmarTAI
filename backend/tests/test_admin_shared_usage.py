@@ -21,9 +21,11 @@ def test_shared_report_dates_states_tokens_and_other_owner(client, monkeypatch):
 
     # Both surrounding calendar days and this same-day request by another
     # teacher must be excluded. Later settlement belongs to the admission day.
+    measured = usage()
+    measured["input_tokens_details"]["cache_write_tokens_details"] = {"ttl_30m_tokens": 200, "ttl_12h_tokens": 100}
     for when, owner in [(datetime.fromisoformat("2026-11-15T15:59:59+00:00"), "teacher"),
                         (end, "teacher"), (start, "other"), (start, "teacher")]:
-        finish(owner, admit(owner, when), usage=usage(), response_id="private-response", now=end)
+        finish(owner, admit(owner, when), usage=measured, response_id="private-response", now=end)
     admit("teacher", last)
     finish("teacher", admit("teacher", start))
     finish("teacher", admit("teacher", start), rejected=True)
@@ -43,6 +45,8 @@ def test_shared_report_dates_states_tokens_and_other_owner(client, monkeypatch):
         "requests": {"settled": 1, "reserved": 1, "released": 1, "unknown": 1},
         "settled_usd": "0.0001395", "pending_usd": "0.000175", "unknown_usd": "0.000175",
         "input_tokens": 1000, "output_tokens": 100,
+        "cached_tokens": 200, "cache_write_tokens": 300, "reasoning_tokens": 50,
+        "cache_write_by_lifetime": {"30m": 200, "12h": 100},
         "legacy_utc_days": {"start": "2026-11-15", "end": "2026-11-16", "requests": 7, "estimated_input_tokens": 70},
     }
     assert client.get(path, params=params).status_code == 401

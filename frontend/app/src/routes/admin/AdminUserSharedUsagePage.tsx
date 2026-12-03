@@ -27,6 +27,8 @@ function UsageReport({ ownerId }: { ownerId: string }) {
     enabled: valid, retry: false,
   });
   const data = report.data;
+  const writesByLifetime = Object.entries(data?.cache_write_by_lifetime ?? {});
+  const unclassifiedWrites = (data?.cache_write_tokens ?? 0) - writesByLifetime.reduce((total, [, count]) => total + count, 0);
   const inputClass = "h-10 min-w-0 rounded-md border bg-background px-3";
   return <Card className="space-y-4">
     <h2 className="font-semibold">共享 API 费用</h2>
@@ -57,6 +59,12 @@ function UsageReport({ ownerId }: { ownerId: string }) {
           </div>)}
         </dl>
         <p className="text-sm">已结算输入 {data.input_tokens.toLocaleString()} token，输出 {data.output_tokens.toLocaleString()} token。已释放预留 {data.requests.released} 次。</p>
+        {data.cached_tokens !== undefined && <p className="text-sm">
+          缓存读取 {data.cached_tokens.toLocaleString()} token，缓存写入 {(data.cache_write_tokens ?? 0).toLocaleString()} token。
+          {writesByLifetime.map(([lifetime, count]) => <span key={lifetime}> {lifetime} 写入 {count.toLocaleString()}。</span>)}
+          {unclassifiedWrites > 0 && <span> 未区分时长 {unclassifiedWrites.toLocaleString()}。</span>}
+          {!!data.reasoning_tokens && <span> 输出已包含 {data.reasoning_tokens.toLocaleString()} 个思考 token。</span>}
+        </p>}
         <p className="text-xs text-muted-foreground">已结算费用按供应商返回的用量和请求对应的费率计算。预留金额单列，个人 API Key 用量另计。</p>
         {data.legacy_utc_days.requests > 0 && <p className="rounded-md bg-muted p-3 text-sm">旧版按日记录仅有请求次数和估算输入。与查询范围重叠的 UTC 日期（{data.legacy_utc_days.start} 至 {data.legacy_utc_days.end}）合计 {data.legacy_utc_days.requests} 次，估算 {data.legacy_utc_days.estimated_input_tokens.toLocaleString()} 个输入 token。首尾 UTC 日可能含区间外请求，费用未知。</p>}
       </>}

@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
-import type { Connection, KeyCommand, PlatformModel, PlatformProvider, SharedKey, Tariff, WireProtocol } from "@/api/adminSharedKeys";
+import type {
+  Connection, KeyCommand, PlatformModel, PlatformProvider, SharedKey, Tariff, TariffRates, TariffTier, WireProtocol,
+} from "@/api/adminSharedKeys";
 
 type Actions = { busy: boolean; submit: (command: KeyCommand) => void; cancel: () => void };
 const selectClass = "w-full rounded-md border bg-background p-2";
@@ -33,23 +35,104 @@ export function ConnectionForm({ providers, busy, submit, cancel }: Actions & { 
 }
 
 const rates = [
-  ["input_rate","普通输入"], ["cached_rate","缓存读取"], ["write_rate","缓存写入"], ["output_rate","输出（含思考）"],
+  ["input_rate", "普通输入"], ["cached_rate", "缓存读取"], ["write_rate", "通用缓存写入"], ["output_rate", "输出（含思考）"],
 ] as const;
+const cacheLifetimes = [["5m", "5 分钟"], ["30m", "30 分钟"], ["1h", "1 小时"], ["12h", "12 小时"]] as const;
+const maxTiers = 12;
+
+function optionalNumber(fields: FormData, name: string) {
+  const value = fields.get(name);
+  return value === "" || value === null ? undefined : Number(value);
+}
+
+function readRates(fields: FormData, prefix: string): TariffRates {
+  const tokenRate = (name: string) => Math.round(Number(fields.get(`${prefix}-${name}`)) * 10_000) / 10;
+  const cacheWriteRates: NonNullable<TariffRates["cache_write_rates"]> = {};
+  for (const [lifetime] of cacheLifetimes) {
+    const value = optionalNumber(fields, `${prefix}-${lifetime}`);
+    if (value !== undefined) cacheWriteRates[lifetime] = Math.round(value * 10_000) / 10;
+  }
+  const requestFee = optionalNumber(fields, `${prefix}-request-fee`);
+  return {
+    input_rate: tokenRate("input_rate"),
+    cached_rate: tokenRate("cached_rate"),
+    write_rate: tokenRate("write_rate"),
+    output_rate: tokenRate("output_rate"),
+    cache_write_rates: cacheWriteRates,
+    request_fee_nano_usd: requestFee === undefined ? undefined : Math.round(requestFee * 1_000_000_000),
+  };
+}
+
+function RateInputs({ prefix, existing, wire }: { prefix: string; existing?: TariffRates; wire: WireProtocol }) {
+  const values = existing?.cache_write_rates;
+  const visibleLifetimes = cacheLifetimes.filter(([lifetime]) =>
+    wire === "openai_chat_completions" || (wire === "anthropic_messages" && (lifetime === "5m" || lifetime === "1h"))
+    || values?.[lifetime] !== undefined,
+  );
+  const displayRate = (value?: number) => value === undefined ? "" : Math.round(value * 10) / 10_000;
+  return <>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {rates.map(([name, label]) => <label className="grid gap-1" key={name}>{label}（USD/百万）
+        <Input required name={`${prefix}-${name}`} type="number" min="0" max="10000" step="0.0001"
+          defaultValue={displayRate(existing?.[name])} />
+      </label>)}
+    </div>
+    <details open={!!(Object.keys(values ?? {}).length || existing?.request_fee_nano_usd) || undefined}>
+      <summary className="cursor-pointer text-sm text-primary">{visibleLifetimes.length ? "缓存写入时长与按次费用" : "按次费用"}</summary>
+      <div className="mt-2 grid gap-3 sm:grid-cols-2">
+        {visibleLifetimes.map(([lifetime, label]) => <label className="grid gap-1" key={lifetime}>
+          {label}缓存写入（USD/百万）
+          <Input name={`${prefix}-${lifetime}`} type="number" min="0" max="10000" step="0.0001"
+            defaultValue={displayRate(values?.[lifetime])} />
+        </label>)}
+        <label className="grid gap-1">每次固定费用（USD）
+          <Input name={`${prefix}-request-fee`} type="number" min="0" max="10000" step="0.000000001"
+            defaultValue={existing?.request_fee_nano_usd === undefined ? "" : existing.request_fee_nano_usd / 1_000_000_000} />
+        </label>
+      </div>
+      {visibleLifetimes.length > 0 && <p className="mt-2 text-sm text-muted-foreground">时长指缓存保留时间。留空沿用通用缓存写入价。</p>}
+    </details>
+  </>;
+}
 
 export function ModelForm({ connection, row, existing, busy, submit, cancel }: Actions & { connection: Connection; row: SharedKey; existing?: PlatformModel }) {
   const [model, setModel] = useState(existing?.model ?? "");
   const [effort, setEffort] = useState(existing?.reasoning_effort ?? "");
+  const [tiers, setTiers] = useState<{ id: number; existing?: TariffTier }[]>(() =>
+    (existing?.tariff.context_tiers ?? []).map((tier, id) => ({ id, existing: tier })),
+  );
+  const nextTier = useRef(tiers.length);
+  const [tierError, setTierError] = useState("");
   const catalog = row.catalog ?? [];
   const listed = catalog.find(m => m.id === model);
   const efforts = listed?.reasoning_efforts ?? connection.manual_efforts[model] ?? [];
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fields = new FormData(e.currentTarget);
+    const contextTiers = tiers.map(({ id }) => ({
+      ...readRates(fields, `tier-${id}`),
+      max_input_tokens: optionalNumber(fields, `tier-${id}-input-limit`),
+      max_output_tokens: optionalNumber(fields, `tier-${id}-output-limit`),
+    }));
+    for (const [index, tier] of contextTiers.entries()) {
+      if (tier.max_input_tokens === undefined && tier.max_output_tokens === undefined) {
+        setTierError(`请填写第 ${index + 1} 档的输入或输出 token 上限。`);
+        return;
+      }
+      if (contextTiers.slice(0, index).some(earlier =>
+        (earlier.max_input_tokens ?? Infinity) >= (tier.max_input_tokens ?? Infinity) &&
+        (earlier.max_output_tokens ?? Infinity) >= (tier.max_output_tokens ?? Infinity),
+      )) {
+        setTierError(`第 ${index + 1} 档已被前面的档位覆盖，请调整档位范围。`);
+        return;
+      }
+    }
+    setTierError("");
     const tariff: Tariff = {
-      input_rate: 0, cached_rate: 0, write_rate: 0, output_rate: 0,
+      ...readRates(fields, "base"),
       served_model: String(fields.get("served_model")).trim() || null,
+      context_tiers: contextTiers,
     };
-    for (const [name] of rates) tariff[name] = Math.round(Number(fields.get(name)) * 10_000) / 10;
     submit({ action: "publish", connection_id: connection.id, key_id: row.id, model: model.trim(), public_name: String(fields.get("public_name")).trim(), reasoning_effort: effort || null, tariff });
   }
   return <Card><form className="grid max-w-xl gap-3" onSubmit={save}>
@@ -63,9 +146,35 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
     <label>思考强度<select aria-label="思考强度" className={selectClass} value={effort} disabled={!!existing} onChange={e => setEffort(e.target.value)}>
       <option value="">厂商默认</option>{efforts.map(level => <option key={level}>{level}</option>)}</select></label>
     <label>上游返回的模型 ID（与请求一致可留空）<Input name="served_model" defaultValue={existing?.tariff.served_model ?? ""} maxLength={200} /></label>
-    <p className="text-sm text-muted-foreground">按此部署合同填写每百万 token 的美元单价，各上下文长度和缓存写入时长须适用同一组价格。价格适用于此连接的同一模型及档位。</p>
-    <div className="grid gap-3 sm:grid-cols-2">{rates.map(([name, label]) => <label key={name}>{label}（USD/百万）
-      <Input required name={name} type="number" min="0" max="10000" step="0.0001" defaultValue={existing ? Math.round(existing.tariff[name] * 10) / 10_000 : ""}/></label>)}</div>
+    <p className="text-sm text-muted-foreground">按此连接的实际计费合同填写美元价格。分档按顺序匹配，命中档位的费率用于整次调用。</p>
+    {tiers.map(({ id, existing: tier }, index) => <fieldset className="grid gap-3 rounded-md border p-3" key={id}>
+      <legend className="px-1 font-medium">第 {index + 1} 档</legend>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="grid gap-1">完整输入 token 上限（含）
+          <Input name={`tier-${id}-input-limit`} type="number" min="1" max="2147483647" step="1"
+            defaultValue={tier?.max_input_tokens} />
+        </label>
+        <label className="grid gap-1">输出 token 上限（含）
+          <Input name={`tier-${id}-output-limit`} type="number" min="1" max="2147483647" step="1"
+            defaultValue={tier?.max_output_tokens} />
+        </label>
+      </div>
+      <RateInputs prefix={`tier-${id}`} existing={tier} wire={connection.wire_protocol} />
+      <Button className="justify-self-start" variant="ghost" disabled={busy} onClick={() => {
+        setTiers(prev => prev.filter(item => item.id !== id));
+        setTierError("");
+      }}>删除此档</Button>
+    </fieldset>)}
+    <fieldset className="grid gap-3 rounded-md border p-3">
+      <legend className="px-1 font-medium">{tiers.length ? "其他请求的价格" : "模型价格"}</legend>
+      <RateInputs prefix="base" existing={existing?.tariff} wire={connection.wire_protocol} />
+    </fieldset>
+    <Button className="justify-self-start" variant="secondary" disabled={busy || tiers.length >= maxTiers}
+      onClick={() => {
+        const id = nextTier.current++;
+        setTiers(prev => [...prev, { id }]);
+      }}>添加 token 计费档位</Button>
+    {tierError && <p role="alert" className="text-sm text-danger">{tierError}</p>}
     <div className="flex gap-2"><Button type="submit" disabled={busy}>保存并开放</Button><Button variant="secondary" disabled={busy} onClick={cancel}>取消</Button></div>
   </form></Card>;
 }

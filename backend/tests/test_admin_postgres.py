@@ -143,11 +143,13 @@ def test_model_daily_admission_serializes_postgres_sessions(pg_database, monkeyp
 
 
 def test_managed_shared_key_cap_serializes_distinct_owners(pg_database, monkeypatch):
+    from datetime import datetime
+    from backend.analytics.admin_shared_usage import shared_usage_report
     from backend.db.models import UserRecord
     from backend.db.session import session_scope
-    from backend.db.shared_key_models import SharedKey, SharedKeyPool
-    from backend.services.shared_keys import KeyRoute, RouteChanged
-    from backend.services.shared_weekly_budget import reserve
+    from backend.services.shared_keys import RouteChanged
+    from backend.services.shared_weekly_budget import SGT, finish, reserve
+    from backend.tests.test_shared_weekly_budget import usage
 
     with session_scope() as session:
         for owner in ("user-a", "user-b"):
@@ -157,11 +159,22 @@ def test_managed_shared_key_cap_serializes_distinct_owners(pg_database, monkeypa
         price=dict(input_rate=0, cached_rate=0, write_rate=0, output_rate=10000))
     def attempt(owner):
         try:
-            return reserve(owner, "fixture", 1000, key_route=route)[1]
+            charge, maximum = reserve(owner, "fixture", 1000, key_route=route)
+            return maximum, owner, charge
         except RouteChanged:
-            return 0
+            return 0, owner, None
     with ThreadPoolExecutor(2) as executor:
-        assert sorted(executor.map(attempt, ("user-a", "user-b"))) == [0, 1000]
+        rejected, admitted = sorted(executor.map(attempt, ("user-a", "user-b")))
+    assert rejected[0] == 0 and admitted[0] == 1000
+    measured = usage()
+    measured["input_tokens_details"]["cache_write_tokens_details"] = {"ttl_5m_tokens": 100, "ttl_1h_tokens": 200}
+    _, owner, charge = admitted
+    finish(owner, charge, usage=measured)
+    today = datetime.now(SGT).date()
+    with session_scope() as session:
+        report = shared_usage_report(session, owner, today, today)
+    assert report["cache_write_by_lifetime"] == {"5m": 100, "1h": 200}
+    assert report["settled_usd"] == "0.001"
 
 
 @pytest.mark.parametrize(("write_rate", "expected"), [(150, 14830), (112.5, 14718)])
