@@ -213,12 +213,12 @@ async def test_complete_first_confirmation_does_not_send_second_view(
 
 @pytest.mark.asyncio
 async def test_reserved_view_checks_remaining_items_after_a_joined_list_entry(tmp_path, monkeypatch):
-    from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+    from backend.recognition.formula_panel import LOCAL_EVIDENCE_POLICY
     monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file", lambda **_: windows.pdf_with_panel())
     monkeypatch.setattr(windows, "ORIGINAL", FIRST)
     service, request, source, _ = runner(tmp_path)
     request = request.model_copy(update={"scope": "pages", "pages": [1], "policy": RecognitionPolicyV1(
-        version=SUSPECT_SCRIPT_POLICY, timeout_mode="response_only", max_patches=2)})
+        version=LOCAL_EVIDENCE_POLICY, timeout_mode="response_only", max_patches=2)})
     joined = FRESH.replace(r"\log_t 2", r"\log_3 2").replace("e,z^6", r"e\cdot z^6")
     reader = windows.Reader(PANEL, [joined, FRESH])
     result = await run(service, request, source, reader)

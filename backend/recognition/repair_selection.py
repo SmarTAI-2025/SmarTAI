@@ -10,7 +10,7 @@ from typing import Literal, TYPE_CHECKING
 from pydantic import Field, ValidationError, model_validator
 
 from backend.domain.errors import RecognitionError
-from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, ITEM_CONFIRMATION_POLICIES, MATH_REGION_POLICIES
+from backend.recognition.formula_panel import ITEM_CONFIRMATION_POLICIES, MATH_REGION_POLICIES, PRINTED_FORMULA_POLICY, SPLIT_SPAN_POLICIES
 from backend.recognition.models import Code, EvidenceModel, NormalizedRegionV1
 from backend.recognition.repair_response import RepairContextV1
 
@@ -122,8 +122,7 @@ def _target(unit, initial, pages, details, unaligned, incomplete_pages):
             from backend.recognition.formula_panel import conflicting_heading, formula_list_at
             label, = page.formula_conflicts
             display_math = policy_version in ITEM_CONFIRMATION_POLICIES
-            from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
-            if policy_version == SUSPECT_SCRIPT_POLICY:
+            if policy_version in SPLIT_SPAN_POLICIES:
                 # Only the printed panel established this conflict. A containing
                 # math-region read may independently corroborate it later.
                 decision = next(d for d in initial.raw.read_batch.plan.decisions if d.page_number == number)
