@@ -49,7 +49,7 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
       input_rate: 0, cached_rate: 0, write_rate: 0, output_rate: 0,
       served_model: String(fields.get("served_model")).trim() || null,
     };
-    for (const [name] of rates) tariff[name] = Math.round(Number(fields.get(name)) * 1000);
+    for (const [name] of rates) tariff[name] = Math.round(Number(fields.get(name)) * 10_000) / 10;
     submit({ action: "publish", connection_id: connection.id, key_id: row.id, model: model.trim(), public_name: String(fields.get("public_name")).trim(), reasoning_effort: effort || null, tariff });
   }
   return <Card><form className="grid max-w-xl gap-3" onSubmit={save}>
@@ -65,7 +65,7 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
     <label>上游返回的模型 ID（与请求一致可留空）<Input name="served_model" defaultValue={existing?.tariff.served_model ?? ""} maxLength={200} /></label>
     <p className="text-sm text-muted-foreground">按此部署合同填写每百万 token 的美元单价，各上下文长度和缓存写入时长须适用同一组价格。价格适用于此连接的同一模型及档位。</p>
     <div className="grid gap-3 sm:grid-cols-2">{rates.map(([name, label]) => <label key={name}>{label}（USD/百万）
-      <Input required name={name} type="number" min="0" max="10000" step="0.001" defaultValue={existing ? existing.tariff[name] / 1000 : ""}/></label>)}</div>
+      <Input required name={name} type="number" min="0" max="10000" step="0.0001" defaultValue={existing ? Math.round(existing.tariff[name] * 10) / 10_000 : ""}/></label>)}</div>
     <div className="flex gap-2"><Button type="submit" disabled={busy}>保存并开放</Button><Button variant="secondary" disabled={busy} onClick={cancel}>取消</Button></div>
   </form></Card>;
 }

@@ -164,7 +164,8 @@ def test_managed_shared_key_cap_serializes_distinct_owners(pg_database, monkeypa
         assert sorted(executor.map(attempt, ("user-a", "user-b"))) == [0, 1000]
 
 
-def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch):
+@pytest.mark.parametrize(("write_rate", "expected"), [(150, 14830), (112.5, 14718)])
+def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch, write_rate, expected):
     from backend.config import settings
     from backend.db.models import UserRecord
     from backend.db.session import session_scope
@@ -176,7 +177,7 @@ def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch):
     monkeypatch.setattr(settings, "shared_pool_enabled", True)
     monkeypatch.setattr(settings, "shared_pool_quota_mode", "weekly_usd")
     name = "m" * 200
-    price = dict(input_rate=100,cached_rate=20,write_rate=150,output_rate=500)
+    price = dict(input_rate=100,cached_rate=20,write_rate=write_rate,output_rate=500)
     with session_scope() as s:
         s.add(UserRecord(id="pg-owner",username="pg-owner",role="teacher",password_hash="unused"))
         s.add(SharedKeyPool(id="platform",version=1))
@@ -195,4 +196,4 @@ def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch):
             finish("pg-owner", charge, usage=usage(100,10,4,3))
     with session_scope() as s:
         key = s.get(SharedKey,"k")
-        assert key.held_nano_usd == 0 and key.spent_nano_usd == 14830
+        assert key.held_nano_usd == 0 and key.spent_nano_usd == expected
