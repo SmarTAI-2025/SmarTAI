@@ -296,3 +296,22 @@ async def test_early_retry_wakeup_still_queues_until_cooldown_expires(monkeypatc
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("header", [
+    "150", "Thu, 03 Dec 2026 08:49:37 GMT", "Thu Dec  3 08:49:37 2026",
+])
+def test_retry_after_http_dates_use_utc_in_singapore(monkeypatch, header):
+    from datetime import datetime, timezone
+    import time
+    from backend.llm.providers import _parse_retry_after_header
+
+    now = datetime(2026, 12, 3, 8, 47, 7, tzinfo=timezone.utc).timestamp()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", "Asia/Singapore")
+            time.tzset()
+            patch.setattr(time, "time", lambda: now)
+            assert _parse_retry_after_header(header) == 150
+    finally:
+        time.tzset()
