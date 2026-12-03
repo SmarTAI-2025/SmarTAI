@@ -300,3 +300,46 @@ def test_layout_command_without_a_math_atom_cannot_form_an_anchor():
         )
         is None
     )
+
+
+@pytest.mark.parametrize("positions,full_list", [
+    ([(20, 31), (61, 165), (197, 206), (235, 244), (270, 281)], False),
+    ([(20, 31), (61, 165), (167, 175), (235, 244), (270, 281)], True),
+])
+def test_nonuniform_printed_terms_keep_both_anchors(positions, full_list):
+    from types import SimpleNamespace
+    from backend.recognition.formula_focus import make_window
+
+    img = Image.new("L", (310, 85), 255)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((15, 6, 70, 18), fill=0)
+    for left, right in positions:
+        draw.rectangle((left, 46, right, 65), fill=0)
+    out = BytesIO()
+    img.save(out, format="PNG")
+
+    def unit(unit_id, text):
+        return SimpleNamespace(unit_id=unit_id, page_numbers=[1], region=NormalizedRegionV1(),
+                               candidate=SimpleNamespace(text=text), payload_sha256="1" * 64)
+
+    # The third term differs; its unique neighbors are the second and fourth.
+    window = make_window(unit("u0000", ORIGINAL), unit("u0001", PANEL), out.getvalue(), split_spans=True)
+    assert window and window.full_list == full_list
+    for view in window.views:
+        left, top, right, bottom = view.box
+        assert left <= positions[1][0] and right > positions[3][1]
+        assert top <= 46 and bottom > 65
+        if not full_list:
+            assert left > positions[0][1] and right <= positions[4][0]
+
+
+def test_complete_row_witness_requires_matching_neighboring_context():
+    from backend.recognition.formula_focus import difference, witnessed
+
+    change = difference("4.7 Compare:\n$a,b,v_i^2,c,d$", PANEL, "4.7")
+    assert change
+    expected = witnessed(LOCAL, change)
+    assert expected and witnessed("$a,b,v_2^i,c,d$", change) == expected
+    for reading in ("$a,b,v_2^i,c,q$", "$q,b,v_2^i,c,d$", "$b,v_2^i,d$",
+                    "$a,b,v_2^i,c,b$", "$a,b,v_2^i,z,c,d$"):
+        assert witnessed(reading, change) is None
