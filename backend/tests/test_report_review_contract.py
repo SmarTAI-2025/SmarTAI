@@ -10,6 +10,27 @@ from backend.services.result_artifacts import build_artifact_files
 CONTRACT = json.loads((Path(__file__).resolve().parents[2] / "frontend/app/src/test/fixtures/report_review_contract.json").read_text())
 
 
+def test_reports_preserve_unicode_question_labels_in_natural_order():
+    numbers = ["1. 10②", "1. ９³", "1. 8④"]
+    snapshot = {
+        "version": 1,
+        "payload": {
+            "problem_data": {
+                f"q{index}": {"q_id": f"q{index}", "number": number}
+                for index, number in enumerate(numbers, 1)
+            }
+        },
+    }
+    files = build_artifact_files(
+        task_id="labels", task_name="Labels", snapshot=snapshot, generated_at=2
+    )
+    reports = {item.artifact_id: item.content.decode() for item in files}
+    expected = ["Q1. 8④", "Q1. ９³", "Q1. 10②"]
+    for artifact in ("learning_report_md", "published_answers_md", "published_answers_tex"):
+        positions = [reports[artifact].index(label) for label in expected]
+        assert positions == sorted(positions)
+
+
 @pytest.mark.parametrize("case", CONTRACT["cases"], ids=lambda case: case["name"])
 def test_report_pending_count_matches_review_queue_contract(case):
     correction = {**CONTRACT["base"], **case["patch"]}
