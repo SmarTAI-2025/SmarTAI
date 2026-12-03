@@ -23,7 +23,6 @@ from contextlib import contextmanager
 from backend.llm.concurrency import admission_order, ordered_call
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from email.utils import parsedate_to_datetime
 from typing import Type, TypeVar, Optional, List, Dict, Any, Callable, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -199,22 +198,23 @@ def _extract_retry_after(msg: str) -> Optional[float]:
 
 
 def _provider_retry_after(exc: Exception) -> float | None:
-    value = getattr(exc, "retry_after", None)
-    if value is None:
-        response = getattr(exc, "response", None)
-        headers = getattr(response, "headers", {}) or {}
-        value = headers.get("retry-after") or headers.get("Retry-After")
-    if value is not None:
-        try:
-            seconds = float(value)
-        except (TypeError, ValueError):
-            try:
-                seconds = parsedate_to_datetime(str(value)).timestamp() - time.time()
-            except (TypeError, ValueError, OverflowError):
-                seconds = 0
-        if math.isfinite(seconds) and seconds > 0:
-            return seconds
-    return _extract_retry_after(str(exc))
+    from backend.llm.providers import _parse_retry_after_header
+    from backend.domain.errors import DomainError
+    from fastapi import HTTPException
+    seen = set()
+    text_hint = None
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, (DomainError, HTTPException)):
+            return None
+        seen.add(id(exc))
+        headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
+        for value in (getattr(exc, "retry_after", None), headers.get("retry-after"), headers.get("Retry-After")):
+            if (seconds := _parse_retry_after_header(value)) is not None:
+                return seconds
+        text_hint = text_hint or _extract_retry_after(str(exc))
+        # The locked Google client wraps its HTTP response in an explicit cause.
+        exc = exc.__cause__
+    return text_hint
 
 
 def _block_exhausted_provider(provider, code: str) -> None:
