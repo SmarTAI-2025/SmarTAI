@@ -294,7 +294,6 @@ def test_total_limit_errors_keep_existing_retry_and_manual_projection():
 
 @pytest.mark.asyncio
 async def test_grading_final_persistence_cannot_publish_success_after_total_deadline(monkeypatch, setup_assignment):
-    from types import SimpleNamespace
     run = grading_runs.create_run(teacher_id=setup_assignment["teacher_id"], assignment_id=setup_assignment["assignment_id"])
     class Registry:
         def count(self):
@@ -302,9 +301,9 @@ async def test_grading_final_persistence_cannot_publish_success_after_total_dead
     async def complete(**kwargs):
         return []
     def persisted(run_id):
-        claimed = grades.get_run(run_id)
-        monkeypatch.setattr(grading_runs, "time", SimpleNamespace(
-            monotonic=lambda: time.monotonic() + limits.GRADING_WALL_SECONDS + 1, time=lambda: time.time()))
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: now + limits.GRADING_WALL_SECONDS + 1)
         return 0, 0
     def forbidden(**kwargs):
         pytest.fail("the completed terminal state must not be published after the deadline")

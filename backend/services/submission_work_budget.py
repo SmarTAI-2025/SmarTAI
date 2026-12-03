@@ -35,6 +35,7 @@ class SubmissionWorkBudget:
         self._since = None
         self._timer = None
         self._working.clear()
+        self.finished_at = asyncio.get_running_loop().time()
 
     @property
     def elapsed(self):

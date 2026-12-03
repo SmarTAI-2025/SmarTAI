@@ -4,7 +4,7 @@ Local admission is excluded. Provider retry waits consume the phase budget;
 explicit retry starts a new attempt. Parallel active intervals count once.
 """
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 import logging
 import time
 
@@ -81,18 +81,29 @@ def policy(kind):
 
 
 @asynccontextmanager
-async def execution_deadline(deadline_at, code):
-    remaining = deadline_at - time.time()
+async def execution_deadline(deadline_at, code, *, budget=None, limit_seconds=None, spent=0.0):
+    remaining = deadline_at - time.time() if budget is None else limit_seconds - spent
     if remaining <= 0:
         raise DomainError(code, code=code, status_code=504)
     deadline = asyncio.timeout(remaining)
     try:
         async with deadline:
-            yield
+            if budget is not None:
+                budget.attach_timer(deadline, limit_seconds, spent)
+            with budget.unit() if budget is not None else nullcontext():
+                yield
+                if budget is not None and budget.elapsed >= limit_seconds:
+                    budget.expire()
+                    raise DomainError(code, code=code, status_code=504)
     except (Exception, asyncio.CancelledError):
         if not deadline.expired():
             raise
         raise DomainError(code, code=code, status_code=504) from None
+    finally:
+        if budget is not None:
+            budget.detach_timer()
+            if deadline.expired():
+                budget.expire()
     if deadline.expired():
         raise DomainError(code, code=code, status_code=504)
 
@@ -109,24 +120,13 @@ async def processing_budget(job_id, *, kind, started_at=None, deadline_at=None, 
     limit = wall_seconds if deadline_at is None else min(wall_seconds, deadline_at - started_at)
     spent = max(0.0, now - started_at) if active_seconds is None else max(0.0, active_seconds)
     completed = False
-    timer = asyncio.timeout(max(0, limit - spent))
     try:
-        if spent >= limit:
-            raise DomainError(budget.code, code=budget.code, status_code=504)
-        try:
-            async with timer:
-                budget.attach_timer(timer, limit, spent)
-                with budget.unit():
-                    yield budget
-                    if (budget.blocked and raise_on_blocked) or budget.elapsed >= limit:
-                        raise DomainError(budget.code, code=budget.code, status_code=504)
-                completed = True
-        except (Exception, asyncio.CancelledError):
-            if not timer.expired():
-                raise
-            raise DomainError(budget.code, code=budget.code, status_code=504) from None
+        async with execution_deadline(deadline_at, budget.code, budget=budget, limit_seconds=limit, spent=spent):
+            yield budget
+            if budget.blocked and raise_on_blocked:
+                raise RecognitionError(budget.code)
+            completed = True
     finally:
-        budget.detach_timer()
         if not completed:
             budget.expire()  # Cancelled children cannot admit replacement work.
         clocks._current.reset(token)

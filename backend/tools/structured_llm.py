@@ -87,6 +87,7 @@ class StructuredOutputInvalidError(ValueError):
 @dataclass
 class _AttemptBudget:
     used: int = 0
+    waited: float = 0
     uncertain_timeout: bool = False
 
 
@@ -1173,6 +1174,9 @@ def _retry_stop(retry_state) -> bool:
         retry_state.attempt_number >= _retry_limit()
         or (budget is not None and budget.used >= _retry_limit())
     )
+    if stop and budget is not None and budget.waited:
+        logger.info("Model attempts exhausted: attempts=%d scheduled_retry_wait_seconds=%.1f",
+                    budget.used, budget.waited)
     if isinstance(exc, RateLimitError):
         from backend.services.background_errors import provider_failure_diagnostic
         from backend.services.execution_control import current_execution
@@ -1205,6 +1209,8 @@ async def _before_retry_attempt(retry_state) -> None:
 
 async def _before_retry_sleep(retry_state) -> None:
     budget = _attempt_budget.get()
+    if budget is not None:
+        budget.waited += float(retry_state.next_action.sleep)
     exc = retry_state.outcome.exception()
     if isinstance(exc, ResponseTimeoutError):
         if budget is not None:
