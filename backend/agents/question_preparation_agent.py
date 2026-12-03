@@ -199,7 +199,7 @@ def provider_submission_is_uncertain(exc: BaseException) -> bool:
 
 
 class _SubmissionSafeProvider:
-    """Preserve unknown outcomes; only the bounded timeout policy may replay."""
+    """Preserve unknown outcomes and the shared retry budget for missing replies."""
 
     def __init__(self, provider: BaseProvider, *, reporter: ProgressReporter | None = None) -> None:
         self._provider = provider
@@ -219,6 +219,9 @@ class _SubmissionSafeProvider:
                 error = _ProviderSubmissionTimeoutError("provider_timeout")
                 error.submission_may_exist = _provider_submission_may_exist(exc)
                 raise error from exc
+            from backend.llm.request_timeouts import retryable_missing_response
+            if retryable_missing_response(exc):
+                raise  # The shared logical-call budget authorizes the next attempt.
             if _provider_submission_may_exist(exc):
                 raise _ProviderSubmissionUncertainError(
                     "provider_submit_uncertain"

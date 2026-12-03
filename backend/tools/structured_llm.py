@@ -88,7 +88,7 @@ class StructuredOutputInvalidError(ValueError):
 class _AttemptBudget:
     used: int = 0
     waited: float = 0
-    uncertain_timeout: bool = False
+    uncertain_attempt: bool = False
 
 
 _attempt_budget: ContextVar[_AttemptBudget | None] = ContextVar("llm_attempt_budget", default=None)
@@ -106,13 +106,13 @@ def llm_attempt_budget(*, independent=False):
         with admission_order():
             yield
     except Exception as exc:
-        if _attempt_budget.get().uncertain_timeout:
+        if _attempt_budget.get().uncertain_attempt:
             # A later rejected attempt cannot erase an earlier unknown charge.
             exc.submission_may_exist = True
         raise
     finally:
-        if parent is not None and _attempt_budget.get().uncertain_timeout:
-            parent.uncertain_timeout = True
+        if parent is not None and _attempt_budget.get().uncertain_attempt:
+            parent.uncertain_attempt = True
         _attempt_budget.reset(token)
 
 
@@ -141,7 +141,13 @@ class RateLimitError(TransientLLMError):
     code = "provider_rate_limited"
 
 
-class ResponseTimeoutError(TransientLLMError):
+class MissingProviderResponse(TransientLLMError):
+    """A bounded same-model retry can still incur a second charge."""
+
+    submission_may_exist = True
+
+
+class ResponseTimeoutError(MissingProviderResponse):
     """An authorized retry does not establish whether the attempt was billed."""
 
     code = "provider_timeout"
@@ -259,6 +265,9 @@ def _classify_exception(e: Exception) -> Exception:
         scope = current_response_scope()
         uncertain = scope.submission_may_exist if scope is not None else getattr(e, "submission_may_exist", True)
         return ResponseTimeoutError(submission_may_exist=uncertain)
+    from backend.llm.request_timeouts import retryable_missing_response
+    if missing := retryable_missing_response(e):
+        return MissingProviderResponse(missing, retry_after=_provider_retry_after(e))
     if quota_code == "provider_rate_limited":
         return RateLimitError(quota_code, retry_after=_provider_retry_after(e))
 
@@ -1215,11 +1224,11 @@ async def _before_retry_sleep(retry_state) -> None:
     if budget is not None:
         budget.waited += float(retry_state.next_action.sleep)
     exc = retry_state.outcome.exception()
-    if isinstance(exc, ResponseTimeoutError):
+    if isinstance(exc, MissingProviderResponse):
         if budget is not None:
-            budget.uncertain_timeout |= exc.submission_may_exist
+            budget.uncertain_attempt |= exc.submission_may_exist
         if (scope := current_response_scope()) is not None:
-            scope.authorize_timeout_retry()
+            scope.authorize_uncertain_retry()
     from backend.progress.recognition_activity import report_provider_state
     await provider_local_step(report_provider_state(
         _retry_provider(retry_state), "retrying",
@@ -1287,8 +1296,8 @@ async def ainvoke_with_retry(provider: BaseProvider, messages: List[BaseMessage]
 def _preserve_unknown_usage(response):
     budget, scope = _attempt_budget.get(), current_response_scope()
     if isinstance(response, LLMResponse) and (
-        budget is not None and budget.uncertain_timeout
-        or scope is not None and scope.had_uncertain_timeout
+        budget is not None and budget.uncertain_attempt
+        or scope is not None and scope.had_uncertain_attempt
     ):
         return replace(response, input_tokens=None, output_tokens=None)
     return response
@@ -1296,10 +1305,10 @@ def _preserve_unknown_usage(response):
 
 @ordered_call
 @retry(stop=_retry_stop, wait=_retry_wait,
-       retry=retry_if_exception_type((RateLimitError, ResponseTimeoutError, ConnectionNotEstablished)),
+       retry=retry_if_exception_type((RateLimitError, MissingProviderResponse, ConnectionNotEstablished)),
        before=_before_retry_attempt, before_sleep=_before_retry_sleep, sleep=_sleep_before_retry, reraise=True)
 async def _invoke_with_rate_retry(invoke, *args, retry_preconnection=False, **kwargs):
-    """Retry rejected 429s, authorized timeouts, and proved vision connection failures."""
+    """Retry temporary refusals, authorized missing replies, and proved connection failures."""
     try:
         return _preserve_unknown_usage(await invoke(*args, **kwargs))
     except Exception as exc:
@@ -1307,6 +1316,9 @@ async def _invoke_with_rate_retry(invoke, *args, retry_preconnection=False, **kw
             raise
         if is_response_timeout(exc):
             raise _classify_exception(exc) from exc
+        from backend.llm.request_timeouts import retryable_missing_response
+        if missing := retryable_missing_response(exc):
+            raise MissingProviderResponse(missing, retry_after=_provider_retry_after(exc)) from exc
         if ((scope := current_response_scope()) is not None
                 and scope.submission_may_exist and not scope.last_attempt_rejected):
             # A previous 429 in an SDK exception context cannot authorize even

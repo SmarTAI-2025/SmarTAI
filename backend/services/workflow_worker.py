@@ -495,7 +495,7 @@ class WorkflowWorker:
                 from backend.services.workflow_deadlines import BUDGET_TYPES, operation_budget, run_owned_work
                 async with operation_budget(ctx), observe_recognition(ctx):
                     work = run_controlled(operation.id, is_cancelled, self._handlers[operation.operation_type](ctx),
-                                          persist_progress=ctx.update_progress)
+                                          persist_progress=ctx.update_progress, operation_type=operation.operation_type)
                     if operation.operation_type in BUDGET_TYPES:
                         await run_owned_work(work)
                     else:

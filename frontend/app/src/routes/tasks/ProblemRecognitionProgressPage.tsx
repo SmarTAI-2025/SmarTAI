@@ -59,7 +59,6 @@ export function ProblemRecognitionProgressPage() {
   const [openingManual, setOpeningManual] = useState(false);
   const progressQuery = useTaskProgress(taskId);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [acknowledgedJobId, setAcknowledgedJobId] = useState<string | null>(null);
   const [applyingModel, setApplyingModel] = useState(false);
   const [providerChoice, setProviderChoice] = useState<{ taskId: string | undefined; id: string } | null>(null);
   const retrying = useRef(false);
@@ -170,7 +169,6 @@ export function ProblemRecognitionProgressPage() {
     const retryPreparedSources = async () => {
       if (applyingModel || info.retryUnavailable || retrying.current || retryPreparation.isPending) return;
       if (!taskId || !failedJobId || !recognitionProviderId || !taskState) return;
-      if (submissionUncertain && acknowledgedJobId !== failedJobId) return;
       setRetryFailure(null);
       retrying.current = true;
       try {
@@ -181,7 +179,6 @@ export function ProblemRecognitionProgressPage() {
           expectedWorkflowRevision: taskState.workflow_revision,
           ...(paused || submissionUncertain || taskState.error === "operation_cancelled" ? { acknowledgePossibleDuplicateCall: true } : {}),
         });
-        setAcknowledgedJobId(null);
         await refresh();
       } catch (error) {
         setRetryFailure(error);
@@ -197,14 +194,6 @@ export function ProblemRecognitionProgressPage() {
             progress={progressQuery.progress}
             locale={locale}
           />}
-          {submissionUncertain && failedJobId ? (
-            <label className="flex items-start gap-3 text-sm">
-              <input type="checkbox" className="mt-1" checked={acknowledgedJobId === failedJobId}
-                disabled={retryPreparation.isPending}
-                onChange={(event) => setAcknowledgedJobId(event.target.checked ? failedJobId : null)} />
-              {locale === "zh-CN" ? "我了解可能再次计费，确认重试未完成的题目" : "I understand possible additional charges and confirm retrying incomplete questions"}
-            </label>
-          ) : null}
           {paused && !retryFailure && !info.retryUnavailable ? <TaskPausedState status="problems_paused"
             onContinue={() => void retryPreparedSources()} onManual={failedJobId ? () => void openManualReview() : undefined}
             busy={isRefreshing || retryPreparation.isPending || manualPreparation.isPending || openingManual}
@@ -215,7 +204,7 @@ export function ProblemRecognitionProgressPage() {
             workflowRecovery={{
               retry: { onClick: () => void retryPreparedSources(),
                 busy: isRefreshing || retryPreparation.isPending,
-                disabled: openingManual || !canRetryPreparedSources || (submissionUncertain && acknowledgedJobId !== failedJobId) },
+                disabled: openingManual || !canRetryPreparedSources },
               configurationHref: `/tasks/${taskId}/upload/problems`,
               configurationState: { imageRecoveryModel: recognitionProviderId },
             }}

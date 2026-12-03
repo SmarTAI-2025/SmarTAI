@@ -68,6 +68,7 @@ class ExecutionControl:
     stopped: bool = False
     rate_cycles: dict[str, _RateCycles] = field(default_factory=dict)
     configuration_failures: dict[str, tuple[str, int]] = field(default_factory=dict)
+    operation_type: str | None = None
 
     def record_configuration_result(self, provider, code: str | None = None) -> None:
         """Three consecutive matching configuration refusals stop this run only.
@@ -263,11 +264,11 @@ def cancel_local(job_id: str) -> None:
 
 async def run_controlled(
     job_id: str, is_cancelled: Callable[[], bool], awaitable, *,
-    persist_progress=None, response_timeout_seconds: float | None = None,
+    persist_progress=None, response_timeout_seconds: float | None = None, operation_type: str | None = None,
 ):
     control = ExecutionControl(
         job_id, is_cancelled, asyncio.current_task(), persist_progress,
-        response_timeout_seconds=response_timeout_seconds,
+        response_timeout_seconds=response_timeout_seconds, operation_type=operation_type,
     )
     token = _current.set(control)
     _running[job_id] = control

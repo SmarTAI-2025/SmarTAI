@@ -114,7 +114,7 @@ for (const stage of ["problems", "submissions"] as const) {
   }
   for (const locale of ["zh-CN", "en-US"]) {
     for (const width of [390, 1440]) {
-      test(`recognition failure page and reason survive refresh with retry protection: ${stage} ${locale} ${width}`, async ({ page }, testInfo) => {
+      test(`recognition failure page and reason survive refresh without sending any retry: ${stage} ${locale} ${width}`, async ({ page }, testInfo) => {
         await page.setViewportSize({ width, height: 900 });
         const { calls, errors } = await fixture(page, stage, "provider_submit_uncertain", true,
           { code: "provider_recitation_blocked", pages: [8] }, locale);
@@ -125,10 +125,10 @@ for (const stage of ["problems", "submissions"] as const) {
         await expect(reason).toBeVisible();
         await expect(reason).toContainText("RECITATION");
         const retry = page.getByRole("button", { name: /重试失败项|Retry failed/i });
-        await expect(retry).toBeDisabled();
+        await expect(retry).toBeEnabled();
         await page.reload();
         await expect(reason).toBeVisible();
-        await expect(retry).toBeDisabled();
+        await expect(retry).toBeEnabled();
         expect(calls).toHaveLength(0);
         for (const content of [reason, retry]) {
           expect(await content.evaluate((element) => {
@@ -137,8 +137,7 @@ for (const stage of ["problems", "submissions"] as const) {
           })).toBe(true);
         }
         await page.screenshot({ path: testInfo.outputPath("failure.png"), fullPage: true });
-        await page.getByRole("checkbox").check();
-        await expect(retry).toBeEnabled();
+        await expect(page.getByRole("checkbox")).toHaveCount(0);
         await retry.click();
         await expect.poll(() => calls.length).toBe(1);
         expect(calls[0].body).toContain('"acknowledge_possible_duplicate_call":true');

@@ -441,7 +441,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                     language=language,
                     reporter=reporter,
                     grading_setup=grading_setup,
-                )), response_timeout_seconds=settings.llm_timeout))
+                )), response_timeout_seconds=settings.llm_timeout, operation_type="grading"))
         grading_task = asyncio.create_task(grade_with_budget())
         done, _pending = await asyncio.wait(
             (grading_task, heartbeat_task),

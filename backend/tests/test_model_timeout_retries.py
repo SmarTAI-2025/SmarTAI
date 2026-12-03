@@ -49,7 +49,7 @@ async def test_timeout_retries_reenter_admission_and_preserve_unknown_usage(rout
     assert result.content == "complete" and result.input_tokens is result.output_tokens is None
     assert len(sends) == len(admissions) == state.attempt_count == 3
     assert authorization == ["authorize", "reserve"] and sleeps == [0, 0]
-    assert state.had_uncertain_timeout and not state.submission_may_exist
+    assert state.had_uncertain_attempt and not state.submission_may_exist
     assert scheduler.active == scheduler.host_capacity.active == 0
 
 
@@ -75,7 +75,7 @@ async def test_mixed_failures_share_three_attempts_without_erasing_uncertainty(s
             with response_timeout_scope(180, response_only=True) as state:
                 with pytest.raises(Exception) as caught:
                     await llm.ainvoke_with_rate_retry(provider, MESSAGES)
-                assert state.submission_may_exist and state.had_uncertain_timeout
+                assert state.submission_may_exist and state.had_uncertain_attempt
                 assert getattr(caught.value, "submission_may_exist", False)
                 assert not current_execution().blocked
         await run_controlled("mixed-timeouts", lambda: False, work())
@@ -290,3 +290,55 @@ async def test_recognition_accepts_recovered_content_but_not_invented_usage(purp
     assert not snapshot.usage_complete and snapshot.unknown_input_calls == snapshot.unknown_output_calls == 1
     validate_budget_accounting(snapshot, engine.capabilities,
                               [(result.candidate, result.submission_may_exist, request.max_output_tokens)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["question_preparation", "submission_recognition", "grading", "knowledge_ingestion"])
+@pytest.mark.parametrize("last_status", [200, 503])
+async def test_missing_gateway_response_reuses_original_budget(monkeypatch, scheduler, operation, last_status):
+    import httpx
+
+    statuses = [502, 503, last_status]
+    calls, waits = [], []
+    async def invoke(_options):
+        status = statuses[len(calls)]
+        calls.append(status)
+        if status == 200:
+            return SimpleNamespace(content="recovered")
+        return httpx.Response(status, json={"error": {"message": "gateway unavailable"}})
+
+    async def sleep(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(llm._invoke_with_rate_retry.retry, "sleep", sleep)
+    enable = operation != "knowledge_ingestion"
+    async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        async def work():
+            with response_timeout_scope(180, response_only=True) as state:
+                if enable and last_status == 200:
+                    response = await llm.ainvoke_with_rate_retry(provider, [])
+                    assert response.content == "recovered"
+                    assert response.input_tokens is None and response.output_tokens is None
+                    assert state.had_uncertain_attempt and not state.submission_may_exist
+                else:
+                    with pytest.raises((llm.MissingProviderResponse, ProviderRequestError)):
+                        await llm.ainvoke_with_rate_retry(provider, [])
+                    assert state.submission_may_exist
+        await run_controlled("gateway-recovery", lambda: False, work(), operation_type=operation)
+    assert calls == (statuses if enable else [502])
+    assert waits == ([1, 2] if enable else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["provider_daily_quota_exceeded", "provider_quota_exceeded",
+                                  "provider_recitation_blocked", "provider_auth_failed", "provider_submit_uncertain"])
+async def test_normalized_stop_with_503_cause_cannot_authorize_replay(code):
+    from backend.llm.request_timeouts import retryable_missing_response
+
+    async def work():
+        error = ProviderRequestError(code, status_code=503)
+        assert retryable_missing_response(error) is None
+        wrapper = RuntimeError("SDK wrapper")
+        wrapper.__cause__ = error
+        assert retryable_missing_response(wrapper) is None
+
+    await run_controlled("gateway-refusal", lambda: False, work(), operation_type="question_preparation")

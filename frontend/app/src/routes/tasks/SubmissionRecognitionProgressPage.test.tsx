@@ -117,7 +117,7 @@ describe("submission recognition completion", () => {
     expect(await screen.findByRole("heading", { name: "作答校对页面" })).toBeInTheDocument();
     expect(manuallyComplete).toHaveBeenCalledWith({ taskId: "T", jobId: "new-job", expectedWorkflowRevision: 1 });
   });
-  it("shows a recorded provider 503 while keeping retry confirmation", () => {
+  it("shows a recorded provider 503 while waiting for a selected model", () => {
     snapshot!.status = "error";
     snapshot!.error = "provider_submit_uncertain";
     snapshot!.last_failed_job_id = "new-job";
@@ -125,7 +125,7 @@ describe("submission recognition completion", () => {
     show();
     expect(screen.getByRole("heading", { name: "模型服务暂时不可用" })).toBeInTheDocument();
     expect(screen.getByText(/HTTP 503/)).toHaveTextContent("计费尚无法确认");
-    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
   });
 
@@ -241,15 +241,15 @@ describe("submission recognition completion", () => {
     expect(await screen.findByRole("heading", { name: "作答校对页面" })).toBeVisible();
     expect(retryRecognition).not.toHaveBeenCalled();
   });
-  it("keeps uncertain mixed-batch retry behind explicit acknowledgement", () => {
+  it("retries the unfinished mixed batch on one teacher action", () => {
     snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: "provider_submit_uncertain",
       submission_recognition_provider_id: "test-provider", submission_sources: [archiveFailure(), {
         ...source("failed"), source_id: "uncertain-source", reason_code: "provider_submit_uncertain",
         failure_phase: "ocr", retryable: false, requires_reupload: false,
       }] };
     show();
-    expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox"));
+    expect(retryRecognition).not.toHaveBeenCalled();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重试失败项" }));
     expect(retryRecognition).toHaveBeenCalledWith(expect.objectContaining({ acknowledgePossibleDuplicateCall: true }));
   });
