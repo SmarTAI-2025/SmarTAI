@@ -83,7 +83,7 @@ async def test_timeouts_retry_at_most_three_times_then_cache_the_unknown_outcome
     provider, planner = Slow(), QueryPlanner(timeout=.01)
     assert (await planner.plan("query", provider=provider, scope="owner")).status == "rewrite_timeout"
     assert (await planner.plan("query", provider=provider, scope="owner")).provider_calls == 0
-    assert provider.calls == 3
+    assert provider.calls == 4
 
 
 def test_rrf_deduplicates_per_query_and_retains_original_citations():

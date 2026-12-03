@@ -606,8 +606,8 @@ async def test_inflight_base_without_artifact_is_not_replayed(monkeypatch):
         current=SimpleNamespace(id=owner_id),
         registry=_RecoveryRegistry(),
     )
-    assert retry.status_code == 409
-    assert json.loads(retry.body)["error"]["code"] == "provider_submit_uncertain"
+    assert retry["status"] == "started"
+    assert retry["job_id"] != failed.id
 
 
 @pytest.mark.asyncio
@@ -1243,7 +1243,7 @@ async def test_safe_retry_inherits_frozen_provider_and_reuses_operation_id(
 
 
 @pytest.mark.asyncio
-async def test_uncertain_restart_requires_ack_and_preserves_original_evidence(monkeypatch):
+async def test_worker_recovers_uncertain_restart_and_preserves_original_evidence(monkeypatch):
     owner_id, task_id = _seed_task()
     _source, response, _background = await _queue_question_preparation(owner_id, task_id)
     first = _claim(owner_id, response["job_id"], "worker-uncertain")
@@ -1252,25 +1252,17 @@ async def test_uncertain_restart_requires_ack_and_preserves_original_evidence(mo
         "provider_submit_uncertain", expected_lease_token=first.lease_token,
     )
     workflow = workflow_repository.get_workflow(task_id, owner_id=owner_id)
-    kwargs = dict(task_id=task_id, job_id=first.operation_id,
-                  background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner_id),
-                  registry=_RecoveryRegistry())
-    rejected = await task_preparation.retry_question_preparation(
-        **kwargs, request=task_preparation.RetryQuestionPreparationRequest(
-            expected_workflow_revision=workflow.workflow_revision),
-    )
-    assert json.loads(rejected.body)["error"]["code"] == "provider_submit_uncertain"
-    restarted = await task_preparation.retry_question_preparation(
-        **kwargs, request=task_preparation.RetryQuestionPreparationRequest(
-            expected_workflow_revision=workflow.workflow_revision,
-            acknowledge_possible_duplicate_call=True),
-    )
-    assert restarted["status"] == "started"
-    assert restarted["job_id"] != first.operation_id
-    assert restarted["reused_prepared_sources"] is True
+    from backend.services.workflow_worker import _recover_missing_responses
+    monkeypatch.setattr("backend.llm.registry.get_scoped_expert_registry", lambda _user: _RecoveryRegistry())
+    await _recover_missing_responses({"question_preparation"}, 10)
+    resumed = workflow_repository.get_workflow(task_id, owner_id=owner_id)
+    assert resumed.active_job_id and resumed.active_job_id != first.operation_id
+    pending = workflow_repository.get_operation(resumed.active_job_id, owner_id=owner_id)
+    assert pending.payload["automatic_recovery_attempt"] == 1
     original = workflow_repository.get_operation(first.operation_id, owner_id=owner_id)
-    assert original.status == "error" and original.error_code == "provider_submit_uncertain"
-    pending = workflow_repository.get_operation(restarted["job_id"], owner_id=owner_id)
+    assert original.progress["automatic_recovery"] == "requeued"
+    await _recover_missing_responses({"question_preparation"}, 10)
+    assert workflow_repository.get_workflow(task_id, owner_id=owner_id).active_job_id == pending.id
     assert pending.payload["acknowledged_restart_from"] == f"{first.operation_id}:{first.attempt}"
     assert pending.payload["source_tokens"] == original.payload["source_tokens"]
     calls = []
@@ -1280,7 +1272,8 @@ async def test_uncertain_restart_requires_ack_and_preserves_original_evidence(mo
         _claim(owner_id, pending.id, "worker-acknowledged-restart"))
     assert workflow_repository.get_operation(pending.id, owner_id=owner_id).status == "done"
     duplicate = await task_preparation.retry_question_preparation(
-        **kwargs, request=task_preparation.RetryQuestionPreparationRequest(
+        task_id=task_id, job_id=first.operation_id, background_tasks=_BackgroundTasks(),
+        current=SimpleNamespace(id=owner_id), registry=_RecoveryRegistry(), request=task_preparation.RetryQuestionPreparationRequest(
             expected_workflow_revision=workflow.workflow_revision,
             acknowledge_possible_duplicate_call=True),
     )
@@ -1931,3 +1924,44 @@ def test_atomic_publish_uncertain_double_click_never_resets_attempt():
     assert persisted.checkpoint_revision == 1
     assert workflow.workflow_revision == claimed_revision
     assert workflow.active_job_id is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["question_preparation", "submission_recognition"])
+@pytest.mark.parametrize("spent", [1740, 1800])
+async def test_automatic_continuation_keeps_original_thirty_minute_clock(monkeypatch, kind, spent):
+    from backend.services import workflow_deadlines as deadlines
+    from backend.services.workflow_worker import _recover_missing_responses
+    monkeypatch.setattr(deadlines, "QUESTION_WALL_SECONDS", 1800)
+    monkeypatch.setattr(deadlines, "SUBMISSION_WALL_SECONDS", 1800)
+    owner, task = _seed_task(with_question=kind == "submission_recognition")
+    registry = _RecoveryRegistry()
+    monkeypatch.setattr("backend.llm.registry.get_scoped_expert_registry", lambda _: registry)
+    if kind == "question_preparation":
+        _, started, _ = await _queue_question_preparation(owner, task)
+    else:
+        started = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner, filename="saved.txt",
+            content=b"question one", content_type="text/plain", registry=registry)
+    parent = _claim(owner, started["job_id"], "original")
+    assert parent.checkpoint_data[deadlines.CHECKPOINT_KEY]["active_seconds"] == 0
+    row = workflow_repository.get_operation(parent.operation_id, owner_id=owner)
+    workflow_repository.save_operation_checkpoint(parent.operation_id, owner_id=owner,
+        expected_attempt=parent.attempt, expected_lease_token=parent.lease_token,
+        expected_checkpoint_revision=row.checkpoint_revision, stage="reading_sources",
+        checkpoint={**row.checkpoint, "verified_reference": "already_saved"}, artifact_refs=row.artifact_refs,
+        active_seconds=spent)
+    assert task_facade._fail_operation(task, owner, parent.operation_id, parent.attempt,
+        "provider_submit_uncertain", expected_lease_token=parent.lease_token)
+    await _recover_missing_responses({kind}, 10)
+    wf = workflow_repository.get_workflow(task, owner_id=owner)
+    saved = workflow_repository.get_operation(parent.operation_id, owner_id=owner)
+    assert saved.checkpoint["verified_reference"] == "already_saved" and saved.artifact_refs == row.artifact_refs
+    if spent == 1800:
+        assert wf.active_job_id is None
+        assert wf.error_code == deadlines.policy(kind)[1] + "_wall_time_limit_reached"
+        return
+    child = _claim(owner, wf.active_job_id, "after-restart")
+    clock = child.checkpoint_data[deadlines.CHECKPOINT_KEY]
+    assert clock["active_seconds"] == 1740
+    assert clock["deadline_at"] == parent.checkpoint_data[deadlines.CHECKPOINT_KEY]["deadline_at"]
+    async with deadlines.operation_budget(child):
+        assert 59 < child.work_clock.limit - child.work_clock.elapsed <= 60

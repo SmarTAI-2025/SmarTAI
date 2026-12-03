@@ -340,7 +340,11 @@ def decode_image_payload(result: ImagePreparedResult) -> bytes:
     return decode_pdf_payload(result)
 
 
-def recognition_page_render(page: PdfDetailPage, region: Region, purpose: str) -> PdfRenderRequest:
+def recognition_page_render(page: PdfDetailPage, region: Region, purpose: str, *, math_crop=False) -> PdfRenderRequest:
+    if math_crop:
+        width = page.width_points * (region[2] - region[0])
+        height = page.height_points * (region[3] - region[1])
+        return PdfRenderRequest(page_number=page.page_number, region=region, scale=fit_full_page_scale(width,height,4))
     request = PdfRenderRequest(page_number=page.page_number, region=region)
     if purpose == "problems" and region in [panel.as_tuple() for panel in page.observation.formula_panels]:
         width = page.width_points * (region[2] - region[0])
@@ -528,7 +532,7 @@ async def _read_evidence(
     if file_processing.fitz is None:
         raise PdfEvidenceError("pdf_processing_unavailable")
     slots = file_processing._PDF_EXTRACTION_SLOTS
-    from backend.services.submission_work_budget import current_budget
+    from backend.services.submission_work_budget import current_budget, wait_for_admission
     budget = current_budget()
     if budget is not None:
         budget.check()
@@ -540,7 +544,7 @@ async def _read_evidence(
             budget.check()
         if not wait_for_slot:
             raise PdfEvidenceError("pdf_evidence_busy")
-        await asyncio.sleep(0.02)
+        await wait_for_admission(asyncio.sleep(0.02))
     launch_task = None
     failure: BaseException | None = None
     work_started = False

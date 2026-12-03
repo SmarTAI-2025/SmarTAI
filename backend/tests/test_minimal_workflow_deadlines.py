@@ -68,6 +68,53 @@ async def test_question_deadline_cancels_children_releases_slot_and_preserves_ch
             expected_checkpoint_revision=current.checkpoint_revision, stage="late", checkpoint={},
             expected_lease_token="stale-token")
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_question_deadline_reports_pending_read_on_first_pause(tmp_path, running_deadlines, dispatched):
+    from backend.tests.test_recognition_durable_runs import runner
+    from backend.llm.request_timeouts import current_response_scope
+
+    service, request, data, engine = runner(tmp_path)
+    owner, task = request.source.owner_id, request.source.business_id
+    flows.ensure_workflow(assignment_id=task, owner_id=owner)
+    op, _ = flows.create_operation(assignment_id=task, owner_id=owner, operation_type="question_preparation",
+                                   input_hash="question-deadline-pending-read")
+    activate(owner, task, op)
+    request = request.model_copy(update={"policy": request.policy.model_copy(update={"timeout_mode": "response_only"})})
+    entered = asyncio.Event()
+    sends = []
+
+    async def block():
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def read(unit):
+        if not dispatched:
+            await block()
+        async def send():
+            sends.append(unit.page_number)
+            await block()
+        return await current_response_scope().run_response(send)
+
+    engine.recognize = read
+    async def handler(ctx):
+        await service.run(request, data, engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=owner)
+
+    worker = _make_worker({"question_preparation": handler})
+    assert await worker.poll_once() == 1
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    running_deadlines[0].reschedule(asyncio.get_running_loop().time())
+    await _drain(worker)
+    paused = flows.get_operation(op.id, owner_id=owner)
+    flow = flows.get_workflow(task, owner_id=owner)
+    timeout = "question_preparation_wall_time_limit_reached"
+    assert paused.error_code == flow.error_code == ("provider_submit_uncertain" if dispatched else timeout)
+    assert paused.progress.get("deadline_error_code") == (timeout if dispatched else None)
+    assert sends == ([1] if dispatched else [])
+    assert paused.lease_token is None and flow.active_job_id is None
+
+
 @pytest.mark.asyncio
 async def test_queue_age_is_excluded_but_restart_cannot_reset_question_deadline(monkeypatch):
     monkeypatch.setattr(limits, "QUESTION_WALL_SECONDS", 60)
@@ -81,7 +128,7 @@ async def test_queue_age_is_excluded_but_restart_cannot_reset_question_deadline(
     assert clock["deadline_at"] > time.time() + 50
     with session_scope() as session:
         record = session.get(flows.WorkflowOperationRecord, op.id)
-        record.checkpoint = {limits.CHECKPOINT_KEY: {**clock, "deadline_at": time.time() - 1, "started_at": time.time() - 61}}
+        record.checkpoint = {limits.CHECKPOINT_KEY: {"attempt": clock["attempt"], "deadline_at": time.time() - 1, "started_at": time.time() - 61}}
     _expire_lease(op.id)
     called = []
     async def handler(ctx):
@@ -294,7 +341,6 @@ def test_total_limit_errors_keep_existing_retry_and_manual_projection():
 
 @pytest.mark.asyncio
 async def test_grading_final_persistence_cannot_publish_success_after_total_deadline(monkeypatch, setup_assignment):
-    from types import SimpleNamespace
     run = grading_runs.create_run(teacher_id=setup_assignment["teacher_id"], assignment_id=setup_assignment["assignment_id"])
     class Registry:
         def count(self):
@@ -302,9 +348,9 @@ async def test_grading_final_persistence_cannot_publish_success_after_total_dead
     async def complete(**kwargs):
         return []
     def persisted(run_id):
-        claimed = grades.get_run(run_id)
-        monkeypatch.setattr(grading_runs, "time", SimpleNamespace(
-            time=lambda: claimed.started_at + limits.GRADING_WALL_SECONDS + 1))
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: now + limits.GRADING_WALL_SECONDS + 1)
         return 0, 0
     def forbidden(**kwargs):
         pytest.fail("the completed terminal state must not be published after the deadline")
@@ -324,3 +370,72 @@ def test_whole_task_policies_cover_auxiliary_question_entrypoints():
     assert limits.policy("knowledge_ingestion") == (1800, "knowledge")
     with pytest.raises(ValueError):
         limits.policy("source_cleanup")
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["question_preparation", "submission_recognition", "grading", "knowledge_ingestion"])
+async def test_claimed_pages_count_twenty_minutes_in_forty_minutes(monkeypatch, kind):
+    from backend.services import execution_control
+    from backend.services.submission_work_budget import local_slot, gather_work
+    from backend.tools.structured_llm import _sleep_before_retry
+
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    offset = 0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + offset)
+    first_slot, second_slot = asyncio.Semaphore(0), asyncio.Semaphore(0)
+    first_work, retrying, allow_retry = (asyncio.Event() for _ in range(3))
+
+    class VendorWait:
+        async def sleep_before_retry(self, seconds):
+            assert seconds == 600
+            retrying.set()
+            await allow_retry.wait()
+
+    monkeypatch.setattr(execution_control, "current_execution", lambda: VendorWait())
+
+    async def page_a():
+        async with local_slot(first_slot):
+            await first_work.wait()
+
+    async def page_b():
+        nonlocal offset
+        async with local_slot(second_slot):
+            await _sleep_before_retry(600)
+            offset += 300  # Model response and persistence for B.
+
+    async def timeline():
+        nonlocal offset
+        await asyncio.sleep(0)
+        offset += 1200  # Both pages still in the local queue.
+        first_slot.release()
+        await asyncio.sleep(0)
+        offset += 300    # A works, B still queued.
+        first_work.set()
+        second_slot.release()
+        await retrying.wait()
+        offset += 600    # B waiting to retry the vendor.
+        allow_retry.set()
+
+    async with limits.processing_budget("two-pages", kind=kind) as budget:
+        # The driver advances virtual time but is not an assignment work unit.
+        driver = asyncio.create_task(timeline())
+        await gather_work(page_a(), page_b())
+        await driver
+        assert budget.elapsed == pytest.approx(1200, abs=1)
+
+
+def test_material_preflight_excludes_idle_before_next_claim():
+    owner, task, op = _seed_operation("material_import")
+    activate(owner, task, op)
+    flows.update_operation(op.id, owner_id=owner, expected_attempt=op.attempt,
+        payload={"preparation_started_at": time.time() - 7200, "preparation_active_seconds": 17.0})
+    first = flows.claim_operation(op.id, owner_id=owner, worker_id="first", lease_seconds=60)
+    assert first.checkpoint[limits.CHECKPOINT_KEY]["active_seconds"] == 17
+    flows.heartbeat_operation(op.id, owner_id=owner, worker_id="first", lease_seconds=60,
+        lease_token=first.lease_token, active_seconds=40)
+    _expire_lease(op.id)
+    second = flows.claim_operation(op.id, owner_id=owner, worker_id="second", lease_seconds=60)
+    assert second.checkpoint[limits.CHECKPOINT_KEY]["active_seconds"] == 40
+    with pytest.raises(LeaseLost):
+        flows.heartbeat_operation(op.id, owner_id=owner, worker_id="first", lease_seconds=60,
+            lease_token=first.lease_token, active_seconds=1)

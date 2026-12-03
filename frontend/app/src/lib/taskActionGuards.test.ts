@@ -402,7 +402,7 @@ describe("background task failure guidance", () => {
       jobId: "op-question-generation",
     });
 
-    expect(info.title).toBe("模型调用未完成，重试需确认");
+    expect(info.title).toBe("未收到模型结果");
     expect(info.description).toContain("无法确定具体原因");
     expect(info.description).not.toContain("百度");
     expect(info.actionKind).toBe("refresh");
@@ -415,8 +415,8 @@ describe("background task failure guidance", () => {
     expect(info.title).toBe(locale === "zh-CN" ? "模型服务暂时不可用" : "The model service is temporarily unavailable");
     expect(info.description).toContain("HTTP 503");
     expect(info.description).toContain(locale === "zh-CN" ? "请稍后重试" : "Please try again shortly");
-    expect(info.description).toContain(locale === "zh-CN" ? "重试可能再次消耗额度" : "Retrying may use additional quota");
-    expect(info.description).toContain(locale === "zh-CN" ? "计费尚无法确认" : "billing status is unknown");
+    expect(info.description).not.toContain(locale === "zh-CN" ? "重试可能再次消耗额度" : "Retrying may use additional quota");
+    expect(info.description).toContain(locale === "zh-CN" ? "原文件和已保存的结果" : "Originals and saved results");
     expect(info.technicalDetails.map((item) => item.value)).toContain("503");
     expect(info.actionKind).toBe("refresh");
   });
@@ -427,7 +427,7 @@ describe("background task failure guidance", () => {
     });
     expect(info.title).toBe("模型响应超时");
     expect(info.description).not.toContain("HTTP");
-    expect(info.description).toContain("计费尚无法确认");
+    expect(info.description).not.toContain("计费");
   });
 
   it.each(["zh-CN", "en-US"] as const)("preserves the failed page and refusal alongside retry consent (%s)", (locale) => {
@@ -436,7 +436,7 @@ describe("background task failure guidance", () => {
     });
     expect(info.description).toContain(locale === "zh-CN" ? "PDF 第 8 页" : "PDF pages: 8");
     expect(info.description).toContain("RECITATION");
-    expect(info.description).toContain(locale === "zh-CN" ? "重试可能再次消耗额度" : "Retrying may use additional quota");
+    expect(info.description).not.toContain(locale === "zh-CN" ? "重试可能再次消耗额度" : "Retrying may use additional quota");
     expect(info.actionKind).toBe("refresh");
   });
 
@@ -471,7 +471,7 @@ describe("background task failure guidance", () => {
       const info = classifyRecoverableError("provider_submit_uncertain", {
         providerFailures: providerFailures as ProviderFailure[],
       });
-      expect(info.title).toBe("模型调用未完成，重试需确认");
+      expect(info.title).toBe("未收到模型结果");
       expect(info.description).toContain("无法确定具体原因");
       expect(JSON.stringify(info)).not.toContain("PRIVATE_PROVIDER_BODY");
     },

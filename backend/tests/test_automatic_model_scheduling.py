@@ -790,10 +790,9 @@ async def test_only_explicit_zhipu_concurrency_response_lowers_automatic_ceiling
         assert caught.value.code == "provider_overloaded"
         assert caught.value.retry_after == 12.0
         assert budget.limit == 10
-        assert budget.blocked_until == 165.0
     else:
         assert budget.limit == 20
-        assert budget.blocked_until == 165.0
+    assert budget.blocked_until == 112.0  # Header requested 12 seconds from t=100.
     assert not provider._endpoint_breaker()._failures
     assert scheduler.active == scheduler.memory_active == 0
 

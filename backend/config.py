@@ -89,11 +89,8 @@ class Settings(BaseSettings):
     llm_timeout: int = 180  # response seconds per attempt; excludes admission waits
     llm_max_retries: int = 3
     # Retained for old environment files. It no longer adds retry attempts.
-    llm_rate_limit_max_retries: int = 0  # legacy compatibility; total attempts are capped at 3
-    # Stop when Retry-After exceeds this bound; never retry before the hint.
-    llm_rate_limit_max_wait: int = 90
+    llm_rate_limit_max_retries: int = 0  # legacy compatibility; retry policy owns the shared send limit
     llm_rate_limit_retry_seconds: float = 65.0
-    llm_retry_wait_budget_seconds: float = 180.0
     context_window_threshold_chars: int = 200_000
 
     # ─── History natural-language filter shared-pool safety ──────────────

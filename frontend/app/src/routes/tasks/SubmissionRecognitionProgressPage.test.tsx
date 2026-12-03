@@ -63,7 +63,7 @@ describe("submission recognition completion", () => {
     show();
     expect(screen.getByRole("heading", { name: wallTime ? "本次识别已达到总时限" : "本次识别已达到处理时限" })).toBeVisible();
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeInTheDocument();
-    expect(screen.getByText(wallTime ? /总时限，自首次开始运行起，之后等待计入。已完成的识别和结构化作答已保留/ : /有效处理时限，排队不计时。已完成的识别和结构化作答已保留/)).toBeVisible();
+    expect(screen.getByText(wallTime ? /总时限，纯本机排队不计时，等待服务商重试计入。已完成的识别和结构化作答已保留/ : /有效处理时限，排队不计时。已完成的识别和结构化作答已保留/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "人工继续处理" }));
     expect(await screen.findByRole("heading", { name: "作答校对页面" })).toBeVisible();
   });
@@ -117,15 +117,16 @@ describe("submission recognition completion", () => {
     expect(await screen.findByRole("heading", { name: "作答校对页面" })).toBeInTheDocument();
     expect(manuallyComplete).toHaveBeenCalledWith({ taskId: "T", jobId: "new-job", expectedWorkflowRevision: 1 });
   });
-  it("shows a recorded provider 503 while keeping retry confirmation", () => {
+  it("shows a recorded provider 503 while waiting for a selected model", () => {
     snapshot!.status = "error";
     snapshot!.error = "provider_submit_uncertain";
     snapshot!.last_failed_job_id = "new-job";
     progress = { provider_failures: [{ code: "provider_upstream_unavailable", http_status: 503 }] };
     show();
     expect(screen.getByRole("heading", { name: "模型服务暂时不可用" })).toBeInTheDocument();
-    expect(screen.getByText(/HTTP 503/)).toHaveTextContent("计费尚无法确认");
-    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(screen.getByText(/HTTP 503/)).toHaveTextContent("原文件和已保存的结果均已保留");
+    expect(screen.queryByText(/计费/)).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
   });
 
@@ -241,15 +242,15 @@ describe("submission recognition completion", () => {
     expect(await screen.findByRole("heading", { name: "作答校对页面" })).toBeVisible();
     expect(retryRecognition).not.toHaveBeenCalled();
   });
-  it("keeps uncertain mixed-batch retry behind explicit acknowledgement", () => {
+  it("retries the unfinished mixed batch on one teacher action", () => {
     snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: "provider_submit_uncertain",
       submission_recognition_provider_id: "test-provider", submission_sources: [archiveFailure(), {
         ...source("failed"), source_id: "uncertain-source", reason_code: "provider_submit_uncertain",
         failure_phase: "ocr", retryable: false, requires_reupload: false,
       }] };
     show();
-    expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox"));
+    expect(retryRecognition).not.toHaveBeenCalled();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重试失败项" }));
     expect(retryRecognition).toHaveBeenCalledWith(expect.objectContaining({ acknowledgePossibleDuplicateCall: true }));
   });

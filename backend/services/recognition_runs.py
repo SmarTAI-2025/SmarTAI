@@ -24,6 +24,7 @@ from backend.recognition.cache_identity import final_cache_identity, model_cache
 from backend.recognition.durable_records import (
     RecognitionRunCheckpointV1, authorize_dispatch, finish_dispatch, operation_usage,
 )
+from backend.recognition.fusion import retained_formula_panel_failures
 from backend.recognition.invocation import evidence_usage
 from backend.recognition.local_cache import RecognitionByteCache
 from backend.recognition.local_limits import LOCAL_STEP_SECONDS, bounded_recognition_progress
@@ -52,7 +53,7 @@ class RecognitionRunResultV1:
     operation_usage: RecognitionUsageV1
     artifact_ids: tuple[str, ...] = ()
     safe_error_code: str | None = None
-    retained_source_after_patch: bool = False
+    retained_source_after_optional_read: bool = False
 
     def __post_init__(self):
         # Keep immutable assembly artifacts unchanged, including older ones.
@@ -64,12 +65,24 @@ class RecognitionRunResultV1:
             object.__setattr__(self, "safe_error_code", cause)
 
 
-def _retained_source_after_patch(checkpoint, assembly):
+def _retained_source_after_optional_read(checkpoint, assembly, error_code):
     pending = {(call.kind, call.identity_key) for call in checkpoint.calls if call.state == "pending"}
-    if not pending or assembly is None or assembly.safe_error_code or assembly.raw.stop_codes:
+    if not error_code or assembly is None or assembly.safe_error_code:
         return False
     document, batch, repair = assembly.document, assembly.raw.read_batch, assembly.repair_execution
-    if (document is None or not document.coverage.complete or not document.final_markdown.strip()
+    if not pending:
+        # Older operations may have marked a settled supplemental failure as a failed source.
+        return bool(batch and error_code in assembly.raw.stop_codes + batch.stop_codes
+                    and retained_formula_panel_failures(assembly))
+    if error_code != "provider_submit_uncertain":
+        return False
+    if batch and any(kind == "initial" for kind, _ in pending):
+        # Only the supplemental request may be missing its provider receipt.
+        # Match its dispatch identity as well as its position in the retained page plan.
+        failed = {u.unit_id for u in retained_formula_panel_failures(assembly) if u.submission_may_exist}
+        return pending == {("initial", record.identity.key) for unit, record in zip(batch.units, batch.provenance, strict=True)
+                           if unit.unit_id in failed}
+    if (assembly.raw.stop_codes or document is None or not document.coverage.complete or not document.final_markdown.strip()
             or batch is None or batch.stop_codes or repair is None
             or set(repair.stop_codes) != {"repair_submission_pending"}):
         return False
@@ -104,18 +117,23 @@ def _retry_hash(key, retry_key):
     return hashlib.sha256(f"{key}:explicit-retry:{retry_key}".encode()).hexdigest()
 
 
+def _larger_visual_read(unit):
+    if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
+            and not unit.submission_may_exist and unit.candidate.status in {"ok", "empty"}
+            and not unit.candidate.safe_error_code and unit.candidate.finish_reason == "length"
+            and unit.requested_output_tokens in {4096, 8192}):
+        return 2 * unit.requested_output_tokens
+    return None
+
+
 def truncated_visual_read_limits(assembly, *, remaining_output=None):
     batch = assembly.raw.read_batch if assembly is not None else None
     if batch is None:
         return {}
     limits = {
-        record.identity.key: 2 * unit.requested_output_tokens
+        record.identity.key: limit
         for unit, record in zip(batch.units, batch.provenance, strict=True)
-        if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
-            and record.artifact_id and not unit.submission_may_exist
-            and unit.candidate.status in {"ok", "empty"} and not unit.candidate.safe_error_code
-            and unit.candidate.finish_reason == "length"
-            and unit.requested_output_tokens in {4096, 8192})
+        if record.artifact_id and (limit := _larger_visual_read(unit))
     }
     desired = sum(limits.values())
     if remaining_output is None or desired <= remaining_output:
@@ -314,7 +332,7 @@ class _GuardedCalls(RecognitionCallService):
         checkpoint = authorize_dispatch(
             ctx.checkpoint, kind=options["kind"], identity_key=identity.key, region_keys=region_keys,
             max_output_tokens=request.max_output_tokens, policy=ctx.policy,
-            capabilities=ctx.capabilities, now=ctx.clock(),
+            capabilities=ctx.capabilities, now=ctx.clock(), math_crop=getattr(request, "math_read", None) == "crop",
         )
         # A failed or cancelled checkpoint write never reaches provider dispatch.
         await ctx.write(checkpoint)
@@ -346,6 +364,28 @@ class RecognitionRunService:
         self.cache = cache if cache is not None else RecognitionByteCache()
         self.progress, self.clock = progress, clock
         self.repository, self.binding_resolver = operation_repository, binding_resolver
+
+    async def _interrupted_read_limits(self, row, request, binding):
+        # A pending call for another page does not invalidate earlier receipts.
+        checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
+        limits = {}
+        options = dict(source=request.source, binding=binding, authorized_owner_id=row.owner_id)
+        for call in checkpoint.calls:
+            if call.kind != "initial" or call.state != "stored" or call.requested_output_tokens not in {4096, 8192}:
+                continue
+            try:
+                leaf = await self.store.load_checkpoint_read(call, **options)
+            except RecognitionError as exc:
+                if exc.code in {"recognition_artifact_invalid", "recognition_artifact_unavailable"}:
+                    continue  # No verified truncation. Keep the ordinary retry limit.
+                raise
+            limit = _larger_visual_read(leaf.payload)
+            if limit:
+                # Keep a newer successful read at its original cache identity.
+                latest = await self.store.find_success(identity=leaf.identity, payload_kind="visual_read", **options)
+                if latest.status == "not_success" and latest.artifact_id == call.artifact_id:
+                    limits[call.identity_key] = limit
+        return limits
 
     async def saved_page_extras(self, requests, *, engine, prompt_version, authorized_owner_id,
                                 binding=None, retry_key=None):
@@ -380,6 +420,8 @@ class RecognitionRunService:
                 continue
             checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
             for call in checkpoint.calls:
+                if call.math_crop:
+                    counts.setdefault("math_regions", []).extend(call.region_keys)
                 if call.kind in counts:
                     counts[call.kind] += 1
         return counts
@@ -421,10 +463,11 @@ class RecognitionRunService:
                 if envelope.payload_kind != "assembly_v2":
                     raise ValueError
                 assembly = envelope.payload
+            error = (row.terminal_summary or {}).get("error_code")
             return RecognitionRunResultV1(
                 status, row.id, assembly, _zero(), operation_usage(checkpoint, now=row.completed_at or self.clock()),
-                tuple(row.artifact_refs or []), (row.terminal_summary or {}).get("error_code"),
-                retained_source_after_patch=_retained_source_after_patch(checkpoint, assembly),
+                tuple(row.artifact_refs or []), error,
+                retained_source_after_optional_read=_retained_source_after_optional_read(checkpoint, assembly, error),
             )
         except (ValidationError, ValueError, TypeError, AttributeError, RecognitionError) as exc:
             return RecognitionRunResultV1("needs_review", row.id, None, _zero(),
@@ -479,11 +522,10 @@ class RecognitionRunService:
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
             bounded = caps is not None and caps.bounded_output_tokens
-            uncertain = (row.terminal_summary or {}).get("error_code") == "provider_submit_uncertain"
             if (request.purpose != "knowledge" and row.status == "needs_review"
-                    and (bounded or (reuse_retained_source and uncertain))):
+                    and (bounded or reuse_retained_source)):
                 restored = await self._restored(row, request, identity, status="needs_review")
-                if reuse_retained_source and uncertain and restored.retained_source_after_patch:
+                if reuse_retained_source and restored.retained_source_after_optional_read:
                     return restored
                 remaining = None
                 if retry_key == TRUNCATED_READ_RETRY:
@@ -492,6 +534,17 @@ class RecognitionRunService:
                 limits = truncated_visual_read_limits(restored.assembly, remaining_output=remaining) if bounded else {}
                 if retry_key == TRUNCATED_READ_RETRY and not limits:
                     return restored
+                if (acknowledge_pending_retry and bounded and retry_key != TRUNCATED_READ_RETRY
+                        and request.purpose in TEACHER_OCR_PURPOSES and restored.assembly is None
+                        and restored.safe_error_code == "provider_submit_uncertain"):
+                    try:
+                        limits = await _storage_step(self._interrupted_read_limits(row, request, binding),
+                                                     response_only=response_only)
+                    except RecognitionError as exc:
+                        if exc.code != "recognition_artifact_unavailable":
+                            raise
+                        # The teacher already authorized this retry. If receipt lookup
+                        # times out, the ordinary request still has its usual fences.
                 if limits:
                     retry_payload["truncated_read_limits"] = limits
             row, _ = await _storage_step(run_in_threadpool(
@@ -601,25 +654,23 @@ class RecognitionRunService:
                          *(assembly.raw.read_batch.stop_codes if assembly.raw.read_batch else [])]
                 error = "provider_submit_uncertain" if pending else assembly.safe_error_code or (codes[0] if codes else None)
                 complete = assembly.document is not None and assembly.document.coverage.complete
-                if (complete and not pending and not assembly.safe_error_code and codes
-                        and "optional_formula_read_unavailable" in assembly.document.warning_codes):
-                    batch = assembly.raw.read_batch
-                    panel_pages = {d.page_number for d in batch.plan.decisions if "scan_formula_crosscheck" in d.reason_codes}
-                    optional_failures = {unit.candidate.safe_error_code or ("provider_content_blocked"
-                        if unit.candidate.finish_reason == "refused" else "recognition_response_invalid")
-                        for unit in batch.units if set(unit.page_numbers) <= panel_pages
-                        and unit.region.as_tuple() != (0,0,1,1) and not unit.submission_may_exist
-                        and (unit.candidate.status == "error" or unit.candidate.finish_reason == "refused")}
-                    if set(codes) <= optional_failures:
-                        error = None
+                if codes and not pending and retained_formula_panel_failures(assembly):
+                    error = None
                 status = "needs_review" if error or not complete else "completed"
                 await context.write(checkpoint, status=status, error=error)
                 return RecognitionRunResultV1(status, row.id, assembly, receipt.current_usage,
                                               operation_usage(checkpoint, now=self.clock()), tuple(context.row.artifact_refs), error,
-                                              retained_source_after_patch=_retained_source_after_patch(checkpoint, assembly))
+                                              retained_source_after_optional_read=_retained_source_after_optional_read(checkpoint, assembly, error))
         except asyncio.CancelledError:
             # Keep the durable pending marker. A new worker may inspect it but
             # cannot infer that cancellation prevented the remote submission.
+            from backend.services.submission_work_budget import current_budget
+            budget = current_budget()
+            if (budget is not None and budget.exhausted.is_set()
+                    and request.purpose in TEACHER_OCR_PURPOSES and context.checkpoint
+                    and any(call.state == "pending" and call.kind in {"initial", "locator"}
+                            for call in context.checkpoint.calls)):
+                budget.cancelled_with_pending_read = True
             raise
         except (DomainError, ValidationError, TimeoutError) as exc:
             if response_only and isinstance(exc, LeaseLost):

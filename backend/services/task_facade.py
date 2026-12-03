@@ -6,6 +6,7 @@ course/assignment/submission/grading repositories.  It intentionally does not
 recreate the removed TaskStore or JobStore.
 """
 from __future__ import annotations
+from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.config import settings
 from backend.llm.image_capability import can_attempt_images
 
@@ -2765,6 +2766,7 @@ def queue_task_submission_parsing(
     roster_name: str | None = None, recognition_provider_id: str | None = None,
     replace_confirmed: bool = False,
     acknowledged_restart_from: str | None = None,
+    automatic_recovery_attempt: int = 0,
     retry_from: dict | None = None,
     expected_workflow_revision: int | None = None,
     manual_saved_sources: dict | None = None,
@@ -2847,6 +2849,7 @@ def queue_task_submission_parsing(
         replacement_group_id = None
     # Freeze this choice on the parent operation. Old or retried work must
     # keep its child OCR identity and any uncertain-submission checkpoint.
+    initial_clock = {}
     timeout_profile = SOURCE_TIMEOUT_PROFILE
     execution_scope = f"{task_id}:{digest}"
     if replay is not None:
@@ -2868,8 +2871,16 @@ def queue_task_submission_parsing(
                 or origin.attempt != origin_attempt):
             raise ValidationError("Recognition inputs changed.", code="recognition_plan_changed")
         require_current_submission_pipeline(origin.payload)
+        if automatic_recovery_attempt and (
+            origin.payload.get("provider_configuration_fingerprint") != route_fingerprint
+            or origin.payload.get("question_snapshot") != [[q.id, q.version] for q in questions]
+        ):
+            raise InvalidTransition("Recognition recovery inputs changed.", code="recognition_plan_changed")
         if (origin.checkpoint or {}).get("structure_inflight") and not acknowledged_restart_from:
             raise InvalidTransition("A repeated model call may be billed.", code="provider_submit_uncertain")
+        if automatic_recovery_attempt:
+            from backend.services.workflow_deadlines import continuation_checkpoint
+            initial_clock = continuation_checkpoint(origin)
         timeout_profile = (origin.payload or {}).get("recognition_timeout_profile")
         if retry_from:
             execution_scope = (origin.payload or {}).get("recognition_execution_scope")
@@ -2963,7 +2974,7 @@ def queue_task_submission_parsing(
             expected_attempt=operation.attempt,
             expected_checkpoint_revision=operation.checkpoint_revision,
             stage="submission_source_saved",
-            checkpoint={"input_file_id": stored.id},
+            checkpoint={"input_file_id": stored.id, **initial_clock},
             artifact_refs=[stored.id],
         )
         claimed_revision = activate_workflow_operation_atomic(
@@ -2984,6 +2995,7 @@ def queue_task_submission_parsing(
                 "provider_configuration_fingerprint": route_fingerprint,
                 "question_snapshot": question_snapshot,
                 "replace_confirmed": replace_confirmed,
+                **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
                 **({"acknowledged_restart_from": acknowledged_restart_from} if acknowledged_restart_from else {}),
                 **({"retry_from": retry_from} if retry_from else {}),
             },
@@ -3701,7 +3713,7 @@ async def run_task_submission_parsing(
             async def durable_source_parse(source, invoke, target_ids, *, repair_index=0):
                 if leased_operation is None:
                     return attach_submission_recognition([await invoke()], [source])[0]
-                async with parse_capacity:
+                async with local_slot(parse_capacity):
                     # Local failures have no paid dispatch to recover.
                     if source.pre_error_code or not source.text:
                         return await invoke()
@@ -3910,7 +3922,7 @@ async def run_task_submission_parsing(
                         recognition={"complete_question_ids": sorted(ids), "source_pages": list(unit.pages),
                                      "confidence_reasons": ["low_confidence_content"] if
                                      low_confidence_pages.get(source_id, set()).intersection(unit.pages) else []})
-                    task = asyncio.create_task(parse_unit(source, ids))
+                    task = create_work_task(parse_unit(source, ids))
                     dispatched.update({q_id: task for q_id in ids})
 
             async def on_saved_pages(raw, stored_file_id, pages):
@@ -3954,14 +3966,14 @@ async def run_task_submission_parsing(
                 units = ([(source, remaining)] if source.source_id in page_texts else
                          split_submission_question_units(source, problem_data, remaining)) if remaining else []
                 unit_tasks = [*dict.fromkeys(dispatched.values()), *[
-                    asyncio.create_task(parse_unit(unit, targets)) for unit, targets in units]]
+                    create_work_task(parse_unit(unit, targets)) for unit, targets in units]]
                 try:
-                    values = await asyncio.gather(*unit_tasks)
+                    values = await gather_work(*unit_tasks)
                 finally:
                     for task in unit_tasks:
                         if not task.done():
                             task.cancel()
-                    await asyncio.gather(*unit_tasks, return_exceptions=True)
+                    await gather_work(*unit_tasks, return_exceptions=True)
                 result = merge_source_answer_units(values, source,
                     {q_id: problem_data[q_id] for q_id in problem_data if q_id in targets})
                 if complete and source_output_lines.get(source.source_id):
@@ -3988,7 +4000,7 @@ async def run_task_submission_parsing(
                 if source.source_id not in reused:
                     # Start structure extraction now, while the next independent
                     # file is still being read. Each complete unit saves itself.
-                    source_tasks[source.source_id] = asyncio.create_task(parse_ready_source(source))
+                    source_tasks[source.source_id] = create_work_task(parse_ready_source(source))
                 else:
                     await report_saved_answers(reused[source.source_id], source_complete=True)
                 await reporter.set_current_step("recognizing_submissions",
@@ -4007,14 +4019,14 @@ async def run_task_submission_parsing(
                     source_concurrency=_major_question_generation_concurrency(provider) if provider else 4,
                 )
                 current_failure_phase = "recognition"
-                values = await asyncio.gather(*source_tasks.values())
+                values = await gather_work(*source_tasks.values())
             finally:
                 pending_tasks = [*source_tasks.values(), *[
                     task for units in incremental_tasks.values() for task in units.values()]]
                 for task in pending_tasks:
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(*pending_tasks, return_exceptions=True)
+                await gather_work(*pending_tasks, return_exceptions=True)
             by_source = {**reused, **{result.source_id: result for result in values}}
             results = finalize_identities([by_source[source.source_id] for source in all_sources])
             await reporter.set_current_step("consolidating_submission_results", message="Saving submission results.")
@@ -4933,6 +4945,29 @@ def _fail_operation(
         ))
         if workflow is None:
             raise NotFound("workflow")
+        if safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"}:
+            from backend.services.execution_control import current_execution
+            control = current_execution()
+            from backend.services.workflow_deadlines import CHECKPOINT_KEY, policy
+            from backend.services.submission_work_budget import current_budget
+            clock = (operation.checkpoint or {}).get(CHECKPOINT_KEY)
+            if clock and clock.get("attempt") == operation.attempt:
+                # A failure between heartbeats still owes its last active interval.
+                budget = current_budget()
+                spent = clock.get("active_seconds", max(0.0, now - clock["started_at"]))
+                if budget is not None and budget.job_id == job_id:
+                    spent = max(spent, budget.elapsed)
+                operation.checkpoint = {**operation.checkpoint, CHECKPOINT_KEY: {**clock, "active_seconds": spent}}
+                limit, prefix = policy(operation.operation_type)
+                if spent >= min(limit, clock["deadline_at"] - clock["started_at"]):
+                    safe = prefix + "_wall_time_limit_reached"
+                    operation.error_code = safe
+                    operation.progress = {**(operation.progress or {}), "phase": "error", "error_detail": safe,
+                                          "deadline_error_code": safe, "automatic_recovery": "time_limit_reached"}
+                elif (operation.payload or {}).get("automatic_recovery_attempt", 0) < 3 and not (
+                    control and (control.stopped or control.transport_limit_reached or control.blocked)
+                ):
+                    operation.progress = {**(operation.progress or {}), "automatic_recovery": "pending"}
         if expected_lease_token is not None:
             operation.lease_owner = None
             operation.lease_token = None

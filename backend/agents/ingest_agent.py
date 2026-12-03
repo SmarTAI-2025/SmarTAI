@@ -25,6 +25,7 @@ from langchain_core.messages import SystemMessage, HumanMessage
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
+from backend.services.submission_work_budget import local_slot, gather_work
 from backend.config import settings
 from backend.services.submission_identity import FILENAME_STUDENT_ID, apply_filename_fallbacks, identity_filename
 from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context, explicitly_typed_output, recognized_question_section, stem_digest
@@ -1029,7 +1030,7 @@ async def parse_student_answer_sources(
     semaphore = asyncio.Semaphore(20)
 
     async def process_one_unchecked(source: Any) -> SubmissionSourceParseResult:
-        async with semaphore:
+        async with local_slot(semaphore):
             if source.pre_error_code:
                 return SubmissionSourceParseResult(
                     source_id=source.source_id,
@@ -1261,7 +1262,7 @@ async def parse_student_answer_sources(
                 ),
             )
 
-    results = list(await asyncio.gather(*(
+    results = list(await gather_work(*(
         source_runner(source, lambda source=source: process_one(source))
         if source_runner is not None else process_one(source)
         for source in sources
@@ -1760,7 +1761,7 @@ async def parse_student_answers(
     async def process_one(
         file_info: Dict[str, str],
     ) -> tuple[Optional[Dict[str, Any]], Optional[BaseException]]:
-        async with semaphore:
+        async with local_slot(semaphore):
             filename = file_info.get("filename", "")
             content = file_info.get("content", "")
             if not filename or not content:
@@ -1826,7 +1827,7 @@ async def parse_student_answers(
                 # failures instead of collapsing them to submission_parse_failed.
                 return None, exc
 
-    results = await asyncio.gather(*[process_one(f) for f in files_data])
+    results = await gather_work(*[process_one(f) for f in files_data])
 
     stu_dict = {r["stu_id"]: r for (r, _err) in results if r and r.get("stu_id")}
     student_store.clear()

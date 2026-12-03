@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from backend.recognition.budget import BudgetSnapshot
 from backend.recognition.models import Code, EvidenceModel, NormalizedRegionV1
-from backend.recognition.repair_response import FORMULA_PANEL_REPAIR_TOKENS, RepairResponseV1
+from backend.recognition.repair_response import FOCUSED_FORMULA_REPAIR_TOKENS, RepairResponseV1
 from backend.recognition.repair_selection import RepairSelectionV1
 from backend.tools.pdf_evidence import ImagePreparedMetadata
 
@@ -23,7 +23,7 @@ class RepairImageEvidenceV1(EvidenceModel):
     width: int = Field(strict=True, ge=1, le=8192)
     height: int = Field(strict=True, ge=1, le=8192)
     content_type: Literal["image/png"] = "image/png"
-    preparation: Literal["pdf_render_scale_2", "pdf_render_fitted", "oriented_image"]
+    preparation: Literal["pdf_render_scale_2", "pdf_render_fitted", "oriented_image", "formula_window"]
     image_preparation: ImagePreparedMetadata | None = None
 
     @model_validator(mode="after")
@@ -46,7 +46,7 @@ class RepairImageEvidenceV1(EvidenceModel):
 class RepairCallEvidenceV1(EvidenceModel):
     unit_id: str = Field(pattern=r"^u\d{4}$")
     image: RepairImageEvidenceV1 | None = None
-    requested_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=FORMULA_PANEL_REPAIR_TOKENS)
+    requested_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=FOCUSED_FORMULA_REPAIR_TOKENS)
     result: RepairResponseV1 | None = Field(default=None, repr=False)
     submission_may_exist: bool = False
     safe_error_code: Code | None = None

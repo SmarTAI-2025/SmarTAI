@@ -26,7 +26,7 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
     case "recognition_provider_not_enabled":
       return tx(locale, "请先在 API 设置中启用模型，解析新评分标准后再保存。", "Enable a model in API settings to interpret the updated scoring rules, then save again.");
     case "provider_submit_uncertain":
-      return tx(locale, "上次保存的模型请求可能已计费。重新保存可能再次消耗额度。", "The interrupted save may have used model quota. Saving again may incur another charge.");
+      return tx(locale, "未收到本次保存所需的模型结果。", "No model result was received for this save.");
     case "provider_auth_failed":
     case "provider_permission_denied":
     case "provider_credentials_unavailable":

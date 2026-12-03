@@ -24,6 +24,8 @@ from collections import deque
 from contextlib import asynccontextmanager, nullcontext
 from typing import List, Optional, Dict, Any, Deque, Callable
 from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from contextlib import AsyncExitStack
 
 import httpx
@@ -409,15 +411,21 @@ class _EndpointBreaker:
             await asyncio.sleep(min(remaining, 2.0) + random.uniform(0.5, 1.5))
 
 
-def _parse_retry_after_header(value: Optional[str]) -> Optional[float]:
-    """Parse a `Retry-After: <seconds>` header; ignore the HTTP-date form."""
-    if not value:
+def _parse_retry_after_header(value: str | float | None) -> Optional[float]:
+    """Parse a nonnegative Retry-After delay or HTTP date."""
+    if value is None:
         return None
     try:
-        seconds = float(value.strip())
-    except ValueError:
-        return None
-    return seconds if 0 < seconds < float("inf") else None
+        seconds = float(value)
+    except (ValueError, TypeError):
+        try:
+            date = parsedate_to_datetime(str(value))
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)  # HTTP asctime-date is UTC.
+            seconds = max(0.0, date.timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return seconds if 0 <= seconds < float("inf") else None
 
 
 class BaseProvider(ABC):
@@ -524,7 +532,8 @@ class BaseProvider(ABC):
                     memory=request_memory(messages),
                     ready=lambda: not self._endpoint_breaker().is_open,
                 )
-                async with scope.local_admission(lease) if scope is not None else lease:
+                from backend.services.submission_work_budget import local_slot
+                async with local_slot(lease):
                     if control is not None:
                         await control.check(self)
                     # Time spent waiting for RPM/capacity is not provider
@@ -576,15 +585,15 @@ class BaseProvider(ABC):
                             # All callers (including raw/vision calls) pass
                             # here before the rejected slot is released.
                             hint = _provider_retry_after(exc)
-                            seconds = max(65.0, float(settings.llm_rate_limit_retry_seconds), hint or 0.0)
+                            seconds = hint if hint is not None else max(65.0, float(settings.llm_rate_limit_retry_seconds))
                             until = await scheduler.record_rate_limit(
                                 key, rpm, seconds,
                                 run=control.job_id if control is not None else "unscoped",
                                 started_at=admitted_at, active=active_at_start,
-                                extend=hint is not None and hint > 65.0, learner=learner,
+                                extend=hint is not None, learner=learner,
                             )
                             if control is not None:
-                                control.rate_limited(self, started_at=admitted_at, until=until)
+                                control.rate_limited(self, started_at=admitted_at, until=until, hinted=hint is not None)
                         elif learner is not None:
                             learner.finished(admitted_at, success=False)
                         if failure is not exc:
@@ -825,9 +834,9 @@ class GeminiProvider(BaseProvider):
         stack = AsyncExitStack()
         construction = local_client = None
         try:
-            scope = current_response_scope()
             slots = get_scheduler().proxy_slots
-            await stack.enter_async_context(scope.local_admission(slots) if scope is not None else slots)
+            from backend.services.submission_work_budget import local_slot
+            await stack.enter_async_context(local_slot(slots))
             construction = asyncio.create_task(to_thread.run_sync(self._build_client_sync))
             local_client = await _wait_provider_local(asyncio.shield(construction))
             construction = None

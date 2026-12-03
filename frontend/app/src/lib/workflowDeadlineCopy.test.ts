@@ -18,8 +18,8 @@ describe.each(["zh-CN", "en-US"] as const)("workflow deadline messages (%s)", lo
       expect(info.workflowTimeoutCode).toBe(code);
       expect(info.description).not.toMatch(/\d+(?:\.\d+)?\s*(小时|-?hours?)/);
       expect(info.description).toContain(locale === "zh-CN"
-        ? wallTime ? "自首次开始运行起，之后等待计入" : "排队不计时"
-        : wallTime ? "counted from the first start, including later waits" : "excluding queue time");
+        ? wallTime ? "纯本机排队不计时，等待服务商重试计入" : "排队不计时"
+        : wallTime ? "excluding time spent only in local queues and including waits before provider retries" : "excluding queue time");
       expect(info.description).toContain(locale === "zh-CN" ? "保留" : "retained");
       expect(info.description).toContain(locale === "zh-CN" ? "人工" : "manually");
       expect(info.actionKind).toBe("retry");
@@ -27,6 +27,12 @@ describe.each(["zh-CN", "en-US"] as const)("workflow deadline messages (%s)", lo
       expect(info.description + info.title).not.toContain(code);
       expect(backgroundErrorTitle(code, locale)).toBe(info.title);
     }
+  });
+
+  it("explains which waits consume the library processing limit", () => {
+    const info = classifyRecoverableError("knowledge_wall_time_limit_reached", { locale });
+    expect(info.description).toContain(locale === "zh-CN"
+      ? "纯本机排队不计时，等待服务商重试计入" : "excluding time spent only in local queues and including waits before provider retries");
   });
 
   it.each(workflows.slice(0, 2))("keeps %s deadline events readable without promising unfinished saves", (workflow, minutes) => {

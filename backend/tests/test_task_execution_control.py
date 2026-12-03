@@ -323,7 +323,6 @@ async def test_one_call_exhausting_three_429s_wakes_siblings_without_another_sen
 @pytest.mark.parametrize("errors", [
     [ProviderRequestError("unavailable", status_code=503)] * 2
         + [ProviderRequestError("provider_rate_limited", status_code=429)],
-    [ProviderRequestError("provider_rate_limited", status_code=429, retry_after=300)],
     [ProviderRequestError("provider_rate_limited")] * 3,
 ])
 async def test_call_stopping_without_three_429s_does_not_block_siblings(monkeypatch, errors):
@@ -403,7 +402,7 @@ async def test_explicit_exhaustion_never_sleeps(monkeypatch, detail, code):
 
 
 @pytest.mark.asyncio
-async def test_retry_after_beyond_budget_stops_without_early_retry(monkeypatch):
+async def test_long_retry_after_is_honored_three_times(monkeypatch):
     error = ProviderRequestError("provider_rate_limited", status_code=429)
     error.retry_after = 86400
     provider = LimitedProvider(error)
@@ -411,7 +410,8 @@ async def test_retry_after_beyond_budget_stops_without_early_retry(monkeypatch):
     monkeypatch.setattr(llm._ainvoke_with_retry.retry, "sleep", sleep)
     with pytest.raises(llm.RateLimitError):
         await llm.ainvoke_with_retry(provider, [])
-    assert provider.calls == 1 and not sleep.called
+    assert provider.calls == 4 and sleep.await_count == 3
+    assert all(call.args[0] >= 86400 for call in sleep.await_args_list)
 
 
 @pytest.mark.asyncio

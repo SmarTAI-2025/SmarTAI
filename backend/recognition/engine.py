@@ -19,7 +19,7 @@ from backend.recognition.models import (
     RecognitionCandidateV1,
 )
 from backend.recognition.planner import EngineCapabilitiesV1, VisualInput
-from backend.recognition.repair_response import DEFAULT_REPAIR_TOKENS, FORMULA_PANEL_REPAIR_TOKENS, RepairContextV1
+from backend.recognition.repair_response import DEFAULT_REPAIR_TOKENS, FOCUSED_FORMULA_REPAIR_TOKENS, RepairContextV1
 
 
 class EngineReadInputV1(EvidenceModel):
@@ -30,6 +30,7 @@ class EngineReadInputV1(EvidenceModel):
     content_type: Literal["application/pdf", "image/png", "image/jpeg", "image/webp"]
     payload: bytes = Field(min_length=1, max_length=10 * 1024 * 1024, repr=False, exclude=True)
     max_output_tokens: int = Field(default=4096, ge=1, le=32768)
+    math_read: Literal["crop"] | None = Field(default=None, exclude_if=lambda v: v is None)
     # Input mapping, not a claim that the returned Markdown has page boundaries.
     document_pages: list[int] = Field(default_factory=list, max_length=24)
 
@@ -37,6 +38,9 @@ class EngineReadInputV1(EvidenceModel):
     def input_shape(self):
         if (self.input_mode == "document") != (self.content_type == "application/pdf"):
             raise ValueError("input mode and media type disagree")
+        if self.math_read and (self.input_mode != "page_image" or self.region == NormalizedRegionV1()
+                or self.purpose not in {"problems", "submissions"}):
+            raise ValueError("a math crop requires a localized question or answer image")
         if self.input_mode == "document" and self.region != NormalizedRegionV1():
             raise ValueError("document input must represent a full mapped page")
         if self.document_pages and (
@@ -64,7 +68,7 @@ class RecognitionEngine(Protocol):
 
 class EngineRepairInputV1(EngineReadInputV1):
     input_mode: Literal["page_image"] = "page_image"
-    max_output_tokens: int = Field(default=DEFAULT_REPAIR_TOKENS, strict=True, ge=1, le=FORMULA_PANEL_REPAIR_TOKENS)
+    max_output_tokens: int = Field(default=DEFAULT_REPAIR_TOKENS, strict=True, ge=1, le=FOCUSED_FORMULA_REPAIR_TOKENS)
     repair_context: RepairContextV1
 
     @model_validator(mode="after")

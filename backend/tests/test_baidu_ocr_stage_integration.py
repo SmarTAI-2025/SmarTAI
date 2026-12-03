@@ -578,7 +578,7 @@ async def test_submission_inflight_without_artifact_never_resubmits(monkeypatch)
     assert outcome.retryable is False
 
     # A new configuration-page action is no longer an idempotent lookup of the
-    # old failed parent. Unknown submission state still requires acknowledgement.
+    # old failed parent. The restart is queued with a distinct execution scope.
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     args = dict(
         task_id=task_id, background_tasks=_BackgroundTasks(), file=None,
@@ -588,11 +588,7 @@ async def test_submission_inflight_without_artifact_never_resubmits(monkeypatch)
         current=SimpleNamespace(id=owner_id), registry=registry,
         recognition_provider_id=route_id,
     )
-    refused = await tasks.parse_submissions_endpoint(**args)
-    assert refused.status_code == 409
-    assert b"provider_submit_uncertain" in refused.body
-    assert skill.calls == []
-    restarted = await tasks.parse_submissions_endpoint(**args, acknowledge_possible_duplicate_call=True)
+    restarted = await tasks.parse_submissions_endpoint(**args)
     fresh = workflow_repository.get_operation(restarted["job_id"], owner_id=owner_id)
     persisted = workflow_repository.get_operation(operation.id, owner_id=owner_id)
     assert restarted["status"] == "started" and fresh.id != operation.id

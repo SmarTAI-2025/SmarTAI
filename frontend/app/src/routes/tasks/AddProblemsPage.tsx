@@ -237,7 +237,6 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
       ? window.confirm(t("addProblemsOverwriteWarning"))
       : false;
     if (hasExistingProblems && !replaceConfirmed) return;
-    if (taskQuery.data.error === "provider_submit_uncertain" && !window.confirm(tx(locale, "上次请求可能已计费。确认按当前配置重新提交？可能再次消耗额度。", "The previous request may have been billed. Submit with current settings? This may incur another charge."))) return;
     submitting.current = true;
     let activeSource: SourceDraft | undefined;
     let phase: PreparationFailure["phase"] = "source_upload";

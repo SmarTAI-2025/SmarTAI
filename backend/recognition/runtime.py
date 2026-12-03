@@ -194,7 +194,8 @@ async def _dispatch(
     ) if source.content_type == "application/pdf" else []
     try:
         lease = _recognition_admission(engine, source, capacity)
-        async with asyncio.timeout(budget.remaining(phase)), lease:
+        from backend.services.submission_work_budget import local_slot
+        async with asyncio.timeout(budget.remaining(phase)), local_slot(lease):
             budget.assert_context(source, policy, engine.capabilities)
             seconds = min(policy.per_call_seconds, budget.remaining(phase))
             ticket = budget.reserve(kind, max_output_tokens=request.max_output_tokens, region_keys=region_keys)

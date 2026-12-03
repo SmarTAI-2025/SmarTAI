@@ -795,7 +795,8 @@ describe("FrontierLiveDemoPage", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("模型服务暂时不可用");
     expect(alert).toHaveTextContent("模型服务商暂时无法处理请求（HTTP 503）。请稍后重试。");
-    expect(alert).toHaveTextContent("上次调用是否计费尚无法确认");
+    expect(alert).toHaveTextContent("原文件和已保存的结果均已保留");
+    expect(alert).not.toHaveTextContent("计费");
     expect(alert).not.toHaveTextContent("现有记录无法确定具体原因");
     expect(within(alert).getByRole("button", { name: "重试失败项" })).toBeEnabled();
     expect(retryQuestionPreparation).not.toHaveBeenCalled();

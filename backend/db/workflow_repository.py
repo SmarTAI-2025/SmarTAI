@@ -920,7 +920,8 @@ def supersede_workflow_operation(
 
 
 def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attempt: int,
-                             expected_lease_token: str | None, code: str = "question_preparation_wall_time_limit_reached") -> bool:
+                             expected_lease_token: str | None, code: str = "question_preparation_wall_time_limit_reached",
+                             pending_recognition_submit: bool = False) -> bool:
     """Atomically fence a timed-out recognition run and release its task marker.
 
     Keep checkpoints/artifacts and provider-submit uncertainty intact. Only the
@@ -946,7 +947,14 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
         if stopped.rowcount != 1:
             return False
         operation = session.get(WorkflowOperationRecord, operation_id)
-        operation.progress = {**(operation.progress or {}), "phase": "error", "error_detail": code, "model_waits": []}
+        progress = dict(operation.progress or {})
+        if (operation.operation_type == "question_preparation" and pending_recognition_submit
+                and code == "question_preparation_wall_time_limit_reached"):
+            # Keep the deadline as the stop reason, and surface the decision the
+            # teacher must make before an in-flight read can be submitted again.
+            progress["deadline_error_code"] = code
+            code = operation.error_code = "provider_submit_uncertain"
+        operation.progress = {**progress, "phase": "error", "error_detail": code, "model_waits": []}
         workflow = session.scalar(select(AssignmentWorkflowRecord).where(
             AssignmentWorkflowRecord.assignment_id == operation.assignment_id,
             AssignmentWorkflowRecord.owner_id == owner_id,
@@ -1439,6 +1447,7 @@ def save_operation_checkpoint(
     artifact_refs: list[str] | None = None,
     terminal_summary: dict | None = None,
     terminal_status: str | None = None,
+    active_seconds: float | None = None,
     expected_lease_token: str | None = None,
 ) -> WorkflowOperationRecord:
     stage = _validate_checkpoint_stage(stage)
@@ -1570,7 +1579,10 @@ def save_operation_checkpoint(
         from backend.services.workflow_deadlines import CHECKPOINT_KEY
         # Only an explicit new attempt may reset the first-claim deadline.
         if CHECKPOINT_KEY in (current.checkpoint or {}):
-            checkpoint = {**checkpoint, CHECKPOINT_KEY: current.checkpoint[CHECKPOINT_KEY]}
+            clock = current.checkpoint[CHECKPOINT_KEY]
+            if active_seconds is not None:
+                clock = {**clock, "active_seconds": max(active_seconds, clock.get("active_seconds", 0))}
+            checkpoint = {**checkpoint, CHECKPOINT_KEY: clock}
         checkpoint = _validate_json_object(checkpoint, field="checkpoint", max_bytes=MAX_OPERATION_CHECKPOINT_BYTES)
 
         checkpoint_values = {
@@ -1703,11 +1715,16 @@ def claim_operation(
             clock = (row.checkpoint or {}).get(CHECKPOINT_KEY) or {}
             if clock.get("attempt") != row.attempt:
                 started_at = now
+                spent = 0.0
                 if row.operation_type == "material_import" and row.attempt == 1:
                     # Synchronous source OCR already began this same user action.
-                    started_at = min(now, (row.payload or {}).get("preparation_started_at") or now)
+                    payload = row.payload or {}
+                    started_at = min(now, payload.get("preparation_started_at") or now)
+                    saved = payload.get("preparation_active_seconds")
+                    spent = max(0.0, now - started_at if saved is None else saved)
                 row.checkpoint = {**(row.checkpoint or {}), CHECKPOINT_KEY: {
                     "attempt": row.attempt, "started_at": started_at,
+                    "active_seconds": spent,
                     "deadline_at": started_at + policy(row.operation_type)[0],
                 }}
         return _detach_operation(row)
@@ -1720,6 +1737,7 @@ def heartbeat_operation(
     worker_id: str,
     lease_token: str,
     lease_seconds: int,
+    active_seconds: float | None = None,
 ) -> bool:
     """Extend the lease. Only the current owner with the live matching token
     may heartbeat; a fenced or expired lease raises ``LeaseLost`` so the worker
@@ -1765,6 +1783,13 @@ def heartbeat_operation(
             WorkflowOperationRecord.owner_id == owner_id,
         ))
         assert operation is not None
+        if active_seconds is not None:
+            from backend.services.workflow_deadlines import CHECKPOINT_KEY
+            clock = (operation.checkpoint or {}).get(CHECKPOINT_KEY)
+            if clock:
+                operation.checkpoint = {**operation.checkpoint, CHECKPOINT_KEY: {
+                    **clock, "active_seconds": max(active_seconds, clock.get("active_seconds", 0)),
+                }}
         if operation.operation_type not in {
             TASK_DELETE_OPERATION,
             SOURCE_RESERVATION_CLEANUP_OPERATION,
@@ -1904,6 +1929,31 @@ def reschedule_operation(
         ))
         assert row is not None
         return _detach_operation(row)
+
+
+def pending_provider_recoveries(operation_types, limit):
+    """Only the latest failed input of a live, inactive assignment may resume."""
+    op, wf = WorkflowOperationRecord, AssignmentWorkflowRecord
+    with session_scope() as session:
+        return session.execute(select(op.id, op.assignment_id, op.owner_id, op.operation_type,
+                                      op.attempt, wf.workflow_revision, op.payload)
+            .join(wf, wf.last_failed_job_id == op.id)
+            .join(AssignmentRecord, AssignmentRecord.id == op.assignment_id)
+            .where(op.status == "error", op.error_code == "provider_submit_uncertain",
+                   op.operation_type.in_(operation_types), op.owner_id == wf.owner_id,
+                   wf.assignment_id == op.assignment_id, wf.active_job_id.is_(None),
+                   AssignmentRecord.deletion_requested_at.is_(None),
+                   op.progress["automatic_recovery"].as_string() == "pending")
+            .order_by(op.updated_at).limit(limit)).all()
+
+
+def finish_provider_recovery(operation_id, owner_id, attempt, state):
+    with session_scope() as session:
+        op = session.scalar(select(WorkflowOperationRecord).where(
+            WorkflowOperationRecord.id == operation_id, WorkflowOperationRecord.owner_id == owner_id,
+            WorkflowOperationRecord.attempt == attempt, WorkflowOperationRecord.status == "error").with_for_update())
+        if op and (op.progress or {}).get("automatic_recovery") == "pending":
+            op.progress = {**op.progress, "automatic_recovery": state}
 
 
 def list_claimable_operations(

@@ -44,6 +44,35 @@ def _failed(unit):
             or "output_truncated" in candidate.warning_codes)
 
 
+def _is_formula_panel(unit, decisions):
+    if len(unit.page_numbers) != 1 or unit.region == NormalizedRegionV1():
+        return False
+    decision = decisions.get(unit.page_numbers[0])
+    return bool(decision and (unit.region in decision.math_regions
+                or "scan_formula_crosscheck" in decision.reason_codes and unit.region in decision.regions))
+
+
+def retained_formula_panel_failures(assembly):
+    """Return failed optional calls only when every source page is accounted for."""
+    doc, batch = assembly.document, assembly.raw.read_batch
+    if (assembly.safe_error_code or assembly.raw.locator_halted or not doc or not doc.coverage.complete
+            or not doc.final_markdown.strip() or "optional_formula_read_unavailable" not in doc.warning_codes or not batch):
+        return []
+    if any(record.storage_error for record in [*assembly.raw.locator_provenance, *batch.provenance]):
+        return []
+    decisions = {d.page_number: d for d in batch.plan.decisions}
+    readable = {u.page_numbers[0] for u in batch.units if len(u.page_numbers) == 1
+                and u.region == NormalizedRegionV1() and not _failed(u) and u.candidate.text.strip()}
+    failures = [u for u in batch.units if _failed(u)]
+    if any(not _is_formula_panel(u, decisions) or u.page_numbers[0] not in readable for u in failures):
+        return []
+    causes = {u.candidate.safe_error_code or ("provider_content_blocked" if u.candidate.finish_reason == "refused"
+              else "recognition_response_invalid") for u in failures}
+    if set(assembly.raw.stop_codes + batch.stop_codes) - causes:
+        return []
+    return failures
+
+
 def _identity(raw, prompt_version):
     value = {"assembly_version": "faithful-assembly-v2" if raw.schema_version == 2 else ASSEMBLY_VERSION,
              "request": raw.request.model_dump(mode="json"),
@@ -93,18 +122,12 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
     grouped = [unit for unit in units if len(unit.page_numbers) != 1 or unit.output_mapping != "single_region"
                or unit.region != NormalizedRegionV1()]
     decisions = {item.page_number: item for item in batch.plan.decisions} if batch else {}
-    def supplemental(unit):
-        if len(unit.page_numbers) != 1 or unit.region == NormalizedRegionV1():
-            return False
-        decision = decisions.get(unit.page_numbers[0])
-        return bool(decision and "scan_formula_crosscheck" in decision.reason_codes and unit.region in decision.regions)
-
-    panels = [unit for unit in grouped if supplemental(unit)]
+    panels = [unit for unit in grouped if _is_formula_panel(unit, decisions)]
     unaligned = [RecognitionUnalignedUnitV1(
         unit_id=unit.unit_id, page_numbers=unit.page_numbers, region=unit.region, candidate=unit.candidate,
         submission_may_exist=unit.submission_may_exist,
         reason="document_page_alignment_unverified" if len(unit.page_numbers) > 1 else "region_composition_unverified",
-    ) for unit in grouped if not supplemental(unit)]
+    ) for unit in grouped if not _is_formula_panel(unit, decisions)]
     grouped_pages = {p for unit in unaligned for p in unit.page_numbers}
     single = {unit.page_numbers[0]: unit for unit in units if unit not in grouped}
     failed = set(batch.failed_pages if batch else []) | {p for unit in units if _failed(unit) for p in unit.page_numbers}
@@ -113,7 +136,7 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
     # Uncertain provider submissions remain in the raw call ledger.
     for number, unit in single.items():
         decision = decisions.get(number)
-        if decision and "scan_formula_crosscheck" in decision.reason_codes and not _failed(unit):
+        if decision and ("scan_formula_crosscheck" in decision.reason_codes or decision.math_regions) and not _failed(unit):
             failed.discard(number)
             partial.discard(number)
     processed, pages = [], []
@@ -122,7 +145,7 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
         warnings.extend(unit.reason for unit in unaligned)
     if any(_failed(unit) for unit in panels):
         warnings.append("optional_formula_read_unavailable")
-    from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, SOURCE_PANEL_RECHECK_POLICIES
+    from backend.recognition.formula_panel import TEX_TOKEN_POLICIES, SOURCE_PANEL_RECHECK_POLICIES, ITEM_CONFIRMATION_POLICIES
     policy_version = raw.execution_policy.version
     for number, detail in sorted(details.items()):
         decision, unit = decisions.get(number), single.get(number)
@@ -138,10 +161,11 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
         if panels and unit is not None and not _failed(unit):
             from backend.recognition.formula_panel import conflicting_heading
             for panel in panels:
-                if panel.page_numbers == [number] and not _failed(panel):
+                if panel.page_numbers == [number] and not _failed(panel) and panel.region not in decision.math_regions:
                     label = conflicting_heading(unit.candidate.text, panel.candidate.text,
                         compare_layout=policy_version in SOURCE_PANEL_RECHECK_POLICIES,
-                        explicit_tex_spacing=policy_version == PRINTED_FORMULA_POLICY)
+                        explicit_tex_spacing=policy_version in TEX_TOKEN_POLICIES,
+                        display_math=policy_version in ITEM_CONFIRMATION_POLICIES)
                     if label and label not in conflicts:
                         conflicts.append(label)
         if conflicts and spans and (policy_version == "printed-formula-panels-v2" or policy_version in SOURCE_PANEL_RECHECK_POLICIES):
@@ -150,6 +174,12 @@ def _build_document(raw: RecognitionWorkflowReadV1, prompt_version: str):
             if policy_version in SOURCE_PANEL_RECHECK_POLICIES:
                 spans[0] = spans[0].model_copy(update={"confidence": "low", "confidence_reasons":
                     list(dict.fromkeys([*spans[0].confidence_reasons, "conflicting_printed_formula"]))[:32]})
+        if batch and spans:
+            from backend.recognition.math_regions import conflicts as region_conflicts
+            if region_conflicts(batch,number,spans[0]):
+                spans[0].issues = _codes([*spans[0].issues,"formula_region_conflict"])
+                spans[0].confidence = "low"
+                spans[0].confidence_reasons = _codes([*spans[0].confidence_reasons,"formula_region_conflict"])
         page = RecognitionPageV1(
             formula_conflicts=conflicts,
             page_index=number - 1, page_number=number, **geometry, native_text=detail.native_text,
