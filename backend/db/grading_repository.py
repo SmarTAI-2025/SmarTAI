@@ -835,15 +835,15 @@ def _terminal_update(run_id: str, *, worker_id: str, status: str,
             # task cannot acquire new result state while deletion is draining.
             raise LeaseLost("task_deleted")
 
-        if error_message == GRADING_INTERRUPTED:
+        if status == education.GradingRunStatus.FAILED.value:
             from backend.services.grading_checkpoints import CheckpointWriteError, persist_paused_results
 
             try:
                 with session.begin_nested():
-                    persist_paused_results(session, record)
+                    persist_paused_results(session, record, only_saved=error_message != GRADING_INTERRUPTED)
             except (CheckpointWriteError, PydanticValidationError) as exc:
-                # Incompatible evidence must not keep the dead run active.
-                logger.warning("Could not recover interrupted grading results; run=%s type=%s",
+                # Incompatible evidence must not keep a failed run active.
+                logger.warning("Could not recover saved grading results; run=%s type=%s",
                                run_id, type(exc).__name__)
 
         workflow_values = {
