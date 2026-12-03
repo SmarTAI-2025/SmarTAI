@@ -1,8 +1,7 @@
 """Whole-workflow time limits with cancellation-safe admission and cleanup.
 
-Initial queueing is excluded. Reclaim keeps the first claim's wall deadline;
-explicit retry starts a new attempt. No active-work cutoff or periodic timing
-writes: the stored start/end timestamps measure the whole attempt.
+Local admission is excluded. Provider retry waits consume the phase budget;
+explicit retry starts a new attempt. Parallel active intervals count once.
 """
 import asyncio
 from contextlib import asynccontextmanager
@@ -99,21 +98,35 @@ async def execution_deadline(deadline_at, code):
 
 
 @asynccontextmanager
-async def processing_budget(job_id, *, kind, started_at=None, deadline_at=None, raise_on_blocked=True):
+async def processing_budget(job_id, *, kind, started_at=None, deadline_at=None, raise_on_blocked=True, active_seconds=None):
     wall_seconds, prefix = policy(kind)
     budget = clocks.SubmissionWorkBudget(job_id, code=f"{prefix}_wall_time_limit_reached")
     token = clocks._current.set(budget)
-    started_at = time.time() if started_at is None else started_at
-    deadline_at = started_at + wall_seconds if deadline_at is None else min(deadline_at, started_at + wall_seconds)
-
+    now = time.time()
+    # Older in-flight attempts have only a start and deadline. Preserve the
+    # previously charged interval until the first active-time sample is saved.
+    started_at = now if started_at is None else started_at
+    limit = wall_seconds if deadline_at is None else min(wall_seconds, deadline_at - started_at)
+    spent = max(0.0, now - started_at) if active_seconds is None else max(0.0, active_seconds)
     completed = False
+    timer = asyncio.timeout(max(0, limit - spent))
     try:
-        async with execution_deadline(deadline_at, f"{prefix}_wall_time_limit_reached"):
-            yield budget
-            if budget.blocked and raise_on_blocked:
-                raise RecognitionError(budget.code)
-            completed = True
+        if spent >= limit:
+            raise DomainError(budget.code, code=budget.code, status_code=504)
+        try:
+            async with timer:
+                budget.attach_timer(timer, limit, spent)
+                with budget.unit():
+                    yield budget
+                    if (budget.blocked and raise_on_blocked) or budget.elapsed >= limit:
+                        raise DomainError(budget.code, code=budget.code, status_code=504)
+                completed = True
+        except (Exception, asyncio.CancelledError):
+            if not timer.expired():
+                raise
+            raise DomainError(budget.code, code=budget.code, status_code=504) from None
     finally:
+        budget.detach_timer()
         if not completed:
             budget.expire()  # Cancelled children cannot admit replacement work.
         clocks._current.reset(token)
@@ -126,15 +139,19 @@ async def operation_budget(ctx):
         return
     clock = ctx.checkpoint_data[CHECKPOINT_KEY]
     async with processing_budget(ctx.operation_id, kind=ctx.operation_type,
-        started_at=clock["started_at"], deadline_at=clock["deadline_at"]):
-        yield
+        started_at=clock["started_at"], deadline_at=clock["deadline_at"], active_seconds=clock.get("active_seconds")) as budget:
+        ctx.work_clock = budget
+        try:
+            yield
+        finally:
+            ctx.work_clock = None
 
 
 async def run_owned_work(awaitable):
     """Bound only coordinator shutdown, retaining ownership of undrained work."""
-    child = asyncio.create_task(awaitable)
+    child = clocks.create_work_task(awaitable)
     try:
-        return await asyncio.shield(child)
+        return await clocks.wait_for_admission(asyncio.shield(child))
     finally:
         budget = clocks.current_budget()
         if not child.done() and budget is not None:

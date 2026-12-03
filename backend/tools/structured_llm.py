@@ -87,7 +87,6 @@ class StructuredOutputInvalidError(ValueError):
 @dataclass
 class _AttemptBudget:
     used: int = 0
-    waited: float = 0
     uncertain_timeout: bool = False
 
 
@@ -1145,8 +1144,6 @@ def _retry_wait(retry_state) -> float:
         else:
             base = float(settings.llm_rate_limit_retry_seconds)
         jitter = random.uniform(0.5, 2.0)
-        # Never retry earlier than Retry-After. The stop predicate rejects a
-        # delay beyond the budget instead of silently truncating that hint.
         return base + jitter
 
     # Generic transient: exponential 1, 2, 4, 8, ... cap 30s
@@ -1171,14 +1168,10 @@ def _retry_stop(retry_state) -> bool:
     """One budget, including the first attempt; never stack retry allowances."""
     outcome = retry_state.outcome
     exc = outcome.exception() if (outcome and outcome.failed) else None
-    delay = float(getattr(retry_state, "upcoming_sleep", 0))
     budget = _attempt_budget.get()
     stop = (
         retry_state.attempt_number >= _retry_limit()
         or (budget is not None and budget.used >= _retry_limit())
-        or (budget.waited if budget is not None else retry_state.idle_for) + delay > float(settings.llm_retry_wait_budget_seconds)
-        or ((isinstance(exc, RateLimitError) or getattr(exc, "retry_after", None) is not None)
-            and delay > float(settings.llm_rate_limit_max_wait))
     )
     if isinstance(exc, RateLimitError):
         from backend.services.background_errors import provider_failure_diagnostic
@@ -1212,8 +1205,6 @@ async def _before_retry_attempt(retry_state) -> None:
 
 async def _before_retry_sleep(retry_state) -> None:
     budget = _attempt_budget.get()
-    if budget is not None:
-        budget.waited += float(retry_state.next_action.sleep)
     exc = retry_state.outcome.exception()
     if isinstance(exc, ResponseTimeoutError):
         if budget is not None:

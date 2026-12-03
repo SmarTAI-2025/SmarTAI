@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # Raise only after measuring file-processing memory under concurrent load.
     workload_max_in_flight: int = Field(default=2, ge=1)
     # Whole-workflow limits, measured after the worker first claims the job.
-    question_preparation_timeout_minutes: int = Field(default=30, ge=1)
+    question_preparation_timeout_minutes: int = Field(default=45, ge=1)
     submission_recognition_timeout_minutes: int = Field(default=60, ge=1)
     grading_timeout_minutes: int = Field(default=90, ge=1)
     knowledge_ingestion_timeout_minutes: int = Field(default=30, ge=1)
@@ -90,10 +90,7 @@ class Settings(BaseSettings):
     llm_max_retries: int = 3
     # Retained for old environment files. It no longer adds retry attempts.
     llm_rate_limit_max_retries: int = 0  # legacy compatibility; total attempts are capped at 3
-    # Stop when Retry-After exceeds this bound; never retry before the hint.
-    llm_rate_limit_max_wait: int = 90
     llm_rate_limit_retry_seconds: float = 65.0
-    llm_retry_wait_budget_seconds: float = 180.0
     context_window_threshold_chars: int = 200_000
 
     # ─── History natural-language filter shared-pool safety ──────────────

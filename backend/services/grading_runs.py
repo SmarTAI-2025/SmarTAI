@@ -308,12 +308,17 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
     reporter = None
     grading_task: Optional[asyncio.Task] = None
 
+    budget = None
+    setup_started = time.monotonic()
+    finished_processing = None
+
     async def _heartbeat():
         while True:
             await asyncio.sleep(settings.grading_heartbeat_seconds)
             grading_repository.heartbeat(
                 run_id=run_id, worker_id=worker_id,
                 lease_seconds=settings.grading_lease_seconds,
+                **({"active_seconds": budget.elapsed} if budget else {}),
             )
 
     try:
@@ -429,8 +434,10 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
 
         from backend.services.workflow_deadlines import processing_budget, run_owned_work
         async def grade_with_budget():
-            async with processing_budget(run_id, kind="grading", started_at=run.started_at):
-                return await run_owned_work(run_controlled(run_id, is_cancelled, checkpoints.run(grading_adapter.run_grading(
+            nonlocal budget, finished_processing
+            spent = None if run.active_seconds is None else run.active_seconds + time.monotonic() - setup_started
+            async with processing_budget(run_id, kind="grading", started_at=run.started_at, active_seconds=spent) as budget:
+                result = await run_owned_work(run_controlled(run_id, is_cancelled, checkpoints.run(grading_adapter.run_grading(
                     **retry_options,
                     run_id=run_id,
                     assignment_id=run.assignment_id,
@@ -442,6 +449,8 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                     reporter=reporter,
                     grading_setup=grading_setup,
                 )), response_timeout_seconds=settings.llm_timeout))
+                finished_processing = time.monotonic()
+                return result
         grading_task = asyncio.create_task(grade_with_budget())
         done, _pending = await asyncio.wait(
             (grading_task, heartbeat_task),
@@ -478,7 +487,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         # Final database publication is part of this run's total time too.
         # Keep already persisted results, but never publish a late success.
         from backend.services.workflow_deadlines import policy
-        if time.time() >= run.started_at + policy("grading")[0]:
+        if budget.elapsed + time.monotonic() - finished_processing >= policy("grading")[0]:
             raise DomainError("grading_wall_time_limit_reached", code="grading_wall_time_limit_reached")
         grading_repository.mark_completed(
             run_id=run_id, worker_id=worker_id, completed=completed, failed=failed

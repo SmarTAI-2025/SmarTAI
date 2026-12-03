@@ -1368,7 +1368,8 @@ async def _gather_limited(coros):
     semaphore = asyncio.Semaphore(max(1, settings.ocr_concurrency))
 
     async def run(coro):
-        async with semaphore:
+        async with local_slot(semaphore):
             return await coro
 
-    return await asyncio.gather(*[run(coro) for coro in coros])
+    from backend.services.submission_work_budget import local_slot, gather_work
+    return await gather_work(*(run(coro) for coro in coros))

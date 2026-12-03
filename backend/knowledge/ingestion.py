@@ -153,13 +153,14 @@ class KnowledgeIngestionWorker:
         reporter = ProgressReporter(job.id)
         owner = asyncio.current_task()
         lease_lost = False
+        budget = None
         async def renew():
             nonlocal lease_lost
             try:
                 while True:
                     await asyncio.sleep(60)
                     async with asyncio.timeout(10):
-                        if not await run_in_threadpool(repo.heartbeat, job):
+                        if not await run_in_threadpool(repo.heartbeat, job, **({"active_seconds": budget.elapsed} if budget else {})):
                             return
             except Exception:
                 lease_lost = True
@@ -169,7 +170,7 @@ class KnowledgeIngestionWorker:
             from backend.services.workflow_deadlines import processing_budget, run_owned_work, CHECKPOINT_KEY
             clock = job.configuration[CHECKPOINT_KEY]
             async with processing_budget(job.id, kind="knowledge_ingestion",
-                    started_at=clock["started_at"], deadline_at=clock["deadline_at"]):
+                    started_at=clock["started_at"], deadline_at=clock["deadline_at"], active_seconds=clock.get("active_seconds")) as budget:
                 await run_owned_work(self._process_job(job, reporter))
         except asyncio.CancelledError:
             # Keep any before-submit marker. Resumption never assumes a cancelled
@@ -192,6 +193,11 @@ class KnowledgeIngestionWorker:
         return True
 
     async def _process_job(self, job, reporter):
+        from backend.services.submission_work_budget import current_budget
+        budget = current_budget()
+        def clock_sample():
+            return {"active_seconds": budget.elapsed} if budget else {}
+
         document, body = await run_in_threadpool(_read_source, job)
         visual = document.content_type == "application/pdf" or (document.content_type or "").startswith("image/")
         native = None
@@ -224,7 +230,7 @@ class KnowledgeIngestionWorker:
                 reused = await run_in_threadpool(repo.reusable_page, job, page)
                 if reused is not None:
                     await run_in_threadpool(repo.prepare_page, job, page.id, batch_extra_remaining=0)
-                    await run_in_threadpool(repo.finish_page, job, page.id, **reused)
+                    await run_in_threadpool(repo.finish_page, job, page.id, **reused, **clock_sample())
                     continue
                 page = await run_in_threadpool(repo.prepare_page, job, page.id, batch_extra_remaining=extra_left)
                 await reporter.set_current_step("knowledge_page", message=f"Processing page {page.page_number} of {total}")
@@ -252,11 +258,11 @@ class KnowledgeIngestionWorker:
                         binding=RecognitionArtifactBindingV1(link="knowledge_document", business_id=document.id))
                     text, state, evidence = _page_result(run)
                     extra_left -= min(1, run.operation_usage.patch_calls + run.operation_usage.empty_recovery_calls)
-                await run_in_threadpool(repo.finish_page, job, page.id, text=text, state=state, evidence=evidence)
+                await run_in_threadpool(repo.finish_page, job, page.id, text=text, state=state, evidence=evidence, **clock_sample())
                 if evidence.get("error_code") in PAUSE_PROVIDER_ERRORS:
-                    await run_in_threadpool(repo.release, job, status="paused", error=evidence["error_code"])
+                    await run_in_threadpool(repo.release, job, status="paused", error=evidence["error_code"], **clock_sample())
                     return True
-        await run_in_threadpool(repo.release, job)
+        await run_in_threadpool(repo.release, job, **clock_sample())
 
     async def run_forever(self):
         while not self.stopped:

@@ -164,20 +164,29 @@ def claim_next(*, job_id=None):
             from backend.services.workflow_deadlines import KNOWLEDGE_WALL_SECONDS, CHECKPOINT_KEY
             if CHECKPOINT_KEY not in row.configuration:
                 row.configuration = {**row.configuration, CHECKPOINT_KEY: {
-                    "started_at": now, "deadline_at": now + KNOWLEDGE_WALL_SECONDS}}
+                    "started_at": now, "deadline_at": now + KNOWLEDGE_WALL_SECONDS, "active_seconds": 0.0}}
             row.updated_at = now
             session.flush()
             return row
     return None
 
 
-def heartbeat(job):
+def _save_active_time(row, active_seconds):
+    from backend.services.workflow_deadlines import CHECKPOINT_KEY
+    clock = row.configuration.get(CHECKPOINT_KEY)
+    if clock and active_seconds is not None:
+        row.configuration = {**row.configuration, CHECKPOINT_KEY: {
+            **clock, "active_seconds": max(active_seconds, clock.get("active_seconds", 0))}}
+
+
+def heartbeat(job, *, active_seconds=None):
     with session_scope() as session:
         row = _job(session, job.id, job.owner_id)
         if row.status in {"queued", "paused", "complete", "complete_with_warning", "partial", "failed"}:
             return False  # The batch/terminal write can finish before its caller returns.
         if row.status != "processing" or row.lease_token != job.lease_token or (row.lease_expires_at or 0) <= time.time():
             raise LeaseLost()
+        _save_active_time(row, active_seconds)
         row.lease_expires_at = time.time() + LEASE_SECONDS
         return True
 
@@ -271,12 +280,13 @@ def reusable_page(job, page):
     return None
 
 
-def finish_page(job, page_id, *, text="", state, evidence):
+def finish_page(job, page_id, *, text="", state, evidence, active_seconds=None):
     if state not in TERMINAL_PAGES:
         raise ValueError("invalid page state")
     spans = chunk_spans(text)
     with session_scope() as session:
         row = _job(session, job.id, job.owner_id, job.lease_token)
+        _save_active_time(row, active_seconds)
         page = session.get(KnowledgePageRecord, page_id)
         if page is None or page.ingestion_id != row.id:
             raise LeaseLost()
@@ -356,13 +366,14 @@ def _publish(session, row):
     doc.ingestion_summary, doc.updated_at = summary, time.time()
 
 
-def release(job, *, status=None, error=None):
+def release(job, *, status=None, error=None, active_seconds=None):
     with session_scope() as session:
         row = _job(session, job.id, job.owner_id)
         if row.status in {"complete", "complete_with_warning", "partial", "failed"}:
             return
         if row.lease_token != job.lease_token or (row.lease_expires_at or 0) <= time.time():
             raise LeaseLost()
+        _save_active_time(row, active_seconds)
         if status:
             row.status = status
         elif row.status == "processing":

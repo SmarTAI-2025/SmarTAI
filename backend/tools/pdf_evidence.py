@@ -528,7 +528,7 @@ async def _read_evidence(
     if file_processing.fitz is None:
         raise PdfEvidenceError("pdf_processing_unavailable")
     slots = file_processing._PDF_EXTRACTION_SLOTS
-    from backend.services.submission_work_budget import current_budget
+    from backend.services.submission_work_budget import current_budget, wait_for_admission
     budget = current_budget()
     if budget is not None:
         budget.check()
@@ -540,7 +540,7 @@ async def _read_evidence(
             budget.check()
         if not wait_for_slot:
             raise PdfEvidenceError("pdf_evidence_busy")
-        await asyncio.sleep(0.02)
+        await wait_for_admission(asyncio.sleep(0.02))
     launch_task = None
     failure: BaseException | None = None
     work_started = False

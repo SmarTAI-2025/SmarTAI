@@ -66,8 +66,7 @@ class ResponseDeadlineScope:
         deadline = asyncio.timeout(self.local_wait_remaining)
         try:
             async with deadline:
-                from backend.services.submission_work_budget import wait_for_admission
-                return await wait_for_admission(awaitable)
+                return await awaitable
         except TimeoutError as exc:
             if not deadline.expired():
                 raise

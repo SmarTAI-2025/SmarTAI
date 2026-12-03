@@ -61,6 +61,7 @@ class LeasedOperation:
         "_on_lease_lost",
         "_lease_lost",
         "_lease_deadline",
+        "work_clock",
     )
 
     def __init__(
@@ -76,6 +77,7 @@ class LeasedOperation:
         self._lease_seconds = lease_seconds
         self._on_lease_lost = on_lease_lost
         self._lease_lost = False
+        self.work_clock = None
         self._lease_deadline = float(operation.lease_expires_at or 0)
 
     # ─── Read-only operation snapshot ────────────────────────────────────
@@ -176,6 +178,7 @@ class LeasedOperation:
                 worker_id=self._worker_id,
                 lease_token=self._operation.lease_token,
                 lease_seconds=self._lease_seconds,
+                **({"active_seconds": self.work_clock.elapsed} if self.work_clock else {}),
             )
         except LeaseLost:
             self._lease_lost = True
@@ -213,6 +216,7 @@ class LeasedOperation:
                 expected_checkpoint_revision=self._operation.checkpoint_revision,
                 stage=stage,
                 checkpoint=checkpoint,
+                **({"active_seconds": self.work_clock.elapsed} if self.work_clock else {}),
                 artifact_refs=artifact_refs,
                 expected_lease_token=self._operation.lease_token,
             )

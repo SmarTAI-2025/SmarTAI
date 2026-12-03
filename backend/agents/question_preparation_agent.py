@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any, Dict, Iterable, List, Tuple
 import httpx
+from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.domain.confidence_policy import confidence_needs_attention, confidence_requires_review
 
 from backend.agents.ingest_agent import (
@@ -362,7 +363,7 @@ async def generate_major_question_materials(
     async def run_unit(q_id: str) -> None:
         started = False
         try:
-            async with semaphore:
+            async with local_slot(semaphore):
                 await reporter.mark_question_generation_started(q_id)
                 started = True
                 if on_question_started is not None:
@@ -423,16 +424,16 @@ async def generate_major_question_materials(
                 )
 
     tasks = [
-        asyncio.create_task(run_unit(q_id))
+        create_work_task(run_unit(q_id))
         for q_id in question_ids
         if q_id not in results
     ]
     try:
-        await asyncio.gather(*tasks)
+        await gather_work(*tasks)
     except asyncio.CancelledError:
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await gather_work(*tasks, return_exceptions=True)
         raise
 
     if failures:

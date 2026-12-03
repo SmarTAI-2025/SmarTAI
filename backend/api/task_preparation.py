@@ -2948,6 +2948,7 @@ async def preflight_material_import(
             "recognition_stored_file_id": descriptor.get("recognition_stored_file_id"),
             "source_authority": "uploaded_material",
             "preparation_started_at": current_budget().request_started_at,
+            "preparation_active_seconds": current_budget().elapsed,
         }
         draft = workflow_repository.update_operation(
             draft.id,
@@ -3086,6 +3087,7 @@ async def start_material_import(
                 "base_workflow_revision": claim_base_revision,
                 "provider_id": provider_id,
                 "preparation_started_at": payload.get("preparation_started_at"),
+                "preparation_active_seconds": payload.get("preparation_active_seconds"),
             }, expires_at=time.time() + task_facade._OPERATION_PUBLICATION_TTL_SECONDS,
             initial_status="preparing",
         )

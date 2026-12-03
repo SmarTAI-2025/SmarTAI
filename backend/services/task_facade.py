@@ -6,6 +6,7 @@ course/assignment/submission/grading repositories.  It intentionally does not
 recreate the removed TaskStore or JobStore.
 """
 from __future__ import annotations
+from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.config import settings
 from backend.llm.image_capability import can_attempt_images
 
@@ -3701,7 +3702,7 @@ async def run_task_submission_parsing(
             async def durable_source_parse(source, invoke, target_ids, *, repair_index=0):
                 if leased_operation is None:
                     return attach_submission_recognition([await invoke()], [source])[0]
-                async with parse_capacity:
+                async with local_slot(parse_capacity):
                     # Local failures have no paid dispatch to recover.
                     if source.pre_error_code or not source.text:
                         return await invoke()
@@ -3910,7 +3911,7 @@ async def run_task_submission_parsing(
                         recognition={"complete_question_ids": sorted(ids), "source_pages": list(unit.pages),
                                      "confidence_reasons": ["low_confidence_content"] if
                                      low_confidence_pages.get(source_id, set()).intersection(unit.pages) else []})
-                    task = asyncio.create_task(parse_unit(source, ids))
+                    task = create_work_task(parse_unit(source, ids))
                     dispatched.update({q_id: task for q_id in ids})
 
             async def on_saved_pages(raw, stored_file_id, pages):
@@ -3954,14 +3955,14 @@ async def run_task_submission_parsing(
                 units = ([(source, remaining)] if source.source_id in page_texts else
                          split_submission_question_units(source, problem_data, remaining)) if remaining else []
                 unit_tasks = [*dict.fromkeys(dispatched.values()), *[
-                    asyncio.create_task(parse_unit(unit, targets)) for unit, targets in units]]
+                    create_work_task(parse_unit(unit, targets)) for unit, targets in units]]
                 try:
-                    values = await asyncio.gather(*unit_tasks)
+                    values = await gather_work(*unit_tasks)
                 finally:
                     for task in unit_tasks:
                         if not task.done():
                             task.cancel()
-                    await asyncio.gather(*unit_tasks, return_exceptions=True)
+                    await gather_work(*unit_tasks, return_exceptions=True)
                 result = merge_source_answer_units(values, source,
                     {q_id: problem_data[q_id] for q_id in problem_data if q_id in targets})
                 if complete and source_output_lines.get(source.source_id):
@@ -3988,7 +3989,7 @@ async def run_task_submission_parsing(
                 if source.source_id not in reused:
                     # Start structure extraction now, while the next independent
                     # file is still being read. Each complete unit saves itself.
-                    source_tasks[source.source_id] = asyncio.create_task(parse_ready_source(source))
+                    source_tasks[source.source_id] = create_work_task(parse_ready_source(source))
                 else:
                     await report_saved_answers(reused[source.source_id], source_complete=True)
                 await reporter.set_current_step("recognizing_submissions",
@@ -4007,14 +4008,14 @@ async def run_task_submission_parsing(
                     source_concurrency=_major_question_generation_concurrency(provider) if provider else 4,
                 )
                 current_failure_phase = "recognition"
-                values = await asyncio.gather(*source_tasks.values())
+                values = await gather_work(*source_tasks.values())
             finally:
                 pending_tasks = [*source_tasks.values(), *[
                     task for units in incremental_tasks.values() for task in units.values()]]
                 for task in pending_tasks:
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(*pending_tasks, return_exceptions=True)
+                await gather_work(*pending_tasks, return_exceptions=True)
             by_source = {**reused, **{result.source_id: result for result in values}}
             results = finalize_identities([by_source[source.source_id] for source in all_sources])
             await reporter.set_current_step("consolidating_submission_results", message="Saving submission results.")

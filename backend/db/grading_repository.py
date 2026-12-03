@@ -150,6 +150,7 @@ def _run_to_dto(record: GradingRunRecord) -> education.GradingRunDTO:
         error_message=record.error_message,
         created_at=record.created_at,
         started_at=record.started_at,
+        active_seconds=record.active_seconds,
         completed_at=record.completed_at,
         released_at=record.released_at,
     )
@@ -715,6 +716,7 @@ def claim_lease(run_id: str, *, worker_id: str, lease_seconds: int,
                 lease_expiry=new_expiry,
                 last_heartbeat_at=now,
                 status=education.GradingRunStatus.RUNNING.value,
+                active_seconds=case((GradingRunRecord.started_at.is_(None), 0.0), else_=GradingRunRecord.active_seconds),
                 started_at=func.coalesce(GradingRunRecord.started_at, now),
             )
         )
@@ -745,7 +747,7 @@ def claim_lease(run_id: str, *, worker_id: str, lease_seconds: int,
         return _run_to_dto(record)
 
 
-def heartbeat(run_id: str, *, worker_id: str, lease_seconds: int) -> bool:
+def heartbeat(run_id: str, *, worker_id: str, lease_seconds: int, active_seconds: float | None = None) -> bool:
     """Extend the lease. Only the current owner may heartbeat; any other worker
     (or a worker whose lease already lapsed) raises ``LeaseLost`` so the worker
     loop stops rather than silently extending a lease it no longer holds."""
@@ -759,7 +761,8 @@ def heartbeat(run_id: str, *, worker_id: str, lease_seconds: int) -> bool:
                 GradingRunRecord.lease_expiry >= now,
                 GradingRunRecord.status == education.GradingRunStatus.RUNNING.value,
             )
-            .values(lease_expiry=now + lease_seconds, last_heartbeat_at=now)
+            .values(lease_expiry=now + lease_seconds, last_heartbeat_at=now,
+                    **({"active_seconds": active_seconds} if active_seconds is not None else {}))
         )
         if result.rowcount != 1:
             raise LeaseLost("lease_lost")

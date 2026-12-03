@@ -18,6 +18,7 @@ from copy import deepcopy
 from pydantic import AliasChoices, BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.agents.ingest_agent import (
     _chunk_problem_text, _extract_problems_call, extract_problems_from_ocr_markdown,
     generate_missing_question_materials, _saved_test_case_supported, PartialQuestionExtractionError,
@@ -901,7 +902,7 @@ class IncrementalQuestionPreparation:
                 expected = [match.group("number") for match in question_headings(chunk)
                     if re.match(r"\s*(?:#{1,6}\s+)?(?:question|problem|q\b|第|题)", match.group(), re.I)]
                 planned.add(self._chunk_key(draft, chunk, index, context, complete))
-                tasks.append(asyncio.create_task(self._chunk(draft, chunk, index, 0,
+                tasks.append(create_work_task(self._chunk(draft, chunk, index, 0,
                     complete=complete, source_context=context, expected_numbers=expected,
                     allow_empty_material=True, formula_conflicts=conflicts)))
 
@@ -994,7 +995,7 @@ class IncrementalQuestionPreparation:
                     if conflicts:
                         context += "\nFormula transcription conflict in printed question(s): " + ", ".join(conflicts)
                     planned.add(self._chunk_key(draft, chunk, index, context, not incomplete))
-                    tasks.append(asyncio.create_task(self._chunk(draft, chunk, index, len(chunks),
+                    tasks.append(create_work_task(self._chunk(draft, chunk, index, len(chunks),
                         complete=False if incomplete else None, expected_numbers=expected, source_context=context, formula_conflicts=conflicts)))
             # Publish the partition before awaiting its work. A stop after the
             # final object write can then recover the right version without AI.
@@ -1003,7 +1004,7 @@ class IncrementalQuestionPreparation:
                     **(self.operation.checkpoint_data.get("incremental_source_plans") or {}),
                     draft.source_token: dict(keys=sorted(planned), source_complete=not incomplete,
                         invalid_numbers=invalid_numbers)})
-            await asyncio.gather(*tasks)
+            await gather_work(*tasks)
             if targeted and not incomplete:
                 actual = {normalize_question_number(row.get("number"))
                           for key in planned for row in self.units.get(key, {}).values()
@@ -1030,12 +1031,12 @@ class IncrementalQuestionPreparation:
             self.source_failures.add(draft.source_token)
             await self.finish("source:" + draft.source_token, error=exc)
             # A source read failure must not discard already closed question work.
-            await asyncio.gather(*tasks)
+            await gather_work(*tasks)
         finally:
             for task in tasks:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await gather_work(*tasks, return_exceptions=True)
             self.completed_sources.add(draft.source_token)
             self.processing_sources.discard(draft.source_token)
         await self.schedule_ready()
@@ -1062,7 +1063,7 @@ class IncrementalQuestionPreparation:
                 await self.schedule_ready()
                 return
         try:
-            async with self.gate:
+            async with local_slot(self.gate):
                 await self.begin(key)
                 await self.reporter.set_current_step("extracting_questions" if kind == "extract" else "aligning_uploaded_materials",
                     message=f"{draft.filename}: {index + 1}" + (f"/{count}" if count else ""))
@@ -1298,7 +1299,7 @@ class IncrementalQuestionPreparation:
             targets = [target for target in pending if role_for.get(target["target"]) not in failed_roles]
             key = "generation:" + identity
             if targets and key not in self.jobs:
-                self.jobs[key] = asyncio.create_task(self._generate(key, identity, accepted[q_id], targets, progress_id=progress_id))
+                self.jobs[key] = create_work_task(self._generate(key, identity, accepted[q_id], targets, progress_id=progress_id))
             elif not pending and key not in self.jobs:
                 await self.reporter.mark_question_generation_finished(progress_id, succeeded=True)
 
@@ -1310,11 +1311,11 @@ class IncrementalQuestionPreparation:
             known = self._scorable_rows(self.project(generated=False).values())
             key = self._score_plan_key(known)
             if key not in self.jobs:
-                self.jobs[key] = asyncio.create_task(self._score(key, known))
+                self.jobs[key] = create_work_task(self._score(key, known))
 
     async def _score(self, key, rows):
         try:
-            async with self.gate:
+            async with local_slot(self.gate):
                 await self.begin(key)
                 data = _rows(rows)
                 resolved = await resolve_question_score_policy(data, self.policy, self.provider, reporter=self.reporter)
@@ -1338,7 +1339,7 @@ class IncrementalQuestionPreparation:
         data = _rows([row])
         await self.reporter.register_question_generation(progress_id, str(row.get("number") or ""))
         try:
-            async with self.gate:
+            async with local_slot(self.gate):
                 await self.begin(key)
                 await self.reporter.mark_question_generation_started(progress_id, revision=identity)
                 await self.reporter.set_current_step("generating_solutions", message=f"Preparing missing materials for question {row.get('number') or ''}")
@@ -1514,14 +1515,14 @@ class IncrementalQuestionPreparation:
                             review_issue(row["q_id"], extraction)]}])
                     await self.finish(key, rows, error=exc)
 
-        workers = [asyncio.create_task(compile_next()) for _ in range(min(self.concurrency, len(pending)))]
+        workers = [create_work_task(compile_next()) for _ in range(min(self.concurrency, len(pending)))]
         try:
-            await asyncio.gather(*workers)
+            await gather_work(*workers)
         finally:
             for worker in workers:
                 if not worker.done():
                     worker.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
+            await gather_work(*workers, return_exceptions=True)
         if failures:
             raise failures[0]
         await self._finalize_view()
@@ -1544,9 +1545,9 @@ class IncrementalQuestionPreparation:
         await self.reporter.set_stage_progress("validating_sources", total_steps=8, completed_steps=1,
             message="Validated question and optional material sources")
         await self.finish("initial")
-        tasks = [asyncio.create_task(self._source(source)) for source in list(self.sources)]
+        tasks = [create_work_task(self._source(source)) for source in list(self.sources)]
         try:
-            await asyncio.gather(*tasks)
+            await gather_work(*tasks)
             await self.finish("sources_complete")
             if not self.source_failures and not self.failures:
                 await self.reporter.set_stage_progress("generating_solutions", total_steps=8, completed_steps=3)
@@ -1557,7 +1558,7 @@ class IncrementalQuestionPreparation:
                 if not pending:
                     break
                 awaited.update(pending)
-                await asyncio.gather(*pending)
+                await gather_work(*pending)
             if self.operation.checkpoint_data.get("incremental_inflight_units"):
                 raise RuntimeError("provider_submit_uncertain")
             # Exhausted per-question material candidates go to the existing
@@ -1590,4 +1591,4 @@ class IncrementalQuestionPreparation:
             for task in [*tasks, *self.jobs.values()]:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*tasks, *self.jobs.values(), return_exceptions=True)
+            await gather_work(*tasks, *self.jobs.values(), return_exceptions=True)

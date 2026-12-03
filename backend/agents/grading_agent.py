@@ -17,6 +17,7 @@ import random
 import time
 from typing import Dict, Any, List, Optional, TYPE_CHECKING
 
+from backend.services.submission_work_budget import gather_work
 from backend.config import settings as _settings
 from backend.models import Correction, ProblemInfo, StudentAnswerInfo, TaskGradingSetup
 from backend.llm.registry import ExpertRegistry
@@ -256,7 +257,7 @@ async def grade_student(
         ))
 
     # Run all questions for this student concurrently
-    corrections = await asyncio.gather(*tasks, return_exceptions=True)
+    corrections = await gather_work(*tasks, return_exceptions=True)
 
     final_corrections: List[Correction] = []
     for c in corrections:
@@ -558,7 +559,7 @@ async def _grade_batch_frozen(
         if sd.get("stu_id") and (question_ids_by_student is None or question_ids_by_student.get(sd["stu_id"]))
     ]
 
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+    results = await gather_work(*tasks, return_exceptions=True)
     final: List[Dict[str, Any]] = []
     for r in results:
         if isinstance(r, (CheckpointWriteError, asyncio.CancelledError)):
