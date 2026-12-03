@@ -158,9 +158,10 @@ def retryable_missing_response(exc: BaseException) -> str | None:
     from backend.domain.errors import DomainError
     from backend.llm.provider_errors import upstream_http_status
     from backend.services.execution_control import current_execution
+    from backend.services.workflow_deadlines import QUESTION_TYPES
 
     control = current_execution()
-    if control is None or control.operation_type not in {"question_preparation", "submission_recognition", "grading"}:
+    if control is None or control.operation_type not in QUESTION_TYPES | {"submission_recognition", "grading"}:
         return None
     scope = current_response_scope()
     if scope is not None and (not scope.ever_started or not scope.submission_may_exist or scope.last_attempt_rejected):

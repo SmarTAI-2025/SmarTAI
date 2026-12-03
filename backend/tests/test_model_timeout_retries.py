@@ -293,7 +293,10 @@ async def test_recognition_accepts_recovered_content_but_not_invented_usage(purp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["question_preparation", "submission_recognition", "grading", "knowledge_ingestion"])
+@pytest.mark.parametrize("operation", [
+    "question_preparation", "problem_extraction", "material_import", "ai_completion",
+    "question_stem_save", "submission_recognition", "grading", "knowledge_ingestion",
+])
 @pytest.mark.parametrize("last_status", [200, 503])
 async def test_missing_gateway_response_reuses_original_budget(monkeypatch, scheduler, operation, last_status):
     import httpx
