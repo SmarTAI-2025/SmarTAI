@@ -1,5 +1,6 @@
 """Meter a selected platform deployment using the same three BYOK wire formats."""
 import asyncio
+from datetime import date
 
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
@@ -24,9 +25,36 @@ def _details(usage, key):
     return value
 
 
+def _snapshot_date(value):
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def _matches_billed_model(protocol, returned_model, requested_model, served_model):
+    if served_model:
+        return returned_model == served_model
+    if returned_model == requested_model:
+        return True
+    # Chat Completions can echo a dated GPT snapshot when the request uses
+    # its rolling name. Keep explicit tariff identities and pinned snapshots exact.
+    prefix = requested_model + "-"
+    return (
+        protocol == "openai_chat_completions"
+        and isinstance(returned_model, str)
+        and requested_model.startswith("gpt-")
+        and not _snapshot_date(requested_model[-10:])
+        and returned_model.startswith(prefix)
+        and _snapshot_date(returned_model[len(prefix):])
+    )
+
+
 def normalized_usage(protocol, body, model, tariff):
     """Output uses inclusive totals and disjoint cached input buckets."""
-    if not isinstance(body, dict) or body.get("model", body.get("modelVersion")) != (tariff.get("served_model") or model):
+    if not isinstance(body, dict) or not _matches_billed_model(
+        protocol, body.get("model", body.get("modelVersion")), model, tariff.get("served_model"),
+    ):
         raise ModelQuotaError("shared_pool_usage_unavailable")
     usage = body.get("usageMetadata" if protocol == "gemini_generate_content" else "usage")
     if not isinstance(usage, dict):
