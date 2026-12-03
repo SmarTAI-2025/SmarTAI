@@ -2433,6 +2433,27 @@ class _IndependentCompletionOutput(BaseModel):
     candidates: List[Any] = Field(default_factory=list, max_length=200)
 
 
+def _candidate_field_feedback(error):
+    details = getattr(error, "errors", None)
+    if not callable(details):
+        return ""
+    issues = details(include_url=False)
+    messages = []
+    for issue in issues:
+        # Invalid entries can make Pydantic report "too short" after validating
+        # the list. In that case repair the entries already supplied.
+        if issue["type"] == "too_short" and isinstance(issue["input"], (list, tuple)):
+            path = issue["loc"]
+            if len(issue["input"]) >= issue["ctx"]["min_length"] and any(
+                child["loc"][:len(path)] == path and len(child["loc"]) > len(path) for child in issues
+            ):
+                continue
+        messages.append(f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}")
+        if len(messages) == 8:
+            break
+    return "; ".join(messages)
+
+
 def _withdrawn_derivation(answer, problem):
     """Flag an author's explicit retraction, not an ordinary proof by contradiction."""
     if normalize_question_type(problem.get("type")) not in {"推理题", "计算题", "概念题"}:
@@ -3057,12 +3078,7 @@ async def generate_missing_question_materials(
                     if repair_feedback is not None and isinstance(item, dict):
                         key = item.get("target_id")
                         if isinstance(key, str) and key in expected_targets:
-                            details = getattr(exc, "errors", None)
-                            validation = "; ".join(
-                                f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in
-                                details(include_input=False, include_url=False)[:8]
-                            ) if callable(details) else ""
-                            repair_feedback[key] = getattr(exc, "repair_context", None) or validation or (
+                            repair_feedback[key] = getattr(exc, "repair_context", None) or _candidate_field_feedback(exc) or (
                                 str(exc) if isinstance(exc, RubricAllocationError) else
                                 "Invalid candidate fields. Return this requested target with valid types, "
                                 "item IDs, provenance and budgets matching the question maximum.")

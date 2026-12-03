@@ -1,6 +1,7 @@
 """Synthetic regression for observed misplaced metadata; no saved raw response."""
 import json
 from copy import deepcopy
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -80,3 +81,59 @@ async def test_repair_reuses_the_simplified_contract_and_does_not_ignore_scoring
     assert '"rubric_origin"' not in repair and '"origin_overrides"' not in repair
     assert '"deduct_per_error"' in repair and '"alternative"' in repair
     assert '"minItems": 1' in repair and '"maxItems": 1' in repair
+    repair_schema, _ = json.JSONDecoder().raw_decode(repair, repair.index("{"))
+    assert repair_schema["$defs"]["Amount"] == written_proposal_schema()["$defs"]["Amount"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+async def test_alternative_bounds_repair_only_the_units_of_the_existing_part(monkeypatch, repair_succeeds):
+    from backend.agents import incremental_question_preparation as inc
+    from backend.tests.test_incremental_question_preparation import setup
+
+    _, _, _, pipeline = await setup(monkeypatch)
+    row, definition = sample(total=10, amounts=(4, 2, 4))
+    reference = row.pop("reference_answer")
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([row])))
+    alternative = definition["part_rubric"]["parts"][0]["alternative"]
+    alternative.update(maximum={"fraction": "1/1"}, minimum={"points": 0})
+    rubric = {"target_id": "q1:criterion", "rubric_definition": definition}
+    broken = deepcopy(rubric)
+    broken["rubric_definition"]["part_rubric"]["parts"][0]["alternative"].update(
+        maximum={"fraction": "1/1", "points": 7}, minimum={})
+    pipeline.provider = Provider([
+        json.dumps({"candidates": [broken, {"target_id": "q1:reference_answer", "text_value": reference}]}),
+        *[json.dumps({"candidates": [r]}) for r in ([rubric] if repair_succeeds else [broken, broken])],
+    ])
+    rows = await pipeline.run()
+    result = rows["q1"]
+    assert result["reference_answer"] == reference
+    assert bool(result["criterion"]) == repair_succeeds
+    assert any(i["code"] == "generation_failed" and i["severity"] == "blocking"
+               for i in result["preparation_issues"]) == (not repair_succeeds)
+    assert len(pipeline.provider.calls) == (2 if repair_succeeds else 3)
+    for messages in pipeline.provider.calls:
+        schema = json.loads(messages[0].content.split("Rubric definition schema:\n")[1])
+        assert schema["$defs"]["Amount"]["oneOf"] == [
+            {"required": ["points"], "properties": {"points": {"type": "number"}}},
+            {"required": ["fraction"], "properties": {"fraction": {"type": "string"}}},
+        ]
+    for retry in pipeline.provider.calls[1:]:
+        request = json.loads(retry[1].content.split("[Generation request]\n")[1])
+        assert [t["target_id"] for t in request["requested_targets"]] == ["q1:criterion"]
+        assert request["known_problems"][0]["existing_reference_answer"] == reference
+        feedback = request["validation_feedback"]["q1:criterion"]
+        assert "alternative.maximum" in feedback and "Both points and fraction" in feedback
+        assert "alternative.minimum" in feedback and "Neither points nor fraction" in feedback
+        assert "after validation, not 0" not in feedback
+
+
+def test_candidate_feedback_preserves_a_genuinely_short_list():
+    from pydantic import ValidationError
+    from backend.agents.ingest_agent import _candidate_field_feedback
+    from backend.services.part_rubric import PartRubric
+
+    _, definition = sample()
+    with pytest.raises(ValidationError) as failure:
+        PartRubric.model_validate({**definition["part_rubric"], "parts": []})
+    assert "parts: Tuple should have at least 1 item" in _candidate_field_feedback(failure.value)
