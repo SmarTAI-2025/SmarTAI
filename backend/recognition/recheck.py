@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.recognition.budget import RecognitionBudget, validate_budget_accounting, validate_budget_timing
 from backend.recognition.engine import EngineRepairInputV1, RecognitionEngine
+from backend.recognition.formula_focus import difference, witnessed
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import NormalizedRegionV1, RecognitionDocumentV1, RecognitionPatchV1
 from backend.recognition.repair_records import (
@@ -70,15 +71,34 @@ def _records(raw):
 
 def _pdf_recheck_render(raw, context):
     page = next(page for page in raw.read_batch.pages if page.page_number == context.page_number)
-    command = recognition_page_render(page, context.region.as_tuple(), raw.request.purpose)
+    command = recognition_page_render(page, context.region.as_tuple(), raw.request.purpose, math_crop=context.formula_view=="math_region" and any(context.region in d.math_regions for d in raw.read_batch.plan.decisions if d.page_number == page.page_number))
     preparation = "pdf_render_scale_2" if command.scale == 2 else "pdf_render_fitted"
     return page, command, preparation
+
+
+def _focused_view(raw, target):
+    context = target.context
+    if context.formula_view == "handwritten":
+        parent, = [unit for unit in raw.read_batch.units if unit.unit_id == target.unit_id]
+        return parent, raw.read_batch.submission_views[target.unit_id]
+    confirm = context.formula_view in {"confirm", "list_confirm"}
+    window, = [w for w in raw.read_batch.formula_windows
+               if (w.panel_id if confirm else w.whole_id) == target.unit_id and w.heading == context.formula_headings[0]]
+    parent, = [u for u in raw.read_batch.units if u.unit_id == window.panel_id and u.payload_sha256 == window.parent_sha256]
+    return parent, window.views[int(confirm)]
 
 
 def _validate_image(raw, target, unit, image):
     if (image.source_sha256 != raw.request.source.input_sha256
             or image.page_number != target.context.page_number or image.region != target.context.region):
         raise ValueError("recheck image must retain its source page and exact region")
+    if target.context.formula_view in {"focus","confirm","handwritten","list_read","list_confirm"}:
+        parent, view = _focused_view(raw, target)
+        x0,y0,x1,y1 = view.box
+        if (image.preparation != "formula_window" or view.region != image.region or image.payload_sha256 != view.sha256
+                or image.payload_bytes != view.size or (image.width,image.height) != (x1-x0,y1-y0)):
+            raise ValueError("focused reading must retain its exact witnessed subimage")
+        return
     if raw.request.source.content_type == "application/pdf":
         page, command, preparation = _pdf_recheck_render(raw, target.context)
         if image.preparation != preparation or image.image_preparation is not None:
@@ -101,6 +121,32 @@ def _validate_image(raw, target, unit, image):
         raise ValueError("same-source recheck pixels differ from the original inspected region")
 
 
+def _witness(result):
+    context = result.context
+    change = difference(context.before_text, context.formula_comparisons[0], context.formula_headings[0])
+    return change, witnessed(result.candidate.text, change) if change and result.parse_status == "ok" else None
+
+
+def _no_confirmation(target, calls, policy_version):
+    if target.context.formula_view == "list_confirm" and calls:
+        result = calls[-1].result
+        if not result or result.context.formula_view != "list_read" or result.context.span_id != target.context.span_id:
+            return True
+        observation = _item_confirmation(result)
+        from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+        if policy_version == SUSPECT_SCRIPT_POLICY:
+            # A malformed list can still contain readable ink. The reserved
+            # independently bounded view may confirm previously disputed items.
+            return calls[-1].submission_may_exist or not (result.candidate.status == "ok" and
+                result.candidate.finish_reason != "refused" and (not observation or observation.pending))
+        return not (result.parse_status == "ok" and observation and observation.needs_witness)
+    if target.context.formula_view != "confirm" or not calls:
+        return False
+    previous = calls[-1].result
+    return (previous is not None and previous.context.formula_view == "focus"
+            and previous.context.span_id == target.context.span_id and _witness(previous)[1] is None)
+
+
 def _validate_execution(initial, execution):
     raw, caps = initial.raw, initial.raw.engine_capabilities
     expected = select_repair_targets(initial)
@@ -120,6 +166,11 @@ def _validate_execution(initial, execution):
         image = call.image
         if image is not None:
             _validate_image(raw, target, unit, image)
+        if _no_confirmation(target, execution.calls[:index], raw.execution_policy.version):
+            reason = "formula_list_confirmation_not_needed" if target.context.formula_view == "list_confirm" else "formula_first_view_inconclusive"
+            if call.safe_error_code != reason or image is not None or call.result is not None:
+                raise ValueError("an unreadable first view cannot authorize its confirming read")
+            continue
         if call.result is None:
             if index != len(execution.calls) - 1 or call.safe_error_code not in execution.stop_codes:
                 raise ValueError("local or budget failure must stop without a paid outcome")
@@ -171,6 +222,123 @@ def _validate_execution(initial, execution):
         validate_logical(raw, execution.logical_budget, execution.calls, expected)
 
 
+def _apply_printed_view(page, span, call, first_witness, failed_storage):
+    result = call.result
+    context = result.context
+    label, = context.formula_headings
+    change, witness = _witness(result)
+    if call.submission_may_exist:
+        witness = None
+    previous = first_witness.get(context.span_id)
+    if context.formula_view == "focus":
+        first_witness[context.span_id] = witness
+    agreed = previous and witness and previous[0] == witness[0]
+    if agreed and not failed_storage:
+        final = context.before_text
+        if witness[0] != change.original:
+            final = final[:change.start] + previous[1] + final[change.end:]
+        decision = "keep_visual" if final == context.before_text else "replace"
+        span.patch = RecognitionPatchV1(status="applied", attempt_count=2, decision=decision,
+            before_text=context.before_text, proposed_text=final, final_text=final,
+            unresolved_codes=[])
+        span.final_text = final
+        if decision == "replace":
+            span.adopted_from = "repair"
+        page.formula_conflicts = [h for h in page.formula_conflicts if h != label]
+        span.issues = [code for code in span.issues if code != "conflicting_printed_formula"]
+        span.confidence_reasons = _codes([c for c in span.confidence_reasons if c != "conflicting_printed_formula"]
+                                          + ["formula_window_confirmed"])
+    else:
+        span.patch = RecognitionPatchV1(status="still_unknown", decision="still_unknown",
+            attempt_count=2 if context.formula_view == "confirm" else 1,
+            before_text=context.before_text, final_text=context.before_text,
+            unresolved_codes=_codes([*span.issues,*result.reason_codes]))
+
+
+def _item_confirmation(result, independent=None):
+    from backend.recognition.formula_items import reconcile
+    context = result.context
+    return reconcile(context.before_text, context.formula_comparisons[0],
+                     context.formula_headings[0], result.candidate.text.strip(), independent)
+
+
+def _record_printed_items(page, span, result, applied, confirmation=None):
+
+    context = result.context
+    label, = context.formula_headings
+    confirmation = confirmation or _item_confirmation(result)
+    if confirmation:
+        span.patch.confirmed_formula_items = list(confirmation.confirmed)
+        span.patch.pending_formula_items = list(confirmation.pending)
+    if applied:
+        span.patch.unresolved_codes = [c for c in span.patch.unresolved_codes if c not in {
+            "formula_items_confirmed", "formula_items_partially_confirmed", "formula_items_unresolved",
+        }]
+    if applied and not (confirmation and confirmation.pending):
+        # A full-list or complete item-by-item confirmation closes only this heading.
+        page.formula_conflicts = [h for h in page.formula_conflicts if h != label]
+        span.issues = [i for i in span.issues if i != "conflicting_printed_formula"]
+        span.confidence_reasons = [i for i in span.confidence_reasons if i != "conflicting_printed_formula"]
+        span.patch.unresolved_codes = [i for i in span.patch.unresolved_codes if i != "conflicting_printed_formula"]
+
+
+def _apply_math_calls(batch, page, span, calls, failed_writes):
+    from backend.recognition.math_regions import conflicts, interval
+
+    before = span.visual.text
+    original = span.model_copy(update={"final_text": before})
+    pending = set(conflicts(batch, page.page_number, original))
+    revised = span.final_text
+    any_settled = False
+    for call in calls:
+        result = call.result
+        if (
+            call.submission_may_exist
+            or call.unit_id in failed_writes
+            or result.parse_status != "ok"
+            or result.decision not in {"keep_visual", "replace"}
+        ):
+            continue
+        quote = result.context.math_quote
+        old = interval(before, quote)
+        current = interval(revised, quote)
+        # Another bounded repair may already have edited this region.
+        if not old or not current:
+            continue
+        if result.decision == "replace":
+            replacement = result.final_text[old[0] : len(result.final_text) - (len(before) - old[1])]
+            revised = revised[: current[0]] + replacement + revised[current[1] :]
+        any_settled = True
+        pending.discard(call.unit_id)
+    if len(revised) > 8000:
+        return
+    changed = revised != before
+    settled = any_settled or span.patch.status == "applied"
+    remaining = list(span.patch.unresolved_codes)
+    remaining = [c for c in remaining if c != "formula_region_conflict"]
+    if pending:
+        remaining.append("formula_region_conflict")
+    span.patch = RecognitionPatchV1(
+        status="applied" if settled else "still_unknown",
+        attempt_count=span.patch.attempt_count + len(calls),
+        decision="replace" if changed else "keep_visual" if settled else "still_unknown",
+        before_text=before,
+        confirmed_formula_items=span.patch.confirmed_formula_items,
+        pending_formula_items=span.patch.pending_formula_items,
+        final_text=revised,
+        proposed_text=revised if settled else "",
+        unresolved_codes=_codes(remaining),
+    )
+    if changed:
+        span.final_text, span.adopted_from = revised, "repair"
+    if not pending:
+        span.issues = [i for i in span.issues if i != "formula_region_conflict"]
+        span.confidence_reasons = _codes(
+            [i for i in span.confidence_reasons if i != "formula_region_conflict"]
+            + ["formula_region_confirmed"]
+        )
+
+
 def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairExecutionV1):
     """Re-derive final output from original evidence and explicit bounded changes."""
     execution_type = RepairExecutionV1
@@ -184,16 +352,59 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
     document = initial.document.model_copy(deep=True)
     pages = {page.page_number: page for page in document.pages}
     recovered = set()
+    failed_writes = {r.original.unit_id for r in getattr(execution, "provenance", ()) if r.storage_error}
+    first_witness = {}
+    list_reads = {}
+    math_calls={}
     for call in execution.calls:
         if call.result is None:
             continue
         result = call.result
         span = next(span for span in pages[result.context.page_number].spans if span.span_id == result.context.span_id)
-        applied = result.parse_status == "ok" and result.decision != "still_unknown" and not call.submission_may_exist
+        failed_storage = call.unit_id in failed_writes
+        if result.context.formula_view == "list_read" and not (failed_storage or call.submission_may_exist):
+            list_reads[span.span_id] = result
+        if result.context.formula_view == "list_confirm":
+            # The first read has already been applied. Never roll its verified
+            # changes back when the second call is declined, fails or disagrees.
+            first = list_reads.get(span.span_id)
+            if first and not (failed_storage or call.submission_may_exist) and result.parse_status == "ok":
+                from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+                if initial.raw.execution_policy.version == SUSPECT_SCRIPT_POLICY:
+                    from backend.recognition.formula_items import combine_confirmations
+                    ctx = first.context
+                    confirmed = combine_confirmations(ctx.before_text, ctx.formula_comparisons[0], ctx.formula_headings[0],
+                                                      first.candidate.text.strip(), result.candidate.text.strip())
+                else:
+                    confirmed = _item_confirmation(first, result.candidate.text.strip())
+                if confirmed and confirmed.confirmed and len(confirmed.final_text) <= 8000:
+                    final = confirmed.final_text
+                    changed = final != first.context.before_text
+                    span.patch = span.patch.model_copy(update={
+                        "attempt_count":2, "status":"applied", "decision":"replace" if changed else "keep_visual",
+                        "proposed_text":final, "final_text":final,
+                    })
+                    span.final_text = final
+                    if changed:
+                        span.adopted_from = "repair"
+                    _record_printed_items(pages[result.context.page_number], span, first, True, confirmed)
+                    if not confirmed.pending:
+                        span.confidence_reasons = _codes([c for c in span.confidence_reasons if c not in {
+                            "formula_items_partially_confirmed","formula_items_unresolved"
+                        }] + ["formula_items_confirmed"])
+            continue
+        if result.context.formula_view == "math_region":
+            math_calls.setdefault(span.span_id,[]).append(call)
+            continue
+        if result.context.formula_view in {"focus", "confirm"}:
+            _apply_printed_view(pages[result.context.page_number], span, call, first_witness, failed_storage)
+            continue
+        settled = not call.submission_may_exist and not ((result.context.formula_view or result.context.formula_token_comparison == "source-list-items-v2") and failed_storage)
+        applied = result.parse_status == "ok" and result.decision != "still_unknown" and settled
         span.patch = RecognitionPatchV1(
             status="applied" if applied else "still_unknown" if result.parse_status == "ok" else "rejected",
-            attempt_count=1, decision=result.decision if not call.submission_may_exist else "still_unknown",
-            before_text=result.context.before_text, proposed_text=result.proposed_text if not call.submission_may_exist else "",
+            attempt_count=1, decision=result.decision if settled else "still_unknown",
+            before_text=result.context.before_text, proposed_text=result.proposed_text if settled else "",
             final_text=result.final_text if applied else result.context.before_text,
             unresolved_codes=_codes([*span.issues, *result.reason_codes]),
         )
@@ -202,9 +413,42 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
             span.adopted_from = ("native" if result.decision == "keep_native" else span.visual.kind
                                  if result.decision == "keep_visual" else "repair")
             recovered.add(result.context.page_number)
+        if (settled and result.parse_status == "ok" and result.context.localized_formula
+                and result.context.formula_token_comparison == "source-list-items-v2"):
+            _record_printed_items(pages[result.context.page_number], span, result, applied)
         span.confidence = "low"
         span.confidence_reasons = _codes([*span.confidence_reasons, *result.reason_codes, "repair_fidelity_unverified"])
         span.issues = _codes([*span.issues, "repair_fidelity_unverified"])
+    from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
+    if initial.raw.execution_policy.version == SUSPECT_SCRIPT_POLICY:
+        from backend.recognition.formula_items import Confirmation, containing_list_read, combine_confirmations, merge_confirmations
+        for span_id, first in list_reads.items():
+            ctx = first.context
+            page = pages[ctx.page_number]
+            span = next(s for s in page.spans if s.span_id == span_id)
+            heading, = ctx.formula_headings
+            if heading not in page.formula_conflicts or first.parse_status != "ok":
+                continue
+            used = {c.image.payload_sha256 for c in execution.calls if c.image and c.result and c.result.context.span_id == span_id}
+            independent = containing_list_read(initial.raw.read_batch, ctx.page_number, ctx.region, used, ctx.before_text, heading)
+            if not independent:
+                continue
+            evidence = combine_confirmations(ctx.before_text, ctx.formula_comparisons[0], heading, first.candidate.text, independent)
+            previous = Confirmation(span.final_text, tuple(span.patch.confirmed_formula_items), tuple(span.patch.pending_formula_items), ())
+            merged = merge_confirmations(previous, evidence, heading)
+            if not merged or not merged.confirmed or len(merged.final_text) > 8000:
+                continue
+            span.final_text = merged.final_text
+            changed = span.final_text != ctx.before_text
+            span.patch = span.patch.model_copy(update={"status": "applied", "decision": "replace" if changed else "keep_visual",
+                "final_text": span.final_text, "proposed_text": span.final_text})
+            if changed:
+                span.adopted_from = "repair"
+            _record_printed_items(page, span, first, True, merged)
+    for page in pages.values():
+        for span in page.spans:
+            if span.span_id in math_calls:
+                _apply_math_calls(initial.raw.read_batch,page,span,math_calls[span.span_id],failed_writes)
     # A complete-region recheck can recover an empty read, not missing targets,
     # unaligned page groups or unprocessed regions (selection excludes them).
     if recovered:
@@ -233,7 +477,11 @@ async def _prepare_image(source_bytes, raw, target, budget, progress, *, local_r
     source = raw.request.source
     context = target.context
     if source.content_type == "application/pdf":
-        _, command, preparation = _pdf_recheck_render(raw, context)
+        original_context = context
+        if context.formula_view in {"focus","confirm","handwritten","list_read","list_confirm"}:
+            parent, view = _focused_view(raw, target)
+            original_context = context.model_copy(update={"region":parent.region})
+        _, command, preparation = _pdf_recheck_render(raw, original_context)
         if local_reader is not None:
             result = (await local_reader.read(source_bytes, command, timeout_seconds=budget.local_timeout(10, "read"))).evidence
         else:
@@ -241,11 +489,14 @@ async def _prepare_image(source_bytes, raw, target, budget, progress, *, local_r
                 source_bytes, command, timeout_seconds=budget.local_timeout(10, "read"), progress=progress,
             )
         if (not isinstance(result, PdfRenderResult) or result.total_pages != raw.total_pages
-                or result.page_number != context.page_number or result.region != context.region.as_tuple()):
+                or result.page_number != context.page_number or result.region != original_context.region.as_tuple()):
             raise RecognitionError("recognition_response_invalid")
         metadata, region = None, result.region
     else:
-        command = ImagePrepareRequest(content_type=source.content_type, region=context.region.as_tuple())
+        region = context.region
+        if context.formula_view == "math_region":
+            region = next(u.region for u in raw.read_batch.units if u.unit_id==target.unit_id)
+        command = ImagePrepareRequest(content_type=source.content_type, region=region.as_tuple())
         if local_reader is not None:
             result = (await local_reader.read(source_bytes, command, timeout_seconds=budget.local_timeout(10, "read"))).evidence
         else:
@@ -257,6 +508,21 @@ async def _prepare_image(source_bytes, raw, target, budget, progress, *, local_r
         metadata = ImagePreparedMetadata.model_validate({name: getattr(result, name) for name in ImagePreparedMetadata.model_fields})
         preparation, region = "oriented_image", metadata.effective_region
     payload = decode_pdf_payload(result)
+    if context.formula_view in {"focus","confirm","handwritten","list_read","list_confirm"}:
+        from io import BytesIO
+        from PIL import Image
+        from backend.recognition.formula_focus import encode_crop
+        if hashlib.sha256(payload).hexdigest() != parent.payload_sha256:
+            raise RecognitionError("recognition_source_mismatch")
+        with Image.open(BytesIO(payload)) as panel_image:
+            view.check_geometry(parent.region, panel_image.size)
+            payload = encode_crop(panel_image, view.box)
+        if hashlib.sha256(payload).hexdigest() != view.sha256 or len(payload) != view.size:
+            raise RecognitionError("recognition_source_mismatch")
+        x0,y0,x1,y1 = view.box
+        return payload, RepairImageEvidenceV1(source_sha256=source.input_sha256, page_number=context.page_number,
+            region=context.region, payload_sha256=hashlib.sha256(payload).hexdigest(), payload_bytes=len(payload),
+            width=x1-x0,height=y1-y0,preparation="formula_window")
     image = RepairImageEvidenceV1(
         source_sha256=source.input_sha256, page_number=context.page_number,
         region=NormalizedRegionV1(**dict(zip(("x0", "y0", "x1", "y1"), region))),
@@ -313,6 +579,10 @@ async def recheck_recognition(
     else:
         units = {unit.unit_id: unit for unit in raw.read_batch.units} if raw.read_batch else {}
         for target in selection.targets:
+            if _no_confirmation(target, calls, raw.execution_policy.version):
+                reason = "formula_list_confirmation_not_needed" if target.context.formula_view == "list_confirm" else "formula_first_view_inconclusive"
+                calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=reason))
+                continue
             image = None
             try:
                 if engine is None or engine.capabilities != raw.engine_capabilities:

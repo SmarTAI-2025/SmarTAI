@@ -418,14 +418,14 @@ export function classifyRecoverableError(
       }
     }
     return {
-      title: cause?.title ?? tx(locale, "模型调用未完成，重试需确认", "The model call did not complete; confirm before retrying"),
+      title: cause?.title ?? tx(locale, "未收到模型结果", "No model result was received"),
       description: (cause ? `${cause.description} ` : tx(locale,
         "本次未取得可用结果，现有记录无法确定具体原因。",
         "No usable result was received, and the available records do not identify the cause. ",
       )) + tx(
         locale,
-        "上次调用是否计费尚无法确认，重试可能再次消耗额度。原文件和已保存结果保留。",
-        "The previous call’s billing status is unknown. Retrying may use additional quota. Originals and saved results are retained.",
+        "原文件和已保存的结果均已保留。",
+        "Originals and saved results are retained.",
       ),
       actionLabel: tx(locale, "刷新任务状态", "Refresh task state"),
       actionKind: "refresh",
@@ -849,7 +849,7 @@ export function classifyRecoverableError(
     return {
       workflowTimeoutCode: code,
       title: tx(locale, "资料库处理已达到总时限", "Library processing reached its total time limit"),
-      description: tx(locale, "本轮处理已达到总时限，已提取的页面和内容会保留。可继续处理未完成页面，或重试缺页；新一轮重新计时。", "This run reached its total time limit. Extracted pages and content are retained. Resume unfinished pages or retry gaps with a fresh time allowance."),
+      description: tx(locale, "本轮处理已达到总时限，纯本机排队不计时，等待服务商重试计入。已提取的页面和内容会保留。可继续处理未完成页面，或重试缺页；新一轮重新计时。", "This run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. Extracted pages and content are retained. Resume unfinished pages or retry gaps with a fresh time allowance."),
       actionLabel: tx(locale, "继续处理", "Resume"),
       actionKind: "retry", tone: "warning", technicalDetails,
     };
@@ -872,7 +872,7 @@ export function classifyRecoverableError(
         ? tx(locale, "本次题目处理已达到总时限", "This question preparation run reached its total time limit")
         : tx(locale, "本次题目处理已达到有效处理时限", "This question preparation run reached its active processing limit"),
       description: (wallTime
-        ? tx(locale, "本次题目处理已达到总时限，自首次开始运行起，之后等待计入。", "This question preparation run reached its total time limit, counted from the first start, including later waits. ")
+        ? tx(locale, "本次题目处理已达到总时限，纯本机排队不计时，等待服务商重试计入。", "This question preparation run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. ")
         : tx(locale, "本次已达到有效处理时限，排队不计时。", "This run reached its active processing limit, excluding queue time. "))
         + tx(locale, "已保存的题干、参考答案和评分标准会保留；可重试未完成部分，或人工核对并补齐。", "Saved question text, reference answers, and rubrics are retained. Retry unfinished work, or review and complete it manually."),
       actionLabel: tx(locale, "重试失败项", "Retry failed items"),
@@ -888,7 +888,7 @@ export function classifyRecoverableError(
         ? tx(locale, "本次识别已达到总时限", "This recognition run reached its total time limit")
         : tx(locale, "本次识别已达到处理时限", "This recognition run reached its processing limit"),
       description: (wallTime
-        ? tx(locale, "本次作答识别已达到总时限，自首次开始运行起，之后等待计入。", "This submission recognition run reached its total time limit, counted from the first start, including later waits. ")
+        ? tx(locale, "本次作答识别已达到总时限，纯本机排队不计时，等待服务商重试计入。", "This submission recognition run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. ")
         : tx(locale, "本次已达到有效处理时限，排队不计时。", "This run reached its active processing limit, excluding queue time. "))
         + tx(locale, "已完成的识别和结构化作答已保留；可重试失败项继续补充，也可人工继续处理，只补齐未完成内容。", "Completed recognition and structured answers are retained. Retry failed files to continue, or fill unfinished content manually."),
       actionLabel: tx(locale, "重试失败项", "Retry failed files"),
@@ -904,7 +904,7 @@ export function classifyRecoverableError(
         ? tx(locale, "本次批改已达到总时限", "This grading run reached its total time limit")
         : tx(locale, "本次批改已达到有效处理时限", "This grading run reached its active processing limit"),
       description: (wallTime
-        ? tx(locale, "本次批改已达到总时限，自首次开始运行起，之后等待计入。", "This grading run reached its total time limit, counted from the first start, including later waits. ")
+        ? tx(locale, "本次批改已达到总时限，纯本机排队不计时，等待服务商重试计入。", "This grading run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. ")
         : tx(locale, "本次已达到有效处理时限，排队不计时。", "This run reached its active processing limit, excluding queue time. "))
         + tx(locale, "已保存的批改结果会保留；可重试失败项，或人工核对并补齐分数。", "Saved grading results are retained. Retry failed items, or review and complete the scores manually."),
       actionLabel: tx(locale, "重试失败项", "Retry failed items"),
@@ -1236,7 +1236,7 @@ export function classifyRecoverableError(
 
   if (code === "operation_cancelled") {
     return { title: tx(locale, "本次运行已停止", "This run has stopped"),
-      description: tx(locale, "按原配置继续未完成部分，保留已保存结果，并按新的提交时间重新排队。未完成的模型请求可能再次计费。", "Continue unfinished work with saved settings and results, rejoining the queue with a new submission time. Unfinished model requests may be billed again."),
+      description: tx(locale, "按原配置继续未完成部分，保留已保存结果，并按新的提交时间重新排队。", "Continue unfinished work with saved settings and results, rejoining the queue with a new submission time."),
       actionLabel: tx(locale, "继续处理", "Continue processing"), actionKind: "retry", tone: "warning", technicalDetails };
   }
   if (code === "provider_zero_quota") {
@@ -1287,8 +1287,8 @@ export function classifyRecoverableError(
       title: tx(locale, "模型限额暂时不可用", "The model rate limit is temporarily unavailable"),
       description: tx(
         locale,
-        `服务商仍返回限流，本轮已停止，自动尝试最多 3 次。当前信息不足以确定是分钟限制还是日额度。可查看官网用量、切换模型，或按原配置重新排队；成功部分保留。${wait}`,
-        `The provider still reports a limit. This run has stopped after at most 3 automatic attempts. The response does not identify a minute or daily limit. Check usage, switch models, or rejoin the queue with the same settings; saved results are kept.${wait}`,
+        `服务商仍返回限流，本轮已停止。当前信息不足以确定是分钟限制还是日额度。可查看官网用量、切换模型，或按原配置重新排队；成功部分保留。${wait}`,
+        `The provider still reports a limit and this run has stopped. The response does not identify a minute or daily limit. Check usage, switch models, or rejoin the queue with the same settings; saved results are kept.${wait}`,
       ),
       actionLabel: tx(locale, "重新尝试", "Try again"),
       actionKind: "retry",

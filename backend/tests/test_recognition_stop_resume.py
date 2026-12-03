@@ -128,7 +128,7 @@ async def test_submissions_stop_then_continue_or_start_from_saved_configuration(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inflight", [False, True])
-async def test_questions_stop_preserves_saved_results_and_requires_inflight_ack(monkeypatch, inflight):
+async def test_questions_stop_resumes_without_ack_and_preserves_saved_results(monkeypatch, inflight):
     owner, task = _seed_task()
     _, first, _ = await _queue_question_preparation(owner, task, source_text="1. First.\n2. Second.")
     calls, routes = [], []
@@ -143,16 +143,10 @@ async def test_questions_stop_preserves_saved_results_and_requires_inflight_ack(
     assert task_facade.get_task(task_id=task, owner_id=owner)["status"] == "problems_paused"
     request = task_preparation.RetryQuestionPreparationRequest(expected_workflow_revision=revision,
         recognition_provider_id="replacement-byok", use_current_configuration=True)
-    async def retry():
-        return await task_preparation.retry_question_preparation(task_id=task, job_id=first["job_id"],
-            request=request, background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner),
-            registry=registry)
-    if inflight:
-        rejected = await retry()
-        assert rejected.status_code == 409
-        assert "provider_submit_uncertain" in rejected.body.decode()
-        request.acknowledge_possible_duplicate_call = True
-    job = assert_started(await retry())
+    response = await task_preparation.retry_question_preparation(
+        task_id=task, job_id=first["job_id"], request=request,
+        background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
+    job = assert_started(response)
     routes.clear()
     _install_incremental_preparer(monkeypatch, calls, question_count=2, generation_routes=routes)
     await task_preparation.run_durable_question_preparation(_claim(owner, job, "finish"))
@@ -163,7 +157,7 @@ async def test_questions_stop_preserves_saved_results_and_requires_inflight_ack(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("from_configuration", [False, True])
-async def test_submissions_stopped_during_ocr_requires_ack_then_starts(from_configuration):
+async def test_submissions_stopped_during_ocr_start_without_ack(from_configuration):
     owner, task = _seed_task(with_question=True)
     first = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
         filename="answer.txt", content=b"answer", content_type="text/plain", registry=_Registry(),
@@ -174,21 +168,17 @@ async def test_submissions_stopped_during_ocr_requires_ack_then_starts(from_conf
         record = session.get(flows.WorkflowOperationRecord, job)
         record.checkpoint = {**(record.checkpoint or {}), "ocr_inflight_source_id": "source-1"}
     revision = stop(owner, task, job)
-    async def restart(ack):
-        if from_configuration:
-            return await tasks.parse_submissions_endpoint(task_id=task, file=None,
-                stored_file_id=operation.payload["input_file_id"], identity_mode="filename", roster_file=None,
-                recognition_provider_id="test-provider", replace_confirmed=False,
-                expected_workflow_revision=revision, acknowledge_possible_duplicate_call=ack,
-                background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=_Registry())
-        return await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=job,
-            request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=revision,
-                acknowledge_possible_duplicate_call=ack), background_tasks=_BackgroundTasks(),
+    if from_configuration:
+        response = await tasks.parse_submissions_endpoint(task_id=task, file=None,
+            stored_file_id=operation.payload["input_file_id"], identity_mode="filename", roster_file=None,
+            recognition_provider_id="test-provider", replace_confirmed=False,
+            expected_workflow_revision=revision,
+            background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=_Registry())
+    else:
+        response = await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=job,
+            request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=revision), background_tasks=_BackgroundTasks(),
             current=SimpleNamespace(id=owner), registry=_Registry())
-    rejected = await restart(False)
-    assert rejected.status_code == 409
-    assert "provider_submit_uncertain" in rejected.body.decode()
-    assert assert_started(await restart(True)) != job
+    assert assert_started(response) != job
 
 
 @pytest.mark.asyncio

@@ -20,7 +20,7 @@ export function TaskExecutionStatus({ taskId, jobId, onChanged }: {
     const zh = locale === "zh-CN";
     return <div className="mb-5 rounded-lg border bg-card p-4" role="status">
       <p className="font-medium">{zh ? "本次运行已停止" : "This run has stopped"}</p>
-      <p className="my-2 text-sm text-muted-foreground">{zh ? "按原配置继续处理，保留已保存结果，并按新的提交时间重新排队。未完成的模型请求可能再次计费。" : "Continue with saved settings and results, rejoining the queue with a new submission time. Unfinished model requests may be billed again."}</p>
+      <p className="my-2 text-sm text-muted-foreground">{zh ? "按原配置继续处理，保留已保存结果，并按新的提交时间重新排队。" : "Continue with saved settings and results, rejoining the queue with a new submission time."}</p>
       <Button disabled={resuming} onClick={async () => {
         if (busy.current || !taskId || !query.data) return;
         busy.current = true; setResuming(true); setError(false);

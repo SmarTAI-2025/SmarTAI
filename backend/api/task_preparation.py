@@ -1584,6 +1584,8 @@ async def _start_question_preparation(
     retry_source_contract: Mapping[str, Any] | None = None,
     acknowledged_restart_from: str | None = None,
     retry_origin_id: str | None = None,
+    automatic_recovery_attempt: int = 0,
+    continuation_checkpoint: dict | None = None,
     use_current_configuration: bool = False,
     manual_saved_sources: dict | None = None,
 ):
@@ -1820,6 +1822,7 @@ async def _start_question_preparation(
         operation_payload = {
             "question_preparation_version": 2,
             **({"retry_origin_id": inherited_from} if inherited_from else {}),
+            **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
             **({"model_retry_origin": model_retry_origin} if model_retry_origin else {}),
             **({"acknowledged_restart_from": restart_origin} if restart_origin else {}),
             "contract_version": 1,
@@ -1863,6 +1866,7 @@ async def _start_question_preparation(
                 operation_payload=operation_payload,
                 initial_checkpoint_stage="sources_validated",
                 initial_checkpoint={
+                    **(continuation_checkpoint or {}),
                     "contract_version": 1,
                     "incremental_version": 1,
                     "preparation_counts": {"questions": 0, "stems": 0, "reference_answers": 0, "rubrics": 0},
@@ -2023,6 +2027,10 @@ async def retry_question_preparation(
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Retry the failed generation stage from its durable prepared sources."""
+    return await _retry_question_preparation(task_id, job_id, request, background_tasks, current, registry)
+
+
+async def _retry_question_preparation(task_id, job_id, request, background_tasks, current, registry, *, automatic=False):
     try:
         workflow = workflow_repository.get_live_workflow(
             task_id, owner_id=current.id
@@ -2049,11 +2057,6 @@ async def retry_question_preparation(
                 or []
             )
         )
-        if submission_uncertain and not request.acknowledge_possible_duplicate_call:
-            raise InvalidTransition(
-                "The provider submission state must be verified before retry.",
-                code="provider_submit_uncertain",
-            )
         if workflow.workflow_revision != request.expected_workflow_revision:
             raise VersionConflict(
                 "The task changed before question preparation retry.",
@@ -2115,6 +2118,7 @@ async def retry_question_preparation(
                 "The failed question-preparation input is unavailable.",
                 code="question_preparation_retry_source_unavailable",
             )
+        from backend.services.workflow_deadlines import continuation_checkpoint
         response = await _start_question_preparation(
             task_id=task_id,
             request=retry_request,
@@ -2125,6 +2129,8 @@ async def retry_question_preparation(
             input_workflow_revision=original_input_revision,
             retry_source_contract=payload,
             retry_origin_id=failed.id,
+            automatic_recovery_attempt=(failed.payload or {}).get("automatic_recovery_attempt", 0) + 1 if automatic else 0,
+            continuation_checkpoint=continuation_checkpoint(failed) if automatic else None,
             use_current_configuration=request.use_current_configuration,
             # Acknowledged uncertainty starts a distinct operation, preserving the
             # original evidence and never weakening automatic replay protection.
@@ -2948,6 +2954,7 @@ async def preflight_material_import(
             "recognition_stored_file_id": descriptor.get("recognition_stored_file_id"),
             "source_authority": "uploaded_material",
             "preparation_started_at": current_budget().request_started_at,
+            "preparation_active_seconds": current_budget().elapsed,
         }
         draft = workflow_repository.update_operation(
             draft.id,
@@ -3086,6 +3093,7 @@ async def start_material_import(
                 "base_workflow_revision": claim_base_revision,
                 "provider_id": provider_id,
                 "preparation_started_at": payload.get("preparation_started_at"),
+                "preparation_active_seconds": payload.get("preparation_active_seconds"),
             }, expires_at=time.time() + task_facade._OPERATION_PUBLICATION_TTL_SECONDS,
             initial_status="preparing",
         )

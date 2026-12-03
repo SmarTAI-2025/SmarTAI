@@ -77,8 +77,8 @@ class TestGatewayErrorClassification:
         exc = ProviderRequestError("provider_rate_limited", status_code=429)
         assert isinstance(_classify_exception(exc), RateLimitError)
 
-    @pytest.mark.parametrize("hint,stopped", [(45, False), (120, True)])
-    def test_relay_503_retry_after_is_honored_within_wait_budget(self, hint, stopped):
+    @pytest.mark.parametrize("hint", [45, 120, 300])
+    def test_relay_503_retry_after_is_honored_until_attempts_are_exhausted(self, hint):
         exc = ProviderRequestError(
             "provider_upstream_unavailable", status_code=503, retry_after=hint
         )
@@ -89,7 +89,11 @@ class TestGatewayErrorClassification:
                                 attempt_number=1, idle_for=0)
         state.upcoming_sleep = _retry_wait(state)
         assert state.upcoming_sleep == hint
-        assert _retry_stop(state) is stopped
+        assert not _retry_stop(state)
+        state.attempt_number = 3
+        assert not _retry_stop(state)
+        state.attempt_number = 4
+        assert _retry_stop(state)
 
     def test_plain_500_stays_generic_transient(self):
         # 500 may be a durable app bug — keep the short 3-attempt policy.

@@ -62,7 +62,7 @@ export function TaskExecutionControls({ taskId, state, progress, onChanged, show
     </Button>
     {confirming && <UnsavedChangesDialog
       title={zh ? "停止本次运行？" : "Stop this run?"}
-      description={zh ? "保留配置、原文件和已保存结果。已发出的模型请求可能仍会计费。继续处理时按新的提交时间重新排队。" : "Settings, original files and saved results are kept. Requests already sent may still be billed. Continuing rejoins the queue with a new submission time."}
+      description={zh ? "保留配置、原文件和已保存结果。继续处理时按新的提交时间重新排队。" : "Settings, original files and saved results are kept. Continuing rejoins the queue with a new submission time."}
       stayLabel={zh ? "继续等待" : "Keep waiting"}
       leaveLabel={stopping ? (zh ? "正在停止…" : "Stopping…") : (zh ? "停止运行" : "Stop run")}
       saving={stopping} onStay={() => { if (!stopping) setConfirming(false); }} onLeave={() => void stop()}

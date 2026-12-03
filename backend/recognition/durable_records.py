@@ -17,6 +17,7 @@ RegionKey = Annotated[str, Field(min_length=1, max_length=512)]
 
 class RecognitionDispatchCheckpointV1(EvidenceModel):
     kind: Literal["locator", "initial", "empty_recovery", "patch"]
+    math_crop: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     identity_key: Digest
     region_keys: list[RegionKey] = Field(default_factory=list, max_length=24)
     requested_output_tokens: int = Field(strict=True, ge=1, le=32768)
@@ -28,6 +29,8 @@ class RecognitionDispatchCheckpointV1(EvidenceModel):
 
     @model_validator(mode="after")
     def valid_state(self):
+        if self.math_crop and (self.kind != "initial" or len(self.region_keys) != 1):
+            raise ValueError("a math crop requires a single initial region")
         if len(self.region_keys) != len(set(self.region_keys)):
             raise ValueError("duplicate region")
         if (self.kind == "locator") != (not self.region_keys):
@@ -84,12 +87,12 @@ def _elapsed(checkpoint, now):
 
 
 def authorize_dispatch(checkpoint, *, kind, identity_key, region_keys, max_output_tokens,
-                       policy, capabilities, now):
+                       policy, capabilities, now, math_crop=False):
     checkpoint = _copy(checkpoint)
     try:
         policy = RecognitionPolicyV1.model_validate(policy.model_dump(warnings=False))
         caps = EngineCapabilitiesV1.model_validate(capabilities.model_dump(warnings=False))
-        call = RecognitionDispatchCheckpointV1(kind=kind, identity_key=identity_key,
+        call = RecognitionDispatchCheckpointV1(math_crop=math_crop, kind=kind, identity_key=identity_key,
                                                region_keys=list(region_keys), requested_output_tokens=max_output_tokens)
     except (ValidationError, ValueError, TypeError, AttributeError):
         raise RecognitionError("recognition_request_invalid") from None

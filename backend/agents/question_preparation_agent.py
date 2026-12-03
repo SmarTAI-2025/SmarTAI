@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any, Dict, Iterable, List, Tuple
 import httpx
+from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.domain.confidence_policy import confidence_needs_attention, confidence_requires_review
 
 from backend.agents.ingest_agent import (
@@ -199,7 +200,7 @@ def provider_submission_is_uncertain(exc: BaseException) -> bool:
 
 
 class _SubmissionSafeProvider:
-    """Preserve unknown outcomes; only the bounded timeout policy may replay."""
+    """Preserve unknown outcomes and the shared retry budget for missing replies."""
 
     def __init__(self, provider: BaseProvider, *, reporter: ProgressReporter | None = None) -> None:
         self._provider = provider
@@ -219,6 +220,9 @@ class _SubmissionSafeProvider:
                 error = _ProviderSubmissionTimeoutError("provider_timeout")
                 error.submission_may_exist = _provider_submission_may_exist(exc)
                 raise error from exc
+            from backend.llm.request_timeouts import retryable_missing_response
+            if retryable_missing_response(exc):
+                raise  # The shared logical-call budget authorizes the next attempt.
             if _provider_submission_may_exist(exc):
                 raise _ProviderSubmissionUncertainError(
                     "provider_submit_uncertain"
@@ -362,7 +366,7 @@ async def generate_major_question_materials(
     async def run_unit(q_id: str) -> None:
         started = False
         try:
-            async with semaphore:
+            async with local_slot(semaphore):
                 await reporter.mark_question_generation_started(q_id)
                 started = True
                 if on_question_started is not None:
@@ -423,16 +427,16 @@ async def generate_major_question_materials(
                 )
 
     tasks = [
-        asyncio.create_task(run_unit(q_id))
+        create_work_task(run_unit(q_id))
         for q_id in question_ids
         if q_id not in results
     ]
     try:
-        await asyncio.gather(*tasks)
+        await gather_work(*tasks)
     except asyncio.CancelledError:
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await gather_work(*tasks, return_exceptions=True)
         raise
 
     if failures:

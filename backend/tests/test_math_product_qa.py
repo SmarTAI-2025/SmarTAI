@@ -211,7 +211,9 @@ def test_teacher_override_survives_failure_before_any_retry_result(case, monkeyp
     second = retry(case, "retry-before-failure")
     prepare(case, second)
     grades.mark_failed(second, worker_id="checkpoint-test", error_message="provider unavailable")
-    assert grades.list_results_for_run(second) == []
+    saved, = grades.list_results_for_run(second)
+    assert saved.q_id == "q1" and saved.ai_score is None
+    assert saved.effective_score == 9 and saved.teacher_review["confirmed"]
     if interpreter_changed:
         from backend.services import math_rubric_plan
         monkeypatch.setattr(math_rubric_plan, "INTERPRETATION_VERSION", "test-new-interpreter")

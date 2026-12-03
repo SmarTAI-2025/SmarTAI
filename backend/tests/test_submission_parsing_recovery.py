@@ -317,10 +317,7 @@ async def test_failed_only_keeps_successful_pages_but_configuration_restart_rere
             acknowledge_possible_duplicate_call=acknowledge, background_tasks=_BackgroundTasks(),
             current=SimpleNamespace(id=owner), registry=registry)
 
-    if failure_mode != "stopped":
-        refused = await restart(False)
-        assert refused.status_code == 409 and "provider_submit_uncertain" in refused.body.decode()
-    restarted = await restart(True)
+    restarted = await restart(failure_mode == "stopped")
     assert isinstance(restarted, dict), getattr(restarted, "body", restarted)
     assert restarted["status"] == "started"
     if failure_mode != "stopped":
@@ -415,19 +412,17 @@ async def test_page_failure_details_survive_worker_restart_and_retry_is_explicit
     from backend.services.submission_source_state import load_source_states
     assert load_source_states(persisted)[row["file_id"]]["page_diagnostics"] == diagnostics
 
-    args = dict(task_id=task, job_id=queued["job_id"], background_tasks=_BackgroundTasks(),
-                current=SimpleNamespace(id=owner), registry=_Registry())
-    denied = await tasks.retry_submission_recognition_endpoint(**args,
-        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"]))
-    assert denied.status_code == 409
-    assert json.loads(denied.body)["error"]["code"] == "provider_submit_uncertain"
-    assert reads == [None]
-    retried = await tasks.retry_submission_recognition_endpoint(**args,
-        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"],
-                                                       acknowledge_possible_duplicate_call=True))
-    assert isinstance(retried, dict), json.loads(retried.body)
-    await finish(retried["job_id"])
-    assert reads == [None, f"{retried['job_id']}:1"]
+    from backend.services.workflow_worker import _recover_missing_responses
+    monkeypatch.setattr("backend.llm.registry.get_scoped_expert_registry", lambda _: _Registry())
+    for attempt in range(1, 4):
+        await _recover_missing_responses({"submission_recognition"}, 10)
+        workflow = workflow_repository.get_workflow(task, owner_id=owner)
+        recovered = workflow_repository.get_operation(workflow.active_job_id, owner_id=owner)
+        assert recovered.payload["automatic_recovery_attempt"] == attempt
+        await finish(recovered.id)
+    await _recover_missing_responses({"submission_recognition"}, 10)
+    assert workflow_repository.get_workflow(task, owner_id=owner).active_job_id is None
+    assert len(reads) == 4
     after = task_facade.get_task(task_id=task, owner_id=owner)
     assert after["status"] == "error"  # another failure still cannot escape into review
     assert next(row for row in after["submission_sources"] if row["file_name"] == "student.txt")["page_diagnostics"] == diagnostics

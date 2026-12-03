@@ -159,7 +159,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   }),
   question_preparation_wall_time_limit_reached: (locale) => ({
     title: tx(locale, "本次题目处理已达到总时限", "This question preparation run reached its total time limit"),
-    description: tx(locale, "本次题目处理已达到总时限，自首次开始运行起，之后等待计入；已保存的题干、参考答案和评分标准会保留。", "This question preparation run reached its total time limit, counted from the first start, including later waits. Saved question text, reference answers, and rubrics are retained."),
+    description: tx(locale, "本次题目处理已达到总时限，纯本机排队不计时，等待服务商重试计入；已保存的题干、参考答案和评分标准会保留。", "This question preparation run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. Saved question text, reference answers, and rubrics are retained."),
     nextStep: tx(locale, "可重试未完成部分，或人工核对并补齐。", "Retry unfinished work, or review and complete it manually."),
   }),
   submission_time_limit_reached: (locale) => ({
@@ -169,7 +169,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   }),
   submission_wall_time_limit_reached: (locale) => ({
     title: tx(locale, "本次识别已达到总时限", "This recognition run reached its total time limit"),
-    description: tx(locale, "本次作答识别已达到总时限，自首次开始运行起，之后等待计入；已完成的识别和结构化作答已保留。", "This submission recognition run reached its total time limit, counted from the first start, including later waits. Completed recognition and structured answers are retained."),
+    description: tx(locale, "本次作答识别已达到总时限，纯本机排队不计时，等待服务商重试计入；已完成的识别和结构化作答已保留。", "This submission recognition run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. Completed recognition and structured answers are retained."),
     nextStep: tx(locale, "重试失败项可继续补充未完成内容；也可选择人工继续处理，核对已有作答并补齐其余内容。", "Retry failed files to complete unfinished content, or continue manually to review saved answers and fill the gaps."),
   }),
   grading_time_limit_reached: (locale) => ({
@@ -179,12 +179,12 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   }),
   grading_wall_time_limit_reached: (locale) => ({
     title: tx(locale, "本次批改已达到总时限", "This grading run reached its total time limit"),
-    description: tx(locale, "本次批改已达到总时限，自首次开始运行起，之后等待计入；已保存的批改结果会保留。", "This grading run reached its total time limit, counted from the first start, including later waits. Saved grading results are retained."),
+    description: tx(locale, "本次批改已达到总时限，纯本机排队不计时，等待服务商重试计入；已保存的批改结果会保留。", "This grading run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. Saved grading results are retained."),
     nextStep: tx(locale, "可重试失败项，或人工核对并补齐分数。", "Retry failed items, or review and complete the scores manually."),
   }),
   knowledge_wall_time_limit_reached: (locale) => ({
     title: tx(locale, "资料库处理超时", "Course-library processing timed out"),
-    description: tx(locale, "已达到总时限，已完成内容会保留。", "The total time limit was reached; completed content is retained."),
+    description: tx(locale, "已达到总时限，纯本机排队不计时，等待服务商重试计入。已完成内容会保留。", "This run reached its total time limit, excluding time spent only in local queues and including waits before provider retries. Completed content is retained."),
   }),
   operation_cancelled: (locale) => ({
     title: tx(locale, "已手动暂停，尚未完成识别", "Manually paused before recognition completed"),
@@ -448,7 +448,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   provider_permission_denied: (locale, source) => providerCopy(locale, source, "模型账号没有服务权限", "The model account lacks service permission", "在对应服务商控制台检查模型或识别服务权限，或更换有权限的凭据后重试。", "Check model or recognition service access in the provider console, or switch to authorized credentials and retry."),
   provider_quota_exceeded: (locale, source) => providerCopy(locale, source, "服务商余额或额度已用完", "Provider credits or quota exhausted", "在对应服务商控制台检查余额与额度；恢复后重试，或切换模型。", "Check credits and quota in the provider console, then retry after recovery or switch models."),
   provider_unavailable: (locale, source) => providerCopy(locale, source, "OCR 服务暂时不可用", "The OCR service is temporarily unavailable", "请稍后重试。", "Please try again later."),
-  provider_submit_uncertain: (locale, source) => providerCopy(locale, source, "识别未完成，重试需确认", "Recognition did not complete; confirm before retrying", "上次调用是否完成尚不确定，再次调用可能重复消耗额度。", "It is unclear whether the previous call completed. Calling again may use quota twice."),
+  provider_submit_uncertain: (locale, source) => providerCopy(locale, source, "尚未收到识别结果", "No recognition result received", "已保留原文件和已完成的识别结果。", "The source and completed recognition results are retained."),
   provider_task_failed: (locale, source) => providerCopy(locale, source, "OCR 服务端任务失败", "The provider-side OCR task failed", "检查文件格式和百度服务状态后重试。", "Check the file format and Baidu service status, then retry."),
   provider_request_failed: (locale, source) => providerCopy(locale, source, "OCR 请求失败", "The OCR request failed", "检查 BYOK、网络与服务状态后重试；系统没有改用其他模型。", "Check BYOK, network, and provider status, then retry. No alternate model was used."),
   provider_download_url_rejected: (locale, source) => providerCopy(locale, source, "OCR 结果下载地址未通过安全校验", "The OCR result URL failed security validation", "暂时无法获取识别结果，请联系管理员。", "Unable to retrieve recognition results. Contact your administrator."),

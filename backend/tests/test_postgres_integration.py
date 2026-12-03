@@ -237,7 +237,7 @@ def test_postgres_task_identity_migration_preserves_existing_results(pg_database
     from alembic.config import Config
     from backend.db.session import get_engine, session_scope
     from backend.db.models import UserRecord
-    from backend.tests.test_task_student_identities import _seed_legacy_imports, _business_snapshot
+    from backend.tests.test_task_student_identities import _business_snapshot, _legacy_business_columns, _seed_legacy_imports
     from backend.api.analytics import _load_facts
 
     config = Config("alembic.ini")
@@ -246,10 +246,11 @@ def test_postgres_task_identity_migration_preserves_existing_results(pg_database
     # Seed with the current ORM before restoring the historical schema.
     command.downgrade(config, "0026_image_capability")
     engine = get_engine()
-    before = _business_snapshot(engine)
+    columns = _legacy_business_columns(engine)
+    before = _business_snapshot(engine, columns)
     assert len(before["grade_results"]) == 3
     command.upgrade(config, "head")
-    assert _business_snapshot(engine) == before
+    assert _business_snapshot(engine, columns) == before
     with engine.connect() as connection:
         assert connection.exec_driver_sql("SELECT COUNT(*) FROM submission_answers WHERE answer_key != id OR answer_key IS NULL").scalar_one() == 0
     removable, protected, real = [student.id for student in seeded["students"]]
@@ -260,9 +261,9 @@ def test_postgres_task_identity_migration_preserves_existing_results(pg_database
         owner = session.scalar(select(UserRecord.id).where(UserRecord.role == "teacher"))
     assert _load_facts(seeded["task_id"], owner).student_names[removable] == seeded["students"][0].username
     command.downgrade(config, "0026_image_capability")
-    assert _business_snapshot(engine) == before
+    assert _business_snapshot(engine, columns) == before
     command.upgrade(config, "head")
-    assert _business_snapshot(engine) == before
+    assert _business_snapshot(engine, columns) == before
 
 
 @pytest.mark.parametrize("editor", [False, True])

@@ -281,11 +281,11 @@ class GradingCheckpoints:
             raise CheckpointWriteError("question_checkpoint_failed") from exc
 
 
-def persist_paused_results(session, run):
+def persist_paused_results(session, run, *, only_saved=False):
     """Build review rows from durable checkpoints under the run lock.
 
-    Used by stop, interrupted-run recovery and manual handoff. Completed
-    immutable results are untouched. A pair with no valid score stays ungraded.
+    A stop or manual handoff also needs rows for ungraded pairs. A generic
+    failure only materializes saved work for the teacher's progress view.
     """
     from backend.agents.multi_expert import (
         _expert_to_correction, _is_successful_expert, _project_programming_result, _weighted_average_fallback,
@@ -320,6 +320,8 @@ def persist_paused_results(session, run):
     inherited = {(item["submission_revision_id"], item["question_id"]): item
                  for item in manifest.get("reused_results", [])
                  if item.get("q_id") not in math_qids or item.get("q_id") in plans}
+    if only_saved and not (saved or inherited or manifest.get("teacher_review_overrides")):
+        return
     samples = [(provider, index) for provider in config.selected_provider_ids
                for index in (range(1, config.multi_sample_n + 1)
                    if len(config.selected_provider_ids) == 1 and config.multi_sample_n > 1 else [0])]
@@ -358,6 +360,14 @@ def persist_paused_results(session, run):
                     score=0, max_score=question.max_score, confidence=0,
                     comment="尚未完成批改", error_kind="not_completed" if failed else "operation_cancelled"))
             successes = [item for item in experts if _is_successful_expert(item)]
+            preserved = inherited.get(pair)
+            if uses_math_grading(question.type) and question.q_id not in question_plans:
+                preserved = None
+            review = (preserved or {}).get("teacher_review") or matching_teacher_review(
+                manifest, student_id=frozen.student_id, revision_id=frozen.submission_revision_id,
+                question=question)
+            if only_saved and not (successes or preserved or review):
+                continue
             if successes:
                 problem = ProblemInfo(q_id=question.q_id, number=question.number, type=question.type,
                                       stem=question.stem, criterion=question.criterion, max_score=question.max_score)
@@ -384,9 +394,6 @@ def persist_paused_results(session, run):
                 *(["partial_experts"] if successes and len(successes) < len(experts) else [])]))
             result = correction_to_result(run_id=run.id, revision_id=frozen.submission_revision_id,
                 question=question, student_id=frozen.student_id, correction=correction)
-            preserved = inherited.get(pair)
-            if uses_math_grading(question.type) and question.q_id not in question_plans:
-                preserved = None
             if preserved:
                 from backend.domain.education import GradeResultDTO
                 result = GradeResultDTO.model_validate(preserved)
@@ -401,9 +408,6 @@ def persist_paused_results(session, run):
                 initial_review_reasons=result.initial_review_reasons, result_status=result.result_status,
                 created_at=now, updated_at=now)
             session.add(record)
-            review = (result.teacher_review if preserved else None) or matching_teacher_review(
-                manifest, student_id=frozen.student_id, revision_id=frozen.submission_revision_id,
-                question=question)
             if review:
                 from backend.db.models import TeacherReviewRecord
                 repository._apply_teacher_review_state(record, review["new_score"], review.get("confirmed"))

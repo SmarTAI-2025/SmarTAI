@@ -232,16 +232,15 @@ describe("ProblemRecognitionProgressPage recovery", () => {
     }));
   });
 
-  it("requires explicit acknowledgement before restarting uncertain provider work", async () => {
+  it("restarts uncertain work once on the teacher retry action", async () => {
     snapshot.error = "provider_submit_uncertain";
     render(<MemoryRouter initialEntries={["/tasks/question-task/problems/progress"]}><Routes>
       <Route path="/tasks/:taskId/problems/progress" element={<ProblemRecognitionProgressPage />} />
     </Routes></MemoryRouter>);
     const restart = screen.getByRole("button", { name: "重试失败项" });
-    expect(restart).toBeDisabled();
-    fireEvent.click(restart);
+    expect(restart).toBeEnabled();
     expect(retryMutateAsync).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.queryByRole("checkbox")).toBeNull();
     fireEvent.click(restart);
     await waitFor(() => expect(retryMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
       jobId: "failed-question-job", acknowledgePossibleDuplicateCall: true,

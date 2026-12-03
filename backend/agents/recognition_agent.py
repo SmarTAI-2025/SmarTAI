@@ -291,7 +291,7 @@ class RecognitionAgent:
                 ), engine=capabilities, policy=policy)
                 batch = await read_image_plan(source_bytes, authorized_owner_id=authorized_owner_id, source=source,
                                              plan=plan, engine=self.engine, capacity=self.capacity, progress=self.progress, budget=budget,
-                                             local_reader=local_reader, call_session=call_session)
+                                             local_reader=local_reader, call_session=call_session, math_admission=self.repair_admission)
             else:
                 start = min(request.pages) if request.pages else request.search_start_page
                 # Explicit page reads do not need to inspect the remaining document.
@@ -361,7 +361,7 @@ class RecognitionAgent:
                     ), engine=capabilities, policy=policy)
                     batch = await read_pdf_plan(source_bytes, authorized_owner_id=authorized_owner_id, source=source,
                                                plan=plan, engine=self.engine, capacity=self.capacity, progress=self.progress, budget=budget,
-                                               local_reader=local_reader, call_session=call_session)
+                                               local_reader=local_reader, call_session=call_session, math_admission=self.repair_admission)
         except (RecognitionError, PdfEvidenceError) as exc:
             stops.append(exc.code)
         if batch:

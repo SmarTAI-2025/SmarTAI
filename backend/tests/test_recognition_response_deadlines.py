@@ -451,7 +451,7 @@ async def test_real_reader_retains_unknown_responses_but_settles_proved_no_conne
         service, request, data, _ = runner(tmp_path)
         request = new_policy(request, engine)
         result = await run(service, request, data, engine)
-    assert len(posts) == {"connect_recovered": 2, "connect_error": 3, "connect_timeout": 3, "read_timeout": 3}.get(failure, 1)
+    assert len(posts) == {"connect_recovered": 2, "connect_error": 4, "connect_timeout": 4, "read_timeout": 4}.get(failure, 1)
     assert result.status != "needs_review" if failure == "connect_recovered" else result.status == "needs_review"
     persisted = workflow_repository.get_operation(result.operation_id, owner_id=request.source.owner_id)
     checkpoint = persisted.checkpoint["calls"]

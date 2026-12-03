@@ -550,8 +550,6 @@ async def parse_submissions_endpoint(
             task_facade.require_current_submission_pipeline(failed.payload)
             if (failed.error_code == "provider_submit_uncertain" or (failed.checkpoint or {}).get("ocr_inflight_source_id")
                     or (failed.checkpoint or {}).get("structure_inflight")):
-                if not acknowledge_possible_duplicate_call:
-                    raise InvalidTransition("A repeated model call may be billed.", code="provider_submit_uncertain")
                 restart_origin = f"{failed.id}:{failed.attempt}"
             elif failed.error_code == "operation_cancelled" and acknowledge_possible_duplicate_call:
                 # A stopped vision call keeps its pending marker in the child
@@ -649,6 +647,10 @@ async def retry_submission_recognition_endpoint(
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Retry a failed recognition job from its durable original upload."""
+    return await _retry_submission_recognition(task_id, job_id, request, background_tasks, current, registry)
+
+
+async def _retry_submission_recognition(task_id, job_id, request, background_tasks, current, registry, *, automatic=False):
     try:
         workflow = workflow_repository.get_live_workflow(
             task_id, owner_id=current.id
@@ -668,8 +670,6 @@ async def retry_submission_recognition_endpoint(
             raise InvalidTransition("Only the latest failed input can be retried.", code="submission_retry_not_available")
         uncertain = failed.error_code == "provider_submit_uncertain" or bool(
             (failed.checkpoint or {}).get("ocr_inflight_source_id") or (failed.checkpoint or {}).get("structure_inflight"))
-        if uncertain and not request.acknowledge_possible_duplicate_call:
-            raise InvalidTransition("A repeated model call may be billed.", code="provider_submit_uncertain")
         retry = task_facade.load_submission_retry_upload(
             task_id=task_id,
             owner_id=current.id,
@@ -689,6 +689,7 @@ async def retry_submission_recognition_endpoint(
             recognition_provider_id=request.recognition_provider_id,
             replace_confirmed=retry["replace_confirmed"] or legacy_partial,
             retry_from=retry["retry_from"],
+            automatic_recovery_attempt=(failed.payload or {}).get("automatic_recovery_attempt", 0) + 1 if automatic else 0,
             acknowledged_restart_from=(f"{failed.id}:{failed.attempt}" if uncertain or
                 (failed.error_code == "operation_cancelled" and request.acknowledge_possible_duplicate_call) else None),
             expected_workflow_revision=request.expected_workflow_revision,

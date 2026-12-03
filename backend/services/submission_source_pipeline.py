@@ -9,6 +9,7 @@ from typing import Awaitable, Callable
 
 from fastapi.concurrency import run_in_threadpool
 
+from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.db import source_outcome_repository, workflow_repository
 from backend.db.file_repository import (
     StoredFile,
@@ -881,7 +882,7 @@ async def prepare_submission_sources(
     async def read_source(index, raw):
         nonlocal lease_error
         try:
-            async with gate:
+            async with local_slot(gate):
                 check_lease()
                 await prepare_one(index, raw)
         except LeaseLost as exc:
@@ -890,12 +891,12 @@ async def prepare_submission_sources(
             if lease_error is None:
                 lease_error = exc
             raise
-    tasks = [asyncio.create_task(read_source(index, raw)) for index, raw in enumerate(raw_sources)]
+    tasks = [create_work_task(read_source(index, raw)) for index, raw in enumerate(raw_sources)]
     try:
-        await asyncio.gather(*tasks)
+        await gather_work(*tasks)
     finally:
         for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await gather_work(*tasks, return_exceptions=True)
     return sorted(prepared, key=lambda source: positions[source.source_id])

@@ -37,9 +37,11 @@ class _Bucket:
 
 @dataclass
 class _Episode:
+    refused_at: float
     until: float
     buckets: list[_Bucket]
     concurrency_hint: int | None
+    window_seconds: float
     recovered: bool = False
 
 
@@ -47,6 +49,7 @@ class _Episode:
 class _Run:
     episodes: deque[_Episode] = field(default_factory=lambda: deque(maxlen=3))
     last_until: float = 0.0
+    last_refusal: float | None = None
     threshold: int = 2
 
 
@@ -120,9 +123,15 @@ class AdaptiveAdmission:
         if started_at < stats.last_until:
             return
         stats.last_until = until
-        buckets = [b for t, b in self.buckets.items() if now - 60 < t <= now]
+        # Short provider cooldowns can produce distinct refusals less than a
+        # minute apart. Count accepted admissions once per observed window,
+        # including its cooling time when estimating sustainable throughput.
+        start = max(now - 60, stats.last_refusal) if stats.last_refusal is not None else now - 60
+        stats.last_refusal = now
+        window_seconds = max(1.0, now - start)
+        buckets = [b for t, b in self.buckets.items() if start < t <= now]
         hint = active if active > 1 and not any(b.succeeded for b in buckets) else None
-        stats.episodes.append(_Episode(until, buckets, hint))
+        stats.episodes.append(_Episode(now, until, buckets, hint, window_seconds))
         if self.probing and self.safe is not None:
             self.interval, self.concurrency = self.safe
             self.probing = self.probe_allowed = False
@@ -145,7 +154,7 @@ class AdaptiveAdmission:
             self.axis, self.upper = "concurrency", float(min(hints))
             self.concurrency = max(1, min(self.concurrency - 1, int(self.upper) - 1))
         else:
-            count = median(sum(b.succeeded for b in e.buckets) for e in evidence)
+            count = median(60 * sum(b.succeeded for b in e.buckets) / e.window_seconds for e in evidence)
             rate = 60.0 / self.interval
             self.axis, self.upper = "rate", min(rate, count) if count else rate
             candidate = min(.9 * rate, .9 * count) if count else .8 * rate
@@ -167,9 +176,11 @@ class AdaptiveAdmission:
         stats = self.runs.get(run)
         before = self.adjustments
         if stats is not None:
-            for episode in stats.episodes:
-                if started_at >= episode.until:
-                    episode.recovered = True
+            for episode in reversed(stats.episodes):
+                if started_at >= episode.refused_at:
+                    if started_at >= episode.until:
+                        episode.recovered = True
+                    break
             self._recalibrate(stats)
         if started_at < self.cooldown_until or before != self.adjustments:
             return  # This response used the previous parameters.

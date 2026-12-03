@@ -403,7 +403,7 @@ def _problem_label(problem: Mapping[str, Any]) -> str:
 
 
 def _natural_key(value: str) -> List[Any]:
-    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", value)]
+    return [int(part) if part.isdecimal() else part.casefold() for part in re.split(r"(\d+)", value)]
 
 
 def _timestamp(value: Any) -> str:
