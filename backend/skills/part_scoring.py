@@ -5,7 +5,7 @@ from fractions import Fraction
 import re
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field, StrictBool
+from pydantic import BeforeValidator, Field, StrictBool, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from backend.models import ScoreAward, ScoreDeduction, StepScore
@@ -13,12 +13,23 @@ from backend.services.math_source_evidence import SourceMatch, match_source_quot
 from backend.services.part_rubric import Frozen, Key, Text
 
 
+_LINE_SEPARATOR = re.compile(r"\s*[,，;；]\s*|\s+(?=student:)")
+_ERROR_SOURCE_HELP = (
+    "For follow_through, prefer error_step_id when a missed step identifies the origin. Otherwise cite "
+    "a single original student:N line or a unique verbatim excerpt "
+    "of the diagnosed earlier error. Use the same source in the missed step's evidence. "
+    "Do not use the question, a paraphrase, or the later dependent calculation as the origin."
+)
+
+
 class StepDecision(Frozen):
     id: Key
     outcome: Literal["earned", "missed", "follow_through"]
     evidence: str = Field(max_length=4000)
     reason: Text
-    error_source: str = Field(default="", max_length=4000)
+    error_source: str = Field(default="", max_length=4000, description=_ERROR_SOURCE_HELP)
+    error_step_id: Key | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="For follow_through, the frozen ID of the missed step whose single original student passage caused this later result. Set error_source empty when using this ID alone.")
 
 
 class ErrorEvent(Frozen):
@@ -27,7 +38,7 @@ class ErrorEvent(Frozen):
     evidence: Text
     reason: Text = Field(description="Student-facing error detail: identify the exact false statement, invalid operation or omitted obligation, and explain why it is wrong or incomplete. Never use a generic label such as 'Independent error 1'.")
     # The originating wrong step or missing target, not a generated error ID.
-    origin_quote: Text
+    origin_quote: Text = Field(description="One exact student:N line for a wrong statement, question:N for an omitted obligation, or a unique verbatim source excerpt. Put the mathematical explanation in reason.")
     target_id: Key | None = None
 
 
@@ -70,12 +81,46 @@ class PartDecision(_PartReading):
     goal_findings: SkipJsonSchema[tuple[GoalFinding, ...]] = Field(default=(), max_length=100, exclude_if=lambda v: not v)
 
 
+    @field_validator("steps")
+    @classmethod
+    def combine_earned_line_evidence(cls, steps):
+        """One award can cite several agreeing readings. Every cited line must still resolve at settlement."""
+        groups = {}
+        for step in steps:
+            groups.setdefault(step.id, []).append(step)
+        if len(groups) == len(steps):
+            return steps
+        combined = []
+        for group in groups.values():
+            first = group[0]
+            if len(group) == 1:
+                combined.append(first)
+                continue
+            if any(step.outcome != "earned" or step.error_source or step.error_step_id for step in group):
+                return steps
+            citations = [_LINE_SEPARATOR.split(step.evidence.strip()) for step in group]
+            # Repeating the entire reading adds no corroborating source.
+            if len({frozenset(addresses) for addresses in citations}) == 1:
+                return steps
+            lines = [line for addresses in citations for line in addresses]
+            if not all(re.fullmatch(r"student:[1-9]\d*", line) for line in lines):
+                return steps
+            evidence = ", ".join(dict.fromkeys(lines))
+            reason = "\n".join(dict.fromkeys(step.reason for step in group))
+            if len(evidence) > 4000 or len(reason) > 12000:
+                return steps
+            combined.append(StepDecision(id=first.id, outcome="earned", evidence=evidence, reason=reason))
+        return tuple(combined)
+
+
 class ProofInference(Frozen):
     evidence: str = Field(max_length=4000, description="Student line IDs for the actual premises and subsequent conclusion, if present.")
     reasoning: Text = Field(description="Derive the conclusion from those premises, or identify the actual wrong operation or additional argument needed.")
     result: Literal["written", "entailed", "wrong", "gap", "follow_through"]
     step_ids: tuple[Key, ...] = Field(min_length=1, max_length=100, description="All frozen goals decided by this inference.")
-    error_source: str = Field(default="", max_length=4000)
+    error_source: str = Field(default="", max_length=4000, description=_ERROR_SOURCE_HELP)
+    error_step_id: Key | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="For follow_through, the frozen ID of the missed step whose single original student passage caused this later result. Set error_source empty when using this ID alone.")
 
 
 class ProofReading(_PartReading):
@@ -91,7 +136,7 @@ def _proof_decision(value):
     outcomes = {"written": "earned", "entailed": "earned", "wrong": "missed",
                 "gap": "missed", "follow_through": "follow_through"}
     steps = [StepDecision(id=step_id, outcome=outcomes[link.result], evidence=link.evidence,
-                          reason=link.reasoning, error_source=link.error_source)
+                          reason=link.reasoning, error_source=link.error_source, error_step_id=link.error_step_id)
              for link in reading.inferences for step_id in dict.fromkeys(link.step_ids)]
     if reading.goal_findings:
         if steps or reading.method not in {"reference", "minor_variant"}:
@@ -172,7 +217,9 @@ A fixed alternative score needs no invented errors. Never charge an alternative 
 step unique to the reference method. Distinguish a genuinely different strategy from a change
 in notation or order; grade a minor_variant using the main rubric.
 Use step IDs with earned/missed/follow_through for points; do not report numeric awards.
-For follow-through, cite the diagnosed missed step's origin in error_source and the later dependent work in evidence.
+For follow-through, identify the diagnosed missed step by error_step_id if its evidence locates one original
+student passage. Otherwise cite the originating student line or verbatim excerpt in error_source.
+In either case cite distinct later dependent work in evidence. Never use the question as the student's error.
 If both are on one line, use the same unique verbatim excerpt for the missed evidence and error_source,
 then cite a separate, later verbatim excerpt for the dependent step.
 For a target_item deduction, use target_id from part.answer_refs to identify the affected target.
@@ -229,7 +276,7 @@ def _supporting_spans(answer, fragment, catalog):
     if not fragment.startswith("student:"):
         match = match_source_quote(answer, fragment)
         return (match,) if match else ()
-    span_ids = re.split(r"\s*[,，;；]\s*|\s+(?=student:)", fragment.strip())
+    span_ids = _LINE_SEPARATOR.split(fragment)
     spans = []
     for key in span_ids:
         if key not in catalog:
@@ -464,14 +511,47 @@ def settle_parts(rules, decisions, answer, question, *, require_specific_reasons
                 credit = _amount(step.total_pts)
                 if awarded.outcome == "follow_through":
                     origin = _student_span(answer, awarded.error_source)
+                    if awarded.error_step_id is not None:
+                        missed = actual.get(awarded.error_step_id)
+                        origins = support(missed.evidence) if missed and missed.outcome == "missed" else ()
+                        if len(origins) != 1 or (awarded.error_source and
+                                (not origin or _span_identity(origin) != _span_identity(origins[0]))):
+                            if missed is None:
+                                code = "follow_through_unknown_step"
+                            elif missed.outcome != "missed":
+                                code = "follow_through_step_not_missed"
+                            elif not origins:
+                                code = "follow_through_step_unlocated"
+                            elif len(origins) > 1:
+                                code = "follow_through_step_ambiguous"
+                            else:
+                                code = "follow_through_step_source_conflict"
+                            raise PartScoringError(code,
+                                f"{step.id}: error_step_id must name a missed step in this part with one "
+                                "located student passage. If error_source is supplied it must identify that same passage.")
+                        origin = origins[0]
                     origin_id = _span_identity(origin) if origin else None
                     # A citation can repeat its premise alongside the later work.
                     downstream = [span for span in support(awarded.evidence) if _span_identity(span) != origin_id]
                     if (not origin or origin_id not in verified_errors or not downstream
                             or origin.end > min(span.start for span in downstream)):
+                        if not origin:
+                            code = "follow_through_origin_not_located"
+                            detail = "error_source does not locate one original student passage."
+                        elif origin_id not in verified_errors:
+                            code = "follow_through_origin_not_diagnosed"
+                            detail = "error_source resolves, but no diagnosed error has that source."
+                        else:
+                            code = "follow_through_dependency_not_later"
+                            detail = "The cited dependent work is not distinct and later than the diagnosed error."
+                        addressed_errors = [key for key, (text, start, end) in catalog.items()
+                                           if _span_identity(SourceMatch(text, start, end, "exact")) in verified_errors]
                         raise PartScoringError(
-                            "follow_through_origin",
-                            f"{step.id}: cite a distinct earlier error and the sound dependent work. "
+                            code,
+                            f"{step.id}: {detail} Verified error line IDs: {addressed_errors[:12]}. "
+                            "If a missed step cites one original passage, use its ID in error_step_id with error_source empty. "
+                            "Select an origin only if the later work actually depends on it. "
+                            "For follow-through cite a distinct earlier error and the sound dependent work. "
                             "On one line, quote the same erroneous excerpt in the missed step and error_source, "
                             "then quote only the later dependent work in this step's evidence."
                         )
