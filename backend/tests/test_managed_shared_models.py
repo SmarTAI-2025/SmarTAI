@@ -183,6 +183,15 @@ def test_ephemeral_writes_on_native_and_compatible_messages(protocol, usage_fiel
     assert facts["cache_write_tokens_details"] == {"ttl_5m_tokens": 1, "ttl_1h_tokens": 2}
 
 
+def test_disagreeing_cache_write_counts_cannot_be_settled():
+    details = {"cached_tokens": 4, "cache_creation_input_tokens": 2, "cache_write_tokens": 3,
+               "cache_creation": {"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2}}
+    body = {"model": "m", "usage": {"prompt_tokens": 13, "completion_tokens": 5, "total_tokens": 18,
+            "prompt_tokens_details": details}}
+    with pytest.raises(ModelQuotaError, match="shared_pool_usage_unavailable"):
+        normalized_usage("openai_chat_completions", body, "m", PRICE)
+
+
 def test_gemini_tier_includes_cached_prompt_and_reasoning_in_the_thresholds():
     tier = {**PRICE, "max_input_tokens": 32, "max_output_tokens": 16}
     tariff = {**PRICE, "input_rate": 1000, "context_tiers": [tier]}

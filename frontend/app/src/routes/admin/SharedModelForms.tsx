@@ -77,7 +77,8 @@ function RateInputs({ prefix, existing, wire }: { prefix: string; existing?: Tar
           defaultValue={displayRate(existing?.[name])} />
       </label>)}
     </div>
-    <details open={!!(Object.keys(values ?? {}).length || existing?.request_fee_nano_usd) || undefined}>
+    <details open={!!(Object.keys(values ?? {}).length || existing?.request_fee_nano_usd) || undefined}
+      onInvalid={event => { event.currentTarget.open = true; }}>
       <summary className="cursor-pointer text-sm text-primary">{visibleLifetimes.length ? "缓存写入时长与按次费用" : "按次费用"}</summary>
       <div className="mt-2 grid gap-3 sm:grid-cols-2">
         {visibleLifetimes.map(([lifetime, label]) => <label className="grid gap-1" key={lifetime}>
