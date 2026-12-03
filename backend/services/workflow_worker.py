@@ -288,14 +288,14 @@ OperationHandler = Callable[[LeasedOperation], Awaitable[None]]
 async def _recover_missing_responses(operation_types, limit):
     """Publish a new fenced attempt from the frozen input, also after restart."""
     from backend.api import task_preparation, tasks
-    from backend.services import task_facade
+    from backend.llm.registry import get_scoped_expert_registry
     from backend.state import get_user_store
 
     for op in workflow_repository.pending_provider_recoveries(operation_types, limit):
         user = get_user_store().get(op.owner_id)
         state = "source_unavailable"
         if user and user.is_active and not user.is_read_only:
-            registry = task_facade._registry_for_owner(op.owner_id)
+            registry = get_scoped_expert_registry(user)
             values = dict(expected_workflow_revision=op.workflow_revision,
                           recognition_provider_id=(op.payload or {}).get("recognition_provider_id"))
             if op.operation_type == "question_preparation":

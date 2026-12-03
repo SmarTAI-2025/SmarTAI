@@ -43,11 +43,11 @@ async def test_exhausted_timeout_parser_is_not_replayed_and_old_revision_remains
     args = upload_args(student, assignment, provider, registry)
     with pytest.raises(ValidationError):
         await submissions.submit_student_file_with_ocr(**args)
-    assert provider.ainvoke.await_count == 3
+    assert provider.ainvoke.await_count == 4
     with pytest.raises(ValidationError) as error:
         await submissions.submit_student_file_with_ocr(**args)
     assert error.value.code == "provider_submit_uncertain"
-    assert provider.ainvoke.await_count == 3
+    assert provider.ainvoke.await_count == 4
     assert submission_repository.get_submission_for_student(assignment, student_id=student).current_revision_id == previous.id
 
 

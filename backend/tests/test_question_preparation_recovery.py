@@ -1253,7 +1253,7 @@ async def test_worker_recovers_uncertain_restart_and_preserves_original_evidence
     )
     workflow = workflow_repository.get_workflow(task_id, owner_id=owner_id)
     from backend.services.workflow_worker import _recover_missing_responses
-    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _owner: _RecoveryRegistry())
+    monkeypatch.setattr("backend.llm.registry.get_scoped_expert_registry", lambda _user: _RecoveryRegistry())
     await _recover_missing_responses({"question_preparation"}, 10)
     resumed = workflow_repository.get_workflow(task_id, owner_id=owner_id)
     assert resumed.active_job_id and resumed.active_job_id != first.operation_id
@@ -1935,7 +1935,7 @@ async def test_automatic_continuation_keeps_original_thirty_minute_clock(monkeyp
     monkeypatch.setattr(deadlines, "SUBMISSION_WALL_SECONDS", 1800)
     owner, task = _seed_task(with_question=kind == "submission_recognition")
     registry = _RecoveryRegistry()
-    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
+    monkeypatch.setattr("backend.llm.registry.get_scoped_expert_registry", lambda _: registry)
     if kind == "question_preparation":
         _, started, _ = await _queue_question_preparation(owner, task)
     else:

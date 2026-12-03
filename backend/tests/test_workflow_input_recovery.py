@@ -121,15 +121,11 @@ async def test_saved_roster_reused_and_new_roster_overrides_it(replace_roster):
 
 
 @pytest.mark.asyncio
-async def test_uncertain_submission_requires_explicit_ack_and_creates_distinct_intent():
+async def test_uncertain_submission_creates_distinct_intent_without_ack():
     owner, task = _seed_task(with_question=True)
     queued, _ = queue_submission(owner, task)
     workflow = fail(owner, task, queued, "provider_submit_uncertain")
     request = tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=workflow.workflow_revision)
-    refused = await tasks.retry_submission_recognition_endpoint(task, queued["job_id"], request, BackgroundTasks(), SimpleNamespace(id=owner), _Registry())
-    assert refused.status_code == 409
-    assert "provider_submit_uncertain" in refused.body.decode()
-    request.acknowledge_possible_duplicate_call = True
     restarted = await tasks.retry_submission_recognition_endpoint(task, queued["job_id"], request, BackgroundTasks(), SimpleNamespace(id=owner), _Registry())
     assert restarted["status"] == "started" and restarted["job_id"] != queued["job_id"]
     assert workflow_repository.get_operation(queued["job_id"], owner_id=owner).status == "error"

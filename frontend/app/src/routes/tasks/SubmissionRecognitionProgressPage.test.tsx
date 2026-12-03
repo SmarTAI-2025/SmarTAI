@@ -124,7 +124,8 @@ describe("submission recognition completion", () => {
     progress = { provider_failures: [{ code: "provider_upstream_unavailable", http_status: 503 }] };
     show();
     expect(screen.getByRole("heading", { name: "模型服务暂时不可用" })).toBeInTheDocument();
-    expect(screen.getByText(/HTTP 503/)).toHaveTextContent("计费尚无法确认");
+    expect(screen.getByText(/HTTP 503/)).toHaveTextContent("原文件和已保存的结果均已保留");
+    expect(screen.queryByText(/计费/)).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
   });

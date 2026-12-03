@@ -66,9 +66,9 @@ def test_connection_establishment_failure_does_not_claim_possible_paid_submissio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("attempts", "uncertain"), [
-    (("connect", "connect", "connect"), False),
-    (("read", "read", "read"), True),
-    (("read", "connect", "connect"), True),
+    (("connect",) * 4, False),
+    (("read",) * 4, True),
+    (("read", "connect", "connect", "connect"), True),
 ])
 async def test_ocr_connection_failure_is_retryable_but_response_timeout_is_uncertain(monkeypatch, attempts, uncertain):
     import httpx

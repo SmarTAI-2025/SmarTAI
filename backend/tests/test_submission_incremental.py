@@ -411,15 +411,9 @@ async def test_one_question_is_durable_before_next_question_finishes(monkeypatch
                                 expected_revision=before["workflow_revision"])
     else:
         resumed = True
-        denied = await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=queued["job_id"],
-            request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"]),
-            background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
-        assert denied.status_code == 409
-        assert json.loads(denied.body)["error"]["code"] == "provider_submit_uncertain"
         assert len(calls) == 2
         retry = await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=queued["job_id"],
-            request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"],
-                acknowledge_possible_duplicate_call=True), background_tasks=_BackgroundTasks(),
+            request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"]), background_tasks=_BackgroundTasks(),
             current=SimpleNamespace(id=owner), registry=registry)
         await task_facade.run_durable_submission_recognition(_claim(owner, retry["job_id"]))
     after = task_facade.get_task(task_id=task, owner_id=owner)
@@ -913,7 +907,8 @@ async def test_closed_answer_is_saved_before_later_ocr_and_is_not_invalidated_by
 
 
 @pytest.mark.asyncio
-async def test_unknown_structure_request_keeps_retry_guard_and_independent_question_survives(monkeypatch):
+@pytest.mark.parametrize("manual_handoff", [False, True])
+async def test_unknown_structure_request_preserves_independent_answer(monkeypatch, manual_handoff):
     from backend.llm.providers import ProviderRequestError
     from backend.llm.request_timeouts import current_response_scope
     owner, task = _seed_task()
@@ -925,7 +920,7 @@ async def test_unknown_structure_request_keeps_retry_guard_and_independent_quest
         q_id = _questions(messages)[0]["q_id"]
         calls.append(q_id)
         async def response():
-            if q_id == "q1":
+            if q_id == "q1" and calls.count("q1") == 1:
                 raise ProviderRequestError("provider_upstream_unavailable", status_code=503)
             return _response(q_id, "Saved " + q_id)
         return await current_response_scope().run_response(response)
@@ -936,18 +931,26 @@ async def test_unknown_structure_request_keeps_retry_guard_and_independent_quest
     row = workflow_repository.get_operation(queued["job_id"], owner_id=owner)
     assert row.error_code == "provider_submit_uncertain" and sorted(calls) == ["q1", "q2"]
     before = task_facade.get_task(task_id=task, owner_id=owner)
-    denied = await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=queued["job_id"],
-        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"]),
-        background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
-    assert denied.status_code == 409 and len(calls) == 2
-    assert json.loads(denied.body)["error"]["code"] == "provider_submit_uncertain"
-    await continue_manually(task_id=task, owner_id=owner, job_id=queued["job_id"],
-                            expected_revision=before["workflow_revision"])
+    if manual_handoff:
+        await continue_manually(task_id=task, owner_id=owner, job_id=row.id,
+                                expected_revision=before["workflow_revision"])
+    else:
+        retry = await tasks.retry_submission_recognition_endpoint(
+            task_id=task, job_id=row.id,
+            request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"]),
+            background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
+        assert retry["status"] == "started" and len(calls) == 2
+        await task_facade.run_durable_submission_recognition(_claim(owner, retry["job_id"]))
     answers = {answer["q_id"]: answer for answer in task_facade.get_task(task_id=task, owner_id=owner)
                ["student_data"]["S1"]["stu_ans"]}
     assert answers["q2"]["content"] == "Saved q2" and not answers["q2"]["flag"]
-    assert answers["q1"]["content"] == "" and "recognition_manual_pending" in answers["q1"]["flag"]
-    assert len(calls) == 2
+    if manual_handoff:
+        assert answers["q1"]["content"] == "" and "recognition_manual_pending" in answers["q1"]["flag"]
+        assert calls.count("q1") == 1
+    else:
+        assert answers["q1"]["content"] == "Saved q1" and not answers["q1"]["flag"]
+        assert calls.count("q1") == 2
+    assert calls.count("q2") == 1
 
 
 @pytest.mark.asyncio
