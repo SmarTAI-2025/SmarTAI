@@ -365,9 +365,14 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
 
 
 async def run(operation: LeasedOperation) -> None:
-    if operation.checkpoint_data.get("edit_model_started"):
-        raise InvalidTransition("The interrupted edit may already have used the model.", code="provider_submit_uncertain")
     workflow, question = await run_in_threadpool(_load_edit, operation)
+    if operation.checkpoint_data.get("edit_model_started"):
+        retries = operation.checkpoint_data.get("automatic_recovery_attempt", 0)
+        if retries >= 3:
+            raise InvalidTransition("No model result was received.", code="provider_unavailable")
+        await operation.checkpoint(stage="generating_question_edit", checkpoint={
+            **operation.checkpoint_data, "automatic_recovery_attempt": retries + 1,
+        })
     field = operation.payload.get("field", "stem")
     patch = {field: operation.payload[field]}
     reporter = ProgressReporter(operation.operation_id, total_questions=1)

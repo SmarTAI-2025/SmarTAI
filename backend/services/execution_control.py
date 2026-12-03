@@ -40,6 +40,7 @@ class _RateWait:
 class _RateCycle:
     gate: float
     until: float
+    hinted: bool = False
     extra_used: bool = False
 
 
@@ -68,6 +69,8 @@ class ExecutionControl:
     stopped: bool = False
     rate_cycles: dict[str, _RateCycles] = field(default_factory=dict)
     configuration_failures: dict[str, tuple[str, int]] = field(default_factory=dict)
+    operation_type: str | None = None
+    transport_limit_reached: bool = False
 
     def record_configuration_result(self, provider, code: str | None = None) -> None:
         """Three consecutive matching configuration refusals stop this run only.
@@ -91,11 +94,11 @@ class ExecutionControl:
         state = self.rate_cycles.setdefault(provider_key(provider), _RateCycles())
         state.pending[started_at] += 1
 
-    def rate_limited(self, provider, *, started_at: float, until: float) -> None:
+    def rate_limited(self, provider, *, started_at: float, until: float, hinted: bool = False) -> None:
         state = self.rate_cycles.setdefault(provider_key(provider), _RateCycles())
         if started_at >= state.until:
             state.recovery_gate = min(state.recovery_gate, until)
-            state.cycles.append(_RateCycle(state.until, until))
+            state.cycles.append(_RateCycle(state.until, until, hinted=hinted))
         state.until = max(state.until, until)
         self._settle_cycles(provider, state)
 
@@ -128,7 +131,7 @@ class ExecutionControl:
             if any(cycle.gate <= start < cycle.until for start in state.pending):
                 break
             state.failures += 1
-            if state.failures >= 3 and not cycle.extra_used:
+            if state.failures >= (4 if cycle.hinted else 3) and not cycle.extra_used:
                 if state.extra_remaining:
                     state.extra_remaining -= 1
                     cycle.extra_used = True
@@ -263,11 +266,11 @@ def cancel_local(job_id: str) -> None:
 
 async def run_controlled(
     job_id: str, is_cancelled: Callable[[], bool], awaitable, *,
-    persist_progress=None, response_timeout_seconds: float | None = None,
+    persist_progress=None, response_timeout_seconds: float | None = None, operation_type: str | None = None,
 ):
     control = ExecutionControl(
         job_id, is_cancelled, asyncio.current_task(), persist_progress,
-        response_timeout_seconds=response_timeout_seconds,
+        response_timeout_seconds=response_timeout_seconds, operation_type=operation_type,
     )
     token = _current.set(control)
     _running[job_id] = control

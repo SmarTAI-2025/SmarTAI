@@ -93,7 +93,7 @@ describe("ProblemRecognitionProgressPage generation failure", () => {
     expect(screen.getByRole("button", { name: "人工继续处理" })).toBeVisible();
   });
 
-  it("shows the persisted failed page and refusal without enabling an unacknowledged retry", () => {
+  it("shows the persisted failed page and refusal while awaiting a model selection", () => {
     failureCode = "provider_submit_uncertain";
     generationProgress = { provider_failures: [{ code: "provider_recitation_blocked", pages: [8] }] };
     render(<MemoryRouter initialEntries={["/tasks/task-1/problems/progress"]}>
@@ -101,7 +101,7 @@ describe("ProblemRecognitionProgressPage generation failure", () => {
     </MemoryRouter>);
     expect(screen.getByText(/PDF 第 8 页/)).toHaveTextContent("RECITATION");
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
-    expect(screen.getByRole("checkbox", { name: "我了解可能再次计费，确认重试未完成的题目" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox")).toBeNull();
   });
   it("shows an observed 503 without overwriting it with generic billing copy", () => {
     failureCode = "provider_submit_uncertain";
@@ -125,7 +125,7 @@ describe("ProblemRecognitionProgressPage generation failure", () => {
 
   it.each([
     ["question_preparation_time_limit_reached", "本次题目处理已达到有效处理时限", "有效处理时限，排队不计时", "已达到有效处理时限"],
-    ["question_preparation_wall_time_limit_reached", "本次题目处理已达到总时限", "总时限，自首次开始运行起，之后等待计入", "已达到总时限"],
+    ["question_preparation_wall_time_limit_reached", "本次题目处理已达到总时限", "总时限，纯本机排队不计时，等待服务商重试计入", "已达到总时限"],
   ])("shows retained question results and existing recovery actions for %s", (code, title, timing, itemLabel) => {
     failureCode = code;
     generationProgress = { question_error_codes: { q2: code } };
@@ -157,7 +157,7 @@ describe("ProblemRecognitionProgressPage generation failure", () => {
       expect(screen.getByText(`${number} · 请求未返回结果`)).toBeInTheDocument();
     }
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
-    expect(screen.getByRole("checkbox", { name: "我了解可能再次计费，确认重试未完成的题目" })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox")).toBeNull();
   });
   it("shows the actual failed PDF page for a worker recitation error", () => {
     failureCode = "provider_recitation_blocked";

@@ -50,7 +50,6 @@ export function SubmissionRecognitionProgressPage() {
   const expertsQuery = useStageProviders();
   const [applyingModel, setApplyingModel] = useState(false);
   const [providerChoice, setProviderChoice] = useState<{ taskId: string | undefined; id: string } | null>(null);
-  const [acknowledgedJobId, setAcknowledgedJobId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const retrying = useRef(false);
   const [openingManual, setOpeningManual] = useState(false);
@@ -79,12 +78,10 @@ export function SubmissionRecognitionProgressPage() {
   }
   async function retry() {
     if (applyingModel || requiresReupload || retrying.current || retryRecognition.isPending || !taskId || !taskState || !failedJobId || !providerId) return;
-    if (uncertain && acknowledgedJobId !== failedJobId) return;
     retrying.current = true; setRetryError(null);
     try {
       await retryRecognition.mutateAsync({ taskId, jobId: failedJobId, recognitionProviderId: providerId,
         expectedWorkflowRevision: taskState.workflow_revision, acknowledgePossibleDuplicateCall: uncertain || taskState.status === "submissions_paused" || taskState.error === "operation_cancelled" });
-      setAcknowledgedJobId(null);
       await Promise.all([taskQuery.refetch(), progressQuery.refetch()]);
     } catch (error) { setRetryError(error); }
     finally { retrying.current = false; }
@@ -167,7 +164,6 @@ export function SubmissionRecognitionProgressPage() {
       <ProgressPageFrame title={paused ? t("submissionProgressTitle") : locale === "en-US" ? "Submission recognition did not complete" : "作答识别未完成"} returnState={{ imageRecoveryModel: providerId }}>
         <>
           {retryModelSelect}
-          {uncertain && failedJobId ? <label className="mb-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={acknowledgedJobId === failedJobId} disabled={retryRecognition.isPending} onChange={(event) => setAcknowledgedJobId(event.target.checked ? failedJobId : null)} />{locale === "zh-CN" ? "我了解上次请求可能已计费，确认重试可能再次消耗额度" : "I understand the previous call may have been billed and retrying may incur additional charges"}</label> : null}
           {paused && !retryError && !info.retryUnavailable && !requiresReupload ? <TaskPausedState status="submissions_paused" onContinue={() => void retry()}
             onManual={failedJobId ? () => void continueManually() : undefined}
             busy={retryRecognition.isPending || manualRecognition.isPending || openingManual || refreshing} manualBusy={openingManual} disabled={applyingModel || !failedJobId || !providerId} /> : <RecoverableActionState
@@ -175,7 +171,7 @@ export function SubmissionRecognitionProgressPage() {
             locale={locale}
             usageContext={{ providerIds: [providerId], providers: expertsQuery.data ?? [] }}
             className="min-h-[300px]"
-            workflowRecovery={{ retry: { onClick: () => void retry(), busy: retryRecognition.isPending || refreshing, disabled: applyingModel || openingManual || !failedJobId || !providerId || (uncertain && acknowledgedJobId !== failedJobId) }, configurationHref: `/tasks/${taskId}/submissions/upload`, configurationState: { imageRecoveryModel: providerId } }}
+            workflowRecovery={{ retry: { onClick: () => void retry(), busy: retryRecognition.isPending || refreshing, disabled: applyingModel || openingManual || !failedJobId || !providerId }, configurationHref: `/tasks/${taskId}/submissions/upload`, configurationState: { imageRecoveryModel: providerId } }}
             additionalActions={[...(failedJobId && !info.retryUnavailable ? [{ label: openingManual ? (locale === "zh-CN" ? "正在打开…" : "Opening…") : (locale === "zh-CN" ? "人工继续处理" : "Continue manually"), onClick: () => void continueManually(), busy: openingManual || manualRecognition.isPending, disabled: retryRecognition.isPending || refreshing }] : []), { label: t("submissionProgressRefresh"), onClick: () => void refresh(), busy: retryRecognition.isPending || refreshing, disabled: openingManual }]}
           />}
           {!paused && <SubmissionSourceOutcomePanel

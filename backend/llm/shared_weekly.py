@@ -64,6 +64,6 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
         except _UpstreamCreditExhausted:
             mark_upstream_exhausted(route)
             scope = current_response_scope()
-            if scope and (scope.submission_may_exist or scope.had_uncertain_timeout):
+            if scope and (scope.submission_may_exist or scope.had_uncertain_attempt):
                 raise
             rejected_ids.add(route.id)

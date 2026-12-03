@@ -46,8 +46,8 @@ class ResponseDeadlineScope:
         self.attempt_count = 0
         self.submission_may_exist = False
         self.last_attempt_rejected = False
-        self.had_uncertain_timeout = False
-        self._timeout_retry_authorized = False
+        self.had_uncertain_attempt = False
+        self._uncertain_retry_authorized = False
         self._authorized = False
         self._reserved = False
 
@@ -67,7 +67,7 @@ class ResponseDeadlineScope:
         try:
             async with deadline:
                 from backend.services.submission_work_budget import wait_for_admission
-                return await wait_for_admission(awaitable)
+                return await wait_for_admission(awaitable, queued=False)
         except TimeoutError as exc:
             if not deadline.expired():
                 raise
@@ -90,7 +90,7 @@ class ResponseDeadlineScope:
     ) -> T:
         from backend.llm.providers import ProviderRequestError
         if self.submission_may_exist and not (
-            self._timeout_retry_authorized or self.last_attempt_rejected
+            self._uncertain_retry_authorized or self.last_attempt_rejected
         ):
             raise ProviderRequestError("provider_submit_uncertain")
         from backend.services.submission_work_budget import current_budget
@@ -120,7 +120,7 @@ class ResponseDeadlineScope:
                     self.on_send()
                 self._reserved = True
             self.attempt_count += 1
-            self._timeout_retry_authorized = False
+            self._uncertain_retry_authorized = False
             self.submission_may_exist = True
             self.last_attempt_rejected = False
             deadline = asyncio.timeout(seconds)
@@ -141,13 +141,58 @@ class ResponseDeadlineScope:
     def rejected(self) -> None:
         """Called only with evidence of rejection or failure before connection."""
         # A later rejection cannot disprove an earlier timed-out submission.
-        self.submission_may_exist = self.had_uncertain_timeout
+        self.submission_may_exist = self.had_uncertain_attempt
         self.last_attempt_rejected = True
 
-    def authorize_timeout_retry(self) -> None:
+    def authorize_uncertain_retry(self) -> None:
         """Permit one bounded retry without clearing uncertain-submission evidence."""
-        self.had_uncertain_timeout |= self.submission_may_exist
-        self._timeout_retry_authorized = True
+        self.had_uncertain_attempt |= self.submission_may_exist
+        self._uncertain_retry_authorized = True
+
+
+def retryable_missing_response(exc: BaseException) -> str | None:
+    """Only a current, dispatched business model request may be replayed."""
+    import httpx
+    import httpx2
+    from fastapi import HTTPException
+    from backend.domain.errors import DomainError
+    from backend.llm.provider_errors import upstream_http_status
+    from backend.services.execution_control import current_execution
+    from backend.services.submission_work_budget import current_budget
+    from backend.services.workflow_deadlines import QUESTION_TYPES
+
+    control = current_execution()
+    scope = current_response_scope()
+    if control is None:
+        # Synchronous source preflight uses the question stage clock without a
+        # worker. Only a confirmed dispatch in that ongoing read can be replayed.
+        budget = current_budget()
+        if scope is None or budget is None or budget.operation_type not in QUESTION_TYPES:
+            return None
+    elif control.operation_type not in QUESTION_TYPES | {"submission_recognition", "grading"}:
+        return None
+    if scope is not None and (not scope.ever_started or not scope.submission_may_exist or scope.last_attempt_rejected):
+        return None
+    from backend.llm.providers import ProviderRequestError
+
+    status = upstream_http_status(exc)
+    transport_failure = False
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (DomainError, HTTPException)) or getattr(exc, "retryable", True) is False:
+            return None
+        if isinstance(exc, ProviderRequestError) and exc.code not in {
+            "provider_upstream_unavailable", "provider_request_failed", "provider_unreachable",
+        }:
+            return None
+        if isinstance(exc, (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError,
+                            httpx2.ReadError, httpx2.WriteError, httpx2.RemoteProtocolError)):
+            transport_failure = True
+        exc = exc.__cause__
+    if status is not None:
+        return "provider_upstream_unavailable" if status in {502, 503} else None
+    return "provider_unreachable" if transport_failure else None
 
 
 def is_response_timeout(exc: BaseException) -> bool:

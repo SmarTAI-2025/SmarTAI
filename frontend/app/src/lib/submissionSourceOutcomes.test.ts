@@ -75,7 +75,7 @@ describe("submission source reason copy", () => {
     {
       code: "question_preparation_wall_time_limit_reached",
       title: ["本次题目处理已达到总时限", "This question preparation run reached its total time limit"],
-      duration: ["总时限，自首次开始运行起，之后等待计入", "total time limit, counted from the first start, including later waits"],
+      duration: ["总时限，纯本机排队不计时，等待服务商重试计入", "total time limit, excluding time spent only in local queues and including waits before provider retries"],
       saved: ["已保存的题干、参考答案和评分标准会保留", "Saved question text, reference answers, and rubrics are retained"],
       nextStep: ["可重试未完成部分，或人工核对并补齐。", "Retry unfinished work, or review and complete it manually."],
     },
@@ -89,7 +89,7 @@ describe("submission source reason copy", () => {
     {
       code: "grading_wall_time_limit_reached",
       title: ["本次批改已达到总时限", "This grading run reached its total time limit"],
-      duration: ["总时限，自首次开始运行起，之后等待计入", "total time limit, counted from the first start, including later waits"],
+      duration: ["总时限，纯本机排队不计时，等待服务商重试计入", "total time limit, excluding time spent only in local queues and including waits before provider retries"],
       saved: ["已保存的批改结果会保留", "Saved grading results are retained"],
       nextStep: ["可重试失败项，或人工核对并补齐分数。", "Retry failed items, or review and complete the scores manually."],
     },
@@ -119,10 +119,10 @@ describe("submission source reason copy", () => {
     expect(JSON.stringify(copy)).not.toMatch(/管理员|administrator/);
   });
 
-  it.each(["zh-CN", "en-US"] as const)("explains the total deadline counted from the first start, including later waits (%s)", locale => {
+  it.each(["zh-CN", "en-US"] as const)("explains the total deadline excluding time spent only in local queues and including waits before provider retries (%s)", locale => {
     const item = source({ reason_code: "submission_wall_time_limit_reached" });
     const copy = getSubmissionSourceReasonCopy(item, locale);
-    expect(copy.description).toContain(locale === "zh-CN" ? "总时限，自首次开始运行起，之后等待计入" : "total time limit, counted from the first start, including later waits");
+    expect(copy.description).toContain(locale === "zh-CN" ? "总时限，纯本机排队不计时，等待服务商重试计入" : "total time limit, excluding time spent only in local queues and including waits before provider retries");
     expect(copy.description).toContain(locale === "zh-CN" ? "结构化作答已保留" : "structured answers are retained");
     expect(copy.nextStep).toContain(locale === "zh-CN" ? "重试失败项" : "Retry failed files");
     expect(copy.nextStep).toContain(locale === "zh-CN" ? "人工继续处理" : "continue manually");
@@ -180,7 +180,7 @@ describe("submission source reason copy", () => {
     const error = { page: 2, error_code: "provider_upstream_unavailable" };
     expect(getSubmissionPageErrorLabel(item, error, "zh-CN")).toBe("第 2 页：模型服务暂时不可用");
     expect(getSubmissionPageErrorLabel(item, { ...error, status_code: 503 }, "en-US")).toBe("Page 2: The model service is temporarily unavailable (HTTP 503)");
-    expect(getSubmissionSourceReasonCopy(item, "zh-CN").nextStep).toContain("再次调用可能重复消耗额度");
+    expect(getSubmissionSourceReasonCopy(item, "zh-CN").nextStep).toContain("已保留原文件和已完成的识别结果");
     for (const status_code of [null, 0, 999, Number.NaN]) {
       expect(getSubmissionPageErrorLabel(item, { ...error, status_code }, "en-US")).not.toContain("HTTP");
     }
@@ -203,10 +203,8 @@ describe("submission source reason copy", () => {
     const label = getSubmissionPageErrorLabel(item, { page: 2, error_code: "provider_capacity_unavailable" }, locale);
 
     expect(label).toBe(locale === "zh-CN" ? "第 2 页：等待调用资源超时" : "Page 2: Timed out waiting for model capacity");
-    expect(locale === "zh-CN"
-      ? ["上次调用是否计费尚无法确认。重试可能再次消耗额度。", "上次调用是否完成尚不确定，再次调用可能重复消耗额度。"]
-      : ["The previous call’s billing status is unknown. Retrying may use additional quota.", "It is unclear whether the previous call completed. Calling again may use quota twice."]
-    ).toContain(getSubmissionSourceReasonCopy(item, locale).nextStep);
+    expect(getSubmissionSourceReasonCopy(item, locale).nextStep).toBe(locale === "zh-CN"
+      ? "已保留原文件和已完成的识别结果。" : "The source and completed recognition results are retained.");
   });
 
   it.each([

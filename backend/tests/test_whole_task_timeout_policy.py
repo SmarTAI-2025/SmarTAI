@@ -86,21 +86,28 @@ def test_knowledge_queue_is_free_but_batch_release_and_reclaim_keep_deadline():
 
 
 @pytest.mark.asyncio
-async def test_no_active_work_cutoff_or_periodic_timing_save(monkeypatch):
-    # Advance past the former active-work cap. The bookkeeping itself does not
-    # create another timer or task.
+async def test_only_charged_grading_time_reaches_the_limit_without_a_polling_task(monkeypatch):
+    from backend.domain.errors import DomainError
     from backend.services.submission_work_budget import active_work
-    original = asyncio.get_running_loop().time
-    offset = [0]
-    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: original() + offset[0])
+    loop = asyncio.get_running_loop()
+    original = loop.time
+    offset = 0
+    monkeypatch.setattr(loop, "time", lambda: original() + offset)
     before = asyncio.all_tasks()
-    async with limits.processing_budget("synthetic", kind="grading") as guard:
-        async with active_work():
-            offset[0] = 9001
-            await asyncio.sleep(0)
+
+    async def queue():
+        nonlocal offset
+        offset += 9001
+
+    with pytest.raises(DomainError, match="grading_wall_time_limit_reached"):
+        async with limits.processing_budget("synthetic", kind="grading") as guard:
+            await guard.wait(queue())
             guard.check()
-        assert not guard.exhausted.is_set()
-        assert asyncio.all_tasks() == before
+            async with active_work():
+                offset += limits.GRADING_WALL_SECONDS + 1
+                guard.check()
+    assert guard.exhausted.is_set()
+    assert asyncio.all_tasks() == before
 
 
 @pytest.mark.asyncio
@@ -117,7 +124,8 @@ async def test_knowledge_heartbeat_completion_race_and_lease_loss_do_not_stop_wo
         await tick.wait()
     proxy.sleep = sleep
     monkeypatch.setattr(ingestion, "asyncio", proxy)
-    def heartbeat(job):
+    def heartbeat(job, *, active_seconds):
+        assert active_seconds >= 0
         if lost:
             raise LeaseLost()
         finish.set()
@@ -136,6 +144,7 @@ async def test_knowledge_heartbeat_completion_race_and_lease_loss_do_not_stop_wo
         await asyncio.wait_for(started.wait(), 2)
         tick.set()
         assert await asyncio.wait_for(task, 2)
+        assert finish.is_set() == (not lost)
         assert stopped.is_set() and not task.cancelled() and task.cancelling() == 0
     finally:
         task.cancel()

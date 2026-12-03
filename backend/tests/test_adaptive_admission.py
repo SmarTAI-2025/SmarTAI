@@ -80,6 +80,35 @@ def test_concurrency_evidence_changes_slots_without_inventing_two_rpm():
     assert state.concurrency == 2 and not state.probing
 
 
+def test_short_recovery_windows_use_observed_traffic_and_persist_for_the_next_run():
+    state = AdaptiveAdmission(None, 1, 0, 0)
+    for start in (45, 55, 65, 75, 85, 95):
+        success(state, start)
+    state.started(99)
+    state.limited("same-run", now=100, started_at=99, until=120)
+    for start in (121, 125, 127):
+        success(state, start, duration=1)
+    state.started(129)
+    state.limited("same-run", now=130, started_at=129, until=150)
+    success(state, 151)
+    # Six successes in 60s, then three distinct successes in 30s.
+    profile = state.take_update()
+    assert profile["interval_seconds"] == pytest.approx(60 / 5.4)
+    assert profile["concurrency"] == 5
+    restored = AdaptiveAdmission(profile, 1, 0, 200)
+    assert restored.interval == state.interval and restored.concurrency == state.concurrency
+
+
+def test_one_success_after_two_failed_cooldowns_counts_as_one_recovery():
+    state = AdaptiveAdmission(None, 1, 0, 0)
+    for at in (100, 125):
+        state.started(at - 1)
+        state.limited("same-run", now=at, started_at=at - 1, until=at + 20)
+    success(state, 146)
+    assert [e.recovered for e in state.runs["same-run"].episodes] == [False, True]
+    assert state.adjustments == 0
+
+
 def test_unfinished_requests_are_not_counted_as_failures_or_precise_rpm():
     state = AdaptiveAdmission(None, 1, 0, 0)
     episode(state, 200)

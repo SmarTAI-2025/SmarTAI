@@ -61,6 +61,7 @@ class LeasedOperation:
         "_on_lease_lost",
         "_lease_lost",
         "_lease_deadline",
+        "work_clock",
     )
 
     def __init__(
@@ -76,6 +77,7 @@ class LeasedOperation:
         self._lease_seconds = lease_seconds
         self._on_lease_lost = on_lease_lost
         self._lease_lost = False
+        self.work_clock = None
         self._lease_deadline = float(operation.lease_expires_at or 0)
 
     # ─── Read-only operation snapshot ────────────────────────────────────
@@ -176,6 +178,7 @@ class LeasedOperation:
                 worker_id=self._worker_id,
                 lease_token=self._operation.lease_token,
                 lease_seconds=self._lease_seconds,
+                **({"active_seconds": self.work_clock.elapsed} if self.work_clock else {}),
             )
         except LeaseLost:
             self._lease_lost = True
@@ -213,6 +216,7 @@ class LeasedOperation:
                 expected_checkpoint_revision=self._operation.checkpoint_revision,
                 stage=stage,
                 checkpoint=checkpoint,
+                **({"active_seconds": self.work_clock.elapsed} if self.work_clock else {}),
                 artifact_refs=artifact_refs,
                 expected_lease_token=self._operation.lease_token,
             )
@@ -279,6 +283,30 @@ class LeasedOperation:
 
 
 OperationHandler = Callable[[LeasedOperation], Awaitable[None]]
+
+
+async def _recover_missing_responses(operation_types, limit):
+    """Publish a new fenced attempt from the frozen input, also after restart."""
+    from backend.api import task_preparation, tasks
+    from backend.services import task_facade
+    from backend.state import get_user_store
+
+    for op in workflow_repository.pending_provider_recoveries(operation_types, limit):
+        user = get_user_store().get(op.owner_id)
+        state = "source_unavailable"
+        if user and user.is_active and not user.is_read_only:
+            registry = task_facade._registry_for_owner(op.owner_id)
+            values = dict(expected_workflow_revision=op.workflow_revision,
+                          recognition_provider_id=(op.payload or {}).get("recognition_provider_id"))
+            if op.operation_type == "question_preparation":
+                recover = task_preparation._retry_question_preparation
+                request = task_preparation.RetryQuestionPreparationRequest(**values)
+            else:
+                recover = tasks._retry_submission_recognition
+                request = tasks.RetrySubmissionRecognitionRequest(**values)
+            response = await recover(op.assignment_id, op.id, request, None, user, registry, automatic=True)
+            state = "requeued" if isinstance(response, dict) and response.get("job_id") else "input_changed"
+        workflow_repository.finish_provider_recovery(op.id, op.owner_id, op.attempt, state)
 
 
 class WorkflowWorker:
@@ -409,6 +437,12 @@ class WorkflowWorker:
         if capacity <= 0:
             return 0
         limit = min(self._claim_batch_size, capacity)
+        recoverable = self._handlers.keys() & {"question_preparation", "submission_recognition"}
+        if recoverable:
+            try:
+                await _recover_missing_responses(recoverable, limit)
+            except Exception:
+                logger.exception("Could not reconcile unfinished provider requests")
         rows = workflow_repository.list_claimable_operations(
             tuple(self._handlers), limit=limit
         )
@@ -495,7 +529,7 @@ class WorkflowWorker:
                 from backend.services.workflow_deadlines import BUDGET_TYPES, operation_budget, run_owned_work
                 async with operation_budget(ctx), observe_recognition(ctx):
                     work = run_controlled(operation.id, is_cancelled, self._handlers[operation.operation_type](ctx),
-                                          persist_progress=ctx.update_progress)
+                                          persist_progress=ctx.update_progress, operation_type=operation.operation_type)
                     if operation.operation_type in BUDGET_TYPES:
                         await run_owned_work(work)
                     else:
