@@ -6,7 +6,7 @@ import { answerReviewNextBlocked } from "./reviewConfirmation";
 describe("OCR review labels", () => {
   it.each([
     ["unclear_text", "部分作答识别不清，建议对照原文件核对。"],
-    ["formula_crop_review", "公式的整页与裁图读数有分歧，裁图读数仅供参考，请对照原件核对。"],
+    ["formula_crop_review", "作答中的公式待核对，建议对照原文件。"],
     ["crossed_out_text_unclear", "部分划掉的文字识别不清，建议对照原文件核对。"],
     ["question_identifier_conflict", "请对照学生作答原文件，确认该题对应的题号。"],
   ])("shows only the specific %s suggestion in the queue and detail", (flag, label) => {
