@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GradingSetupPage } from "./GradingSetupPage";
@@ -8,7 +8,10 @@ import { DraftActions, DraftLeaveProvider } from "@/hooks/useDraftLeave";
 import { PageDraftSession } from "@/hooks/useDraftProtection";
 import { clearPageDrafts } from "@/lib/pageDraftStore";
 
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", async original => ({
+  ...await original<typeof import("@/api/hooks/byok")>(),
+  useByokConnections: () => ({ data: [] }),
+}));
 vi.mock("@/api/hooks/tasks", () => ({ useTask: () => ({ data: undefined }) }));
 
 vi.mock("@/api/hooks", () => ({
@@ -218,6 +221,73 @@ describe("GradingSetupPage regrade mode", () => {
     expect(screen.queryByText(/not ready for grading setup/i)).not.toBeInTheDocument();
   });
 
+  it("opens a legacy primary first and transfers only its weight when replacing it", async () => {
+    const data = vi.mocked(useGradingSetup)().data!;
+    const original = data.available_experts[0];
+    data.available_experts.push(...["second", "replacement"].map(id => ({ ...original, provider_id: id, display_name: `Grader ${id}` })));
+    Object.assign(data.grading_setup!, {
+      selected_provider_ids: ["provider-1", "second"], primary_provider_id: "second",
+      aggregation_method: "judge_agent", expert_weights: { "provider-1": 1, second: 3 },
+    });
+    renderModelEditor();
+    const primary = within(await screen.findByRole("group", { name: "Primary model" }));
+    const extra = within(screen.getByRole("group", { name: "Expert model 1" }));
+    expect(primary.getByLabelText("Preset name")).toHaveValue("second");
+    expect(extra.getByLabelText("Preset name")).toHaveValue("provider-1");
+    expect(primary.queryByRole("option", { name: "Calculus grader" })).toBeNull();
+    fireEvent.change(primary.getByLabelText("Preset name"), { target: { value: "replacement" } });
+    await waitFor(() => expect(screen.getByLabelText("Grader replacement Weight")).toHaveValue(3));
+    fireEvent.click(screen.getByRole("button", { name: "Save & Review Regrade" }));
+    await waitFor(() => expect(saveSetupMutate).toHaveBeenCalledWith(expect.objectContaining({
+      gradingSetup: expect.objectContaining({
+        primary_provider_id: "replacement", selected_provider_ids: ["replacement", "provider-1"],
+        aggregation_method: "judge_agent", expert_weights: { "provider-1": 1, replacement: 3 },
+      }),
+    })));
+  });
+
+  it("accepts an explicit first choice without a default and keeps a shared selection single", async () => {
+    const data = vi.mocked(useGradingSetup)().data!;
+    data.grading_setup = data.suggested_setup = null;
+    data.configured = false;
+    data.default_feedback_language = "zh";
+    data.available_experts.push({ ...data.available_experts[0], provider_id: "shared", is_shared: true, display_name: "Shared grader" });
+    renderModelEditor();
+    const primary = within(await screen.findByRole("group", { name: "Primary model" }));
+    expect(primary.getByLabelText("Preset name")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Add expert model" })).toBeDisabled();
+    fireEvent.change(primary.getByLabelText("Preset name"), { target: { value: "shared" } });
+    await screen.findByText("A shared-pool model must be used alone with one sample.");
+    expect(screen.queryByRole("button", { name: "Add expert model" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save & Review Regrade" }));
+    await waitFor(() => expect(saveSetupMutate).toHaveBeenCalledWith(expect.objectContaining({
+      gradingSetup: expect.objectContaining({ selected_provider_ids: ["shared"], primary_provider_id: "shared", aggregation_method: "single", multi_sample_n: 1, feedback_language: "zh" }),
+    })));
+  });
+
+  it("respects the eight-provider limit and keeps the remaining rows when a missing expert is removed", async () => {
+    const data = vi.mocked(useGradingSetup)().data!;
+    const ids = ["provider-1", "missing", ...Array.from({ length: 6 }, (_, i) => `saved-${i}`)];
+    data.available_experts.push(...[...ids.slice(2), "spare"].map(id => ({
+      ...data.available_experts[0], provider_id: id, display_name: id,
+    })));
+    Object.assign(data.grading_setup!, { selected_provider_ids: ids, aggregation_method: "weighted_average" });
+    renderModelEditor();
+    const extra = within(await screen.findByRole("group", { name: "Expert model 1" }));
+    expect(extra.getByText("Saved model unavailable")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add expert model" })).toBeNull();
+    fireEvent.click(extra.getByRole("button", { name: "Remove expert model" }));
+    expect(extra.getByLabelText("Preset name")).toHaveValue("saved-0");
+    fireEvent.click(screen.getByRole("button", { name: "Add expert model" }));
+    const last = within(screen.getByRole("group", { name: "Expert model 7" }));
+    fireEvent.change(last.getByLabelText("Preset name"), { target: { value: "spare" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save & Review Regrade" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Save & Review Regrade" }));
+    await waitFor(() => expect(saveSetupMutate).toHaveBeenCalledWith(expect.objectContaining({
+      gradingSetup: expect.objectContaining({ selected_provider_ids: [ids[0], ...ids.slice(2), "spare"], primary_provider_id: ids[0] }),
+    })));
+  });
+
   it("keeps a selected OCR record visible while warning the teacher to change it", async () => {
     const current = (useGradingSetup as unknown as () => any)();
     (useGradingSetup as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
@@ -367,5 +437,13 @@ describe("GradingSetupPage regrade mode", () => {
   });
 });
 import "fake-indexeddb/auto";
+
+function renderModelEditor() {
+  const router = createMemoryRouter([
+    { path: "/tasks/:taskId/grading-setup", element: <GradingSetupPage /> },
+    { path: "/tasks/:taskId/grading/preflight", element: <div>Grading summary</div> },
+  ], { initialEntries: ["/tasks/task-1/grading-setup"] });
+  render(<RouterProvider router={router} />);
+}
 
 function render(ui: ReactElement) { return rtlRender(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>); }

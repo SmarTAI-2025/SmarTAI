@@ -8,7 +8,8 @@ export type ProviderType =
   | "qwen"
   | "tencent"
   | "doubao"
-  | "minimax";
+  | "minimax"
+  | "xai";
 
 export type WireProtocol =
   | "openai_chat_completions"

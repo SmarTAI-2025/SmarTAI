@@ -62,6 +62,7 @@ vi.mock("@/api/hooks", () => ({
 
 vi.mock("@/api/hooks/byok", () => ({
   useByokConnections: () => ({ data: [] }),
+  useRefreshByokConnection: () => ({ isPending: false }),
   useSaveByokConnection: () => ({ isPending: false, mutateAsync: addExpert }),
 }));
 
@@ -90,6 +91,12 @@ function providerCatalog(editable = true) {
     catalogItem("openai", "OpenAI", "https://api.openai.com/v1", "openai_chat_completions", editable),
     catalogItem("zhipu", "Zhipu AI", "https://open.bigmodel.cn/api/paas/v4", "openai_chat_completions", editable),
     catalogItem("anthropic", "Anthropic", "https://api.anthropic.com", "anthropic_messages", editable),
+    {
+      ...catalogItem("xai", "xAI Grok", "https://api.x.ai/v1", "openai_chat_completions", editable),
+      console_url: "https://console.x.ai/team/default/api-keys",
+      usage_url: "https://console.x.ai/team/default/usage",
+      docs_url: "https://docs.grok.com/developers/quickstart",
+    },
     catalogItem("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "openai_chat_completions", editable),
     catalogItem("moonshot", "Moonshot (Kimi)", "https://api.moonshot.cn/v1", "openai_chat_completions", editable),
     catalogItem("qwen", "Qwen (通义千问)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai_chat_completions", editable),
@@ -151,7 +158,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     const dialog = screen.getByRole("dialog");
     const provider = within(dialog).getByRole("combobox", { name: "服务商" });
     expect(within(provider).getAllByRole("option").map((item) => (item as HTMLOptionElement).value))
-      .toEqual(["gemini", "openai", "anthropic", "deepseek", "zhipu", "moonshot", "qwen", "tencent", "doubao", "minimax"]);
+      .toEqual(["gemini", "openai", "anthropic", "xai", "deepseek", "zhipu", "moonshot", "qwen", "tencent", "doubao", "minimax"]);
     await user.selectOptions(provider, "openai");
     expect(within(dialog).queryByLabelText("模型名称")).not.toBeInTheDocument();
     expect(within(dialog).getByDisplayValue("https://api.openai.com/v1")).toBeInTheDocument();
@@ -176,7 +183,11 @@ describe("ExpertsPage editable vendor Base URL", () => {
     renderPage();
     const section = screen.getByRole("heading", { name: "服务商官方入口" }).closest("section")!;
     const labels = [...section.querySelectorAll("span.font-semibold")].map((item) => item.textContent);
-    expect(labels).toEqual(["Google Gemini", "OpenAI", "Anthropic", "DeepSeek", "Zhipu AI", "Moonshot (Kimi)", "Qwen (通义千问)", "百度 Unlimited-OCR", "Tencent (TokenHub)", "Doubao (火山方舟)", "MiniMax"]);
+    expect(labels).toEqual(["Google Gemini", "OpenAI", "Anthropic", "xAI Grok", "DeepSeek", "Zhipu AI", "Moonshot (Kimi)", "Qwen (通义千问)", "Tencent (TokenHub)", "Doubao (火山方舟)", "MiniMax", "百度 Unlimited-OCR"]);
+    const grok = within(within(section).getByText("xAI Grok").parentElement!);
+    expect(grok.getByRole("link", { name: "密钥" })).toHaveAttribute("href", "https://console.x.ai/team/default/api-keys");
+    expect(grok.getByRole("link", { name: "用量" })).toHaveAttribute("href", "https://console.x.ai/team/default/usage");
+    expect(grok.getByRole("link", { name: "文档" })).toHaveAttribute("href", "https://docs.grok.com/developers/quickstart");
     expect(within(section).getByRole("link", { name: "控制台" })).toHaveAttribute("href", "https://console.bce.baidu.com/ai-engine/ocr/overview/index");
     expect([...section.querySelectorAll("a")].some((link) => link.href === "https://ai.baidu.com/ai-doc/OCR/fmr1p39gb")).toBe(true);
   });
@@ -185,6 +196,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     ["tencent", "hy3", "https://tokenhub.tencentmaas.com/v1"],
     ["doubao", "doubao-seed-2-1-lite-260915", "https://ark.cn-beijing.volces.com/api/v3"],
     ["minimax", "MiniMax-M3", "https://api.minimax.cn/v1"],
+    ["xai", "grok-4.7", "https://api.x.ai/v1"],
   ])("saves %s with its official endpoint without testing automatically", async (providerType, _model, baseUrl) => {
     const user = userEvent.setup(); renderPage();
     await user.click(screen.getByRole("button", { name: "添加 API 密钥" }));

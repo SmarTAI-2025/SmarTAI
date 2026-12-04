@@ -272,7 +272,9 @@ test("grading error keeps retry and configuration recovery with saved model and 
   await page.goto("/tasks/recovery-task/grading/progress");
   await expect(page.getByRole("button", { name: "重试失败项", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "返回修改配置" }).click();
-  await expect(page.getByText("synthetic-old", { exact: false }).first()).toBeVisible();
+  const primary = page.getByRole("group", { name: "主模型", exact: true });
+  await expect(primary.getByRole("combobox", { name: "配置名称" })).toHaveValue("old");
+  await expect(primary.getByRole("textbox", { name: "模型 ID" })).toHaveValue("synthetic-old");
   await expect(page.getByRole("slider")).toHaveCount(0);
   await page.getByRole("button", { name: /展开高级/ }).click();
   await expect(page.getByRole("combobox", { name: "评语语气" })).toHaveValue("neutral");

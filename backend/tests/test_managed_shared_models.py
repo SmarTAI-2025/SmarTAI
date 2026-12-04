@@ -760,7 +760,7 @@ async def test_uncounted_call_requires_funds_for_fixed_fee(
 @pytest.mark.asyncio
 async def test_uncounted_call_preserves_the_ordinary_output_request(admin, monkeypatch, scheduler):
     conn, (key,) = add(admin, provider="deepseek")
-    identity = publish(admin, conn, key, model="deepseek-chat")
+    identity = publish(admin, conn, key, model="deepseek-flash")
     outputs = []
 
     async def upstream(request):

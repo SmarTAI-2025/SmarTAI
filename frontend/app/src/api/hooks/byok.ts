@@ -29,6 +29,14 @@ export function useBindByokModel() {
 }
 
 
+export function useRefreshByokConnection() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: expertsApi.refreshByokConnection,
+    onSuccess: () => client.invalidateQueries({ queryKey: expertKeys.all }),
+  });
+}
+
 export function useSaveByokConnection() {
   const client = useQueryClient();
   return useMutation({

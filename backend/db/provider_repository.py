@@ -13,6 +13,7 @@ from backend.db.session import session_scope
 from backend.llm.endpoint_policy import (
     is_user_defined_provider_endpoint, normalize_provider_endpoint,
 )
+from backend.llm.model_discovery import legacy_model_error
 from backend.llm.provider_catalog import effective_wire_protocol
 from backend.models import ProviderConfig
 from backend.security.secrets import EncryptedSecret, decrypt_secret, encrypt_secret
@@ -104,8 +105,11 @@ def _preference(
 def _first_enabled_route(session, owner_id: str, *, exclude: str | None = None, require: str | None = None) -> str | None:
     from backend.db.byok_repository import model_selection_error
 
-    query = select(ProviderConfigRecord.id, ProviderConfigRecord.byok_connection_id,
-                   ProviderConfigRecord.model, ProviderConfigRecord.reasoning_effort, ProviderConfigRecord.byok_catalog_entry).where(
+    query = select(
+        ProviderConfigRecord.id, ProviderConfigRecord.byok_connection_id, ProviderConfigRecord.model,
+        ProviderConfigRecord.reasoning_effort, ProviderConfigRecord.byok_catalog_entry,
+        ProviderConfigRecord.provider_type, ProviderConfigRecord.base_url, ProviderConfigRecord.wire_protocol,
+    ).where(
         ProviderConfigRecord.owner_id == owner_id, ProviderConfigRecord.enabled.is_(True),
     )
     if exclude is not None:
@@ -117,7 +121,9 @@ def _first_enabled_route(session, owner_id: str, *, exclude: str | None = None, 
             connection = session.scalar(select(ByokConnectionRecord).where(
                 ByokConnectionRecord.owner_id == owner_id, ByokConnectionRecord.credential_provider_id == route.id,
             ))
-            if connection is None:
+            if connection is None and not legacy_model_error(
+                route.provider_type, route.model, route.base_url, route.wire_protocol,
+            ):
                 return route.id
         else:
             connection = session.get(ByokConnectionRecord, route.byok_connection_id)
@@ -292,6 +298,11 @@ def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | Non
     if limits:
         config.rpm = limits.rpm
         config.concurrency_limit = limits.concurrency_limit
+    if connection is not None:
+        selection_error = model_selection_error(connection, record.model, record.reasoning_effort,
+                                                bound=record.byok_catalog_entry)
+    else:
+        selection_error = legacy_model_error(config.provider_type, config.model, config.base_url, config.wire_protocol)
     return StoredProviderConfig(
         id=record.id,
         config=config,
@@ -302,8 +313,7 @@ def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | Non
         adaptive_limits=limits.adaptive_limits if limits else record.adaptive_limits,
         model_limit_id=limits.id if limits else None,
         model_limit_updated_at=limits.updated_at if limits else None,
-        selection_error=model_selection_error(connection, record.model, record.reasoning_effort,
-                                              bound=record.byok_catalog_entry) if connection else None,
+        selection_error=selection_error,
     )
 
 

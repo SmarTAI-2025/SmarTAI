@@ -12,7 +12,7 @@ from backend.db.provider_repository import _prepare_default_for_removal, lock_pr
 from backend.db.session import session_scope
 from backend.llm.concurrency import initial_concurrency
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
-from backend.llm.model_discovery import MAX_CATALOG_MODELS, ModelCatalog, current_model_efforts, unavailable_official_model
+from backend.llm.model_discovery import MAX_CATALOG_MODELS, ModelCatalog, current_model_efforts, official_model_error
 from backend.llm.official_reasoning import OFFICIAL_MODEL_EFFORTS
 from backend.security.secrets import EncryptedSecret, decrypt_secret, encrypt_secret
 
@@ -216,15 +216,15 @@ def current_catalog(record: ByokConnectionRecord) -> list[dict]:
             record.provider_type, entry["id"], entry["reasoning_efforts"], official=official,
         )}
         for entry in record.models
-        if not entry.get("unavailable") and not (official and unavailable_official_model(record.provider_type, entry["id"]))
+        if not entry.get("unavailable") and not (official and official_model_error(record.provider_type, entry["id"]))
     ]
 
 
 def model_selection_error(record: ByokConnectionRecord, model: str, effort: str | None, *,
                           bound: dict | None = None) -> str | None:
     official = _official(record)
-    if official and unavailable_official_model(record.provider_type, model):
-        return "byok_model_not_listed"
+    if official and (error := official_model_error(record.provider_type, model)):
+        return error
     match = next((entry for entry in record.models if entry["id"] == model), bound)
     if (match and match.get("unavailable")) or (match is None and record.catalog_status == "ready"):
         return "byok_model_not_listed"

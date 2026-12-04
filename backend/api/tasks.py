@@ -1013,12 +1013,13 @@ def _grading_setup_payload(task_id: str, owner_id: str, registry: ExpertRegistry
             )
         })
     default_id = resolve_owner_default_provider_id(owner_id, registry)
+    feedback_language = workflow.initial_content_language or "zh"
     suggested = None
     if default_id is not None:
         suggested = TaskGradingSetup(
             selected_provider_ids=[default_id],
             primary_provider_id=default_id,
-            feedback_language=workflow.initial_content_language or "zh",
+            feedback_language=feedback_language,
             knowledge_scope="all_task_docs" if task["kb_doc_count"] else "none",
         ).model_dump(mode="json")
     blocking = []
@@ -1058,6 +1059,7 @@ def _grading_setup_payload(task_id: str, owner_id: str, registry: ExpertRegistry
         "configured": workflow.grading_setup is not None,
         "grading_setup": saved_setup.model_dump(mode="json") if saved_setup else None,
         "suggested_setup": suggested,
+        "default_feedback_language": feedback_language,
         "grading_setup_fingerprint": workflow.grading_setup_fingerprint,
         "grading_setup_updated_at": workflow.grading_setup_updated_at,
         "available_experts": configs,

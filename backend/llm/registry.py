@@ -28,6 +28,7 @@ from backend.llm.endpoint_policy import (
     ProviderEndpointError,
     is_user_defined_provider_endpoint,
 )
+from backend.llm.model_discovery import official_model_error
 from backend.models import ProviderConfig
 from backend.llm.providers import BaseProvider, LLMResponse, ProviderRequestError, VisionImage, build_provider, endpoint_key
 from backend.llm.provider_catalog import (
@@ -299,6 +300,8 @@ class ExpertRegistry:
         if shared_pool and not self._frontier_demo and not (managed and config.shared_model_id):
             raise ValueError("published_platform_model_required")
         selection_error = getattr(stored, "selection_error", None)
+        if not selection_error and not custom_route:
+            selection_error = official_model_error(config.provider_type, config.model)
         if selection_error:
             # Keep the saved ID visible for replacement. Never invoke a former
             # effort with the vendor default or send it on an incompatible route.

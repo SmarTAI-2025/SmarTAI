@@ -68,6 +68,7 @@ export interface GradingSetupResponse {
   configured: boolean;
   grading_setup: GradingSetup | null;
   suggested_setup: GradingSetup | null;
+  default_feedback_language?: GradingFeedbackLanguage;
   grading_setup_fingerprint: string | null;
   grading_setup_updated_at: number | null;
   available_experts: GradingSetupExpert[];
