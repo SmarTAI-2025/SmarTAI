@@ -21,6 +21,12 @@ class Frozen(BaseModel):
 
 
 class Amount(Frozen):
+    """Supply one non-null unit: points for a fixed award or fraction for a share of the maximum."""
+
+    model_config = ConfigDict(json_schema_extra={"oneOf": [
+        {"required": ["points"], "properties": {"points": {"type": "number"}}},
+        {"required": ["fraction"], "properties": {"fraction": {"type": "string"}}},
+    ]})
     points: Points | None = Field(default=None, exclude_if=lambda v: v is None)
     fraction: str | None = Field(
         default=None, exclude_if=lambda v: v is None, pattern=r"^\d{1,6}/[1-9]\d{0,5}$"
@@ -35,8 +41,12 @@ class Amount(Frozen):
 
     @model_validator(mode="after")
     def check_unit(self):
-        if (self.points is None) == (self.fraction is None):
-            raise ValueError("Use exactly one of points or fraction.")
+        if self.points is None and self.fraction is None:
+            raise ValueError("Neither points nor fraction has a value. Supply a numeric points value "
+                             "for an absolute award or a fraction string for a share of the maximum.")
+        if self.points is not None and self.fraction is not None:
+            raise ValueError("Both points and fraction have values. Keep only the unit intended by "
+                             "the rule: points for an absolute award or fraction for a share of the maximum.")
         if self.fraction and Fraction(self.fraction) > 1:
             raise ValueError("A fraction of the maximum cannot exceed one.")
         return self
