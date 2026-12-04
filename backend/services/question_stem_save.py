@@ -11,7 +11,9 @@ from backend.agents.question_preparation_agent import generate_major_question_ma
 from backend.db import assignment_repository, workflow_repository
 from backend.db.execution_admission import QUESTION_STEM_SAVE_OPERATION
 from backend.db.session import session_scope
+from backend.domain.code_output import code_output_data
 from backend.domain.errors import DomainError, InvalidTransition, NotFound, ValidationError
+from backend.domain.question_types import require_question_type
 from backend.models import is_programming_question_type
 from backend.progress.tracker import ProgressReporter
 from backend.services import task_facade
@@ -20,7 +22,7 @@ from backend.services.math_grading_context import problem_from_question, uses_ma
 from backend.services.part_rubric import render_parts
 from backend.services.proof_rubric import ProofRubricUnverified
 from backend.services.question_material_edits import (
-    answer_sections, missing_answer_parts, missing_derivation, review_wording, semantic_text_edits, teacher_material,
+    answer_sections, missing_answer_parts, missing_derivation, review_material_impact, semantic_text_edits, teacher_material,
 )
 from backend.services.programming_rubric import verified_test_points
 from backend.services.question_structure import build_major_question_structure
@@ -55,6 +57,8 @@ def start(*, task_id: str, owner_id: str, q_id: str, stem: str,
 
 
 def start_field(*, task_id, owner_id, q_id, field, value, expected_workflow_revision, retry_of=None):
+    if field == "type":
+        require_question_type(value)
     payload = {"q_id": q_id, field: value, "expected_workflow_revision": expected_workflow_revision}
     if field != "stem":
         payload["field"] = field
@@ -134,7 +138,7 @@ def _generation_input(question, before, patch, prior, edited):
     }
     if presentation.get("alternative_rules"):
         revised = problem_from_question(question).model_copy(update={
-            "stem": stem, "criterion": teacher_policy, "reference_answer": reference,
+            "type": raw["type"], "stem": stem, "criterion": teacher_policy, "reference_answer": reference,
         })
         revised_presentation = {**presentation, "question_structure": raw["question_structure"]}
         revised._math_rubric_source = {"presentation": revised_presentation}
@@ -143,7 +147,9 @@ def _generation_input(question, before, patch, prior, edited):
         alternatives = revised_presentation["alternative_rules"]
         raw["alternative_rules"] = alternatives
         raw["source"] = {"presentation": {"alternative_rules": alternatives}}
-    if is_programming_question_type(question.type) and prior:
+    if "type" in edited:
+        raw.pop("programming_reference_binding", None)
+    if is_programming_question_type(question.type) and is_programming_question_type(raw["type"]) and prior:
         points = (prior.programming_scoring.test_points if prior.programming_scoring
                   else verified_test_points(prior.plan))
         if points is not None:
@@ -195,7 +201,7 @@ def _adopt_rubric(rubric, teacher_policy, prior, source, language):
     rules = draft.plan.part_rubric
     if prior and prior.plan.part_rubric:
         rules = rules.model_copy(update={"rubric_version": prior.plan.part_rubric.rubric_version + 1})
-    if not teacher_policy and prior and prior.programming_scoring:
+    if not teacher_policy and is_programming_question_type(source["type"]) and prior and prior.programming_scoring:
         code_parts = tuple(part.model_copy(update={
             "steps": tuple(step for step in part.steps if not step.test_suite),
         }) for part in rules.parts)
@@ -213,8 +219,12 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
     for key in ("teacher_material_supplements", "programming_reference_binding", "code_output"):
         if key in presentation:
             before[key] = presentation[key]
+    if "type" in patch:
+        patch = {**patch, "type": require_question_type(patch["type"])}
     edited = {key for key in patch if before.get(key) != patch[key]}
-    if not edited.intersection({"stem", "reference_answer", "solution_code", "test_cases"}):
+    check_type = ("type" in edited and bool((before.get("stem") or "").strip())
+                  and any(before.get(key) for key in ("type", "reference_answer", "criterion")))
+    if not check_type and not edited.intersection({"stem", "reference_answer", "solution_code", "test_cases"}):
         return {key: value for key, value in patch.items() if key != "test_case_origins"}, None
     semantic = semantic_text_edits(before, patch)
     manual_missing = {
@@ -222,6 +232,9 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
         if issue.get("code") == "manual_completion_required" and issue.get("status") == "open"
         for field in (issue.get("details") or {}).get("required_fields", ()) if not before.get(field)
     }
+    protected = edited | manual_missing
+    if {"reference_answer", "criterion"} <= protected:
+        check_type = False
     result = dict(patch)
     provenance = dict(before.get("ai_completion_provenance") or {})
     supplements = dict(before.get("teacher_material_supplements") or {})
@@ -250,50 +263,63 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
     missing = missing_answer_parts(original_answer, source["question_structure"])
     derivation = not source["question_structure"].get("subparts") and missing_derivation(original_answer, source["stem"])
     impact = None
-    # A type conversion or an explicit replacement implementation already
-    # requires execution validation; a wording review cannot substitute for it.
-    review_prose = "type" not in edited and not (programming and "solution_code" in edited)
-    if review_prose and before.get("stem") and (programming or not teacher_policy and "criterion" not in manual_missing
+    if check_type:
+        impact = await review_material_impact(before, patch, semantic | {"type"}, get_provider, reporter)
+    elif "type" not in edited and not (programming and "solution_code" in edited) and before.get("stem") and (
+            programming or not teacher_policy and "criterion" not in manual_missing
             or not original_answer and "reference_answer" not in manual_missing or missing or derivation):
-        impact = await review_wording(before, patch, semantic, get_provider, reporter)
+        impact = await review_material_impact(before, patch, semantic, get_provider, reporter)
     previous_supplement = supplements.get("reference_answer")
     new_gap = (missing or derivation) and (
         not previous_supplement or tuple(previous_supplement.get("parts", ())) != missing)
-    if previous_supplement and "stem" in semantic and not missing and not derivation:
+    if previous_supplement and not check_type and "stem" in semantic and not missing and not derivation:
         # A removed subquestion can retire an old AI appendix. Keep the
         # original teacher text even if no new material needs generation.
         result["reference_answer"] = original_answer
         supplements.pop("reference_answer")
-    execution_edits = semantic if impact is None or impact.execution else set()
+    # A combined type/text conversion retains the execution checks for the edited text.
+    execution_edits = semantic if "type" in edited or impact is None or impact.execution else set()
     if programming and execution_edits:
         source.pop("programming_reference_binding", None)
         if "solution_code" not in edited:
             source["solution_code"] = ""
     compiled = None
     fields = []
-    if ("stem" in semantic and before.get("stem") and "reference_answer" not in edited | manual_missing
-            and (impact is None or impact.answer or not before.get("reference_answer") or new_gap)
-            and not source.get("code_output") and (not original_answer or missing or derivation)):
-        fields.append("reference_answer")
-    if (semantic and before.get("stem") and source["stem"] and "criterion" not in edited | manual_missing
-            and (impact is None or impact.rubric or not before.get("criterion"))
-            and not teacher_policy):
-        fields.append("criterion")
-    # The programming editor already froze the teacher's code rules and test
-    # allocation. Publication compiles that policy against the revised question.
-    saved_programming_policy = programming and prior and prior.programming_scoring is not None
-    if (fields and teacher_policy and not saved_programming_policy and
-            (impact is None or impact.rubric or not prior) and (uses_math_grading(candidate_type) or programming)):
-        fields.append("criterion")
+    if check_type:
+        if impact.answer and "reference_answer" not in protected and not code_output_data(source):
+            fields.append("reference_answer")
+        if impact.rubric and "criterion" not in protected:
+            fields.append("criterion")
+    else:
+        if ("stem" in semantic and before.get("stem") and "reference_answer" not in protected
+                and (impact is None or impact.answer or not before.get("reference_answer") or new_gap)
+                and not source.get("code_output") and (not original_answer or missing or derivation)):
+            fields.append("reference_answer")
+        if (semantic and before.get("stem") and source["stem"] and "criterion" not in protected
+                and (impact is None or impact.rubric or not before.get("criterion"))
+                and not teacher_policy):
+            fields.append("criterion")
+        # Publication compiles the programming editor's frozen code rules and test allocation.
+        saved_programming_policy = programming and prior and prior.programming_scoring is not None
+        if (fields and teacher_policy and not saved_programming_policy and
+                (impact is None or impact.rubric or not prior) and (uses_math_grading(candidate_type) or programming)):
+            fields.append("criterion")
     if fields:
         q_id = question.q_id
         generation_source = source
-        if programming and "stem" in execution_edits and "reference_answer" not in edited and not (missing or derivation):
+        if check_type and fields == ["reference_answer"]:
+            generation_source = {**source, "criterion": patch.get("criterion", before["criterion"]),
+                                 "preserve_criterion": True}
+        elif check_type and "reference_answer" not in fields:
+            generation_source = {**source, "reference_answer": patch.get("reference_answer", before["reference_answer"])}
+        elif programming and "stem" in execution_edits and "reference_answer" not in edited and not (missing or derivation):
             generation_source = {**source, "reference_answer": ""}
         if missing and "reference_answer" in fields:
             generation_source = {**generation_source, "missing_reference_parts": list(missing)}
         elif derivation and "reference_answer" in fields:
             generation_source = {**generation_source, "missing_derivation": True}
+        elif check_type and original_answer and "reference_answer" in fields:
+            generation_source = {**generation_source, "supplement_for_type": True}
         targets = [{"target_id": f"{q_id}:{field}", "target": field, "q_id": q_id} for field in fields]
         try:
             with llm_attempt_budget():

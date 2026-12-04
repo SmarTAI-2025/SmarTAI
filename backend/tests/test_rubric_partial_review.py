@@ -8,6 +8,7 @@ import pytest
 from backend.domain.errors import ValidationError
 from backend.services.rubric_drafts import compile_parts_draft, saved_draft, draft_fingerprint
 from backend.services.rubric_review import review_extraction
+from backend.tests.rubric_fixtures import unchanged_type_materials  # noqa: F401
 from backend.tests.test_teacher_frozen_allocations import make_row, proposed
 from backend.tests.test_question_material_format_repair import Provider
 
@@ -210,7 +211,7 @@ async def test_conflicting_budgets_retain_extracted_values_after_bounded_repairs
 
 @pytest.mark.parametrize("repair_kind", ["math", "programming"])
 @pytest.mark.asyncio
-async def test_conflict_does_not_stop_later_questions_and_survives_manual_handoff(monkeypatch, repair_kind):
+async def test_conflict_does_not_stop_later_questions_and_survives_manual_handoff(monkeypatch, repair_kind, unchanged_type_materials):
     from backend.tests.test_incremental_question_preparation import setup, inc, api, persisted
     from backend.db import workflow_repository, assignment_repository
     from backend.services.task_execution import stop_task_run

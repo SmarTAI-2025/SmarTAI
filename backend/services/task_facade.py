@@ -67,7 +67,7 @@ from backend.db.session import session_scope
 from backend.domain import education
 from backend.domain.grading_review import result_score_review_reason, teacher_resolved_review
 from backend.domain.confidence_policy import confidence_needs_attention, confidence_value, question_issue_blocks_progress
-from backend.domain.question_types import normalize_question_type
+from backend.domain.question_types import normalize_question_type, require_question_type
 from backend.services.question_preparation_diagnostics import (
     current_programming_test_issues,
     retire_default_max_score_review,
@@ -6086,7 +6086,7 @@ def update_problem(
     args = dict(task_id=task_id, owner_id=owner_id, q_id=q_id, patch=patch, teacher_patch=patch)
     compiled = None
     version = None
-    if {"stem", "reference_answer", "solution_code", "test_cases"}.intersection(patch):
+    if {"type", "stem", "reference_answer", "solution_code", "test_cases"}.intersection(patch):
         from functools import partial
         from uuid import uuid4
         from backend.progress.tracker import ProgressReporter
@@ -6203,7 +6203,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
         # Existing unresolved rule errors still require a substantive correction.
         changed_rule = bool(prior_rules or pending_rule_review) and (
             ("stem" in patch and patch["stem"] != question.stem)
-            or ("type" in patch and patch["type"] != question.type)
+            or ("type" in patch and normalize_question_type(patch["type"]) != normalize_question_type(question.type))
             or ("reference_answer" in patch and patch["reference_answer"] != question.reference_answer)
             or ("criterion" in patch and patch["criterion"] != question.criterion)
             or ("max_score" in patch and patch["max_score"] != question.max_score)
@@ -6417,10 +6417,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                 raise ValidationError("Question number is required.", code="invalid_question_number")
             patch["number"] = number
         if "type" in patch:
-            question_type = normalize_question_type(patch["type"])
-            if not question_type:
-                raise ValidationError("Select a supported question type.", code="invalid_question_type")
-            patch["type"] = question_type
+            patch["type"] = require_question_type(patch["type"])
         if "stem" in patch or "number" in patch:
             structure = build_major_question_structure(
                 {"number": patch.get("number", question.number), "stem": patch.get("stem", question.stem)},

@@ -221,8 +221,8 @@ it.each([false, true])("accepts a saved Chinese type and later clean snapshots (
   await user.selectOptions(card.getByRole("combobox", { name: "题型" }), "programming");
   await user.click(card.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(card.queryByRole("combobox", { name: "题型" })).toBeNull());
-  expect(mutateAsync).toHaveBeenCalledExactlyOnceWith({
-    taskId: "task-1", qId: "Q1", expectedWorkflowRevision: 7, type: "programming",
+  expect(submitStem).toHaveBeenCalledExactlyOnceWith({
+    qId: "Q1", expectedRevision: 7, field: "type", value: "programming", retryOf: undefined,
   });
 
   // A query-cache render may follow successful draft cleanup. The backend
@@ -356,7 +356,7 @@ it.each(["zh-CN", "en-US"])("explains an ambiguous source match and keeps confir
 it("edits type beside number through the existing versioned field save, including Other", async () => {
   taskData.problem_data.Q1.type = "concept";
   mutateAsync.mockResolvedValue({ workflow_revision: 8 });
-  await renderPage();
+  const router = await renderPage();
   const card = within(document.querySelector('[data-question-id="Q1"]') as HTMLElement);
   expect(card.queryByText("short")).not.toBeInTheDocument();
   expect(card.getAllByText("概念题")).toHaveLength(2);
@@ -364,8 +364,11 @@ it("edits type beside number through the existing versioned field save, includin
   expect(card.getByRole("combobox", { name: "题型" })).toHaveValue("concept");
   await userEvent.selectOptions(card.getByRole("combobox", { name: "题型" }), "other");
   await userEvent.click(card.getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith({ taskId: "task-1", qId: "Q1", type: "other", expectedWorkflowRevision: 7 }));
+  await waitFor(() => expect(submitStem).toHaveBeenCalledWith({ qId: "Q1", field: "type", value: "other", expectedRevision: 7, retryOf: undefined }));
   await waitFor(() => expect(card.queryByRole("combobox", { name: "题型" })).not.toBeInTheDocument());
+  taskData.workflow_revision = 8;
+  taskData.problem_data = { ...taskData.problem_data, Q1: { ...taskData.problem_data.Q1, type: "其他" } };
+  await act(async () => { await router.navigate("/tasks/task-1/questions/Q1/content#saved-type"); });
   await userEvent.click(card.getByRole("button", { name: "题号 · 修改" }));
   await userEvent.clear(card.getByRole("textbox", { name: "题号" }));
   await userEvent.type(card.getByRole("textbox", { name: "题号" }), "1.1.5");

@@ -1,6 +1,8 @@
 """Canonical question types shared by recognition, teacher edits and grading."""
 import unicodedata
 
+from backend.domain.errors import ValidationError
+
 
 QUESTION_TYPES = ("计算题", "概念题", "推理题", "编程题", "其他")
 _ALIASES = {
@@ -18,3 +20,10 @@ def normalize_question_type(value: object) -> str:
         return ""
     value = unicodedata.normalize("NFKC", value).strip().lower()
     return value if value in QUESTION_TYPES else _ALIASES.get(value, "")
+
+
+def require_question_type(value: object) -> str:
+    question_type = normalize_question_type(value)
+    if not question_type:
+        raise ValidationError("Select a supported question type.", code="invalid_question_type")
+    return question_type

@@ -2574,6 +2574,9 @@ async def generate_missing_question_materials(
                if problem.get("missing_reference_parts") else {}),
             **({"reference_instruction": "Provide only the missing derivation supporting the teacher's supplied result."}
                if problem.get("missing_derivation") else {}),
+            **({"reference_instruction": "Supply only the additional solution material needed for the new question type. "
+                "The teacher's existing answer will be retained verbatim above this supplement."}
+               if problem.get("supplement_for_type") else {}),
             **({"required_programming_test_points": problem["required_programming_test_points"]}
                if "required_programming_test_points" in problem else {}),
             "existing_solution_code": str(
@@ -2642,6 +2645,7 @@ async def generate_missing_question_materials(
     interpret_with_answer = {
         row["target_id"] for row in target_rows if row["target"] == "reference_answer"
         and uses_math_grading(problems_data[row["q_id"]].get("type") or "")
+        and not problems_data[row["q_id"]].get("preserve_criterion")
         and problems_data[row["q_id"]].get("criterion") and not saved_draft(problems_data[row["q_id"]])
         and f"{row['q_id']}:criterion" not in part_targets
     }
@@ -2806,8 +2810,9 @@ async def generate_missing_question_materials(
                     for case in item["test_cases"]
                 ]
         if item["target_id"] not in part_targets and item["target_id"] not in interpret_with_answer:
-            if item.get("target") == "reference_answer" and any(row["q_id"] == item.get("q_id")
-                    and row["target"] == "criterion" for row in target_rows):
+            if item.get("target") == "reference_answer" and (
+                    problems_data[target["q_id"]].get("preserve_criterion") or any(row["q_id"] == item.get("q_id")
+                    and row["target"] == "criterion" for row in target_rows)):
                 item.pop("rubric_definition", None)
             return item
         # Some providers emit the definition one level up. Recover only when

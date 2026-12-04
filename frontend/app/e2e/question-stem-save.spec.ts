@@ -125,11 +125,12 @@ for (const width of [1280, 390]) {
   });
 }
 
-for (const field of ["reference_answer", "solution_code"] as const) {
+for (const field of ["type", "reference_answer", "solution_code"] as const) {
   test("shows submitted " + field + " while linked materials update", async ({ page }) => {
-    const label = field === "solution_code" ? "参考代码" : "标答 / 解题步骤";
-    const original = field === "solution_code" ? "print(42)" : "答案是 42。";
-    const changed = field === "solution_code" ? "print(48)" : "答案是 48。";
+    const label = { type: "题型", solution_code: "参考代码", reference_answer: "标答 / 解题步骤" }[field];
+    const original = { type: "编程题", solution_code: "print(42)", reference_answer: "答案是 42。" }[field];
+    const changed = { type: "concept", solution_code: "print(48)", reference_answer: "答案是 48。" }[field];
+    const displayed = field === "type" ? "概念题" : changed;
     const problem = { q_id: "q1", number: "1", type: "编程题", stem: "输出结果。",
       max_score: 10, criterion: "输出正确得 10 分。", [field]: original };
     const task = { task_id: "linked-stem", name: "Material review", status: "problems_ready", workflow_revision: 1,
@@ -144,7 +145,8 @@ for (const field of ["reference_answer", "solution_code"] as const) {
       if (url === "/auth/me") return route.fulfill({ json: { id: "teacher", username: "Teacher", role: "teacher", is_active: true } });
       if (url === "/auth/activity") return route.fulfill({ json: { token: "synthetic-save-token" } });
       if (url === path + "/problems/q1/material-save") {
-        expect(route.request().postDataJSON()).toEqual({ field, value: changed, expected_workflow_revision: 1 });
+        expect(route.request().postDataJSON()).toEqual({ field, value: changed, expected_workflow_revision: 1,
+          ...(receipt?.status === "error" && { retry_of: receipt.id }) });
         receipt = { id: "material", field, q_id: "q1", status: "running", workflow_revision: null, error_code: null, [field]: changed };
         return route.fulfill({ status: 202, json: receipt });
       }
@@ -156,20 +158,31 @@ for (const field of ["reference_answer", "solution_code"] as const) {
     await section.getByRole("button", { name: label + " · 修改", exact: true }).click();
     const save = section.getByRole("button", { name: "保存", exact: true });
     await expect(save).toHaveCount(0);
-    await section.getByRole("textbox").fill(changed);
+    const editor = section.getByRole(field === "type" ? "combobox" : "textbox");
+    if (field === "type") await editor.selectOption(changed);
+    else await editor.fill(changed);
     await save.click();
     for (const reload of [false, true]) {
       if (reload) await page.reload();
-      await expect(section.getByRole("status")).toContainText("正在核对关联材料");
-      await expect(section).toContainText(changed);
+      await expect(section.getByRole("status")).toContainText(field === "type" ? "正在检查标答和评分标准" : "正在核对关联材料");
+      await expect(section).toContainText(displayed);
       await expect(section).not.toContainText(original);
     }
-    problem[field] = changed;
+    if (field === "type") {
+      receipt = { ...receipt!, status: "error", error_code: "provider_response_invalid" };
+      await expect(section.getByRole("alert")).toContainText("更新失败");
+      await expect(section).toContainText(original);
+      await section.getByRole("button", { name: "继续修改" }).click();
+      await expect(editor).toHaveValue(changed);
+      await save.click();
+      await expect(section.getByRole("status")).toContainText("正在检查标答和评分标准");
+    }
+    problem[field] = displayed;
     task.workflow_revision = 2;
     receipt = { ...receipt!, status: "done", workflow_revision: 2 };
     await expect(section.getByRole("status")).toHaveCount(0);
     await section.getByRole("button", { name: label + " · 修改", exact: true }).click();
-    await expect(section.getByRole("textbox")).toHaveValue(changed);
+    await expect(editor).toHaveValue(changed);
     await expect(save).toHaveCount(0);
   });
 }
