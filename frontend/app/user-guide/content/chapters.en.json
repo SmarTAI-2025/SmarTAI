@@ -127,7 +127,7 @@
       },
       {
         "title": "Find a passage inside a file",
-        "body": "<p>Use the search box at the top of the Course library to find a file. To find a passage inside files, narrow the list to 20 files or fewer. Enter a keyword or question under “Search material content” and select the magnifying glass. Open a source reference in the results to see the passage in context.</p><p>“Local search” is the default. “Model-assisted” search sends only your query to a model and may incur a charge. Local results remain available if the assisted search fails. The same search is available in the task materials area of grading settings.</p>"
+        "body": "<p>Use the search box at the top of the Course library to find a file. To find a passage inside files, narrow the list to 20 files or fewer. Enter a keyword or question under “Search material content” and select the magnifying glass. Open a source reference in the results to see the passage in context.</p><p>Under “Search mode,” the default is “Local search.” To use model assistance, choose a model there. Only your query is sent to the model, and charges may apply. If model assistance fails, you can still view local results. The same search is available in the task materials area of grading settings.</p>"
       }
     ],
     "group": "manual"
@@ -209,7 +209,7 @@
       },
       {
         "title": "Extra checks for programming questions",
-        "body": "<p>First check whether the question asks students to write code or predict the output of code you provide. If student code will be run, open the test cases and check the reference code, execution mode, inputs, and expected outputs.</p><p>An empty string can be a valid test value and is different from a missing field. The page distinguishes “Public examples” from “Hidden tests.” Click “Edit” to change titles, inputs, expected outputs, explanations, and public/hidden types, or to add and remove cases. Then click “Save test cases.” Check source labels to distinguish generated content, uploaded content, and teacher confirmation status.</p>"
+        "body": "<p>First check whether the question asks students to write code or predict the output of code you provide. If student code will be run, open the test cases and check the reference code, execution mode, inputs, and expected outputs.</p><p>An empty string can be a valid test value and is different from a missing field. The page distinguishes “Public examples” from “Hidden tests.” Click “Edit” to change titles, inputs, expected outputs, explanations, and public/hidden types, or to add and remove cases. Then click “Save.” Check source labels to distinguish generated content, uploaded content, and teacher confirmation status.</p>"
       }
     ],
     "group": "manual"
@@ -245,7 +245,7 @@
       },
       {
         "title": "Check identities, answers, and originals",
-        "body": "<p>In the student submission matrix, check student rows and question statuses. Open student details and compare identities and answers against the originals. You can add or remove student rows in the current scope. During manual takeover, if the student count is unknown, enter the full count first.</p><p>Resolve name, student ID, and identity conflicts, as well as missing expected answer records. If content is correct but still marked as awaiting confirmation, retain its value and explicitly confirm it.</p><p class=\"warning\">If an answer appears blank, open the student’s original file. If it contains an answer, retry recognition or enter the answer manually and save it. If the student left it blank, confirm the blank response.</p>"
+        "body": "<p>In the student submission matrix, check student rows and question statuses. Open student details and compare identities and answers against the originals. You can add or remove student rows in the current scope. During manual takeover, if the student count is unknown, enter the full count first.</p><p>Resolve name, student ID, and identity conflicts, as well as missing expected answer records. If the name and student ID are correct, click “Confirm review” in the identity section. If you edit either field, click “Save and confirm identity.” After editing an answer, click “Save.” If the question still shows “Confirm review,” click it to finish the review.</p><p class=\"warning\">If an answer appears blank, open the student’s original file. If it contains an answer, retry recognition or enter the answer manually and save it. If the student left it blank, confirm the blank response.</p>"
       },
       {
         "title": "When recognition is incomplete",
@@ -309,7 +309,7 @@
       },
       {
         "title": "Retry failed items or regrade the entire batch",
-        "body": "<ul><li><strong>Retry failed items only</strong>: completes unfinished model work while retaining saved teacher score changes and annotations.</li><li><strong>Regrade entire batch</strong>: opens regrading settings and a summary, then explicitly starts a new round. It reruns grading even when inputs are unchanged.</li></ul><p>After reviewing the new round, open “Reports &amp; downloads” to generate a new version. Earlier reports retain the scores and comments they contained when generated.</p>"
+        "body": "<ul><li><strong>Retry failed items</strong>: regrade answers without a valid score. If grading is paused, choose “Resume incomplete grading.” Saved teacher scores and comments are kept.</li><li><strong>Regrade entire batch</strong>: opens regrading settings and a summary, then explicitly starts a new round. It reruns grading even when inputs are unchanged.</li></ul><p>After reviewing the new round, open “Reports &amp; downloads” to generate a new version. Earlier reports retain the scores and comments they contained when generated.</p>"
       }
     ],
     "group": "manual"
@@ -530,7 +530,7 @@
       {
         "id": "api-glm-1",
         "title": "Obtain an API key",
-        "body": "<ol><li>Register or sign in to <a href=\"https://open.bigmodel.cn/\">BigModel</a>.</li><li>Open <a href=\"https://bigmodel.cn/usercenter/proj-mgmt/apikeys\">API Keys</a>, select <strong>Standard API Key</strong>, and create a key.</li><li>Copy the standard API key you just created.</li><li>Check resource packages, usage, and limits in the console, then return to SmarTAI to enter the details.</li></ol>"
+        "body": "<ol><li>Register or sign in to <a href=\"https://open.bigmodel.cn/\">BigModel</a>.</li><li>Create a key on the <a href=\"https://bigmodel.cn/usercenter/proj-mgmt/apikeys\">Standard API Key</a> page.</li><li>Copy the standard API key you just created.</li><li>Check resource packages, usage, and limits in the console, then return to SmarTAI to enter the details.</li></ol>"
       },
       {
         "id": "api-glm-3",
