@@ -63,6 +63,13 @@ export function modelSecondaryLabel(expert: ModelPresentationSource): string {
   return endpoint ? `${identity} · ${endpoint}` : identity;
 }
 
+// Model availability comes from the user's registry. Only recognition stages can use dedicated OCR.
+export function enabledStageProviders<T extends { enabled: boolean; provider_kind?: string }>(
+  providers: readonly T[] | undefined, stage: "recognition" | "llm",
+): T[] {
+  return (providers ?? []).filter(provider => provider.enabled && (stage === "recognition" || provider.provider_kind !== "ocr"));
+}
+
 // Stable within each provider; sorting must not change the selected/default model.
 export const PROVIDER_ORDER = [
   "gemini", "openai", "anthropic", "xai", "deepseek", "zhipu",

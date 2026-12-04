@@ -127,7 +127,7 @@ export function SubmissionRecognitionProgressPage() {
       id="submission-retry-provider"
       label={locale === "zh-CN" ? "作答识别模型" : "Submission recognition model"}
       hint={locale === "zh-CN" ? "可选择继续处理或重试时使用的模型。" : "Choose the model for continuing or retrying submission recognition."}
-      experts={(expertsQuery.data ?? []).filter((item) => item.enabled)}
+      experts={expertsQuery.data ?? []}
       value={providerId}
       locale={locale}
       disabled={openingManual || retryRecognition.isPending || expertsQuery.isLoading}

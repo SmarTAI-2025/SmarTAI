@@ -1,3 +1,4 @@
+import { enabledStageProviders } from "@/lib/modelPresentation";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
 import { ManualReviewButton } from "@/components/tasks/ManualReviewButton";
@@ -96,7 +97,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   const requiresReupload = !selectedFile && (submissionRequiresReupload(task?.submission_sources)
     || getAPIErrorCode(recognitionError) === "submission_retry_requires_reupload");
   const reuploadMessage = userFacingError("submission_retry_requires_reupload", locale);
-  const enabledExperts = (expertsQuery.data ?? []).filter((expert) => expert.enabled);
+  const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");
   const hasExistingSubmissions = Boolean(
     task?.submission_file_name
       || task?.student_count,
@@ -144,7 +145,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
 
   useEffect(() => {
     if (expertsQuery.isLoading || expertsQuery.isError) return;
-    const enabled = (expertsQuery.data ?? []).filter((expert) => expert.enabled);
+    const enabled = enabledStageProviders(expertsQuery.data, "recognition");
     const defaultProvider = task?.submission_recognition_provider_id
       ?? enabled.find((expert) => expert.is_default)?.provider_id
       ?? enabled[0]?.provider_id

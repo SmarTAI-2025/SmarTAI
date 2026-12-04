@@ -2,7 +2,7 @@ import { useByokConnections } from "@/api/hooks/byok";
 import { ByokModelSelect } from "@/components/models/ByokModelSelect";
 import { ProviderIcon } from "@/components/models/ProviderIcon";
 import { cn } from "@/lib/cn";
-import { modelDisplayName, modelSecondaryLabel, sortByProvider } from "@/lib/modelPresentation";
+import { enabledStageProviders, modelDisplayName, modelSecondaryLabel, sortByProvider } from "@/lib/modelPresentation";
 import type { ExpertConfig } from "@/types";
 
 function FixedStageProviderSelect({
@@ -54,7 +54,7 @@ function FixedStageProviderSelect({
             {(!value || allowEmpty) && experts.length > 0 ? <option value="" disabled={!allowEmpty}>{placeholder ?? (zh ? "正在选择默认模型…" : "Selecting the default model…")}</option> : null}
             {value && !selected ? <option value={value} disabled>{zh ? "原模型不可用，请重新选择" : "Previous model unavailable; choose again"}</option> : null}
             {experts.length === 0 ? (
-              <option value="">{zh ? "暂无已启用模型" : "No enabled model"}</option>
+              <option value="">{allowEmpty && placeholder ? placeholder : (zh ? "暂无已启用模型" : "No enabled model")}</option>
             ) : null}
             {sortByProvider(experts).map((expert) => (
               <option key={expert.provider_id} value={expert.provider_id}>
@@ -89,8 +89,9 @@ function safeModelSecondaryLabel(expert: ExpertConfig) {
 
 type StageProviderSelectProps = Parameters<typeof FixedStageProviderSelect>[0] & { allowByok?: boolean; onApplyingChange?: (pending: boolean) => void };
 
-export function StageProviderSelect(props: StageProviderSelectProps) {
-  return props.allowByok ? <StageConnectionSelect {...props} /> : <FixedStageProviderSelect {...props} />;
+export function StageProviderSelect({ experts, ...props }: StageProviderSelectProps) {
+  const enabled = enabledStageProviders(experts, "recognition");
+  return props.allowByok ? <StageConnectionSelect {...props} experts={enabled} /> : <FixedStageProviderSelect {...props} experts={enabled} />;
 }
 
 function StageConnectionSelect(props: StageProviderSelectProps) {

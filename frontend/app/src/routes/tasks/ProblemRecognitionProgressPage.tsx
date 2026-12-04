@@ -1,3 +1,4 @@
+import { enabledStageProviders } from "@/lib/modelPresentation";
 import { taskWorkspacePath } from "@/lib/frontierSession";
 import {
   AlertCircle,
@@ -67,7 +68,7 @@ export function ProblemRecognitionProgressPage() {
   const [retryFailure, setRetryFailure] = useJobRecoveryError(taskId, taskState?.last_failed_job_id);
   const status = taskState?.status as TaskStatus | undefined;
   const recognitionProviderId = providerChoice && providerChoice.taskId === taskId ? providerChoice.id : taskState?.question_recognition_provider_id ?? "";
-  const enabledExperts = (expertsQuery.data ?? []).filter((expert) => expert.enabled);
+  const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");
 
   if (taskId && status === "draft" && !taskQuery.isFetching && !progressQuery.isFetching) {
     return <Navigate to={`/tasks/${taskId}/upload/problems`} replace />;

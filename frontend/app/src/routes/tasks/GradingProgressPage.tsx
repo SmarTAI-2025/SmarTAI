@@ -1,3 +1,4 @@
+import { enabledStageProviders } from "@/lib/modelPresentation";
 import { taskWorkspacePath } from "@/lib/frontierSession";
 import { AlertTriangle, CheckCircle2, LoaderCircle } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
@@ -53,7 +54,7 @@ export function GradingProgressPage() {
   const readFailed = !hasReadableState && (taskQuery.isError || progressQuery.isError);
   const expertsQuery = useStageProviders(!taskId || readFailed || status === "error" || status === "grading_paused");
   const retryProviderId = providerChoice?.taskId === taskId ? providerChoice?.id : undefined;
-  const retryExperts = (expertsQuery.data ?? []).filter((expert) => expert.enabled && expert.provider_kind !== "ocr");
+  const retryExperts = enabledStageProviders(expertsQuery.data, "llm");
   const retryProviderUnavailable = applyingModel || Boolean(retryProviderId && !retryExperts.some((expert) => expert.provider_id === retryProviderId));
   const completedView = hasTaskCompletedGrading(status);
 

@@ -77,10 +77,13 @@ async def search_knowledge(request: KnowledgeSearchRequest, current: User = Depe
         if request.query_provider_id:
             registry = await run_in_threadpool(get_scoped_expert_registry, current)
             provider = registry.get(request.query_provider_id)
-            if provider is None or getattr(provider, "is_shared_pool", False) or not provider.config.enabled:
+            allow_shared = current.auth_scope == "user" and current.role == "teacher"
+            if (provider is None or not provider.config.enabled
+                    or (getattr(provider, "is_shared_pool", False) and not allow_shared)):
                 raise HTTPException(status.HTTP_404_NOT_FOUND, detail={"code":"knowledge_query_provider_unavailable"})
             if refs:
-                plan = await QUERY_PLANNER.plan(request.query, provider=provider, scope="owner:" + current.id)
+                plan = await QUERY_PLANNER.plan(request.query, provider=provider, scope="owner:" + current.id,
+                                                allow_shared=allow_shared)
                 groups = [chunks]
                 for query in plan.queries:
                     groups.append(await retriever.retrieve_documents(query, request.limit,

@@ -6,6 +6,7 @@ import { KnowledgeIngestionStatus } from "./KnowledgeIngestionStatus";
 const api = vi.hoisted(() => ({ getJSON: vi.fn(), postJSON: vi.fn(), postMultipart: vi.fn() }));
 const models = vi.hoisted(() => ({ listStageProviders: vi.fn() }));
 vi.mock("@/api/experts", () => models);
+vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
 vi.mock("@/api/client", async (importOriginal) => ({ ...await importOriginal<typeof import("@/api/client")>(), ...api }));
 beforeEach(() => { api.getJSON.mockReset(); api.postJSON.mockReset(); api.postMultipart.mockReset(); models.listStageProviders.mockReset().mockResolvedValue([]); });
 
@@ -71,7 +72,7 @@ it.each([true, false])("only lists gaps in a long book and sends the selected re
   const summary = { id: "run", status: "partial", total_pages: 100, processed_pages: 100, searchable_pages: 99, failed_pages: 1 };
   models.listStageProviders.mockResolvedValue([
     { provider_id: "gemini", provider_type: "gemini", model: "gemini-test", enabled: true },
-    { provider_id: "replacement", provider_type: "zhipu", model: "glm-test", enabled: true },
+    { provider_id: "replacement", provider_type: "platform", model: "glm-test", enabled: true, is_shared: true },
     { provider_id: "disabled", provider_type: "openai", model: "disabled-model", enabled: false },
   ]);
   api.getJSON.mockResolvedValue({ summary, pages: [

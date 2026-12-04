@@ -6,10 +6,9 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { MarkdownMath } from "@/components/ui/MarkdownMath";
 import { KnowledgeCitationPreview } from "./KnowledgeCitationPreview";
 import type { KnowledgeMatch } from "@/types/knowledgeCitation";
-import { useExperts } from "@/api/hooks/experts";
-import { useByokConnections } from "@/api/hooks/byok";
-import { ByokModelSelect } from "@/components/models/ByokModelSelect";
-import { modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
+import { useStageProviders } from "@/api/hooks/experts";
+import { StageProviderSelect } from "@/components/models/StageProviderSelect";
+import { enabledStageProviders } from "@/lib/modelPresentation";
 
 interface QueryUsage { status: string; cached?: boolean; provider_calls?: number; input_tokens?: number | null; output_tokens?: number | null }
 
@@ -22,9 +21,8 @@ export function KnowledgeSearchPanel({ documentIds }: { documentIds: string[] })
   const [applyingModel, setApplyingModel] = useState(false);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  const expertsQuery = useExperts(!frontier && documentIds.length > 0);
-  const byok = useByokConnections(documentIds.length > 0);
-  const experts = (frontier ? [] : expertsQuery.data ?? []).filter((item) => item.enabled && item.scope === "owner" && !item.is_shared && item.provider_kind !== "ocr");
+  const expertsQuery = useStageProviders(!frontier && documentIds.length > 0);
+  const experts = enabledStageProviders(frontier ? undefined : expertsQuery.data, "llm");
   const [providerId, setProviderId] = useState("");
   const [rewriteFailed, setRewriteFailed] = useState(false);
   const [queryUsage, setQueryUsage] = useState<QueryUsage | null>(null);
@@ -50,17 +48,9 @@ export function KnowledgeSearchPanel({ documentIds }: { documentIds: string[] })
   }
   if (!ids.length) return null;
   return <section className="mt-4 min-w-0 border-t pt-3" aria-label={zh ? "资料内容检索" : "Search material content"}>
-    {!frontier && byok.data?.length ? <ByokModelSelect onApplyingChange={setApplyingModel}
-      id="knowledge-query-model" locale={locale} connections={byok.data} experts={sortByProvider(experts)}
-      value={providerId} onChange={setProviderId} disabled={pending} allowEmpty
-      placeholder={zh ? "本地检索" : "Local search"}
-    /> : <select value={providerId} onChange={(event) => setProviderId(event.target.value)} disabled={pending}
-      aria-label={zh ? "检索方式" : "Search mode"} className="mb-2 h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm">
-      <option value="">{zh ? "本地检索" : "Local search"}</option>
-      {sortByProvider(experts).map((expert) => <option key={expert.provider_id} value={expert.provider_id}>
-        {zh ? "模型辅助：" : "Model assisted: "}{modelDisplayName(expert)}
-      </option>)}
-    </select>}
+    <StageProviderSelect allowByok={!frontier} allowEmpty id="knowledge-query-model" locale={locale}
+      label={zh ? "检索方式" : "Search mode"} hint="" placeholder={zh ? "本地检索" : "Local search"}
+      experts={experts} value={providerId} onChange={setProviderId} onApplyingChange={setApplyingModel} disabled={pending} />
     {providerId ? <p className="mb-2 text-xs text-muted-foreground">{zh ? "仅发送查询，不发送教材；可能产生模型费用。" : "Only your query is sent, not textbooks; model charges may apply."}</p> : null}
     <div role="search" className="flex items-center gap-2">
       <input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={4000}

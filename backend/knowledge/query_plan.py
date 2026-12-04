@@ -43,8 +43,9 @@ class QueryPlanner:
         self._cache = OrderedDict()
         self._pending = {}
 
-    async def plan(self, query, *, provider, scope):
-        if (not scope or provider is None or getattr(provider, "is_shared_pool", False)
+    async def plan(self, query, *, provider, scope, allow_shared=False):
+        shared = getattr(provider, "is_shared_pool", False)
+        if (not scope or provider is None or (shared and not allow_shared)
                 or not query.strip() or len(query) > 4000):
             return QueryPlan()
         # Explicit exercise lookup never degrades to model-guessed near matches.
@@ -69,8 +70,9 @@ class QueryPlanner:
         future = asyncio.get_running_loop().create_future()
         self._pending[loop_key] = future
         result = QueryPlan(status="rewrite_unavailable", provider_calls=1)
+        deadline = None
         try:
-            with response_timeout_scope(self.timeout, response_only=True):
+            with response_timeout_scope(self.timeout, response_only=True) as deadline:
                 response = await ainvoke_with_rate_retry(provider, [
                     SystemMessage(content=_SYSTEM), HumanMessage(content=json.dumps({"query":query}, ensure_ascii=False)),
                 ], max_output_tokens=640)
@@ -109,7 +111,11 @@ class QueryPlanner:
         except Exception:
             pass  # Only stable status leaves this boundary, never provider payloads.
         finally:
-            self._cache[key] = (time.monotonic() + self.ttl, result)
+            if shared and deadline is not None:
+                result = replace(result, provider_calls=deadline.attempt_count)
+            # A local budget rejection can be retried once the allowance changes.
+            if result.provider_calls:
+                self._cache[key] = (time.monotonic() + self.ttl, result)
             while len(self._cache) > self.max_entries:
                 self._cache.popitem(last=False)
             self._pending.pop(loop_key, None)

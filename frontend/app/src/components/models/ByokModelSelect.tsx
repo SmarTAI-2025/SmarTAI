@@ -134,8 +134,9 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
   const selected = experts.find(e => e.provider_id === value);
   const presets = experts.filter(e => e.enabled && !excludedProviderIds.includes(e.provider_id)
     && (!e.byok_connection_id || e.byok_saved_preset !== false));
+  const defaultMode = presets.length || !connections.length ? "preset" : "key";
   const [draft,setDraft] = useState<Selection>(() => selected ? initialSelection(selected)
-    : {...initialSelection(), mode:presets.length || !connections.length ? "preset" : "key"});
+    : {...initialSelection(), mode:defaultMode});
   const [error,setError] = useState<string|null>(null);
   const [saving,setSaving] = useState(false);
   const version = useRef(0);
@@ -155,6 +156,10 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     changed.current = false;
     setDraft(initialSelection(selected)); setSaving(false); setError(null); pending.current?.(false);
   },[value, selected?.provider_id]);
+  useEffect(() => {
+    if (value || changed.current) return;
+    setDraft(current => current.mode === defaultMode ? current : { ...initialSelection(), mode: defaultMode });
+  }, [value, defaultMode]);
   const bind = useBindByokModel();
   const refresh = useRefreshByokConnection();
   const connection = connections.find(c => c.id === draft.connectionId);
@@ -200,7 +205,10 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
   return <div className="model-fields min-w-0">
     <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
       <label className="grid min-w-0 gap-1 text-xs">{zh ? "选择方式" : "Select by"}
-        <select className={selectStyle} value={draft.mode} onChange={e => change({...initialSelection(),mode:e.target.value as Selection["mode"]})}>
+        <select className={selectStyle} value={draft.mode} onChange={event => {
+          const mode = event.target.value as Selection["mode"];
+          change({ ...initialSelection(), mode }, mode === "preset" && allowEmpty, "");
+        }}>
           <option value="key" disabled={!connections.length}>{zh ? "API 密钥" : "API key"}</option>
           <option value="preset">{zh ? "模型配置" : "Model preset"}</option>
         </select>

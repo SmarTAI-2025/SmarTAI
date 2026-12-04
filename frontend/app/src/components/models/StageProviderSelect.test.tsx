@@ -4,6 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { ExpertConfig } from "@/types";
 import { StageProviderSelect } from "./StageProviderSelect";
 
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [{ id: "personal", enabled: true, display_name: "My key",
+    provider_type: "openai", models: [], catalog_status: "empty" }] }),
+  useBindByokModel: () => ({}),
+  useRefreshByokConnection: () => ({}),
+}));
+
 const experts: ExpertConfig[] = [
   {
     provider_id: "provider-default",
@@ -37,6 +44,34 @@ const experts: ExpertConfig[] = [
 ];
 
 describe("StageProviderSelect", () => {
+  it.each([true, false])("applies the empty preset on return only when it is a valid choice (allowEmpty=%s)", async (allowEmpty) => {
+    const onChange = vi.fn();
+    const onApplyingChange = vi.fn();
+    render(<StageProviderSelect id="retry" label="Retry model" hint="" locale="en-US" allowByok
+      experts={experts} value="provider-default" allowEmpty={allowEmpty}
+      onChange={onChange} onApplyingChange={onApplyingChange} />);
+    const mode = screen.getByLabelText("Select by");
+    await userEvent.selectOptions(mode, "key");
+    await userEvent.selectOptions(screen.getByLabelText("Key name"), "personal");
+    expect(onApplyingChange).toHaveBeenLastCalledWith(true);
+    expect(onChange).not.toHaveBeenCalled();
+    await userEvent.selectOptions(mode, "preset");
+    expect(screen.getByLabelText("Preset name")).toHaveValue("");
+    expect(onApplyingChange).toHaveBeenLastCalledWith(!allowEmpty);
+    if (allowEmpty) expect(onChange).toHaveBeenCalledExactlyOnceWith("");
+    else expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("preserves a teacher's in-progress key selection when the shared model list arrives", async () => {
+    const props = { id: "picker", label: "Model", hint: "", locale: "en-US" as const,
+      value: "", allowByok: true, onChange: vi.fn() };
+    const view = render(<StageProviderSelect {...props} experts={[]} />);
+    await userEvent.selectOptions(screen.getByLabelText("Key name"), "personal");
+    view.rerender(<StageProviderSelect {...props} experts={[{ ...experts[0]!, is_shared: true }]} />);
+    expect(screen.getByLabelText("Select by")).toHaveValue("key");
+    expect(screen.getByLabelText("Key name")).toHaveValue("personal");
+    expect(props.onChange).not.toHaveBeenCalled();
+  });
   it("uses short shared names in stage options while preserving the selected provider ID", async () => {
     const shared = ["Reading", "Grading"].map((model, index) => ({
       ...experts[0]!, provider_id: "sm_" + String(index).padStart(24, "0"), provider_type: "platform",

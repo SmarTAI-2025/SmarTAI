@@ -46,7 +46,7 @@ import {
   isKnowledgeStorageQuotaExceeded,
   knowledgeStorageQuotaCopy,
 } from "@/lib/knowledgeStorage";
-import { modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
+import { enabledStageProviders, modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
 import { classifyRecoverableError, isWorkflowRevisionConflictCode } from "@/lib/taskActionGuards";
 import { canTaskBeRegraded, getSafeTaskReturnTo, getTaskGradingSetupHref } from "@/lib/taskFlow";
 import type {
@@ -97,8 +97,7 @@ function GradingSetupPageForm() {
     : null;
   const setupHref = taskId ? getTaskGradingSetupHref(taskId, returnTo ?? undefined) : null;
   const backHref = taskId ? returnTo ?? `/tasks/${taskId}/submissions` : "/";
-  const pickerExperts = useMemo(() => sortByProvider(response?.available_experts ?? [])
-    .filter(expert => expert.enabled && expert.provider_kind !== "ocr")
+  const pickerExperts = useMemo(() => sortByProvider(enabledStageProviders(response?.available_experts, "llm"))
     .map(({ verification_status: _status, scope: _scope, ...expert }) => expert), [response?.available_experts]);
   const canChooseModel = Boolean(connections?.length || pickerExperts.length);
   const serverSetup = useMemo(() => {
