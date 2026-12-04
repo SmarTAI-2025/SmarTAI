@@ -54,6 +54,7 @@ class RecognitionRunResultV1:
     artifact_ids: tuple[str, ...] = ()
     safe_error_code: str | None = None
     retained_source_after_optional_read: bool = False
+    restored_at: float | None = None  # Completion time of a historical result.
 
     def __post_init__(self):
         # Keep immutable assembly artifacts unchanged, including older ones.
@@ -468,6 +469,7 @@ class RecognitionRunService:
                 status, row.id, assembly, _zero(), operation_usage(checkpoint, now=row.completed_at or self.clock()),
                 tuple(row.artifact_refs or []), error,
                 retained_source_after_optional_read=_retained_source_after_optional_read(checkpoint, assembly, error),
+                restored_at=row.completed_at,
             )
         except (ValidationError, ValueError, TypeError, AttributeError, RecognitionError) as exc:
             return RecognitionRunResultV1("needs_review", row.id, None, _zero(),

@@ -46,6 +46,7 @@ class KeyRoute:
     secret: str = field(repr=False)
     tariff: dict
     model_id: str
+    rejected_ids: frozenset[str] = frozenset()
 
 
 class RouteChanged(Exception):
@@ -69,11 +70,11 @@ def select_route(minimum=1, *, config, rejected_ids=frozenset()):
                 != (config.model, config.reasoning_effort, config.provider_type, config.base_url, config.wire_protocol)):
             raise ModelQuotaError("shared_pool_billing_unavailable")
         tariff, rotation = model.tariff, connection
-        configured = [k for k, m, _ in active_offers(session, minimum=minimum) if m.id == model.id]
-        if not configured and any(m.id == model.id for _, m, _ in active_offers(session, include_pending=True, minimum=minimum)):
+        eligibility = dict(minimum=minimum, rejected_ids=rejected_ids, retry_model_id=model.id if rejected_ids else None)
+        rows = [k for k, m, _ in active_offers(session, **eligibility) if m.id == model.id]
+        if not rows and any(m.id == model.id for _, m, _ in active_offers(session, include_pending=True, **eligibility)):
             raise ModelQuotaError("shared_pool_budget_pending")
-        rows = [row for row in configured if not row.upstream_exhausted and row.id not in rejected_ids]
-        if configured and not rows:
+        if rejected_ids and not rows:
             raise ModelQuotaError("provider_quota_exceeded")
         if pool.mode == "round_robin" and rows:
             start = rotation.cursor % len(rows)
@@ -84,7 +85,7 @@ def select_route(minimum=1, *, config, rejected_ids=frozenset()):
                 continue
             if pool.mode == "round_robin":
                 rotation.cursor = (rotation.cursor + index + 1) % len(rows)
-            return KeyRoute(row.id, pool.version, credential(row), tariff, model.id)
+            return KeyRoute(row.id, pool.version, credential(row), tariff, model.id, frozenset(rejected_ids))
         # A concurrent generation may release unused funds. Unknown usage never
         # grants new capacity and must not make callers wait indefinitely.
         for row in rows:
@@ -107,29 +108,17 @@ def check_dispatch_route(route):
             raise RouteChanged()
 
 
-def mark_upstream_exhausted(route):
-    """A delayed rejection may suspend only the credential that actually sent it."""
-    with session_scope() as session:
-        if session.bind.dialect.name == "sqlite":
-            session.execute(text("BEGIN IMMEDIATE"))
-        pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
-        row = session.get(SharedKey, route.id)
-        if (pool and row and pool.version == route.version and not row.upstream_exhausted
-                and usable(row) and credential(row) == route.secret):
-            row.upstream_exhausted = True
-            pool.version += 1
-
-
 def reserve_key(session, route, price, minimum, owner_remaining):
     pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     if route is None or pool is None or pool.version != route.version:
         raise RouteChanged()
     from backend.services.shared_connections import active_offers
     if not any(k.id == route.id and m.id == route.model_id and m.tariff == route.tariff
-               for k, m, _ in active_offers(session, minimum=minimum)):
+               for k, m, _ in active_offers(session, minimum=minimum, rejected_ids=route.rejected_ids,
+                                            retry_model_id=route.model_id if route.rejected_ids else None)):
         raise RouteChanged(minimum)
     row = session.get(SharedKey, route.id)
-    if row is None or not usable(row) or row.upstream_exhausted:
+    if row is None or not usable(row):
         raise RouteChanged()
     balance = available(row)
     available_funds = owner_remaining if balance is None else min(owner_remaining, balance)

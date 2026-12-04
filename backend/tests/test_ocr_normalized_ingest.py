@@ -238,6 +238,16 @@ async def test_teacher_upload_uses_selected_student_and_teacher_import_source(
         }))))
     registry = SimpleNamespace(list_configs=lambda: [dict(provider_id=provider.provider_id, enabled=True)])
 
+    from backend.llm.providers import ProviderRequestError
+    from backend.domain.errors import ValidationError
+    provider.ainvoke.side_effect = [ProviderRequestError("provider_daily_quota_exceeded", status_code=429),
+                                    provider.ainvoke.return_value]
+    with pytest.raises(ValidationError) as first:
+        await submission_service.teacher_import_file_with_ocr(
+            teacher_id=teacher_id, student_id=student_id, assignment_id=assignment_id,
+            filename="answer.txt", content=b"teacher imported answer", content_type="text/plain",
+            provider=provider, registry=registry)
+    assert first.value.code == "provider_daily_quota_exceeded" and provider.ainvoke.await_count == 1
     revision = await submission_service.teacher_import_file_with_ocr(
         teacher_id=teacher_id,
         student_id=student_id,
@@ -260,4 +270,4 @@ async def test_teacher_upload_uses_selected_student_and_teacher_import_source(
         filename="answer.txt", content=b"teacher imported answer", content_type="text/plain",
         provider=provider, registry=registry)
     assert replay.id == revision.id
-    assert provider.ainvoke.await_count == 1
+    assert provider.ainvoke.await_count == 2

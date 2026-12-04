@@ -21,6 +21,10 @@ class Provider:
         self.calls = []
 
     async def ainvoke(self, messages, **kwargs):
+        from backend.llm.request_timeouts import current_response_scope
+        return await current_response_scope().run_response(lambda: self.reply(messages))
+
+    async def reply(self, messages):
         self.calls.append(messages)
         await asyncio.sleep(.01)
         return LLMResponse('{"queries":["finite group even order"]}', "grade-route", "test", 1,

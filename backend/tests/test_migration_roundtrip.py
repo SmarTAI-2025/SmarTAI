@@ -57,11 +57,33 @@ def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkey
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0044_retire_image_evidence"]
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0045_clear_key_exhaustion"]
     assert {
         "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
         "user_storage_configuration", "byok_connections", "shared_keys",
     } <= set(inspect(engine).get_table_names())
+
+
+def test_upgrade_clears_only_historical_shared_key_rejections(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    url = f"sqlite:///{tmp_path / 'shared-credit.db'}"
+    cfg = _alembic_config(url, monkeypatch)
+    command.upgrade(cfg, "0044_retire_image_evidence")
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO shared_keys (id, label, position, enabled, upstream_exhausted, "
+            "limit_cents, held_nano_usd, spent_nano_usd) VALUES "
+            "('a', 'a', 0, true, true, 100, 23, 45), ('b', 'b', 1, false, true, 0, 0, 55)"
+        ))
+    command.upgrade(cfg, "head")
+    with engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT id, enabled, upstream_exhausted, limit_cents, held_nano_usd, spent_nano_usd "
+            "FROM shared_keys ORDER BY id"
+        )).all() == [("a", 1, 0, 100, 23, 45), ("b", 0, 0, 0, 0, 55)]
+    engine.dispose()
 
 
 def _alembic_config(db_url: str, monkeypatch) -> Config:
@@ -262,7 +284,7 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0044_retire_image_evidence"
+        "0045_clear_key_exhaustion"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")

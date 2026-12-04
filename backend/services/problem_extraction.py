@@ -90,6 +90,7 @@ async def run_problem_extraction(
                 stored_file_id=source.stored_file_id, route=route, registry=registry,
                 extraction_hint=str(options.get("extraction_hint") or ""), options=options.get("recognition_options"),
                 text_reader=extract_text, reporter=reporter,
+                retry_key=f"{operation.operation_id}:{operation.attempt}" if operation.attempt > 1 else None,
                 media_slot_timeout_seconds=None,
             )
         finally:

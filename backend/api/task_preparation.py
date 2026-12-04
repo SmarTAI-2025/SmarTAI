@@ -2893,14 +2893,7 @@ async def preflight_material_import(
             assignment_id=task_id,
             owner_id=current.id,
             operation_type="material_source",
-            input_hash=_source_fingerprint({
-                "role": "material_import",
-                "sha256": text_sha256,
-                "targets": requested_targets,
-                "structure_mode": structure_mode,
-                "extraction_hint": extraction_hint,
-                "nonce": uuid.uuid4().hex,
-            }),
+            input_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
             payload={
                 "base_workflow_revision": workflow.workflow_revision,
                 "state": "preparing_artifact",

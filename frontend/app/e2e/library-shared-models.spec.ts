@@ -45,7 +45,9 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
         available_document_bytes: 9980, reserved_bytes: 0, retrying_cleanup_bytes: 0, cleanup_pending_bytes: 0 });
       if (path === "/knowledge/search") {
         searches.push(request.postDataJSON());
-        return json({ matches: [], query_plan: { status: "rewritten", provider_calls: 1 } });
+        const cached = searches.length === 3;
+        return json({ matches: [], query_plan: { status: searches.length === 1 ? "rewrite_timeout" : "rewritten",
+          provider_calls: cached ? 0 : 1, cached } });
       }
       if (path === "/knowledge/activity") return json({ items: [], total: 0, active_count: 0 });
       if (path === "/knowledge/documents/doc/coverage") return json({ summary: partial,
@@ -69,7 +71,13 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
     await search.getByRole("textbox", { name: "Search terms or question" }).fill("finite group");
     await search.getByRole("button", { name: "Search" }).click();
     await expect(search.getByText("Model calls this search: 1")).toBeVisible();
-    expect(searches).toEqual([{ query: "finite group", document_ids: ["doc"], limit: 5, query_provider_id: shared.provider_id }]);
+    await expect(search.getByRole("alert")).toBeVisible();
+    await search.getByRole("button", { name: "Search" }).click();
+    await expect(search.getByRole("alert")).toHaveCount(0);
+    await expect(search.getByText("Model calls this search: 1")).toBeVisible();
+    await search.getByRole("button", { name: "Search" }).click();
+    await expect(search.getByText("Model calls this search: 0 · Reused query")).toBeVisible();
+    expect(searches).toEqual(Array(3).fill({ query: "finite group", document_ids: ["doc"], limit: 5, query_provider_id: shared.provider_id }));
 
     await page.getByRole("button", { name: "Upload", exact: true }).click();
     const dialog = page.getByRole("dialog");

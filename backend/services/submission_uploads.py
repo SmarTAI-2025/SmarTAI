@@ -184,6 +184,8 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                     problems, provider, reporter=reporter, single_attempt=True,
                 ))[0]
                 if parsed.student is None or parsed.unknown_question_ids:
+                    if not native and parsed.stable_error_code != "provider_submit_uncertain":
+                        await checkpoint("submission_parser_failed", parser_pending=False)
                     raise ValidationError("Answers could not be mapped reliably.",
                                           code=parsed.stable_error_code or "no_matching_answer")
                 raw_answers = parsed.student.get("stu_ans") or []

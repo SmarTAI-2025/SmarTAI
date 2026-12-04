@@ -169,7 +169,8 @@ async def test_no_visual_route_keeps_native_text_searchable_without_complete_cov
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("code", ["provider_region_unsupported", "provider_auth_failed", "provider_quota_exceeded"])
+@pytest.mark.parametrize("code", ["provider_region_unsupported", "provider_auth_failed", "provider_quota_exceeded",
+                                  "provider_daily_quota_exceeded"])
 async def test_provider_wide_rejection_pauses_before_requesting_remaining_pages(code):
     who, doc_id, job_id = queued(pdf(3))
     calls = []
@@ -189,6 +190,12 @@ async def test_provider_wide_rejection_pauses_before_requesting_remaining_pages(
     assert not await worker.run_once(job_id)
     assert calls == [[1]]
     assert [p["state"] for p in repo.manifest(doc_id, who)["pages"]] == ["failed", "unprocessed", "unprocessed"]
+    repo.resume(doc_id, who)
+    resumed = get_document(doc_id, who).ingestion_summary["id"]
+    assert resumed != job_id and await worker.run_once(resumed)
+    assert calls == [[1], [1]]
+    assert not await worker.run_once(resumed)
+    assert get_document(doc_id, who).ingestion_summary["usage"]["initial_calls"] == 1
 
 
 @pytest.mark.asyncio

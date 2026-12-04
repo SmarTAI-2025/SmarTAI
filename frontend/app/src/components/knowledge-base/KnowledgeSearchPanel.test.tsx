@@ -52,7 +52,10 @@ it("discards a response after the material selection changes", async () => {
 });
 
 it.each(["owner-model", "sm_classroom"])("requests the selected model %s and keeps fallback visible", async (model) => {
-  api.postJSON.mockResolvedValue({ matches: [], query_plan: { status: "rewrite_unavailable", provider_calls: 0, cached: true } });
+  api.postJSON
+    .mockResolvedValueOnce({ matches: [], query_plan: { status: "rewrite_timeout", provider_calls: 1 } })
+    .mockResolvedValueOnce({ matches: [], query_plan: { status: "rewritten", provider_calls: 1 } })
+    .mockResolvedValueOnce({ matches: [], query_plan: { status: "rewritten", provider_calls: 0, cached: true } });
   render(<KnowledgeSearchPanel documentIds={["book"]} />);
   const options = screen.getAllByRole("option").map(option => (option as HTMLOptionElement).value);
   expect(options).toEqual(["", "owner-model", "sm_classroom"]);
@@ -62,6 +65,12 @@ it.each(["owner-model", "sm_classroom"])("requests the selected model %s and kee
   await userEvent.type(screen.getByRole("textbox"), "中文查询");
   await userEvent.click(screen.getByRole("button", { name: "Search" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("showing local search results");
-  expect(screen.getByText(/Model calls this search: 0/)).toHaveTextContent("Reused query");
+  expect(screen.getByText(/Model calls this search: 1/)).not.toHaveTextContent("Reused query");
+  await userEvent.click(screen.getByRole("button", { name: "Search" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByText(/Model calls this search: 1/)).not.toHaveTextContent("Reused query");
+  await userEvent.click(screen.getByRole("button", { name: "Search" }));
+  expect(await screen.findByText(/Model calls this search: 0/)).toHaveTextContent("Reused query");
+  expect(api.postJSON).toHaveBeenCalledTimes(3);
   expect(api.postJSON).toHaveBeenCalledWith("/knowledge/search", { query:"中文查询", document_ids:["book"], limit:5, query_provider_id:model }, { _authScope: "teacher" });
 });

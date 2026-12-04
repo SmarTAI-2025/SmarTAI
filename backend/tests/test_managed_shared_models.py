@@ -614,8 +614,9 @@ async def test_only_confirmed_credit_exhaustion_uses_next_key(admin, scheduler, 
     from sqlalchemy import select
 
     view, write = admin
-    conn, (first, spare) = add(admin, count=2)
+    conn, (first, other, spare) = add(admin, count=3)
     model_id = publish(admin, conn, first)
+    publish(admin, conn, other, model="gpt-5.2", effort="low", public="Other reasoning preset")
     write("set_offer", id=spare, model_id=model_id, enabled=True)
     keys = []
 
@@ -636,11 +637,13 @@ async def test_only_confirmed_credit_exhaustion_uses_next_key(admin, scheduler, 
         if advances:
             assert (await call).content == "OK"
             assert len(set(keys)) == 2
+            assert (await registry().get(model_id).ainvoke([HumanMessage(content="Q")])).content == "OK"
+            assert keys[2] == keys[0]
         else:
             with pytest.raises((ProviderRequestError, SharedPoolLimitError)):
                 await call
             assert len(keys) == 1
-    assert next(k for k in view()["keys"] if k["id"] == first)["upstream_exhausted"] == advances
+    assert not next(k for k in view()["keys"] if k["id"] == first)["upstream_exhausted"]
     with session_scope() as s:
         states = {r.state for r in s.scalars(select(SharedModelChargeRecord))}
     assert states == ({"released", "settled"} if advances else {"unknown"} if status >= 500 else {"released"})

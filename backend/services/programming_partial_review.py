@@ -274,8 +274,7 @@ async def review_partial_score(correction, *, state, problem, answer, student_id
     async with state.lock(key):
         saved = state.read(key, AUXILIARY)
         if saved is None:
-            # Fence before the external side effect. A cancelled/abandoned
-            # call is never replayed, even when a failed-only retry rotates keys.
+            # Fence worker replays within this run. A new teacher retry inherits completed checks.
             state.store(AUXILIARY, key, {"status": "started"})
             saved = {"status": "unavailable"}
             if state.provider is not None:

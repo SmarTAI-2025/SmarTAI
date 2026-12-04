@@ -31,12 +31,6 @@ from backend.services.upload_contract import UploadContractError, upload_limit, 
 
 logger = logging.getLogger(__name__)
 POLICY = "knowledge-economy-v1"
-PAUSE_PROVIDER_ERRORS = frozenset({
-    "provider_overloaded",
-    "provider_auth_failed", "provider_permission_denied", "provider_region_unsupported", "provider_quota_exceeded", "provider_zero_quota",
-    "provider_rate_limited", "provider_model_not_found", "provider_model_or_endpoint_not_found",
-    "provider_vision_not_supported", "provider_unreachable", "provider_credentials_unavailable",
-})
 
 
 def frozen_configuration(owner_id, registry, requested_route_id=None, *, native_only=False, require_visual=False):
@@ -259,7 +253,7 @@ class KnowledgeIngestionWorker:
                     text, state, evidence = _page_result(run)
                     extra_left -= min(1, run.operation_usage.patch_calls + run.operation_usage.empty_recovery_calls)
                 await run_in_threadpool(repo.finish_page, job, page.id, text=text, state=state, evidence=evidence, **clock_sample())
-                if evidence.get("error_code") in PAUSE_PROVIDER_ERRORS:
+                if evidence.get("error_code") in repo.PAUSE_PROVIDER_ERRORS:
                     await run_in_threadpool(repo.release, job, status="paused", error=evidence["error_code"], **clock_sample())
                     return True
         await run_in_threadpool(repo.release, job, **clock_sample())

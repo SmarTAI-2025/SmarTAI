@@ -121,11 +121,16 @@ def auxiliary_for_handoff(run, manifest, events):
     return {key: record["value"] for key, record in records.items()}
 
 
+def _reusable_on_retry(row):
+    return row["kind"] in _REUSABLE and (row["kind"] != AUXILIARY or row["value"].get("status") == "done")
+
+
 def artifacts_for_retry(run_id, manifest, owner):
     # An interrupted preparation has unknown submission status and is never
     # inherited as a success. Only an explicit retry may start it again.
     return {k: {field: row[field] for field in ("origin_run", "kind", "digest")}
-            for k, row in _saved(run_id, manifest, owner).items() if row.get("kind") in _REUSABLE}
+            for k, row in _saved(run_id, manifest, owner).items()
+            if _reusable_on_retry(row)}
 
 
 def runtime_identity():
@@ -176,6 +181,8 @@ class ProgrammingRun:
                 or row.get("assignment") != self.assignment or row.get("key") != key
                 or row.get("digest") != digest(row.get("value"))):
             raise CheckpointWriteError("programming_checkpoint_identity_invalid")
+        if row["origin_run"] != self.run_id and not _reusable_on_retry(row):
+            return None  # A retry manifest created before the success-only filter.
         return deepcopy(row["value"])
 
 
