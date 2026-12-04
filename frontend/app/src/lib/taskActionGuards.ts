@@ -1539,8 +1539,8 @@ function providerConfigurationErrorCopy(
     provider_model_or_endpoint_not_found: [
       "模型名称或接口路径不存在",
       "The model or endpoint was not found",
-      "请核对模型名称和 Base URL。中转站应填写服务根路径，不要填写完整操作终点。",
-      "Check the model name and base URL. Enter the relay service root, not a full operation endpoint.",
+      "请在「模型与 BYOK」核对模型名称和 API Base URL。使用中转服务时，填写服务商提供的基础地址，调用路径由系统添加。",
+      "In Models & BYOK, check the model name and API Base URL. For a relay service, use the base URL supplied by the provider. SmarTAI adds the request path.",
     ],
     provider_request_rejected: [
       "模型接口未接受本次请求",
@@ -1557,8 +1557,8 @@ function providerConfigurationErrorCopy(
     ocr_credential_not_found: [
       "所选 OCR 凭据已不存在",
       "The selected OCR credential no longer exists",
-      "返回模型与 BYOK 页面重新保存百度 OCR 的 API Key / Secret Key，然后重新选择识别服务。",
-      "Return to Models & BYOK, save the Baidu OCR API Key / Secret Key again, then reselect the recognition service.",
+      "请在「模型与 BYOK」展开「百度 Unlimited-OCR」，保存 API Key 和 Secret Key，再重新选择识别服务。",
+      "In Models & BYOK, open Baidu Unlimited-OCR and save the API Key and Secret Key. Then select the recognition service again.",
     ],
     provider_permission_denied: [
       "服务商账号没有所需权限",

@@ -149,7 +149,9 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
     await expect(input).toHaveValue(corrected);
     const save = card.getByRole("button", { name: zh ? "保存" : "Save", exact: true });
     await save.click();
-    await expect(page.getByRole("alertdialog")).toContainText(zh ? "请在 API 设置中更新模型密钥或权限" : "Update the model's API key or permissions");
+    await expect(page.getByRole("alertdialog")).toContainText(zh
+      ? "请在「模型与 BYOK」检查模型密钥和调用权限"
+      : "Check the model's API key and permissions in Models & BYOK");
     await expect(input).toHaveValue(corrected);
     await page.keyboard.press("Escape");
     code = "provider_quota_exceeded";

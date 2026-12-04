@@ -24,14 +24,14 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
       return tx(locale, "更新标答和评分标准超时，请重试保存。", "Updating the answer and rubric timed out. Try saving again.");
     case "no_provider_configured":
     case "recognition_provider_not_enabled":
-      return tx(locale, "请先在 API 设置中启用模型，解析新评分标准后再保存。", "Enable a model in API settings to interpret the updated scoring rules, then save again.");
+      return tx(locale, "请先在「模型与 BYOK」启用一个模型，再重新保存。", "Enable a model in Models & BYOK, then try saving again.");
     case "provider_submit_uncertain":
       return tx(locale, "未收到本次保存所需的模型结果。", "No model result was received for this save.");
     case "provider_auth_failed":
     case "provider_permission_denied":
     case "provider_credentials_unavailable":
     case "provider_credentials_required":
-      return tx(locale, "请在 API 设置中更新模型密钥或权限，再保存。", "Update the model's API key or permissions in API settings, then save again.");
+      return tx(locale, "请在「模型与 BYOK」检查模型密钥和调用权限，再重新保存。", "Check the model's API key and permissions in Models & BYOK, then try saving again.");
     case "provider_quota_exceeded":
     case "provider_zero_quota":
     case "provider_daily_quota_exceeded":
@@ -48,7 +48,7 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
       return tx(locale, "输入超出共享模型单次限制，请减少内容或选择自己的 BYOK 模型。", "Input exceeds the shared request limit. Reduce it or select your own BYOK model.");
     case "provider_model_not_found":
     case "provider_model_or_endpoint_not_found":
-      return tx(locale, "请在 API 设置中核对模型名称和地址，再保存。", "Check the model name and endpoint in API settings, then save again.");
+      return tx(locale, "请在「模型与 BYOK」核对模型名称和 API Base URL，再重新保存。", "Check the model name and API Base URL in Models & BYOK, then try saving again.");
     case "invalid_alternative_rule":
       return tx(locale, "请核对其他解法的上下限与扣分规则；分数须在 0 与该小问满分之间。", "Check the alternative-method limits and deductions. Scores must be between 0 and this part's maximum.");
     case "programming_test_award_required":

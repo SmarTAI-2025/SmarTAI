@@ -25,6 +25,14 @@ function source(overrides: Partial<SubmissionSourceOutcome>): SubmissionSourceOu
 }
 
 describe("submission source reason copy", () => {
+  it.each(["zh-CN", "en-US"] as const)("shows how to retry a pixel-limit failure without splitting the submission (%s)", locale => {
+    const copy = getSubmissionSourceReasonCopy(source({ reason_code: "image_pixel_limit_exceeded", retryable: false }), locale);
+    expect(copy.title).toBe(locale === "zh-CN" ? "图片尺寸超过上限" : "Image dimensions exceed the limit");
+    expect(copy.description).toBe(locale === "zh-CN"
+      ? "请缩小图片尺寸后重新上传。"
+      : "Resize the image to smaller dimensions, then upload it again.");
+  });
+
   it.each(["zh-CN", "en-US"] as const)("explains the shared allowance for the current period (%s)", locale => {
     const item = source({ reason_code: "shared_pool_weekly_limit_reached" });
     const copy = getSubmissionSourceReasonCopy(item, locale);
