@@ -264,23 +264,33 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
         source.pop("programming_reference_binding", None)
         if "solution_code" not in edited:
             source["solution_code"] = ""
-    compiled = None
-    fields = []
-    # A code or stdin edit invalidates a generated output even when the wording
-    # reviewer considers it equivalent. A supplied answer belongs to the teacher.
-    output_question = source.get("code_output")
-    if output_question:
-        bound = output_question.get("source")
+    # A changed program or input invalidates its generated answer even when
+    # the wording review considers the edit equivalent. Keep teacher answers.
+    descriptor = source.get("code_output")
+    if descriptor and before.get("stem") and not original_answer and "reference_answer" not in edited | manual_missing:
+        bound = descriptor.get("source")
         changed = bound != (before.get("code_output") or {}).get("source")
-        if changed and not bound and not original_answer and "reference_answer" not in edited:
+        refresh = "stem" in semantic and (impact is None or impact.answer or not before.get("reference_answer"))
+        if bound and (changed or refresh):
+            from backend.services.code_output_answers import CodeOutputUnavailable
+            from backend.services.code_output_execution import reference_output
+            await reporter._emit_message(f"{question.q_id}: verify_code_output")
+            try:
+                answer = await reference_output(source, language)
+            except CodeOutputUnavailable as exc:
+                raise ValidationError("The reference answer could not be verified from the given program.",
+                                      code=exc.code) from exc
+            source["reference_answer"] = result["reference_answer"] = answer
+            provenance["reference_answer"] = {"source_kind": "ai_generated"}
+            result["regenerated_fields"] = ["reference_answer"]
+        elif changed and not bound:
             result["reference_answer"] = ""
             provenance.pop("reference_answer", None)
-        needs_answer = bound and not original_answer and (
-            changed or "stem" in semantic and (impact is None or impact.answer or not before.get("reference_answer")))
-    else:
-        needs_answer = ("stem" in semantic and (not original_answer or missing or derivation)
-                        and (impact is None or impact.answer or not before.get("reference_answer") or new_gap))
-    if needs_answer and before.get("stem") and "reference_answer" not in edited | manual_missing:
+    compiled = None
+    fields = []
+    if ("stem" in semantic and before.get("stem") and "reference_answer" not in edited | manual_missing
+            and (impact is None or impact.answer or not before.get("reference_answer") or new_gap)
+            and not source.get("code_output") and (not original_answer or missing or derivation)):
         fields.append("reference_answer")
     if (semantic and before.get("stem") and source["stem"] and "criterion" not in edited | manual_missing
             and (impact is None or impact.rubric or not before.get("criterion"))
@@ -308,7 +318,7 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
                 provider=get_provider(), reporter=reporter, generation_language=language,
             )
             values = {item.target: item for item in candidates}
-            result["regenerated_fields"] = list(values)
+            result["regenerated_fields"] = [*result.get("regenerated_fields", ()), *values]
             if "reference_answer" in values:
                 answer = values["reference_answer"].text_value
                 if original_answer:

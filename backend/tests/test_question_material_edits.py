@@ -199,6 +199,9 @@ async def test_output_edit_publishes_only_current_or_teacher_answer(edit, monkey
     assert result.reference_answer == {"new_program": "```text\n10\n```", "ambiguous_input": "",
                                        "teacher_answer": "7"}[edit_kind]
     if edit_kind == "new_program":
+        presentation = result.source["presentation"]
+        assert presentation["ai_completion_provenance"]["reference_answer"]["source_kind"] == "ai_generated"
+        assert presentation["rubric_draft"]["plan"]["adopted_material"]["reference_answer"] == result.reference_answer
         runner.assert_awaited_once()
     else:
         runner.assert_not_awaited()
