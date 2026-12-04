@@ -77,6 +77,7 @@ function RateInputs({ prefix, existing, wire }: { prefix: string; existing?: Tar
           defaultValue={displayRate(existing?.[name])} />
       </label>)}
     </div>
+    {visibleLifetimes.length > 0 && <p className="text-sm text-muted-foreground">回执只提供缓存写入总量时，按通用缓存写入价结算。若约定默认按某一时长计费，可填写该时长的单价。</p>}
     <details open={!!(Object.keys(values ?? {}).length || existing?.request_fee_nano_usd) || undefined}
       onInvalid={event => { event.currentTarget.open = true; }}>
       <summary className="cursor-pointer text-sm text-primary">{visibleLifetimes.length ? "缓存写入时长与按次费用" : "按次费用"}</summary>
@@ -91,7 +92,7 @@ function RateInputs({ prefix, existing, wire }: { prefix: string; existing?: Tar
             defaultValue={existing?.request_fee_nano_usd === undefined ? "" : existing.request_fee_nano_usd / 1_000_000_000} />
         </label>
       </div>
-      {visibleLifetimes.length > 0 && <p className="mt-2 text-sm text-muted-foreground">时长指缓存保留时间。留空沿用通用缓存写入价。</p>}
+      {visibleLifetimes.length > 0 && <p className="mt-2 text-sm text-muted-foreground">回执提供缓存保留时长明细时，按各时长的写入量分别计价。单价留空的时长沿用通用缓存写入价。</p>}
     </details>
   </>;
 }

@@ -63,8 +63,7 @@ def _cache_write_cost(details, written, prices, *, historical):
     prices_by_lifetime = prices.get("cache_write_rates", {})
     split = details.get("cache_write_tokens_details")
     if split is None:
-        if written and any(exact_rate(price) != default_price for price in prices_by_lifetime.values()):
-            raise ModelQuotaError("shared_pool_usage_unavailable")
+        # An aggregate receipt uses this tier's general write rate.
         return written * default_price, {}
 
     fields = {f"ttl_{lifetime}_tokens": lifetime for lifetime in CACHE_WRITE_LIFETIMES}
