@@ -55,7 +55,7 @@ def _fraction_key(text):
     return re.sub(r"(?<=\()" + fraction + r"(?=\))", r"\1/\2", text)
 
 
-def _items(text):
+def _items(text, *, allow_unreadable=False):
     matches = list(panel._FORMULA.finditer(panel.display_math_view(text)))
     if (
         not matches
@@ -94,7 +94,10 @@ def _items(text):
                 break
             item = _item(body, start, end)
             if not item:
-                return None
+                if not allow_unreadable:
+                    return None
+                # Preserve the position without treating unreadable ink as a candidate.
+                item = Item(start, end, "")
             offset = match.start(group)
             items.append(Item(offset + item.start, offset + item.end, item.key))
             start = end + 1
@@ -253,3 +256,71 @@ def reconcile(before, comparison, heading, observed, independent=None, *, disput
         tuple(pending),
         tuple(needs_witness),
     )
+
+
+def _review_reading(text):
+    """An unclosed math span can identify a disagreement, never authorize a correction."""
+    items = _items(text, allow_unreadable=True)
+    if items:
+        return items
+    for opening, closing in (("$$", "$$"), ("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")):
+        if not text.startswith(opening):
+            continue
+        body = text[len(opening):]
+        if "$" in body or re.search(r"\\[()\[\]]", body):
+            return None
+        # Drop the unfinished last term. Every retained term ends at an
+        # observed separator, and still has to match unique neighbour anchors.
+        separators = [m.start() for m in _PARTS.finditer(body) if m[0] in _SEPARATORS]
+        if separators:
+            return _items(opening + body[:separators[-1]] + closing, allow_unreadable=True)
+        break
+    return None
+
+
+def disputed_rereads(before, comparison, heading, first, second, final_text):
+    """Locate contradictory rereads and retain the original slice at each open item."""
+    from backend.recognition.models import PrintedFormulaDispute
+
+    bounds = [panel.formula_list_at(t, heading, display_math=True) for t in (before, comparison, final_text)]
+    if not all(bounds):
+        return None
+    original, alternate, final = [t[slice(*b)] for t, b in zip((before, comparison, final_text), bounds)]
+    rows = [_items(original), _items(alternate), _items(final), _review_reading(first), _review_reading(second)]
+    if not all(rows) or len({len(row) for row in rows[:3]}) != 1:
+        return None
+    keys = [[item.key for item in row] for row in rows]
+    # Look up anchors by identity, even when another pair of terms was joined.
+    unique = []
+    for row in keys:
+        counts = Counter(row)
+        unique.append({key: j for j, key in enumerate(row) if counts[key] == 1})
+    disputes = []
+    for i, (a, b) in enumerate(zip(keys[0], keys[1])):
+        if a == b:
+            continue
+        # At either boundary two consecutive anchors on the same side are required.
+        offsets = (1, 2) if i == 0 else (-2, -1) if i == len(keys[0]) - 1 else (-1, 1)
+        left, right = (keys[0][i + k] for k in offsets)
+        positions = []
+        for row, anchors in zip(rows, unique):
+            if left not in anchors:
+                break
+            j = anchors[left] - offsets[0]
+            if not 0 <= j < len(row) or anchors.get(right) != j + offsets[1]:
+                break
+            positions.append(j)
+        if len(positions) != len(rows) or positions[:3] != [i, i, i]:
+            continue
+        u, v = (row[j] for row, j in zip(rows[3:], positions[3:]))
+        if u.key and v.key and u.key != v.key:
+            readings = (first[u.start:u.end], second[v.start:v.end])
+            disputes.append(PrintedFormulaDispute(position=i + 1, readings=readings))
+    if not disputes:
+        return None
+    for item in reversed(disputes):
+        i = item.position - 1
+        old, current = rows[0][i], rows[2][i]
+        final = final[:current.start] + original[old.start:old.end] + final[current.end:]
+    start, end = bounds[2]
+    return final_text[:start] + final + final_text[end:], disputes

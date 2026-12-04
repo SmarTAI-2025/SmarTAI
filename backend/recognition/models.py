@@ -193,6 +193,14 @@ class RecognitionSpanV1(EvidenceModel):
         return self
 
 
+class PrintedFormulaDispute(EvidenceModel):
+    position: int = Field(ge=1, le=96)
+    readings: tuple[
+        Annotated[str, Field(min_length=1, max_length=160)],
+        Annotated[str, Field(min_length=1, max_length=160)],
+    ]
+
+
 class RecognitionPageV1(EvidenceModel):
     page_index: int = Field(ge=0, le=9999)
     page_number: int = Field(ge=1, le=10000)
@@ -206,6 +214,9 @@ class RecognitionPageV1(EvidenceModel):
     selected_for_visual: bool = False
     selection_reasons: list[Code] = Field(default_factory=list, max_length=32)
     formula_conflicts: list[str] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
+    formula_disputes: dict[str, Annotated[list[PrintedFormulaDispute], Field(max_length=96)]] = Field(
+        default_factory=dict, max_length=2, exclude_if=lambda v: not v
+    )
     spans: list[RecognitionSpanV1] = Field(default_factory=list, max_length=128)
 
     @model_validator(mode="after")

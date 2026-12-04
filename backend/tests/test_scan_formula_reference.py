@@ -294,7 +294,8 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
 
     async def read(source, *, on_pages):
         await on_pages(
-            [dict(page_number=1, text=page_text, formula_conflicts=["1.10"])]
+            [dict(page_number=1, text=page_text, formula_conflicts=["1.10"],
+                  formula_disputes={"1.10": [{"position": 12, "readings": ["a^n", "a^m"]}]})]
         )
         draft, text, payload = source
         return (
@@ -331,6 +332,7 @@ async def test_formula_disagreement_warns_without_skipping_question_materials(
     assert any(
         i["details"].get("reason") == "conflicting_printed_formula"
         and i["severity"] == "warning" and i["code"] == "recognition_needs_review"
+        and i["details"]["formula_items"] == [{"position": 12, "readings": ["a^n", "a^m"]}]
         for i in by_number[printed_number]["preparation_issues"]
     )
     progress = await pipeline.reporter.snapshot()

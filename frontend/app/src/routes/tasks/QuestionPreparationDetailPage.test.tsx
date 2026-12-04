@@ -325,6 +325,21 @@ beforeEach(() => {
   });
 });
 
+it.each(["zh-CN", "en-US"])("shows both printed formulas on the affected question (%s)", async locale => {
+  testState.locale = locale;
+  const readings = [String.raw`\frac{x}{\log_t 2}`, String.raw`\frac{x}{\log_2 t}`];
+  taskData.problem_data.Q2.preparation_issues = [{ issue_id: "formula", field: "stem", status: "open",
+    code: "recognition_needs_review", severity: "warning", details: {
+      reason: "conflicting_printed_formula", formula_items: [{ position: 6, readings }],
+    } }];
+  await renderPage();
+  const card = document.querySelector('[data-question-id="Q2"]')!;
+  const notes = card.querySelector("[data-review-issue-notes]")!;
+  expect(notes).toHaveTextContent(locale === "zh-CN" ? "第 6 项" : "Item 6");
+  expect([...notes.querySelectorAll("math annotation")].map(node => node.textContent)).toEqual(readings);
+  expect(within(card as HTMLElement).getByRole("button", { name: locale === "zh-CN" ? "第 2 题 · 待确认" : "Question 2 · Confirm review" })).toBeEnabled();
+});
+
 it.each(["zh-CN", "en-US"])("explains an ambiguous source match and keeps confirmation available (%s)", async (locale) => {
   testState.locale = locale;
   taskData.problem_data.Q2.preparation_issues = [{ issue_id: "ambiguous", q_id: "Q2", field: "rubric",

@@ -48,7 +48,7 @@ from backend.services.teacher_score_constraints import explicit_teacher_scores, 
 from backend.skills.question_score import resolve_question_score_policy
 from backend.tools.problem_dedup import dedupe_extracted_problems
 from backend.tools.structured_llm import StructuredOutputInvalidError, llm_attempt_budget, structured_llm_call
-from backend.services.question_preparation_diagnostics import bounded_preparation_review, formula_conflict_rows, normalize_formula_issue, preparation_review
+from backend.services.question_preparation_diagnostics import bounded_preparation_review, formula_conflict_map, formula_conflict_rows, normalize_formula_issue, preparation_review
 
 
 class _MaterialItem(BaseModel):
@@ -102,6 +102,22 @@ def _merge_test_cases(previous, incoming):
             conflict = True
         outputs[key] = expected
     return result, conflict
+
+
+def _add_formula_issues(rows, conflicts, source_token):
+    changed = False
+    for q_id, details in formula_conflict_rows(rows, conflicts).items():
+        issues = rows[q_id].setdefault("preparation_issues", [])
+        issue = next((i for i in issues if i.get("details", {}).get("reason") == "conflicting_printed_formula"
+                      and source_token in i.get("source_ids", [])), None)
+        if issue is None:
+            issue = _issue(q_id, "stem", "recognition_needs_review", "warning", [source_token])
+            issues.append(issue)
+        elif not details.get("formula_items") or issue["details"].get("formula_items") == details["formula_items"]:
+            continue
+        issue["details"].update(details)
+        changed = True
+    return changed
 
 
 def _rows(items):
@@ -907,7 +923,7 @@ class IncrementalQuestionPreparation:
                     labels.extend(f"Source page {page}: {line}" for line in _source_section_labels(pages[page]))
                 if labels:
                     context += "\nEarlier source page labels (context only; respect later section changes):\n" + "\n".join(labels)[-limit:]
-            conflicts = sorted({label for page in unit.pages for label in conflicts_by_page.get(page, ())})
+            conflicts = formula_conflict_map(conflicts_by_page.get(page, {}) for page in unit.pages)
             if conflicts:
                 context += "\nFormula transcription conflict in printed question(s): " + ", ".join(conflicts)
             identity = _digest([unit.pages, unit.text])
@@ -947,7 +963,7 @@ class IncrementalQuestionPreparation:
             await self.operation.heartbeat()
             for page in ready:
                 pages[page["page_number"]] = page["text"]
-                conflicts_by_page[page["page_number"]] = page.get("formula_conflicts", [])
+                conflicts_by_page[page["page_number"]] = {k: page[k] for k in ("formula_conflicts", "formula_disputes") if k in page}
             # Explicit IDs can depend on a section printed on an earlier page
             # (including its footer). Preserve the selected source as one text
             # scope, as before page batching; OCR itself remains independent.
@@ -1028,7 +1044,7 @@ class IncrementalQuestionPreparation:
                             labels = _source_section_labels(text[prefix_end:start])
                             context = "\n".join(part for part in [prefix, *labels] if part)[-limit:]
                             offset = start + 1
-                    conflicts = sorted({label for labels in conflicts_by_page.values() for label in labels})
+                    conflicts = formula_conflict_map(conflicts_by_page.values() if conflicts_by_page else [payload.get("recognition") or {}])
                     if conflicts:
                         context += "\nFormula transcription conflict in printed question(s): " + ", ".join(conflicts)
                     planned.add(self._chunk_key(draft, chunk, index, context, not incomplete))
@@ -1097,6 +1113,10 @@ class IncrementalQuestionPreparation:
         if cached is not None and key not in self.incomplete_units:
             partial = kind == "extract" and complete is not False and any(_incomplete_stem(row) for row in cached.values())
             if not partial and (cached or key in self.reusable_empty_chunks):
+                if kind == "extract" and formula_conflicts:
+                    updated = deepcopy(cached)
+                    if _add_formula_issues(updated, formula_conflicts, draft.source_token):
+                        await self.finish(key, updated)
                 await self.schedule_ready()
                 return
         try:
@@ -1113,6 +1133,7 @@ class IncrementalQuestionPreparation:
                                 row.setdefault("preparation_issues", []).append(
                                     _issue("q1", "stem", "recognition_partial", "blocking", [draft.source_token]))
                         data = _rows(data.values())
+                        _add_formula_issues(data, formula_conflicts, draft.source_token)
                     else:
                         data = await self._extract_chunk(key, draft, text, complete, source_context,
                                                          expected_numbers, formula_conflicts)
@@ -1175,7 +1196,7 @@ class IncrementalQuestionPreparation:
                 incoming_counts = Counter(normalize_question_number(item.get("number")) for item in fresh.values())
                 verified = {label for label in verified if scoped_labels is not None or incoming_counts[label] <= 1}
                 items = []
-                disputed = formula_conflict_rows(fresh, formula_conflicts)
+                _add_formula_issues(fresh, formula_conflicts, draft.source_token)
                 for key_id, item in fresh.items():
                     label = normalize_question_number(item.get("number"))
                     if label in verified or (scoped_labels is not None and (label not in scoped_labels or incoming_counts[label] != 1)):
@@ -1185,10 +1206,6 @@ class IncrementalQuestionPreparation:
                         issue = _issue("q1", "stem", "recognition_partial", "blocking", [draft.source_token])
                         if complete is not False:
                             issue["details"]["reason"] = "incomplete_question_text"
-                        row.setdefault("preparation_issues", []).append(issue)
-                    if key_id in disputed:
-                        issue = _issue("q1", "stem", "recognition_needs_review", "warning", [draft.source_token])
-                        issue["details"] = {"reason": "conflicting_printed_formula", "confidence_scope": "question"}
                         row.setdefault("preparation_issues", []).append(issue)
                     items.append(row)
                 saved = _merge_extraction_retry(saved, _rows(items), full_response=error is None,

@@ -128,9 +128,21 @@ export function recognitionIssueLabel(issue: PreparationIssue, locale: string, v
     : "Some source content is unmatched. Check whether this question is complete.";
   if (!["recognition_partial", "recognition_needs_review", "low_confidence"].includes(issue.code) && !questionHasLowConfidence(issue)) return null;
   const zh = locale === "zh-CN";
-  if (issue.details?.reason === "conflicting_printed_formula" && !questionHasMissingEvidence(issue)) return zh
-    ? "本题公式待核对。请对照原图检查底数、上下标和运算符。"
-    : "Review this question’s formulas against the original image, including bases, subscripts, superscripts and operators.";
+  if (issue.details?.reason === "conflicting_printed_formula" && !questionHasMissingEvidence(issue)) {
+    const items = issue.details.formula_items;
+    if (Array.isArray(items)) {
+      const readings = items.flatMap(item => {
+        if (!Number.isInteger(item?.position) || item.position < 1 || item.position > 96
+            || !Array.isArray(item.readings) || item.readings.length !== 2
+            || !item.readings.every((v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 160)) return [];
+        const [first, second] = item.readings;
+        return [zh ? `第 ${item.position} 项读作\\(${first}\\) 或 \\(${second}\\)` : `Item ${item.position} was read as \\(${first}\\) or \\(${second}\\)`];
+      });
+      if (readings.length) return zh ? `${readings.join("。")}，请对照原图核对。` : `Check the source image. ${readings.join(". ")}.`;
+    }
+    return zh ? "本题公式待核对。请对照原图检查底数、上下标和运算符。"
+      : "Review this question’s formulas against the original image, including bases, subscripts, superscripts and operators.";
+  }
   const coverage = issue.details?.coverage as Record<string, unknown[]> | undefined;
   const reasons = [
     ["failed_pages", "识别失败的页码", "Pages that failed recognition"],
