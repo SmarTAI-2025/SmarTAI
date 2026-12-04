@@ -13,7 +13,7 @@ _ANSWER_FLAGS = frozenset({
     "recognition_low_confidence", "low_confidence", "manual_blank_confirmed", "provider_submit_uncertain",
     "unclear_text", "recognition_unclear", "recognition_unreadable", "unreadable_text",
     "unreadable", "unreadable_text_present", "unreadable_content", "unclear_crossed_out_work",
-    "crossed_out_text_unclear", "external_annotation_present", "authorship_uncertain",
+    "crossed_out_text_unclear", "external_annotation_present", "authorship_uncertain", "formula_crop_review",
 }) | QUESTION_IDENTIFIER_CONFLICT_FLAGS
 
 

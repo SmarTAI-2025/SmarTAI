@@ -302,7 +302,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
     # an apparently unanswered question in the structure parser.
     coverage = document.coverage
     if on_pages is not None:
-        ready = [saved_page_evidence(page, output_targets=output_targets, include_program_native=include_program_native)
+        ready = [saved_page_evidence(page, output_targets=output_targets, include_program_native=include_program_native,
+                                     submission_assembly=assembly if purpose == "submissions" else None)
                  for page in document.pages if page.page_number in coverage.processed_pages]
         if ready:
             await on_pages(ready)

@@ -54,6 +54,7 @@ export function formatSubmissionFlag(flag: string, locale: string): string {
   if (flag === "unclear_crossed_out_work") flag = "crossed_out_text_unclear";
   const labels: Record<string, [string, string]> = {
     answer_assignment_conflict: ["同一学生的该题有多份作答，请更正题号。", "This student has multiple answers assigned to this question. Correct the assignments."],
+    formula_crop_review: ["作答中的公式待核对，建议对照原文件。", "Check the formula in the answer against the original file."],
     recognition_matching_review: ["请对照学生作答原文件，确认该题对应的题号。", "Check the student's original submission and confirm the corresponding question number."],
     question_identifier_conflict: ["请对照学生作答原文件，确认该题对应的题号。", "Check the student's original submission and confirm the corresponding question number."],
     crossed_out_text_unclear: ["部分划掉的文字识别不清，建议对照原文件核对。", "Some crossed-out text could not be read clearly. Check it against the original."],
