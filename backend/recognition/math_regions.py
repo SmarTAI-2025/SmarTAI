@@ -8,7 +8,12 @@ import re
 
 from backend.recognition.models import MathRegion, NormalizedRegionV1
 
-from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY as POLICY, ITEM_CONFIRMATION_POLICIES, MATH_REGION_POLICIES
+from backend.recognition.formula_panel import (
+    LOCAL_EVIDENCE_POLICY as POLICY,
+    ITEM_CONFIRMATION_POLICIES,
+    MATH_REGION_POLICIES,
+)
+
 CROP_PROMPT = (
     "Copy the visible math into LaTeX. Preserve the writer's symbols and mistakes. "
     "Use [unclear] for unreadable or crossed-out ink. Do not reconstruct it or solve the problem. "
@@ -405,25 +410,25 @@ def native_difference(text, native):
     return changed[0] if len(changed) == 1 else None
 
 
-# A script attached to the same base changes across an equality chain. This
-# selects ink to inspect and supplies no proposed replacement to either reader.
-_SCRIPT = re.compile(r"([A-Za-z0-9)\]}]|\\[A-Za-z]+)\s*([_^])\s*(\{[^{}\n]{1,18}\}|[A-Za-z0-9])")
-_DOUBT = re.compile(r"\[(?:uncertain|ambiguous|blurr(?:ed|y)|不清(?:楚|晰)?|模糊|无法辨认|疑似|看不清)[^\]\n]{0,30}\]", re.I)
+_MARK = re.compile(
+    r"\[(?:(?:unclear|illegible|unreadable|crossed[- ]out|uncertain|ambiguous|blurr(?:ed|y))\b"
+    r"|不清(?:楚|晰)?|模糊|无法辨认|疑似|看不清|不可辨|涂改)[^\]\n]{0,30}\]", re.I,
+)
+_MARK_BEFORE = re.compile(_MARK.pattern + r"$", _MARK.flags)
 
 
-def varying_script(quote):
-    seen = {}
-    for part in quote.split("="):
-        current = {}
-        for base, operator, value in _SCRIPT.findall(part):
-            current.setdefault((base, operator), set()).add(value.strip("{} "))
-        if any(key in seen and seen[key] != values for key, values in current.items()):
-            return True
-        seen.update(current)
-    return False
+def _marked_formula(quote, before, after):
+    """Bind an adjacent OCR annotation to at most one formula on the same line."""
+    if _UNCERTAIN.search(quote) or _MARK.search(quote):
+        return True
+    leading = _MARK_BEFORE.search(before)
+    if leading and not before[:leading.start()].rstrip().endswith(("$", r"\)", r"\]")):
+        return True
+    trailing = _MARK.match(after)
+    return bool(trailing and not after[trailing.end():].lstrip().startswith(("$", r"\(", r"\[")))
 
 
-def source_rows(payload, text, native="", *, verify_suspects=True):
+def source_rows(payload, text, native=""):
     """Pair suspect, line-local math with plausible source rows, without changing the primary prompt.
 
     Line wrapping varies, so the rectangle alone never licenses a correction.
@@ -434,8 +439,10 @@ def source_rows(payload, text, native="", *, verify_suspects=True):
     from PIL import Image
     from backend.recognition.formula_focus import _bands
 
+    if len(text) > 6000:
+        return []
     native_quote = native_difference(text, native)
-    if len(text) > 6000 or not (verify_suspects or _UNCERTAIN.search(text) or native_quote):
+    if not (native_quote or _UNCERTAIN.search(text) or _MARK.search(text)):
         return []
     lines = [
         (m.start(), m.end())
@@ -447,10 +454,9 @@ def source_rows(payload, text, native="", *, verify_suspects=True):
         quote = match[match.lastindex].strip()
         after = text[match.end():].split("\n", 1)[0].lstrip()
         before = text[:match.start()].rsplit("\n", 1)[-1].rstrip()
-        adjacent_doubt = after.startswith("[unclear]") or before.endswith("[unclear]") or _DOUBT.match(after)
-        suspect = verify_suspects and (varying_script(quote) or _DOUBT.search(quote) or adjacent_doubt)
+        marked = _marked_formula(quote, before, after)
         if (
-            not (_UNCERTAIN.search(quote) or quote == native_quote or suspect)
+            not (marked or quote == native_quote)
             or len(quote) > 1200
             or not interval(text, quote)
         ):
@@ -467,7 +473,7 @@ def source_rows(payload, text, native="", *, verify_suspects=True):
                 ),
                 row,
             )
-            items.append((row, last, quote, bool(suspect)))
+            items.append((row, last, quote, marked))
     if not items:
         return []
     with Image.open(BytesIO(payload)) as image:
@@ -488,10 +494,10 @@ def source_rows(payload, text, native="", *, verify_suspects=True):
     ]
     # Grossly different layouts (e.g. two columns) cannot be placed by row.
     aligned = abs(len(bands) - len(lines)) <= max(1, min(3, len(lines) // 5))
-    if not bands or (not aligned and (not verify_suspects or len(bands) < 3 or not 0.45 <= len(bands) / len(lines) <= 2)):
+    if not bands or (not aligned and (len(bands) < 3 or not 0.45 <= len(bands) / len(lines) <= 2)):
         return []
     result = []
-    for row, last, quote, suspect in sorted(items, key=lambda item: not item[3]):
+    for row, last, quote, _ in sorted(items, key=lambda item: not item[3]):
         if not aligned:
             # OCR may wrap one physical line into several lines of Markdown.
             # Include neighboring bands. Exact quotation and two independent

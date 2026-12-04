@@ -11,6 +11,7 @@ from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.recognition.budget import RecognitionBudget, validate_budget_accounting, validate_budget_timing
 from backend.recognition.engine import EngineRepairInputV1, RecognitionEngine
 from backend.recognition.formula_focus import difference, witnessed
+from backend.recognition.formula_panel import SPLIT_SPAN_POLICIES
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import NormalizedRegionV1, RecognitionDocumentV1, RecognitionPatchV1
 from backend.recognition.repair_records import (
@@ -133,8 +134,7 @@ def _no_confirmation(target, calls, policy_version):
         if not result or result.context.formula_view != "list_read" or result.context.span_id != target.context.span_id:
             return True
         observation = _item_confirmation(result)
-        from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
-        if policy_version == SUSPECT_SCRIPT_POLICY:
+        if policy_version in SPLIT_SPAN_POLICIES:
             # A malformed list can still contain readable ink. The reserved
             # independently bounded view may confirm previously disputed items.
             return calls[-1].submission_may_exist or not (result.candidate.status == "ok" and
@@ -369,8 +369,7 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
             # changes back when the second call is declined, fails or disagrees.
             first = list_reads.get(span.span_id)
             if first and not (failed_storage or call.submission_may_exist) and result.parse_status == "ok":
-                from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
-                if initial.raw.execution_policy.version == SUSPECT_SCRIPT_POLICY:
+                if initial.raw.execution_policy.version in SPLIT_SPAN_POLICIES:
                     from backend.recognition.formula_items import combine_confirmations
                     ctx = first.context
                     confirmed = combine_confirmations(ctx.before_text, ctx.formula_comparisons[0], ctx.formula_headings[0],
@@ -419,8 +418,7 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
         span.confidence = "low"
         span.confidence_reasons = _codes([*span.confidence_reasons, *result.reason_codes, "repair_fidelity_unverified"])
         span.issues = _codes([*span.issues, "repair_fidelity_unverified"])
-    from backend.recognition.formula_panel import SUSPECT_SCRIPT_POLICY
-    if initial.raw.execution_policy.version == SUSPECT_SCRIPT_POLICY:
+    if initial.raw.execution_policy.version in SPLIT_SPAN_POLICIES:
         from backend.recognition.formula_items import Confirmation, containing_list_read, combine_confirmations, merge_confirmations
         for span_id, first in list_reads.items():
             ctx = first.context

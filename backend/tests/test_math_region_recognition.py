@@ -66,6 +66,7 @@ def test_unsettled_or_layout_only_readings_cannot_change_math(quote, first, seco
 
 MATH = r"z+u^{9}+t=\cancel{x}v"
 ORIGINAL = f"Evidence\n${MATH}$\n$1+1=3$"
+CLEAR_DERIVATION = "Evidence\n$x_1=x_2+1$\n$1+1=3$"
 LOCAL = "$" + MATH.replace("^{9}", "!") + "$"
 
 
@@ -94,7 +95,7 @@ class IndexedReader(Reader):
             self.reads.append(request)
             if request.math_read is None:
                 return self.candidate(
-                    ORIGINAL if self.hint else ORIGINAL.replace(r"\cancel{x}", "")
+                    ORIGINAL if self.hint else CLEAR_DERIVATION
                 )
             assert request.math_read == "crop"
             return self.candidate(self.panel)
@@ -112,6 +113,9 @@ class IndexedReader(Reader):
         (False, "problems", True, LOCAL, "[unclear]", 2, 1, False, True),
         (True, "submissions", True, LOCAL, "truncated", 2, 1, False, True),
         (False, "problems", False, "", "", 1, 0, False, False),
+        (True, "problems", False, "", "", 1, 0, False, False),
+        (False, "submissions", False, "", "", 1, 0, False, False),
+        (True, "submissions", False, "", "", 1, 0, False, False),
         (False, "submissions", True, "$" + MATH + "$", "", 2, 0, False, False),
         (True, "problems", True, LOCAL, "$" + MATH + "$", 2, 1, False, False),
     ],
@@ -148,7 +152,7 @@ async def test_shared_durable_route(
     result = await run(service, request, data, reader)
     assert result.assembly and result.assembly.document, result.safe_error_code
     doc = result.assembly.document
-    primary = ORIGINAL if hint else ORIGINAL.replace(r"\cancel{x}", "")
+    primary = ORIGINAL if hint else CLEAR_DERIVATION
     assert doc.final_markdown == (primary.replace("^{9}", "!") if changed else primary)
     assert doc.usage.initial_calls == len(reader.reads) == reads
     assert doc.usage.patch_calls == len(reader.rechecks) == patches
@@ -184,6 +188,7 @@ def test_native_formula_disagreement_and_surrounding_prose():
     assert not regions.source_rows(
         image, original, native.replace("Evidence", "Another problem")
     )
+    assert not regions.source_rows(image, original, native.replace("1+1=3", "1+1=4"))
     assert not regions.source_rows(image, original, original)
 
 
@@ -376,14 +381,35 @@ async def test_formula_crop_failure_keeps_complete_source(tmp_path, monkeypatch,
     assert len(reader.reads) == 2 and not reader.rechecks
 
 
-def test_script_suspicion_selects_a_crop_and_writes_only_a_corroborated_read():
+def test_unmarked_script_change_requires_a_located_native_disagreement():
     source = r"a^k(b^{-1})^k=a^{k-1}a b^{-1}(b^{-1})^{k-1}=a^k(b^{-1})^{k-1}"
     fixed = source.replace("=a^k(", "=a^{k-1}(")
     text = "Heading\n$" + source + "$\nNext"
     image, _ = synthetic_source(False)
-    assert not regions.source_rows(image, text, verify_suspects=False)
-    hint, = regions.source_rows(image, text)
+    assert not regions.source_rows(image, text)
+    hint, = regions.source_rows(image, text, text.replace(source, fixed))
     assert hint.quote == source
     crop = r"\[\begin{aligned}&\text{then }" + fixed + r"\\ &p=q\end{aligned}\]"
     assert regions.confirmed(text, source, crop, "$" + fixed + "$") == text.replace(source, fixed)
     assert regions.confirmed(text, source, crop, "$" + source + "$") == text
+
+
+@pytest.mark.parametrize("line", [
+    "$a+b=[unclear]$", "[BLURRY] $a+b=c$", "$a+b=c$ [illegible]",
+    "[模糊] $a+b=c$", "$a+b=c$ [涂改]", r"$a+b=\cancel{x}$",
+])
+def test_marked_formula_alone_selects_a_crop(line):
+    image, _ = synthetic_source(False)
+    hint, = regions.source_rows(image, "Evidence\n" + line + "\n$x_1=x_2+1$")
+    assert hint.quote == line.split("$")[1]
+
+
+@pytest.mark.parametrize("text", [
+    "Evidence [unclear]\n$x_1=x_2+1$\nNext",
+    "Evidence\n$x_1=x_2+1$ and a [blurry] note\nNext",
+    "Evidence\n$x_1=x_2+1$ [unclear] $y_1=y_2+1$\nNext",
+    "Evidence\n`$a+b=[unclear]$`\nNext",
+])
+def test_unattributable_marks_do_not_select_crops(text):
+    image, _ = synthetic_source(False)
+    assert not regions.source_rows(image, text)

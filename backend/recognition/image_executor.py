@@ -102,7 +102,8 @@ async def read_image_plan(
                 )
                 candidate = outcome.candidate
                 if math_read == "index" and math_regions.successful(candidate) and not outcome.submission_may_exist:
-                    candidate = candidate.model_copy(update={"math_regions": math_regions.source_rows(payload, candidate.text, verify_suspects=plan.policy.version == math_regions.POLICY)})
+                    rows = math_regions.source_rows(payload, candidate.text)
+                    candidate = candidate.model_copy(update={"math_regions": rows})
                 units.append(ReadUnitV1(
                     unit_id=f"u{len(units):04d}", page_numbers=[1], region=region, input_mode="page_image",
                     payload_sha256=hashlib.sha256(payload).hexdigest(), payload_bytes=len(payload),
