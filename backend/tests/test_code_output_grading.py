@@ -13,6 +13,7 @@ from backend.config import settings
 from backend.db import assignment_repository, grading_repository, workflow_repository
 from backend.db.provider_repository import upsert_provider_config
 from backend.domain.code_output import bind_code_output
+from backend.llm.providers import LLMResponse
 from backend.models import ProviderConfig, TaskGradingSetup
 from backend.services import grading_runs, task_facade
 from backend.services.programming_runs import QUESTION_OUTPUT
@@ -84,7 +85,7 @@ def reviewed_problem(problem, form):
     return confirmed_problem(problem, criterion, draft.model_dump(mode="json"))
 
 
-async def generate_problem(monkeypatch, questions, form, *, definition=None, stdout="7\n"):
+async def generate_problem(monkeypatch, questions, form, *, definition=None, stdout="7\n", allow_partial=True):
     targets = requested_major_question_materials(questions)
     reference, target = targets
     assert [reference["target"], target["target"]] == ["reference_answer", "criterion"]
@@ -93,13 +94,13 @@ async def generate_problem(monkeypatch, questions, form, *, definition=None, std
     reply = {"candidates": [{**target, "rubric_definition":
                            (definition or rubric_definition(question, form)).model_dump(mode="json", exclude_unset=True)}]}
     if form == "explanation":
-        reply["candidates"].append({**reference, "text_value": "Multiplying 3 by 2 gives 6, then adding 1 gives 7."})
+        reply["candidates"].append({**reference, "text_value": "所以程序打印 6。"})
     call = AsyncMock(return_value=SimpleNamespace(content=json.dumps(reply), duration_ms=1))
     monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
     feedback = {}
     drafts = await ingest_agent.generate_missing_question_materials(
         questions, targets, 1, SimpleNamespace(provider_id="fixture"),
-        generation_language="en", allow_partial=True, repair_feedback=feedback,
+        generation_language="en", allow_partial=allow_partial, repair_feedback=feedback,
     )
     assert len(drafts) == 2, feedback
     call.assert_awaited_once()
@@ -107,11 +108,10 @@ async def generate_problem(monkeypatch, questions, form, *, definition=None, std
     result = {item.target: item for item in drafts}
     reference_text = result["reference_answer"].text_value
     request = json.loads(call.await_args.args[1][-1].content.split("\n", 1)[1])
-    assert ("reference_answer" in {t["target"] for t in request["requested_targets"]}) == (form == "explanation")
+    assert [t["target"] for t in request["requested_targets"]] == ["criterion"]
     assert f"```text\n{stdout}```" in reference_text
     if form == "explanation":
-        assert stdout in request["known_problems"][0]["verified_program_output"]
-        assert reply["candidates"][-1]["text_value"] in reference_text
+        assert reference_text == f"```text\n{stdout}```"
     draft = result["criterion"]
     return confirmed_problem({**question, "reference_answer": reference_text}, draft.text_value, draft.rubric_draft)
 
@@ -407,6 +407,137 @@ async def test_existing_blank_answer_can_be_completed_without_changing_the_gradi
     assert updated.plan.adopted_material.reference_answer == saved.reference_answer
     runner.assert_awaited_once()
     model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_strict_generation_ignores_unsolicited_explanation_in_the_frozen_rubric(monkeypatch):
+    stem, source = source_question("explanation")
+    questions = await recognize(monkeypatch, stem, source)
+    problem = await generate_problem(monkeypatch, questions, "explanation", allow_partial=False)
+    assert problem["rubric_draft"]["plan"]["adopted_material"]["reference_answer"] == "```text\n7\n```"
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_worker_recovers_verified_answer_before_retrying_the_rubric(monkeypatch):
+    import asyncio
+    from backend.api import task_preparation as api
+    from backend.tests.test_auxiliary_operation_recovery import _claim_auxiliary_operation
+    from backend.tests.test_question_preparation_recovery import _RecoveryRegistry
+    from backend.tests.test_task_background_workflows import _BackgroundTasks
+
+    stem, candidate = source_question("explanation")
+    problem = (await recognize(monkeypatch, stem, candidate))["q1"]
+    owner, task = _seed_task()
+    task_facade._replace_draft_questions(task, owner, {"q1": problem}, "synthetic.md")
+    registry = _RecoveryRegistry()
+    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
+    queued = await api.confirm_ai_completion(task_id=task, request=api.ConfirmAICompletionRequest(
+        target_ids=["q1:reference_answer", "q1:criterion"],
+        expected_workflow_revision=workflow_repository.get_workflow(task, owner_id=owner).workflow_revision),
+        background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
+    runner = stub_oci(monkeypatch)
+    definition = rubric_definition(problem, "explanation")
+    attempts = []
+
+    async def model(_provider, messages):
+        targets = json.loads(messages[-1].content.split("\n", 1)[1])["requested_targets"]
+        attempts.append([t["target_id"] for t in targets])
+        if len(attempts) == 1:
+            raise asyncio.CancelledError
+        return LLMResponse(content=json.dumps({"candidates": [
+            {**targets[0], "rubric_definition": definition.model_dump(mode="json", exclude_unset=True)},
+            {"q_id": "q1", "target": "reference_answer", "target_id": "q1:reference_answer", "text_value": "所以程序打印 6。"},
+        ]}), provider="fixture", model="fixture", duration_ms=1)
+
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", model)
+    first = _claim_auxiliary_operation(owner, queued["job_id"], worker_id="first")
+    with pytest.raises(asyncio.CancelledError):
+        await api.run_durable_ai_completion(first)
+    workflow_repository.release_operation(first.operation_id, owner_id=owner, worker_id="first", lease_token=first.lease_token)
+    await api.run_durable_ai_completion(_claim_auxiliary_operation(owner, queued["job_id"]))
+    finished = workflow_repository.get_operation(queued["job_id"], owner_id=owner)
+    assert finished.status == "done", finished.error_code
+    saved, = assignment_repository.list_questions(task, teacher_id=owner)
+    assert saved.reference_answer == "```text\n7\n```" and saved.criterion
+    assert attempts == [["q1:criterion"], ["q1:criterion"]]
+    runner.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_rubric_preserves_choice_before_first_model_request(monkeypatch):
+    from backend.agents import incremental_question_preparation as incremental
+    from backend.tests.test_incremental_question_preparation import setup, persisted
+    stem, candidate = source_question("choice")
+    extracted = await recognize(monkeypatch, stem, candidate)
+    owner, _, operation, pipeline = await setup(monkeypatch)
+    monkeypatch.setattr(incremental, "_extract_problems_call", AsyncMock(return_value=extracted))
+    runner = stub_oci(monkeypatch)
+    snapshots = []
+
+    async def malformed(_provider, messages):
+        saved = workflow_repository.get_operation(operation.operation_id, owner_id=owner)
+        snapshots.append(any(k.endswith(":reference_answer") for k in saved.checkpoint["incremental_unit_artifacts"]))
+        return LLMResponse(content="invalid rubric JSON", provider="fixture", model="fixture", duration_ms=1)
+
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", malformed)
+    await pipeline.run()
+    saved, rows = persisted(owner, operation)
+    assert rows["q1"]["reference_answer"] == "B\n\n```text\n7\n```"
+    assert not rows["q1"]["criterion"]
+    issues = rows["q1"]["preparation_issues"]
+    assert any(i["field"] == "rubric" and i["severity"] == "blocking" for i in issues)
+    assert not any(i["field"] == "answer" for i in issues)
+    assert len(snapshots) >= 3 and all(snapshots)
+    assert saved.checkpoint["preparation_counts"]["reference_answers"] == 1
+    runner.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_new_worker_retries_only_rubric_after_choice_was_saved(monkeypatch):
+    from backend.agents import incremental_question_preparation as incremental
+    from backend.api import task_preparation as api
+    from backend.tests.test_incremental_question_preparation import setup, persisted
+    from backend.tests.test_question_preparation_recovery import _RecoveryRegistry, _claim
+
+    stem, candidate = source_question("choice")
+    extracted = await recognize(monkeypatch, stem, candidate)
+    owner, task, operation, pipeline = await setup(monkeypatch)
+    extract = AsyncMock(return_value=extracted)
+    monkeypatch.setattr(incremental, "_extract_problems_call", extract)
+    runner = stub_oci(monkeypatch)
+    attempts = []
+
+    async def rubric(_provider, messages):
+        request = json.loads(messages[-1].content.split("\n", 1)[1])
+        targets = request["requested_targets"]
+        attempts.append([t["target_id"] for t in targets])
+        if len(attempts) == 1:
+            raise ConnectionError("Rubric request interrupted")
+        definition = rubric_definition(extracted["q1"], "choice")
+        reply = {"candidates": [{**targets[0], "rubric_definition": definition.model_dump(mode="json", exclude_unset=True)}]}
+        return LLMResponse(content=json.dumps(reply), provider="fixture", model="fixture", duration_ms=1)
+
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", rubric)
+    with pytest.raises(ConnectionError):
+        await pipeline.run()
+    _, partial = persisted(owner, operation)
+    reference = partial["q1"]["reference_answer"]
+    assert reference == "B\n\n```text\n7\n```" and not partial["q1"]["criterion"]
+    task_facade._fail_operation(task, owner, operation.operation_id, operation.attempt,
+        "provider_upstream_unavailable", expected_lease_token=operation.lease_token)
+    workflow = workflow_repository.get_workflow(task, owner_id=owner)
+    retry = await api.retry_question_preparation(task_id=task, job_id=operation.operation_id,
+        request=api.RetryQuestionPreparationRequest(expected_workflow_revision=workflow.workflow_revision),
+        background_tasks=None, current=SimpleNamespace(id=owner), registry=_RecoveryRegistry())
+    retried = _claim(owner, retry["job_id"], "retry")
+    await api.run_durable_question_preparation(retried)
+    finished, rows = persisted(owner, retried)
+    assert finished.status == "done", finished.error_code
+    assert rows["q1"]["reference_answer"] == reference and rows["q1"]["criterion"]
+    assert rows["q1"]["rubric_draft"]["plan"]["adopted_material"]["reference_answer"] == reference
+    assert attempts == [["q1:criterion"], ["q1:criterion"]]
+    extract.assert_awaited_once()
+    runner.assert_awaited_once()
 
 
 async def grade_fixture(monkeypatch, problem, answers, *, stdout, program=PROGRAM):

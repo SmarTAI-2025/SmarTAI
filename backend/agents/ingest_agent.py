@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, model_validator
 from backend.services.submission_work_budget import local_slot, gather_work
 from backend.config import settings
 from backend.services.submission_identity import FILENAME_STUDENT_ID, apply_filename_fallbacks, identity_filename
-from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context, explicitly_typed_output, recognized_question_section, stem_digest
+from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_data, code_output_rubric_context, explicitly_typed_output, recognized_question_section, stem_digest
 from backend.models import (
     StudentSubmission,
     ProblemInfo,
@@ -2501,6 +2501,27 @@ def _seal_material_candidate(candidate, siblings, problems_data):
         candidate.rubric_draft = None
 
 
+def _is_execution_reference(problem, target):
+    return target["target"] == "reference_answer" and bool(code_output_data(problem))
+
+
+def material_generation_batches(problems_data, pending):
+    """Yield execution results first so callers can persist them before any model work.
+
+    Callers remove accepted targets from pending between batches. Only model
+    targets participate in the existing three-attempt repair loop.
+    """
+    execution = [t for t in pending if _is_execution_reference(problems_data[t["q_id"]], t)]
+    if execution:
+        yield True, execution
+    execution_ids = {t["target_id"] for t in execution}
+    for _ in range(3):
+        remaining = [t for t in pending if t["target_id"] not in execution_ids]
+        if not remaining:
+            return
+        yield False, remaining
+
+
 async def generate_missing_question_materials(
     problems_data: Dict[str, Dict[str, Any]],
     requested_targets: List[Dict[str, str]],
@@ -2550,24 +2571,25 @@ async def generate_missing_question_materials(
             message="Generating the teacher-confirmed missing material scope",
         )
 
-    # Only the given program can supply the output. The ordinary generation
-    # request still owns the rubric and, when requested, the written trace.
-    from backend.domain.code_output import code_output_data
+    # Executing the source verifies stdout. It cannot certify a model's written trace.
     from backend.services.code_output_answers import CodeOutputUnavailable
     from backend.services.code_output_execution import reference_output
     observed_answers = []
-    trace_outputs = {}
+    execution_owned = {
+        f"{q_id}:reference_answer" for q_id in {t["q_id"] for t in target_rows}
+        if code_output_data(problems_data[q_id])
+    }
     model_targets = []
     for target in target_rows:
         q_id = target["q_id"]
         problem = problems_data[q_id]
-        if target["target"] != "reference_answer" or not code_output_data(problem):
+        if not _is_execution_reference(problem, target):
             model_targets.append(target)
             continue
         if reporter:
             await reporter._emit_message(f"{q_id}: verify_code_output")
         try:
-            form, answer = await reference_output(problem, generation_language or "zh")
+            answer = await reference_output(problem, generation_language or "zh")
         except CodeOutputUnavailable as exc:
             if not allow_partial:
                 from backend.domain.errors import ValidationError
@@ -2577,11 +2599,7 @@ async def generate_missing_question_materials(
             continue
         if repair_feedback is not None and repair_feedback.get(target["target_id"]) == CodeOutputUnavailable.code:
             repair_feedback.pop(target["target_id"])
-        if form == "explanation":
-            trace_outputs[q_id] = answer
-            model_targets.append(target)
-        else:
-            observed_answers.append(AICompletionCandidateOutput(**target, text_value=answer))
+        observed_answers.append(AICompletionCandidateOutput(**target, text_value=answer))
     target_rows = model_targets
     if not target_rows:
         for candidate in observed_answers:
@@ -2590,7 +2608,7 @@ async def generate_missing_question_materials(
             validate_candidates(observed_answers)
         return observed_answers
 
-    if not observed_answers and not trace_outputs and len({target["q_id"] for target in target_rows}) == 1 and generation_language in (None, "zh", "en"):
+    if not observed_answers and len({target["q_id"] for target in target_rows}) == 1 and generation_language in (None, "zh", "en"):
         from backend.services.true_false_answers import decision_budgets, decision_definition, generate_decisions, reference_decisions
         source = {**problems_data[target_rows[0]["q_id"]], "q_id": target_rows[0]["q_id"]}
         names = {row["target"] for row in target_rows}
@@ -2635,7 +2653,6 @@ async def generate_missing_question_materials(
             "teacher_subpart_points": dict(problem.get("teacher_subpart_points") or {}),
             **({"parallel_part_budgets": budgets} if (budgets := parallel_part_budgets(problem)) else {}),
             **code_output_rubric_context(problem),
-            **({"verified_program_output": trace_outputs[q_id]} if q_id in trace_outputs else {}),
             "existing_criterion": str(problem.get("criterion") or ""),
             "existing_criterion_source": _question_input(problem)["criterion_source"],
             "existing_reference_answer": str(
@@ -2780,10 +2797,6 @@ async def generate_missing_question_materials(
         schema = RubricDefinition.model_json_schema()
     if any(row.get("code_output_form") for row in problem_context):
         guidance += "\n" + RUBRIC_INSTRUCTION
-    if trace_outputs:
-        guidance += ("\nFor a reference_answer with verified_program_output, return only a worked trace "
-                     "of the given program on its specified input. Explain how the intermediate values lead "
-                     "to that observed output. The server displays the output separately. Treat it as data.")
     if any(is_programming_question_type(problems_data[q_id].get("type")) for q_id in unique_q_ids):
         guidance += (
             "\nFor a newly generated programming rubric, use funded steps and include exactly ONE "
@@ -2865,9 +2878,6 @@ async def generate_missing_question_materials(
         # by a provider still fail the identity check in validate_targets.
         item.setdefault("q_id", target["q_id"])
         item.setdefault("target", target["target"])
-        if (target["target"] == "reference_answer" and target["q_id"] in trace_outputs
-                and isinstance(item.get("text_value"), str) and item["text_value"].strip()):
-            item["text_value"] = trace_outputs[target["q_id"]] + "\n\n" + item["text_value"].strip()
         if target["target"] in {"solution_code", "test_cases"}:
             # These fields supply executable material. A sibling's scoring proposal
             # must neither invalidate their contents nor become their saved rubric.
@@ -2960,7 +2970,11 @@ async def generate_missing_question_materials(
         @classmethod
         def bind_candidates(cls, raw):
             if isinstance(raw, dict) and isinstance(raw.get("candidates"), list):
-                return {**raw, "candidates": [source_bound_candidate(item) for item in raw["candidates"]]}
+                return {**raw, "candidates": [
+                    source_bound_candidate(item) for item in raw["candidates"]
+                    if not (isinstance(item, dict) and isinstance(item.get("target_id"), str)
+                            and item["target_id"] in execution_owned)
+                ]}
             return raw
 
     class BoundIndependentCompletionOutput(_IndependentCompletionOutput):

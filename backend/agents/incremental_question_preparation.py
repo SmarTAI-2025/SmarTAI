@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.agents.ingest_agent import (
     _chunk_problem_text, _extract_problems_call, extract_problems_from_ocr_markdown,
-    generate_missing_question_materials, _saved_test_case_supported, PartialQuestionExtractionError,
+    generate_missing_question_materials, material_generation_batches, _saved_test_case_supported, PartialQuestionExtractionError,
 )
 from backend.agents.question_preparation_agent import (
     _SubmissionSafeProvider, _is_overall_rubric, _issue, _issue_field,
@@ -1409,16 +1409,16 @@ class IncrementalQuestionPreparation:
                 pending = list(targets)
                 feedback = self.repair_feedback.setdefault(key, {})
                 with llm_attempt_budget():
-                    for _ in range(3):
+                    for _, batch in material_generation_batches(data, pending):
                         try:
-                            candidates = await generate_missing_question_materials(data, pending, 6, self.provider,
+                            candidates = await generate_missing_question_materials(data, batch, 6, self.provider,
                                 reporter=self.reporter, manage_progress_lifecycle=False, generation_language=self.language,
                                 allow_partial=True, repair_feedback=feedback, review_feedback=review_feedback,
                                 follow_through_strictness=self.policy.follow_through_strictness)
                         except StructuredOutputInvalidError as exc:
                             if provider_submission_is_uncertain(exc):
                                 raise
-                            for target in pending:
+                            for target in batch:
                                 feedback.setdefault(target["target_id"], "Return a valid response for this target.")
                             continue
                         for candidate in candidates:
@@ -1453,8 +1453,6 @@ class IncrementalQuestionPreparation:
                             # accepted content AND source classification we saved.
                             data["q1"].update(deepcopy(saved["q1"]))
                             pending.remove(target)
-                        if not pending or all(feedback.get(t["target_id"]) == CodeOutputUnavailable.code for t in pending):
-                            break
                     if pending:
                         from backend.services.question_preparation_diagnostics import required_programming_tests_missing
                         # A mathematically rejected rubric needs the same targeted retry

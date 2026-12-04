@@ -65,4 +65,4 @@ async def reference_output(problem, language):
             raise CodeOutputUnavailable(str(exc)) from exc
         if count > 1 and len(stdout.split()) != count:
             raise CodeOutputUnavailable("The output values cannot be assigned to the stated blanks.")
-    return source.form, block
+    return block
