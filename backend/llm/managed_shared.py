@@ -100,7 +100,7 @@ class ManagedSharedProvider(SafeRelayProvider):
     def _build_client_sync(self):
         if is_user_defined_provider_endpoint(self.provider_type, self.config.base_url, self.wire_protocol):
             return super()._build_client_sync()
-        proxy = _configured_proxy_url() if self.provider_type in {"gemini", "openai", "anthropic"} else None
+        proxy = _configured_proxy_url() if self.provider_type in {"gemini", "openai", "anthropic", "xai"} else None
         self._safe_sync_client, self._safe_async_client = _build_httpx_clients(proxy)
         self._safe_async_client.follow_redirects = False
         return self._safe_async_client

@@ -62,6 +62,17 @@ PROVIDER_CATALOG: tuple[ProviderCatalogEntry, ...] = (
         "claude-sonnet-5-5",
     ),
     ProviderCatalogEntry(
+        "xai",
+        "xAI Grok",
+        "https://api.x.ai/v1",
+        "openai_chat_completions",
+        True,
+        "https://docs.grok.com/developers/quickstart",
+        "https://console.x.ai/team/default/api-keys",
+        "https://console.x.ai/team/default/usage",
+        "grok-4.7",
+    ),
+    ProviderCatalogEntry(
         "deepseek",
         "DeepSeek",
         "https://api.deepseek.com/v1",

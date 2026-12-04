@@ -26,7 +26,7 @@ def chat_stream():
 _DEFAULT_MODELS = [
     ("openai", "gpt-6-luna"), ("openai", "gpt-6.1-sol"),
     ("openai", "gpt-6-astra"), ("openai", "gpt-5"),
-    ("openai", "gpt-4o"), ("gemini", "gemini-3.5-flash-lite"),
+    ("xai", "grok-4.7"), ("openai", "gpt-4o"), ("gemini", "gemini-3.5-flash-lite"),
     ("anthropic", "claude-opus-4-7"), ("anthropic", "claude-sonnet-4-20250514"),
     ("anthropic", "claude-sonnet-5-5"),
     ("deepseek", "deepseek-flash"), ("zhipu", "glm-5.2"),
@@ -52,6 +52,8 @@ _DEFAULT_MODELS = [
 @pytest.mark.parametrize("provider_type,model,effort,expected", [
     *((provider, model, None, {}) for provider, model in _DEFAULT_MODELS),
     ("openai", "gpt-5.6", "max", {"reasoning_effort": "max"}),
+    ("xai", "grok-4.7", "xhigh", {"reasoning_effort": "xhigh"}),
+    ("xai", "grok-4.3", "none", {"reasoning_effort": "none"}),
     ("anthropic", "claude-sonnet-5-5", "high", {"output_config": {"effort": "high"}}),
     ("gemini", "gemini-4-neon", "xhigh", {"thinkingConfig": {"thinking_level": "XHIGH"}}),
     ("gemini", "gemini-4-carbon", "medium", {"thinkingConfig": {"thinking_level": "MEDIUM"}}),
@@ -82,6 +84,8 @@ async def test_actual_sdk_wire_reasoning_and_defaults(monkeypatch, provider_type
     async def send(client, request, **kwargs):
         body = json.loads(request.content)
         sent.append((str(request.url), body))
+        if provider_type == "xai":
+            assert request.headers["authorization"] == "Bearer fixture-key"
         if provider_type == "gemini":
             response = {"candidates": [{"content": {"role": "model", "parts": [{"text": "OK"}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 2, "totalTokenCount": 14}}
         elif provider_type == "anthropic":
@@ -111,8 +115,12 @@ async def test_actual_sdk_wire_reasoning_and_defaults(monkeypatch, provider_type
     assert params.get("temperature") is None
     reasoning_fields = {"thinkingConfig", "thinking", "output_config", "reasoning_effort", "enable_thinking", "reasoning"}
     assert {key: value for key, value in params.items() if key in reasoning_fields} == expected
-    field = "maxOutputTokens" if provider_type == "gemini" else "max_completion_tokens" if provider_type == "openai" else "max_tokens"
+    field = "maxOutputTokens" if provider_type == "gemini" else "max_completion_tokens" if provider_type in {"openai", "xai"} else "max_tokens"
     assert params[field] == 512
+    if provider_type == "xai":
+        assert url == "https://api.x.ai/v1/chat/completions"
+        assert response.input_tokens == 12
+        assert response.output_tokens == 2
     if provider_type not in {"gemini", "anthropic"}:
         assert url.endswith("/chat/completions")
         assert ("max_tokens" in body) != ("max_completion_tokens" in body)

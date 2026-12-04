@@ -1,7 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getAPIErrorCode } from "@/api/client";
-import { useBindByokModel } from "@/api/hooks/byok";
+import { useBindByokModel, useRefreshByokConnection } from "@/api/hooks/byok";
 import { modelDisplayName, providerDisplayName } from "@/lib/modelPresentation";
 import type { ByokConnection, ExpertConfig, ReasoningEffort } from "@/types";
 
@@ -18,6 +18,10 @@ export function byokError(error: unknown, locale: Locale) {
   switch (getAPIErrorCode(error)) {
     case "byok_model_not_listed":
       return zh ? "该模型已不在目录中，请刷新模型后重选。" : "This model is no longer in the catalog. Refresh and choose again.";
+    case "byok_model_endpoint_unsupported":
+      return zh ? "当前官方接口不支持此模型。请选择其他模型。" : "This model is unavailable on the official endpoint. Choose another model.";
+    case "byok_model_invalid":
+      return zh ? "模型 ID 格式无效，请核对后重试。" : "Enter a valid model ID.";
     case "byok_effort_unsupported":
       return zh ? "该模型不支持所选档位，请重新选择。" : "This model does not support that effort. Choose again.";
     case "byok_model_disabled":
@@ -61,9 +65,9 @@ const effortLabels: Record<ReasoningEffort, [string, string]> = {
 
 export type ModelChoice = { model: string; effort: ReasoningEffort | ""; manual?: boolean };
 
-export function ModelFields({ connection, choice, experts, locale, onChoose, onRefresh }: {
+export function ModelFields({ connection, choice, experts, locale, onChoose, onRefresh, refreshPending }: {
   connection: ByokConnection; choice: ModelChoice; experts: ExpertConfig[]; locale: Locale;
-  onChoose: (choice: ModelChoice, complete: boolean) => void; onRefresh?: () => void;
+  onChoose: (choice: ModelChoice, complete: boolean) => void; onRefresh?: () => void; refreshPending?: boolean;
 }) {
   const zh = locale === "zh-CN";
   const model = choice.model.trim();
@@ -74,12 +78,13 @@ export function ModelFields({ connection, choice, experts, locale, onChoose, onR
   const options = listed?.reasoning_efforts ?? [...new Set([...(connection.manual_model_efforts?.[model] ?? []),
     ...known.flatMap(e => e.enabled && e.reasoning_effort ? [e.reasoning_effort] : [])])];
   const invalid = Boolean(connection.unavailable_model_ids?.includes(model)
-    || (!listed && known.some(e => e.verification_error_code === "byok_model_not_listed")));
+    || (!listed && known.some(e => e.verification_error_code === "byok_model_not_listed"
+      || e.verification_error_code === "byok_model_endpoint_unsupported")));
   return <>
     <div className="min-w-0">
       <div className="mb-1 flex items-center justify-between text-xs">
         <span className="model-field-label">{zh ? "模型 ID" : "Model ID"}</span>
-        {onRefresh && <button type="button" onClick={onRefresh} className="inline-flex items-center gap-1 text-primary">
+        {onRefresh && <button type="button" onClick={onRefresh} disabled={refreshPending} className="inline-flex items-center gap-1 text-primary disabled:opacity-60">
           <RefreshCw size={12} aria-hidden />{zh ? "刷新" : "Refresh"}</button>}
       </div>
       {manual ? <input aria-label={zh ? "模型 ID" : "Model ID"} className={selectStyle} value={choice.model} maxLength={200}
@@ -151,6 +156,7 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     setDraft(initialSelection(selected)); setSaving(false); setError(null); pending.current?.(false);
   },[value, selected?.provider_id]);
   const bind = useBindByokModel();
+  const refresh = useRefreshByokConnection();
   const connection = connections.find(c => c.id === draft.connectionId);
   const fixed = experts.find(e => e.provider_id === draft.presetId);
   function change(next:Selection, complete=false, direct?:string) {
@@ -217,7 +223,8 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
         onChoose={(choice,complete) => {
           const leavesPreset = draft.mode === "preset" && (choice.model !== fixed?.model || choice.effort !== (fixed.reasoning_effort ?? ""));
           change(leavesPreset ? { ...draft, ...choice, mode: "key", presetId: "" } : { ...draft, ...choice }, complete);
-        }} /> : fixed && draft.mode==="preset" ? <>
+        }}
+        onRefresh={() => refresh.mutate(connection.id)} refreshPending={refresh.isPending} /> : fixed && draft.mode==="preset" ? <>
         <label className="grid gap-1 text-xs">{zh ? "模型 ID" : "Model ID"}<input className={selectStyle} value={fixed.model} readOnly /></label>
         <label className="grid gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}<select className={selectStyle}
           value={fixed.provider_id} onChange={e=>{const p=presets.find(x=>x.provider_id===e.target.value);if(p)change(initialSelection(p),true,p.provider_id);}}>
@@ -225,6 +232,11 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
             <option key={p.provider_id} value={p.provider_id}>{p.reasoning_effort ? effortLabels[p.reasoning_effort][zh?0:1] : (zh?"服务商默认":"Provider default")}</option>)}</select></label>
       </> : null}
     </fieldset>
+    {connection && refresh.variables === connection.id && (
+      refresh.isPending ? <span role="status" className="text-xs text-muted-foreground">{zh ? "正在刷新模型目录…" : "Refreshing model catalog…"}</span>
+        : refresh.isError ? <p role="alert" className="mt-1 text-xs text-danger">{byokError(refresh.error, locale)}</p>
+        : refresh.data && <span role="status" className="text-xs text-muted-foreground">{byokCatalogLabel(connection.catalog_status, locale)}</span>
+    )}
     {saving && <span role="status" className="text-xs text-muted-foreground">{zh?"正在选择模型…":"Selecting model…"}</span>}
     {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
   </div>;

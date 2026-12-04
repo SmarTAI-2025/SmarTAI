@@ -268,10 +268,11 @@ def test_catalog_describes_all_supported_vendors_without_frontend_hardcoding(mon
 
     assert {item["provider_type"] for item in catalog} == {
         "openai", "zhipu", "deepseek", "moonshot", "qwen", "anthropic", "gemini",
-        "tencent", "doubao", "minimax",
+        "tencent", "doubao", "minimax", "xai",
     }
     expected_protocols = {
         "openai": "openai_chat_completions",
+        "xai": "openai_chat_completions",
         "zhipu": "openai_chat_completions",
         "deepseek": "openai_chat_completions",
         "moonshot": "openai_chat_completions",
@@ -309,6 +310,7 @@ def test_production_flag_hides_editing_and_rejects_non_official_url(monkeypatch)
     ("tencent", "hy-vision-2.0-instruct", "https://tokenhub.tencentmaas.com/v1"),
     ("doubao", "doubao-seed-2-1-pro-260915", "https://ark.cn-beijing.volces.com/api/v3"),
     ("minimax", "MiniMax-M3", "https://api.minimax.cn/v1"),
+    ("xai", "grok-4.7", "https://api.x.ai/v1"),
 ])
 def test_guide_vendors_save_and_reload_without_a_probe(monkeypatch, provider_type, model, base_url):
     owner = f"guide-{provider_type}"
@@ -504,7 +506,7 @@ def test_update_can_return_from_protocol_override_to_follow_provider(monkeypatch
         f"/experts/{provider_id}",
         headers=headers,
         json={
-            "model": "claude-sonnet-4-20250514",
+            "model": "claude-sonnet-5-5",
             "base_url": "https://api.anthropic.com",
             "wire_protocol": None,
         },
@@ -518,6 +520,49 @@ def test_update_can_return_from_protocol_override_to_follow_provider(monkeypatch
     assert stored is not None
     assert stored.config.wire_protocol == "anthropic_messages"
     assert stored.config.base_url == "https://api.anthropic.com"
+
+
+def test_legacy_grok_configuration_cannot_select_or_call_an_unsupported_official_model(monkeypatch):
+    owner = "legacy-grok"
+    headers = _teacher(owner)
+    client = TestClient(app)
+    model = "grok-4.20-multi-agent-latest"
+    relay_url = "https://relay.example.com/v1"
+    request = {"provider_type": "xai", "api_key": "fixture", "model": model}
+    denied = client.post("/experts/keys", headers=headers, json=request)
+    assert denied.status_code == 422
+    assert denied.json()["detail"]["code"] == "byok_model_endpoint_unsupported"
+
+    # The same model string is meaningful on a relay, including when an edit tries to change the route.
+    monkeypatch.setattr(settings, "runtime_environment", "development")
+    monkeypatch.setattr("backend.api.experts.resolve_public_endpoint", _public_resolution)
+    relay = client.post("/experts/keys", headers=headers, json={**request, "base_url": relay_url})
+    assert relay.status_code == 200
+    relay_id = relay.json()["provider_id"]
+    denied = client.put(f"/experts/{relay_id}", headers=headers, json={"model": model, "base_url": "https://api.x.ai/v1"})
+    assert denied.status_code == 422
+    assert denied.json()["detail"]["code"] == "byok_model_endpoint_unsupported"
+    stored_relay = get_provider_config(owner, relay_id, master_key=settings.provider_encryption_key)
+    assert stored_relay.config.base_url == relay_url and stored_relay.selection_error is None
+
+    # Recreate the persisted state from an older release without going through today's API.
+    stale = upsert_provider_config(
+        owner, ProviderConfig(provider_type="xai", api_key="fixture", model=model),
+        master_key=settings.provider_encryption_key,
+    )
+    options = client.get("/experts/stage-options", headers=headers).json()
+    unavailable = next(option for option in options if option["provider_id"] == stale.id)
+    assert not unavailable["enabled"]
+    assert unavailable["verification_error_code"] == "byok_model_endpoint_unsupported"
+    assert client.put("/experts/default", headers=headers, json={"provider_id": stale.id}).status_code == 422
+    for action in ("verify", "verify-image"):
+        response = client.post(f"/experts/{stale.id}/{action}", headers=headers)
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "byok_model_endpoint_unsupported"
+    fixed = client.put(f"/experts/{stale.id}", headers=headers, json={"model": "grok-4.7"})
+    assert fixed.status_code == 200
+    repaired = get_provider_config(owner, stale.id, master_key=settings.provider_encryption_key)
+    assert repaired.config.model == "grok-4.7" and repaired.selection_error is None
 
 
 class _FakeProvider:
