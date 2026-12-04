@@ -710,7 +710,7 @@ async def test_uncounted_call_requires_funds_for_fixed_fee(
     from sqlalchemy import select
     from backend.db.shared_key_models import SharedKey
 
-    model = "deepseek-chat"
+    model = "deepseek-flash"
     _, write = admin
     conn, (key,) = add(admin, provider="deepseek")
     write("edit", id=key, label="fixture", limit_cents=key_cents)
