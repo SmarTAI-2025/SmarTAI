@@ -73,12 +73,16 @@ class RecognitionCallResultV1(EvidenceModel):
     submission_may_exist: bool = False
 
 
-def _recognition_admission(engine, source, capacity):
+def _uses_model_scheduler(engine):
     from backend.llm.providers import BaseProvider
-    # LLM OCR uses the same admission boundary as extraction and grading.
-    # A second fixed two-call gate hides available BYOK capacity. Non-LLM OCR
-    # and knowledge-background work retain their separate bounded admission.
-    if source.scope != "knowledge_document" and isinstance(getattr(engine, "provider", None), BaseProvider):
+    from backend.llm.registry import _GuardedSharedProvider
+
+    return isinstance(getattr(engine, "provider", None), (BaseProvider, _GuardedSharedProvider))
+
+
+def _recognition_admission(engine, source, capacity):
+    # Interactive LLM reads acquire their permit when the provider sends.
+    if source.scope != "knowledge_document" and _uses_model_scheduler(engine):
         return nullcontext()
     return capacity.lease(source.owner_id, background=True) if source.scope == "knowledge_document" else capacity.lease(source.owner_id)
 
@@ -207,13 +211,10 @@ async def _dispatch(
                     and source.scope != "knowledge_document" and request.purpose != "knowledge"
                 ) else nullcontext()
                 with scope:
-                    from backend.llm.providers import BaseProvider
-                    from backend.llm.registry import _GuardedSharedProvider
                     from backend.services.submission_work_budget import current_budget
                     # Shared-pool wrappers delegate to the same timed provider;
                     # wrapping their whole dispatch would also charge its queue.
-                    work_clock = current_budget() if not isinstance(
-                        getattr(engine, "provider", None), (BaseProvider, _GuardedSharedProvider)) else None
+                    work_clock = None if _uses_model_scheduler(engine) else current_budget()
                     if work_clock is not None:
                         work_clock.start()
                     try:

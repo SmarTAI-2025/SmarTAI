@@ -2,6 +2,7 @@
 from datetime import datetime
 from io import BytesIO
 from random import Random
+import asyncio
 import json
 
 import httpx
@@ -405,6 +406,45 @@ async def test_dated_gpt_receipt_settles_through_the_shared_byok_transport(admin
     with session_scope() as session:
         row = session.scalars(select(SharedModelChargeRecord)).one()
         assert row.state == "settled" and row.cost_nano_usd == 3180
+
+
+@pytest.mark.asyncio
+async def test_shared_submission_ocr_uses_model_admission_and_settles_once(admin, scheduler, monkeypatch):
+    from sqlalchemy import select
+    from backend.recognition.budget import RecognitionBudget
+    from backend.recognition.runtime import RecognitionCapacity, run_initial_read
+    from backend.skills.recognition_reader import LLMRecognitionEngine
+    from backend.tests.test_recognition_response_deadlines import arguments, new_policy
+    from backend.tests.test_recognition_timeout_policy import read_request
+
+    connection, (key,) = add(admin)
+    identity = publish(admin, connection, key)
+    engine = LLMRecognitionEngine(registry().get(identity), route_id=identity, fingerprint="frozen")
+    source = read_request().source.model_copy(update={"scope": "submission_source", "owner_id": "teacher"})
+    request = new_policy(read_request(source=source, purpose="submissions"), engine)
+    budget = RecognitionBudget(source, request.policy, engine.capabilities)
+    capacity = RecognitionCapacity()
+
+    def upstream(req):
+        if req.url.path.endswith("/input_tokens"):
+            return httpx.Response(200, json={"input_tokens": 10})
+        assert scheduler.active == 1
+        return httpx.Response(200, json={
+            "model": "gpt-5.2", "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                      "prompt_tokens_details": {"cached_tokens": 4}},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        async with capacity.lease("teacher"), capacity.lease("teacher"), asyncio.timeout(5):
+            result = await run_initial_read(**arguments(request, engine, budget, capacity))
+    assert result.candidate.text == "OK"
+    with session_scope() as session:
+        charge = session.scalars(select(SharedModelChargeRecord)).one()
+        assert charge.owner_id == "teacher" and charge.state == "settled" and charge.cost_nano_usd > 0
 
 
 @pytest.mark.parametrize("environment", ["development", "test", "production"])
