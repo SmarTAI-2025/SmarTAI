@@ -11,7 +11,7 @@ from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.recognition.budget import RecognitionBudget, validate_budget_accounting, validate_budget_timing
 from backend.recognition.engine import EngineRepairInputV1, RecognitionEngine
 from backend.recognition.formula_focus import difference, witnessed
-from backend.recognition.formula_panel import SPLIT_SPAN_POLICIES
+from backend.recognition.formula_panel import PRINTED_DISPUTE_POLICY, SPLIT_SPAN_POLICIES
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import NormalizedRegionV1, RecognitionDocumentV1, RecognitionPatchV1
 from backend.recognition.repair_records import (
@@ -338,6 +338,48 @@ def _apply_math_calls(batch, page, span, calls, failed_writes):
         )
 
 
+def _retain_reread_disputes(page, span, first, second):
+    from backend.recognition.formula_items import disputed_rereads
+
+    ctx = first.context
+    heading, = ctx.formula_headings
+    if any(r.candidate.status != "ok" or r.candidate.finish_reason == "refused" for r in (first, second)):
+        return
+    result = disputed_rereads(ctx.before_text, ctx.formula_comparisons[0], heading,
+                             first.candidate.text.strip(), second.candidate.text.strip(), span.final_text)
+    if not result:
+        return
+    text, disputes = result
+    positions = {item.position for item in disputes}
+    page.formula_disputes[heading] = disputes
+    page.formula_conflicts = _codes([*page.formula_conflicts, heading])
+    code = "conflicting_printed_formula"
+    span.issues = _codes([code, *span.issues])
+    span.confidence_reasons = _codes([code, *(r for r in span.confidence_reasons if r != "formula_items_confirmed")])
+    patch = span.patch
+    patch.pending_formula_items = sorted(positions.union(patch.pending_formula_items))
+    patch.confirmed_formula_items = sorted(set(patch.confirmed_formula_items) - positions)
+    patch.attempt_count = 2
+    patch.unresolved_codes = _codes([code, *(r for r in patch.unresolved_codes if r != "formula_items_confirmed")])
+    if text != span.final_text:
+        # A partial rollback must fit the same bounded replacement contract.
+        if len(text) > 8000:
+            text = ctx.before_text
+            patch.pending_formula_items = sorted(set(patch.pending_formula_items + patch.confirmed_formula_items))
+            patch.confirmed_formula_items = []
+        span.final_text = patch.final_text = text
+    if text == ctx.before_text and not patch.confirmed_formula_items:
+        patch.status = patch.decision = "still_unknown"
+        patch.proposed_text = ""
+        span.adopted_from = span.visual.kind if text == ctx.visual_text else "native"
+    elif patch.status == "applied":
+        patch.proposed_text = text
+        if text == ctx.before_text:
+            visual = text == ctx.visual_text
+            patch.decision = "keep_visual" if visual else "keep_native"
+            span.adopted_from = span.visual.kind if visual else "native"
+
+
 def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairExecutionV1):
     """Re-derive final output from original evidence and explicit bounded changes."""
     execution_type = RepairExecutionV1
@@ -354,6 +396,7 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
     failed_writes = {r.original.unit_id for r in getattr(execution, "provenance", ()) if r.storage_error}
     first_witness = {}
     list_reads = {}
+    list_pairs = {}
     math_calls={}
     for call in execution.calls:
         if call.result is None:
@@ -364,10 +407,13 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
         if result.context.formula_view == "list_read" and not (failed_storage or call.submission_may_exist):
             list_reads[span.span_id] = result
         if result.context.formula_view == "list_confirm":
-            # The first read has already been applied. Never roll its verified
-            # changes back when the second call is declined, fails or disagrees.
+            # Keep earlier confirmations when the second call fails. The printed-list
+            # policy checks located contradictions after all accepted edits.
             first = list_reads.get(span.span_id)
-            if first and not (failed_storage or call.submission_may_exist) and result.parse_status == "ok":
+            settled_pair = first is not None and not (failed_storage or call.submission_may_exist)
+            if settled_pair and initial.raw.execution_policy.version == PRINTED_DISPUTE_POLICY:
+                list_pairs[span.span_id] = (first, result)
+            if settled_pair and result.parse_status == "ok":
                 if initial.raw.execution_policy.version in SPLIT_SPAN_POLICIES:
                     from backend.recognition.formula_items import combine_confirmations
                     ctx = first.context
@@ -444,6 +490,8 @@ def build_rechecked_document(initial: RecognitionAssemblyV1, execution: RepairEx
             _record_printed_items(page, span, first, True, merged)
     for page in pages.values():
         for span in page.spans:
+            if span.span_id in list_pairs:
+                _retain_reread_disputes(page, span, *list_pairs[span.span_id])
             if span.span_id in math_calls:
                 _apply_math_calls(initial.raw.read_batch,page,span,math_calls[span.span_id],failed_writes)
     # A complete-region recheck can recover an empty read, not missing targets,

@@ -40,10 +40,19 @@ def current_programming_test_issues(issues, problem, q_id):
     return current
 
 
+def formula_conflict_map(pages):
+    """Attribute item details only when a heading identifies one source page."""
+    result = {}
+    for page in pages:
+        for label in page.get("formula_conflicts") or ():
+            result[label] = [] if label in result else (page.get("formula_disputes") or {}).get(label, [])
+    return dict(sorted(result.items()))
+
+
 def formula_conflict_rows(rows, conflicts):
     """Locate each page-level formula warning without flattening a printed circled suffix."""
     if not conflicts:
-        return set()
+        return {}
     from backend.services.teacher_score_constraints import normalize_question_number
 
     candidates = {}
@@ -62,7 +71,19 @@ def formula_conflict_rows(rows, conflicts):
                 labels.add(normalize_question_number(raw))
         for label in (labels - flattened).intersection(conflicts):
             candidates.setdefault(label, set()).add(key)
-    return {next(iter(keys)) for keys in candidates.values() if len(keys) == 1}
+    matched = {}
+    for label, keys in candidates.items():
+        if len(keys) == 1:
+            key, = keys
+            matched.setdefault(key, []).append(label)
+    result = {}
+    for key, labels in matched.items():
+        details = {"reason": "conflicting_printed_formula", "confidence_scope": "question"}
+        items = conflicts.get(labels[0]) if len(labels) == 1 and isinstance(conflicts, dict) else None
+        if items:
+            details["formula_items"] = items
+        result[key] = details
+    return result
 
 
 def normalize_formula_issue(issue):

@@ -11,6 +11,21 @@ from backend.services.recognition_timeouts import apply_source_timeout_profile
 from backend.skills.recognition_reader import PROMPT_VERSION
 
 
+def printed_formula_summary(pages):
+    from backend.services.question_preparation_diagnostics import formula_conflict_map
+
+    records = ({"formula_conflicts": getattr(page, "formula_conflicts", ()),
+                "formula_disputes": {label: [item.model_dump(mode="json") for item in items]
+                                     for label, items in getattr(page, "formula_disputes", {}).items()}}
+               for page in pages)
+    conflicts = formula_conflict_map(records)
+    details = {label: items for label, items in conflicts.items() if items}
+    summary = {"formula_conflicts": list(conflicts)} if conflicts else {}
+    if details:
+        summary["formula_disputes"] = details
+    return summary
+
+
 def saved_page_evidence(page, *, output_targets=None, include_program_native=False):
     extra = {}
     if include_program_native and getattr(page, "geometry_unit", None) == "points":
@@ -20,7 +35,7 @@ def saved_page_evidence(page, *, output_targets=None, include_program_native=Fal
         extra["output_lines"] = page_output_lines(page, output_targets)
     return dict(**extra, page_number=page.page_number,
                 text="\n".join(span.final_text for span in page.spans if span.final_text),
-                **({"formula_conflicts": page.formula_conflicts} if getattr(page, "formula_conflicts", None) else {}),
+                **printed_formula_summary([page]),
                 **({"low_confidence_content": True} if any(getattr(span, "confidence", None) == "low" for span in page.spans) else {}))
 
 
@@ -316,8 +331,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         confidence_reasons=unique(item for doc in documents for item in doc.confidence_reasons),
         warning_codes=unique(item for doc in documents for item in doc.warning_codes),
         error_code=error_code, page_diagnostics=diagnostics,
-        **({"formula_conflicts": sorted({label for page in pages.values() for label in getattr(page,"formula_conflicts",[])})}
-           if any(getattr(page,"formula_conflicts",None) for page in pages.values()) else {}),
+        **printed_formula_summary(pages.values()),
         usage=_usage(runs, "current_usage"), operation_usage=_usage(runs, "operation_usage"), requires_review=True,
     )
     return text, summary

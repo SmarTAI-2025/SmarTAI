@@ -70,6 +70,16 @@ describe("review hard failures", () => {
     expect(recognitionIssueLabel(failure, "en-US")).toContain("Rubric not generated");
   });
 
+  it("shows the disputed list position and both observed readings as an advisory", () => {
+    const warning = issue({ code: "recognition_needs_review", severity: "warning", details: {
+      reason: "conflicting_printed_formula", formula_items: [{ position: 12, readings: ["x^m", "x^n"] }] } });
+    for (const [locale, position] of [["zh-CN", "第 12 项"], ["en-US", "Item 12"]]) {
+      const [note] = questionReviewNotes(question({ preparation_issues: [warning] }), locale!, () => "", { view: "detail" });
+      expect(note?.severity).toBe("advisory");
+      for (const term of [position, "x^m", "x^n"]) expect(note?.label).toContain(term);
+    }
+  });
+
   it("keeps a real missing page blocking even alongside formula uncertainty", () => {
     const failure = issue({ code: "recognition_partial", details: {
       reason: "conflicting_printed_formula", coverage: { failed_pages: [2] } } });

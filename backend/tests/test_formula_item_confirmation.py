@@ -3,7 +3,7 @@
 import pytest
 
 from backend.recognition.formula_items import reconcile
-from backend.recognition.formula_panel import ITEM_CONFIRMATION_POLICY
+from backend.recognition.formula_panel import ITEM_CONFIRMATION_POLICY, PRINTED_DISPUTE_POLICY
 from backend.recognition.models import RecognitionPolicyV1
 from backend.tests import test_formula_windows as windows
 from backend.tests.test_recognition_durable_runs import runner, run
@@ -184,8 +184,9 @@ async def test_only_independent_view_can_adopt_a_novel_arrangement(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", [ITEM_CONFIRMATION_POLICY, PRINTED_DISPUTE_POLICY])
 async def test_complete_first_confirmation_does_not_send_second_view(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, policy
 ):
     monkeypatch.setattr(
         "backend.tests.test_recognition_v2_artifacts.source_file",
@@ -198,7 +199,7 @@ async def test_complete_first_confirmation_does_not_send_second_view(
             "scope": "pages",
             "pages": [1],
             "policy": RecognitionPolicyV1(
-                version=ITEM_CONFIRMATION_POLICY,
+                version=policy,
                 timeout_mode="response_only",
                 max_patches=2,
             ),
@@ -315,3 +316,61 @@ async def test_containing_crop_attribution_survives_reopen(tmp_path, monkeypatch
     reopened = await run(service, request, None, reader)
     assert reopened.assembly == result.assembly
     assert (len(reader.reads), len(reader.rechecks)) == (3, 2)
+
+
+@pytest.mark.parametrize("first, second, expected", [
+    (r"$a,b,x^2,c,d,e*f$", r"$a,b,x^3,c,d,e+f$", True),
+    (r"$a,b,x^2,c,d,e,f】。", r"$a,b,x^3,c,d,e,f$", True),
+    (r"$a,b,x^2,c,[unclear],e,f$", r"$a,b,x^3,c,d,e,f$", True),
+    (r"$a,b,[unclear],c,d,e,f$", r"$a,b,x^3,c,d,e,f$", False),
+    (r"$a,b,x^2,c,d,e*f$", r"$a,b,x^2,c,d,e,f$", False),
+    (r"$a,b,x^2,c,b,e*f$", r"$a,b,x^3,c,d,e,f$", False),
+    (r"$a,b,x^2,d,e*f$", r"$a,b,x^3,c,d,e,f$", False),
+    (r"unrelated text: $a,b,x^2,c,d,e$", r"$a,b,x^3,c,d,e,f$", False),
+])
+def test_only_uniquely_anchored_contradictions_keep_the_original(first, second, expected):
+    from backend.recognition.formula_items import disputed_rereads
+
+    original = "4.7 Sort:\n$a,b,x^3,c,d,e,f$"
+    alternative = original.replace("x^3", "x^2").replace(",f$", ",g$")
+    saved = alternative
+    result = disputed_rereads(original, alternative, "4.7", first, second, saved)
+    if not expected:
+        assert result is None
+        return
+    text, disputes = result
+    assert text == original.replace(",f$", ",g$")
+    assert [d.model_dump(mode="json") for d in disputes] == [{"position": 3, "readings": ["x^2", "x^3"]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first, second", [
+    (FRESH.replace("e,z^6", "e*z^6"), FRESH.replace(r"\log_t 2", r"\log_2 t").replace("e,z^6", "e+z^6")),
+    (FRESH[:-1] + "】。", FRESH.replace(r"\log_t 2", r"\log_2 t")),
+])
+async def test_disputed_item_reopens_with_both_readings_and_no_new_calls(tmp_path, monkeypatch, first, second):
+    from backend.services.question_source_batches import printed_formula_summary, saved_page_evidence
+    from backend.services.question_sources import attach_recognition_review
+
+    monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file", lambda **_: windows.pdf_with_panel())
+    monkeypatch.setattr(windows, "ORIGINAL", FIRST)
+    service, request, source, _ = runner(tmp_path)
+    request = request.model_copy(update={"scope": "pages", "pages": [1], "policy": RecognitionPolicyV1(
+        version=PRINTED_DISPUTE_POLICY, timeout_mode="response_only", max_patches=2)})
+    reader = windows.Reader(PANEL, [first, second])
+    result = await run(service, request, source, reader)
+    assert result.assembly and result.assembly.document, result.safe_error_code
+    page, = result.assembly.document.pages
+    assert len(reader.reads) == len(reader.rechecks) == 2
+    assert page.formula_conflicts == ["4.7"]
+    assert 6 in page.spans[0].patch.pending_formula_items and 6 not in page.spans[0].patch.confirmed_formula_items
+    assert r"x/\log_2 t" in page.spans[0].final_text
+    expected = [{"position": 6, "readings": [r"\frac{x}{\log_t 2}", r"\frac{x}{\log_2 t}"]}]
+    assert saved_page_evidence(page)["formula_disputes"] == {"4.7": expected}
+    rows = {"q1": {"number": "4.7"}, "q2": {"number": "4.8"}}
+    attach_recognition_review(rows, [{"recognition": {"operation_id": "source", **printed_formula_summary([page])}}])
+    issue, = rows["q1"]["preparation_issues"]
+    assert issue["details"]["formula_items"] == expected
+    assert not rows["q2"]["preparation_issues"]
+    assert (await run(service, request, None, reader)).assembly == result.assembly
+    assert len(reader.reads) == len(reader.rechecks) == 2

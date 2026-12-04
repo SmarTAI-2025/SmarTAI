@@ -27,7 +27,8 @@ from backend.recognition.runtime import RecognitionCapacity
 from backend.services.recognition_artifacts import RecognitionArtifactStore
 from backend.services.recognition_runs import RecognitionRunService
 from backend.services.recognition_timeouts import apply_source_timeout_profile
-from backend.services.question_source_batches import read_question_pdf_batches, saved_page_evidence
+from backend.services.question_preparation_diagnostics import formula_conflict_map, formula_conflict_rows, normalize_formula_issue
+from backend.services.question_source_batches import printed_formula_summary, read_question_pdf_batches, saved_page_evidence
 from backend.services.stage_provider_routing import (
     StageProviderRoute, build_owner_baidu_ocr_skill, stage_provider_configuration_fingerprint,
 )
@@ -218,7 +219,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
     policy = RecognitionPolicyV1(allow_native_fallback=allow_vision, execution_scope=execution_scope)
     if purpose in {"problems","submissions"} and allow_vision:
         from backend.recognition.math_regions import POLICY
-        policy.version = POLICY
+        from backend.recognition.formula_panel import PRINTED_DISPUTE_POLICY
+        policy.version = PRINTED_DISPUTE_POLICY if purpose == "problems" else POLICY
     request = RecognitionReadRequestV1(
         source=source, purpose=purpose, scope="targets" if locate_targets else "pages" if scope.pages else "document",
         targets=scope.targets if locate_targets else [], pages=[] if locate_targets else scope.pages,
@@ -324,8 +326,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
         schema_version=1, operation_id=run.operation_id, status="failed" if incomplete else run.status,
         artifact_ids=list(run.artifact_ids), coverage=document.coverage.model_dump(mode="json"),
         confidence=document.confidence, warning_codes=document.warning_codes,
-        **({"formula_conflicts": sorted({label for page in document.pages for label in getattr(page,"formula_conflicts",[])})}
-           if any(getattr(page,"formula_conflicts",None) for page in document.pages) else {}),
+        **printed_formula_summary(document.pages),
         confidence_reasons=document.confidence_reasons,
         error_code=(run.safe_error_code or assembly.safe_error_code or "question_source_incomplete") if incomplete else run.safe_error_code,
         page_diagnostics=recognition_page_diagnostics(assembly),
@@ -374,7 +375,6 @@ def attach_recognition_review(packages, sources):
     from backend.domain.confidence_policy import confidence_needs_attention
 
     for q_id, problem in packages.items():
-        from backend.services.question_preparation_diagnostics import normalize_formula_issue
         problem["preparation_issues"] = [normalize_formula_issue(issue) for issue in problem.get("preparation_issues", [])]
         confidence = problem.get("recognition_confidence")
         if confidence_needs_attention(confidence):
@@ -392,18 +392,20 @@ def attach_recognition_review(packages, sources):
             continue
         coverage = summary.get("coverage") or {}
         incomplete = any(coverage.get(key) for key in ("failed_pages", "unprocessed_pages", "missing_targets"))
-        conflicts = set(summary.get("formula_conflicts") or [])
+        conflicts = formula_conflict_map([summary])
         if conflicts:
-            from backend.services.question_preparation_diagnostics import formula_conflict_rows
-            for q_id in formula_conflict_rows(packages, conflicts):
+            for q_id, details in formula_conflict_rows(packages, conflicts).items():
                 problem = packages[q_id]
                 issues = problem.setdefault("preparation_issues", [])
-                if any(item.get("details", {}).get("reason") == "conflicting_printed_formula" for item in issues):
+                existing = next((i for i in issues if i.get("details", {}).get("reason") == "conflicting_printed_formula"), None)
+                if existing:
+                    if details.get("formula_items") and summary["operation_id"] in existing.get("source_ids", []):
+                        existing["details"].update(details)
                     continue
                 problem["review_status"] = "needs_review"
                 issues.append(dict(issue_id=f"formula_conflict_{q_id}", q_id=q_id, field="stem", severity="warning",
                     status="open", code="recognition_needs_review", source_ids=[summary["operation_id"]],
-                    details={"confidence_scope": "question", "reason": "conflicting_printed_formula"}))
+                    details=details))
         if not recognition_has_failure(summary):
             continue
         for q_id, problem in packages.items():
