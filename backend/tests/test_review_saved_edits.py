@@ -83,3 +83,32 @@ def test_current_rubric_advice_does_not_reappear_after_confirmation_or_rubric_ed
     plan = saved_draft(problem_from_question(question)).plan
     assert task_facade._math_rubric_advisory(question, plan.model_copy(update={"input_fingerprint": "new-input",
         "advisories": ("Check the new rubric.",)}), "zh")
+
+def test_save_retires_all_old_notices_for_the_edited_module_without_confirming(review_compiler):
+    _, args = _case(flags=[])
+    with session_scope() as session:
+        question = session.scalar(select(AssignmentQuestionRecord))
+        question.stem = "Compute x + 2."
+        question.reference_answer = "An independent answer."
+        source = copy.deepcopy(question.source or {})
+        pres = source.setdefault("presentation", {})
+        pres["review_status"] = "confirmed"
+        pres["preparation_issues"] = [
+            dict(issue_id=key, q_id="q1", field=field, code=code, severity="warning", status="open", details=details)
+            for key, field, code, details in [
+                ("formula", "stem", "recognition_needs_review", {"reason": "conflicting_printed_formula"}),
+                ("transcription", "stem", "ai_source_conflict", {}),
+                ("rubric", "rubric", "source_conflict", {}),
+            ]
+        ]
+        question.source = source
+    revision = task_facade.get_task(**args)["workflow_revision"]
+    for patch, remaining in [({"criterion": "Award points for the reasoning."}, {"formula", "transcription"}),
+                             ({"number": "I.2"}, {"formula", "transcription"}),
+                             ({"stem": "Please compute x + 2."}, set())]:
+        reply = task_facade.update_problem(**args, q_id="q1", patch=patch, expected_revision=revision)
+        revision = reply["workflow_revision"]
+        saved = task_facade.get_task(**args)["problem_data"]["q1"]
+        assert saved["review_status"] == "edited"
+        assert {i["issue_id"] for i in saved["preparation_issues"]
+                if i["status"] == "open" and i["issue_id"] in {"formula", "transcription", "rubric"}} == remaining

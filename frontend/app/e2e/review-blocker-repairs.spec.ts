@@ -4,6 +4,8 @@ const backend = process.env.SMARTAI_E2E_BACKEND_URL ?? "http://127.0.0.1:8000";
 
 for (const stage of ["submissions", "grading"] as const) for (const locale of ["zh-CN", "en-US"] as const) {
   test(`${stage} ${locale}: every dialog lists current errors and shrinks after saved repairs`, async ({ page }, testInfo) => {
+    let releaseSave: (() => void) | undefined;
+    const slowSave = new Promise<void>(resolve => { releaseSave = resolve; });
     const zh = locale === "zh-CN", taskId = "blocker-repairs";
     const errors: string[] = [], writes: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -34,19 +36,21 @@ for (const stage of ["submissions", "grading"] as const) for (const locale of ["
         const input = request.postDataJSON();
         expect(request.method()).toBe("PUT");
         expect(input.expected_workflow_revision).toBe(task.workflow_revision);
+        if (!writes.length) await slowSave;
         writes.push(path);
         task.workflow_revision++;
         if (stage === "submissions") {
           expect(path).toMatch(/\/students\/S1\/answers\/q[12]$/);
           const answer = answers.find(a => path.endsWith(`/${a.q_id}`))!;
           expect(input.content).toBe("Corrected transcription.");
-          Object.assign(answer, { content: input.content, flag: [], review_status: input.review_status });
+          Object.assign(answer, { content: input.content, flag: [], review_status: input.review_status ?? "edited" });
           return json({ status: "ok", stu_id: "S1", q_id: answer.q_id, answer, workflow_revision: task.workflow_revision });
         }
+        expect(input.teacher_comment).toBe("Checked the reasoning.");
         expect(path).toMatch(/\/reviews\/S1\/q[12]$/);
         const correction = corrections.find(c => path.endsWith(`/${c.q_id}`))!;
         expect(input.teacher_score).toBe(8);
-        Object.assign(correction, { teacher_score: 8, score: 8, result_status: "completed", review_status: "confirmed", review_reasons: [] });
+        Object.assign(correction, { teacher_score: 8, score: 8, result_status: "completed", teacher_comment: input.teacher_comment, review_status: input.confirm ? "confirmed" : "edited", review_reasons: [] });
         return json({ status: "ok", student_id: "S1", q_id: correction.q_id, correction, workflow_revision: task.workflow_revision });
       }
       if (path === `/tasks/${taskId}`) return json(task);
@@ -95,12 +99,23 @@ for (const stage of ["submissions", "grading"] as const) for (const locale of ["
       if (stage === "submissions") {
         await card.getByRole("button", { name: zh ? "修改" : "Edit", exact: true }).click();
         await card.locator("textarea").fill("Corrected transcription.");
-        await card.getByRole("button", { name: zh ? /保存并确认/ : /Save and confirm/ }).click();
       } else {
         await card.getByRole("textbox", { name: zh ? /最终得分$/ : /final score$/ }).fill("8");
-        await card.getByRole("button", { name: zh ? /待确认/ : /Confirm review/ }).click();
+        await card.getByRole("textbox", { name: zh ? /补充评语/ : /Additional comment/ }).fill("Checked the reasoning.");
+      }
+      const editor = card.locator("section").filter({ has: page.locator("textarea") }).last();
+      await editor.getByRole("button", { name: zh ? "保存" : "Save", exact: true }).click();
+      if (n === 1) {
+        const pending = editor.getByRole("button", { name: zh ? "正在保存…" : "Saving…", exact: true });
+        await expect(pending).toBeDisabled();
+        await page.waitForTimeout(1100);
+        await expect(pending).toBeInViewport();
+        await page.screenshot({ path: testInfo.outputPath("pending-save.png") });
+        releaseSave!();
       }
       await expect.poll(() => writes.length).toBe(n);
+      await expect(editor.getByRole("button", { name: zh ? "保存" : "Save", exact: true })).toHaveCount(0);
+      await expect(card.getByRole("button", { name: zh ? /待确认/ : /Confirm review/ })).toBeEnabled();
       if (n === 1) {
         await page.getByRole("button", { name: next, exact: true }).click();
         await expect(dialog.getByRole("listitem")).toHaveCount(stage === "submissions" ? 1 : 2);

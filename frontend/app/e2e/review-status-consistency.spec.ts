@@ -77,11 +77,11 @@ for (const mode of ["individual", "overview-all", "detail-all", "advisory", "mat
         expect(path).toMatch(/\/reviews\/S1\/q[1-4]$/);
         const input = request.postDataJSON();
         expect(input.expected_workflow_revision).toBe(task.workflow_revision);
-        expect(input.confirm).toBe(true);
+        expect(input.confirm).toBe(input.teacher_score !== 9);
         const correction = corrections.find(c => path.endsWith(`/${c.q_id}`))!;
         const unchanged = correction.score === input.teacher_score;
         Object.assign(correction, { teacher_score: input.teacher_score, score: input.teacher_score, teacher_comment: input.teacher_comment,
-          review_status: "confirmed", requires_human_review: false, initial_review_reasons: correction.review_reasons, review_reasons: [] });
+          review_status: input.confirm ? "confirmed" : "edited", requires_human_review: false, initial_review_reasons: correction.review_reasons, review_reasons: [] });
         task.workflow_revision += 1;
         return json({ status: "ok", unchanged, student_id: "S1", q_id: correction.q_id, correction, workflow_revision: task.workflow_revision });
       }
@@ -186,8 +186,9 @@ for (const mode of ["individual", "overview-all", "detail-all", "advisory", "mat
     await page.goto(`${root}/review/S1/q1`);
     const first = page.locator('[data-question-id="q1"]');
     await first.getByRole("textbox", { name: zh ? "Q1 最终得分" : "Q1 final score" }).fill("9");
-    await first.getByRole("button", { name: zh ? /待确认/ : /Confirm review/ }).click();
-    await expect(page).toHaveURL(`${root}/review`);
+    await first.getByRole("button", { name: zh ? "保存" : "Save", exact: true }).click();
+    await expect(first.getByRole("button", { name: zh ? "保存" : "Save", exact: true })).toHaveCount(0);
+    await expect(page).toHaveURL(`${root}/review/S1/q1`);
     await page.getByRole("button", { name: zh ? "查看结果分析" : "View Results & Analysis", exact: true }).click();
     await page.goto(`${root}/results/visualizations`);
     await expect(page.locator('[data-chart-export="question-performance"]')).toBeVisible();

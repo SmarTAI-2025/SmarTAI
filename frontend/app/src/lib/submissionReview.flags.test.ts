@@ -172,3 +172,16 @@ describe("OCR review labels", () => {
     expect(getAnswerState(answer)).toBe("flagged");
   });
 });
+
+it("retains notices for the other answer module and requires an explicit confirmation", () => {
+  const answer = { q_id: "q1", number: "1", type: "concept", content: "Visible work",
+    review_status: "edited" as const, recognition_confidence: .2, flag: ["unclear_text", "question_identifier_conflict"] };
+  for (const field of ["content", "assignment"] as const) {
+    const saved = { ...answer, reviewed_field: field };
+    const notes = answerReviewNotes(saved, "zh-CN");
+    expect(notes).toHaveLength(1);
+    expect(notes[0].label).toContain(field === "content" ? "题号" : "识别不清");
+    expect(answerReviewAttention(saved)).toBe("advisory");
+    expect(answerNeedsConfirmation(saved)).toBe(true);
+  }
+});

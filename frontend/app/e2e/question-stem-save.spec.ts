@@ -22,6 +22,8 @@ for (const width of [1280, 390]) {
     });
     let operation: QuestionStemSave | undefined;
     let submissions = 0;
+    let finishTaskRead: (() => void) | undefined;
+    const slowRead = new Promise<void>(resolve => { finishTaskRead = resolve; });
     const problem = {
       q_id: "q1", number: "1", type: "计算题", max_score: 10,
       stem: oldStem, criterion: "答出 42 得 10 分。", reference_answer: "答案是 42。",
@@ -52,7 +54,10 @@ for (const width of [1280, 390]) {
         if (width === 1280) return route.abort("connectionreset");
         return json(operation, 202);
       }
-      if (requestPath === path) return json(task);
+      if (requestPath === path) {
+        if (task.workflow_revision === 5) await slowRead;
+        return json(task);
+      }
       if (requestPath.endsWith("/source-files")) return json({
         task_id: task.task_id, workflow_revision: task.workflow_revision, problem_source: null, submission_sources: {},
       });
@@ -67,13 +72,21 @@ for (const width of [1280, 390]) {
     const save = card.getByRole("button", { name: "保存", exact: true });
     const updating = card.getByText("正在更新标答和评分标准…");
     await card.getByRole("button", { name: "题目 · 修改", exact: true }).click();
+    await expect(save).toHaveCount(0);
+    await stem.fill(newStem);
+    await stem.fill(oldStem);
+    await expect(save).toHaveCount(0);
     await stem.fill(newStem);
     await save.click();
     await expect(updating).toBeVisible();
     await expect(card.getByText("请稍后重试保存。")).toHaveCount(0);
     await page.reload();
     await expect(updating).toBeVisible();
+    await expect(card.getByText(newStem, { exact: true })).toBeVisible();
+    await expect(card.getByText(oldStem, { exact: true })).toHaveCount(0);
     await expect(card.getByText("答案是 42。")).toBeVisible();
+    await card.getByText(newStem, { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("pending-question.png") });
     await expect(card.getByRole("button", { name: "题目 · 修改", exact: true })).toBeDisabled();
     expect(submissions).toBe(1);
 
@@ -94,6 +107,9 @@ for (const width of [1280, 390]) {
     });
     task.workflow_revision = 5;
     operation = { id: operation!.id, q_id: "q1", status: "done", workflow_revision: 5, error_code: null };
+    await expect(card.getByText("修改已保存，正在读取新版资料…")).toBeVisible();
+    await expect(card.getByText(newStem, { exact: true })).toBeVisible();
+    finishTaskRead!();
     await expect(card.getByText("答案是 48。")).toBeVisible();
     await expect(card.getByText("正确得出 48 可得 10 分。")).toBeVisible();
     await expect(updating).toHaveCount(0);
@@ -107,5 +123,54 @@ for (const width of [1280, 390]) {
     await expect(page.locator("vite-error-overlay")).toHaveCount(0);
     expect(errors).toEqual([]);
     await page.screenshot({ path: testInfo.outputPath("linked-question-saved.png"), fullPage: true });
+  });
+}
+
+for (const field of ["reference_answer", "solution_code"] as const) {
+  test("shows submitted " + field + " while linked materials update", async ({ page }) => {
+    const label = field === "solution_code" ? "参考代码" : "标答 / 解题步骤";
+    const original = field === "solution_code" ? "print(42)" : "答案是 42。";
+    const changed = field === "solution_code" ? "print(48)" : "答案是 48。";
+    const problem = { q_id: "q1", number: "1", type: "编程题", stem: "输出结果。",
+      max_score: 10, criterion: "输出正确得 10 分。", [field]: original };
+    const task = { task_id: "linked-stem", name: "Material review", status: "problems_ready", workflow_revision: 1,
+      problem_data: { q1: problem }, student_data: {}, student_count: 0, problem_count: 1, created_at: 1, updated_at: 1, kb_docs: {} };
+    let receipt: QuestionStemSave | undefined;
+    await page.addInitScript(() => {
+      localStorage.setItem("smartai_token", "synthetic-save-token");
+      localStorage.setItem("smartai_locale", "zh-CN");
+    });
+    await page.route(backend + "/**", async route => {
+      const url = new URL(route.request().url()).pathname;
+      if (url === "/auth/me") return route.fulfill({ json: { id: "teacher", username: "Teacher", role: "teacher", is_active: true } });
+      if (url === "/auth/activity") return route.fulfill({ json: { token: "synthetic-save-token" } });
+      if (url === path + "/problems/q1/material-save") {
+        expect(route.request().postDataJSON()).toEqual({ field, value: changed, expected_workflow_revision: 1 });
+        receipt = { id: "material", field, q_id: "q1", status: "running", workflow_revision: null, error_code: null, [field]: changed };
+        return route.fulfill({ status: 202, json: receipt });
+      }
+      if (url === path + "/question-stem-saves") return route.fulfill({ json: receipt ? [receipt] : [] });
+      return route.fulfill({ json: url === path ? task : [] });
+    });
+    await page.goto(path + "/questions/q1/content");
+    const section = page.locator("section").filter({ has: page.getByRole("heading", { name: label, exact: true }) }).last();
+    await section.getByRole("button", { name: label + " · 修改", exact: true }).click();
+    const save = section.getByRole("button", { name: "保存", exact: true });
+    await expect(save).toHaveCount(0);
+    await section.getByRole("textbox").fill(changed);
+    await save.click();
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await expect(section.getByRole("status")).toContainText("正在核对关联材料");
+      await expect(section).toContainText(changed);
+      await expect(section).not.toContainText(original);
+    }
+    problem[field] = changed;
+    task.workflow_revision = 2;
+    receipt = { ...receipt!, status: "done", workflow_revision: 2 };
+    await expect(section.getByRole("status")).toHaveCount(0);
+    await section.getByRole("button", { name: label + " · 修改", exact: true }).click();
+    await expect(section.getByRole("textbox")).toHaveValue(changed);
+    await expect(save).toHaveCount(0);
   });
 }

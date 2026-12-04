@@ -156,7 +156,7 @@ it("adds a blank student from the action row beside the matrix count", async () 
   expect(add.parentElement).toHaveTextContent("显示 3/3 位学生");
   await userEvent.click(add);
   await waitFor(() => expect(state.add).toHaveBeenCalledWith({ taskId: "task-1", expectedWorkflowRevision: 3 }));
-  expect(state.refetch).toHaveBeenCalled();
+  expect(state.refetch).not.toHaveBeenCalled();
 });
 
 it("requires confirmation before deleting one student through the original matrix", async () => {

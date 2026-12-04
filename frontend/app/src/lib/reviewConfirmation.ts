@@ -382,11 +382,13 @@ function collectSubmissionBlockers(task: Task | undefined, locale: string, stude
 }
 
 export function answerReviewNotes(answer: StudentAnswerInfo | undefined, locale: string, splitInvalidFields = false, compact = false): Array<{ label: string; severity: "blocking" | "advisory" }> {
-  const saved = answer?.review_status === "confirmed" || answer?.review_status === "edited";
+  const partial = answer?.review_status === "edited" ? answer.reviewed_field : undefined;
+  const saved = answer?.review_status === "confirmed" || (answer?.review_status === "edited" && !partial);
   if (!answer || (saved && !answerReviewNextBlocked(answer))) return [];
   const confidence = confidenceValue(answer.recognition_confidence);
   const metadataOnly = answerMetadataConfirmationAllowed(answer);
   const matchingOnly = answer.flag?.includes("recognition_matching_review");
+  const assignmentFlags = ["recognition_matching_advisory", "recognition_matching_review", "question_identifier_conflict", "question_identifier_mismatch", "identifier_mismatch"];
   const flags = (answer.flag ?? []).flatMap(flag => splitInvalidFields && flag.startsWith("recognition_invalid_fields:")
     ? flag.slice("recognition_invalid_fields:".length).split(",").map(field => `recognition_invalid_fields:${field}`) : [flag])
     .filter(flag => !["manual_blank_confirmed", "recognition_needs_review", "recognition_metadata_review", "ocr_only_structure_requires_teacher_review",
@@ -404,13 +406,15 @@ export function answerReviewNotes(answer: StudentAnswerInfo | undefined, locale:
     || flag === "recognition_boundary_next_page_failed");
   const blankWithFailedPages = !answer.content?.trim()
     && answer.flag?.some(flag => flag.startsWith("recognition_failed_pages:"));
-  const visibleFlags = flags.filter(flag => !(directionalBoundary && flag === "recognition_boundary_uncertain")
+  const visibleFlags = flags.filter(flag => (!partial || required.has(flag) || flag.startsWith("recognition_invalid_fields:")
+    || (partial === "content" ? assignmentFlags.includes(flag) : !assignmentFlags.includes(flag)))
+    && !(directionalBoundary && flag === "recognition_boundary_uncertain")
     && !(pageFailure && ["recognition_failed", "recognition_manual_pending", "recognition_incomplete"].includes(flag))
     && !(flag === "recognition_uncertain" && flags.includes("recognition_boundary_uncertain"))
     && !(specificFailure && ["recognition_failed", "recognition_manual_pending"].includes(flag))
     && !(flag === "recognition_manual_pending" && flags.includes("recognition_failed"))
     && !(flag === "parse_failed" && flags.some(item => item.startsWith("recognition_invalid_fields:"))));
-  const lowConfidence = !saved && confidence !== null && confidenceNeedsAttention(confidence);
+  const lowConfidence = !saved && partial !== "content" && confidence !== null && confidenceNeedsAttention(confidence);
   const unclear = visibleFlags.some(isUnclearAnswerFlag);
   const notes = visibleFlags.filter(flag => !isUnclearAnswerFlag(flag)).map(flag => ({
     label: flag === "recognition_incomplete" ? incompleteSubmissionLabel(answer, locale, compact) : formatSubmissionFlag(flag, locale),

@@ -285,3 +285,27 @@ def test_automatic_import_still_rejects_duplicate_questions():
             students=[{"stu_id": "S001", "stu_name": "Synthetic", "stu_ans": [{"q_id": "q1"}, {"q_id": "q1"}]}])
     assert caught.value.code == "answer_assignment_conflict"
     assert answers(snapshot(args)) == answers(before)
+
+@pytest.mark.parametrize("first_field", ["content", "assignment"])
+def test_saved_modules_have_independent_advice_and_still_need_confirmation(first_field):
+    from backend.services.review_diagnostics import public_answer_diagnostics
+
+    args = seed(flags=["unclear_text", "question_identifier_conflict", "answer_recognition_confidence:0.2"])
+    before = snapshot(args)
+    row = next(a for a in answers(before) if a["q_id"] == "q1")
+    patch = {"content": row["content"] + " corrected"} if first_field == "content" else {"target_q_id": "q2"}
+    saved = save(args, before, row, **patch)["answer"]
+    assert saved["review_status"] == "edited" and saved["reviewed_field"] == first_field
+    assert saved == next(a for a in answers(snapshot(args)) if a["answer_id"] == row["answer_id"])
+    notes = public_answer_diagnostics([saved])
+    assert len(notes) == 1
+    assert ("question_identifier_conflict" in notes[0]["flag"]) == (first_field == "content")
+    assert ("unclear_text" in notes[0]["flag"]) == (first_field == "assignment")
+    other = {"target_q_id": "q2"} if first_field == "content" else {"content": row["content"] + " corrected"}
+    saved = save(args, snapshot(args), saved, **other)["answer"]
+    assert saved["review_status"] == "edited"
+    assert public_answer_diagnostics([saved])[0]["flag"] == ["answer_assignment_conflict"]
+    saved = save(args, snapshot(args), saved, target_q_id="q1")["answer"]
+    assert public_answer_diagnostics([saved]) == []
+    assert saved["review_status"] == "edited"
+    assert save(args, snapshot(args), saved, review_status="confirmed")["answer"]["review_status"] == "confirmed"

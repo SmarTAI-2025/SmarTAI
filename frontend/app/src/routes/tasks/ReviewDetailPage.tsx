@@ -4,7 +4,7 @@ import { userFacingError } from "@/lib/taskActionGuards";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { validExpertResults, hasPartialExperts } from "@/components/tasks/resultsModel";
 import { isCorrectionReviewConfirmed, correctionReviewBlocked, correctionReviewNextBlocked } from "@/components/tasks/resultsReviewModel";
-import { ReviewConfirmButton, ReviewBlockDialog, RetryFailedGrading, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, RetryFailedGrading, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
 import { ResultQuestionQuery, useResultQuestionFilter } from "@/components/tasks/ResultQuestionQuery";
@@ -111,7 +111,7 @@ function ReviewDetailForm() {
   const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
   const [scoreErrors, setScoreErrors] = useState<Record<string, string>>({});
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
-  const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
+  const [pendingReview, setPendingReview] = useState<{ id: string; edited: boolean } | null>(null);
   const [batchProgress, setBatchProgress] = useState<{ completed: number; total: number } | null>(null);
   const [batchError, setBatchError] = useState("");
   const batchSavingRef = useRef(false);
@@ -144,7 +144,7 @@ function ReviewDetailForm() {
     ])));
     setScoreErrors({});
     setSaveErrors({});
-    setSavingQuestionId(null);
+    setPendingReview(null);
   }, [student, taskId]);
 
   const dirtyQuestionIds = useMemo(() => new Set(student?.corrections.flatMap((correction) => {
@@ -155,7 +155,7 @@ function ReviewDetailForm() {
     return changed ? [correction.q_id] : [];
   }) ?? []), [drafts, student]);
   const dirty = dirtyQuestionIds.size > 0;
-  const savingReviews = savingQuestionId !== null || batchProgress !== null || updateReview.isPending;
+  const savingReviews = pendingReview !== null || batchProgress !== null || updateReview.isPending;
   const savingNavigationMessage = tx(locale,
     "正在保存复核结果，请稍候再切换学生或离开。保存完成后可继续操作。",
     "Saving review results. Please wait before switching students or leaving; you can continue when saving finishes.");
@@ -346,7 +346,7 @@ function ReviewDetailForm() {
     };
   }
 
-  async function persistConfirmedReview(question: QuestionSummary, expectedWorkflowRevision: number) {
+  async function persistReview(question: QuestionSummary, expectedWorkflowRevision: number, confirm: boolean) {
     const prepared = prepareConfirmedReview(question);
     if (!prepared.ok) return prepared;
     if (!taskId || !student) {
@@ -357,7 +357,7 @@ function ReviewDetailForm() {
     businessBusy.current = true;
     const savingStudentKey = `${taskId}:${student.id}`;
     saveInFlightRef.current = true;
-    setSavingQuestionId(question.id);
+    setPendingReview({ id: question.id, edited: dirtyQuestionIds.has(question.id) });
     setScoreErrors((current) => omitKey(current, question.id));
     setSaveErrors((current) => omitKey(current, question.id));
     try {
@@ -368,7 +368,7 @@ function ReviewDetailForm() {
         expected_workflow_revision: expectedWorkflowRevision,
         teacher_score: prepared.numericScore,
         teacher_comment: prepared.teacherComment,
-        confirm: true,
+        confirm,
       });
       if (!mounted.current || activeStudentKeyRef.current !== savingStudentKey) return { ok: false as const, message: tx(locale, "编辑页面已变化。", "The editor has changed.") };
       if (await reviewDrafts.current.get(question.id)?.clear(submittedDraft) === false) return { ok: false as const, message: tx(locale, "保存期间又有修改，当前输入已保留。", "Input changed while saving. Your current input is preserved.") };
@@ -388,7 +388,7 @@ function ReviewDetailForm() {
     } finally {
       businessBusy.current = false;
       saveInFlightRef.current = false;
-      if (activeStudentKeyRef.current === savingStudentKey) setSavingQuestionId(null);
+      if (activeStudentKeyRef.current === savingStudentKey) setPendingReview(null);
     }
   }
 
@@ -422,14 +422,17 @@ function ReviewDetailForm() {
       continueAfterQuestion(question, dirtyQuestionIds.size > 0);
       return;
     }
-    const wasDirty = dirtyQuestionIds.has(question.id);
-    const hasOtherDirtyChanges = Array.from(dirtyQuestionIds).some((qId) => qId !== question.id);
-    const outcome = await persistConfirmedReview(question, taskQuery.data.workflow_revision);
+    if (dirtyQuestionIds.has(question.id)) return;
+    const outcome = await persistReview(question, taskQuery.data.workflow_revision, true);
     if (!outcome.ok || activeStudentKeyRef.current !== savingStudentKey) return;
-    toast.success(wasDirty
-      ? tx(locale, "修改已保存并确认，正在继续复核", "Changes saved and confirmed. Continuing review.")
-      : tx(locale, "该题复核结果已确认", "This question review is confirmed"));
-    continueAfterQuestion(question, hasOtherDirtyChanges);
+    toast.success(tx(locale, "该题复核结果已确认", "This question review is confirmed"));
+    continueAfterQuestion(question, dirtyQuestionIds.size > 0);
+  }
+
+  async function saveResult(question: QuestionSummary) {
+    if (!taskQuery.data || saveInFlightRef.current || batchSavingRef.current || !dirtyQuestionIds.has(question.id)) return;
+    const outcome = await persistReview(question, taskQuery.data.workflow_revision, false);
+    if (outcome.ok) toast.success(tx(locale, "批改结果已保存。", "Grading result saved."));
   }
 
   async function confirmStudentReviews() {
@@ -452,6 +455,11 @@ function ReviewDetailForm() {
       setBlockedReviews(blockers);
       return;
     }
+    if (dirtyQuestionIds.size) {
+      toast.info(tx(locale, "请先保存修改后的分数或评语。", "Save your score or comment changes first."));
+      scrollToQuestion([...dirtyQuestionIds][0]);
+      return;
+    }
     batchSavingRef.current = true;
     const savingStudentKey = activeStudentKeyRef.current;
     setBatchError("");
@@ -461,7 +469,7 @@ function ReviewDetailForm() {
     try {
       for (const question of pending) {
         if (activeStudentKeyRef.current !== savingStudentKey) return;
-        const outcome = await persistConfirmedReview(question, revision);
+        const outcome = await persistReview(question, revision, true);
         if (activeStudentKeyRef.current !== savingStudentKey) return;
         if (!outcome.ok) {
           setBatchError(tx(locale, `已确认 ${completed}/${pending.length}，其余未确认。${outcome.message}`, `Confirmed ${completed}/${pending.length}; the rest were not confirmed. ${outcome.message}`));
@@ -597,12 +605,13 @@ function ReviewDetailForm() {
                       draft={draft}
                       previous={visibleQuestions[index - 1] ?? null}
                       next={visibleQuestions[index + 1] ?? null}
-                      dirty={dirtyQuestionIds.has(question.id)}
+                      dirty={dirtyQuestionIds.has(question.id) || (pendingReview?.id === question.id && pendingReview.edited)}
                       saving={savingReviews}
+                      submitting={pendingReview?.id === question.id}
                       scoreError={scoreErrors[question.id]}
                       saveError={saveErrors[question.id]}
                       onDraftChange={(patch) => updateDraft(question.id, patch)}
-                      hasNextReview={pendingReviewItems.some((item) => reviewCellKey(item.student.id, item.question.id) !== reviewCellKey(student.id, question.id))}
+                      onSave={() => void saveResult(question)}
                       onConfirm={() => void confirmAndContinue(question)}
                       onNavigate={requestQuestionNavigation}
                     />
@@ -615,11 +624,11 @@ function ReviewDetailForm() {
           )}
 
           <ReviewStageActions className="mt-6"
-            note={tx(locale, "核对无误后可一次确认该学生全部题目；已修改的分数和评语一起保存。", "Confirm all questions for this student at once, saving any edited scores and comments.")}
-            confirmation={<ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} busy={batchProgress !== null || updateReview.isPending} onClick={() => void confirmStudentReviews()} />}
+            note={tx(locale, "核对无误后可一次确认该学生已保存的批改结果。", "Confirm all saved grading results for this student.")}
+            confirmation={<ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
             back={{ href: overviewHref, label: tx(locale, "返回复核总览", "Back to Review Overview") }}
             next={{ label: tx(locale, "查看结果分析", "View Results & Analysis"), disabled: savingReviews, onClick: () => {
-              if (dirty) { toast.info(tx(locale, "请先确认正在修改的分数和评语。", "Confirm your edited scores and comments first.")); return; }
+              if (dirty) { toast.info(tx(locale, "请先保存修改后的分数和评语。", "Save your edited scores and comments first.")); return; }
               if (blockingReviewItems.length || !finalizationQuery.data?.ready_for_confirmation) {
                 if (blockingReviewItems.length) setBlockedReviews(blockingReviewItems.flatMap(item => correctionReviewNotes(item.correction, locale).filter(note => note.severity === "blocking").map(note => ({ label: `${item.student.name} · ${locale === "zh-CN" ? `第 ${item.question.label} 题` : `Question ${item.question.label}`} · ${note.label}`, href: buildHref(item.student.id, item.question.id, false) }))));
                 else { toast.info(lockedResultsReason); void finalizationQuery.refetch(); }
@@ -658,7 +667,7 @@ function StudentNavigation({ className, locale, current, previous, next, onSelec
   );
 }
 
-function ReviewQuestionCard({ taskId, active, locale, student, question, correction, primaryProviderId, draft, previous, next, dirty, saving, scoreError, saveError, hasNextReview, onDraftChange, onConfirm, onNavigate }: {
+function ReviewQuestionCard({ taskId, active, locale, student, question, correction, primaryProviderId, draft, previous, next, dirty, saving, submitting, scoreError, saveError, onDraftChange, onSave, onConfirm, onNavigate }: {
   taskId: string;
   active: boolean;
   locale: Locale;
@@ -671,10 +680,11 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
   next: QuestionSummary | null;
   dirty: boolean;
   saving: boolean;
+  submitting: boolean;
   scoreError?: string;
   saveError?: string;
-  hasNextReview: boolean;
   onDraftChange: (patch: Partial<ReviewDraft>) => void;
+  onSave: () => void;
   onConfirm: () => void;
   onNavigate: (id: string) => void;
 }) {
@@ -704,7 +714,7 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={saving} disabled={!correction} onClick={onConfirm} />
+          <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={submitting && !dirty} disabled={!correction || saving || dirty} onClick={onConfirm} />
           <QuestionButtons locale={locale} previous={previous} next={next} onSelect={onNavigate} />
         </div>
       </header>
@@ -804,6 +814,9 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
                 className="min-h-[126px] resize-y rounded-[8px] border bg-card px-3 py-2.5 text-sm leading-6 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-50"
               />
             </label>
+            {dirty && <div className="mt-3 flex justify-end">
+              <ReviewSaveButton locale={locale} dirty={dirty} pending={submitting} disabled={!correction || saving} onClick={onSave} />
+            </div>}
             {saveError ? <p className="mt-3 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700" role="alert">{saveError}</p> : null}
           </section>
         </div>

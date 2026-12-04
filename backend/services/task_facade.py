@@ -73,6 +73,7 @@ from backend.services.question_preparation_diagnostics import (
     retire_default_max_score_review,
 )
 from backend.services.question_matching import QUESTION_IDENTIFIER_CONFLICT_FLAGS, transcribed_answer_match
+from backend.services.review_diagnostics import public_answer_diagnostics
 from backend.recognition.quality import has_unreadable_marker
 from backend.services.question_preparation_diagnostics import effective_question_issues as _effective_question_issues
 from backend.domain.errors import (
@@ -468,7 +469,7 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
     status = paused_status or ("error" if grading_error_code else _presentation_status(workflow, questions, submissions, latest_run))
     selected_docs = _selected_knowledge(task_id, owner_id)
     tag_ids = _get_task_tags(task_id, owner_id)
-    student_data = _serialize_student_data(task_id, owner_id, submissions) if full else None
+    student_data = _serialize_student_data(task_id, owner_id, submissions, questions) if full else None
     source_summary, source_rows = _submission_source_projection(workflow, owner_id, current_students=student_data, questions=questions)
     incomplete_submissions = status in {"submissions_ready", "grading_setup"} and bool(source_summary["failed"] or source_summary["pending"])
     submission_error_code = next((row["reason_code"] for row in source_rows if row.get("reason_code")), "submission_parse_failed") if incomplete_submissions else None
@@ -556,7 +557,6 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
 
 
 def _submission_source_projection(workflow, owner_id: str, *, current_students=None, questions=None) -> tuple[dict[str, int], list[dict]]:
-    from backend.services.review_diagnostics import public_answer_diagnostics
     empty = {
         "uploaded": 0,
         "parsed": 0,
@@ -1191,6 +1191,7 @@ def _serialize_problem(question, *, math_plan=None, feedback_language="zh") -> d
             *effective_issues,
             *_math_rubric_advisory(question, math_plan, feedback_language),
             *(issue for issue in cap_issues if issue["issue_id"] not in existing_issue_ids
+              and issue["issue_id"] != presentation.get("reviewed_alternative_cap_id")
               and presentation.get("review_status") != "confirmed"),
         ],
     }
@@ -1200,10 +1201,19 @@ def _answer_match_problems(questions):
     return {question.q_id: {"number": question.number, "stem": question.stem} for question in questions}
 
 
+def _answer_review_state(status):
+    # Older edited rows acknowledged the whole answer. New edits may have
+    # checked only the transcription or only its question assignment.
+    if status in {"edited_content", "edited_assignment"}:
+        return {"review_status": "edited", "reviewed_field": status.removeprefix("edited_")}
+    return {"review_status": status or "pending"}
+
+
 def _serialize_review_answers(answers, statuses, questions=(), *, diagnostics_only=False, match_problems=None):
     if match_problems is None and not diagnostics_only:
         match_problems = _answer_match_problems(questions)
-    duplicates = {q_id for q_id, count in Counter(answer.q_id for answer in answers).items() if count > 1}
+    counts = Counter(answer.q_id for answer in answers)
+    duplicates = {q_id for q_id, count in counts.items() if count > 1}
     return [{
         "answer_id": answer.answer_key or answer.id,
         "q_id": answer.q_id, "number": answer.number, "type": normalize_question_type(answer.type),
@@ -1214,16 +1224,22 @@ def _serialize_review_answers(answers, statuses, questions=(), *, diagnostics_on
                                     q_id=answer.q_id, number=answer.number, match_problems=match_problems)
                 + (["answer_assignment_conflict"] if answer.q_id in duplicates else []),
         "recognition_confidence": _answer_recognition_confidence(answer.flag),
-        "review_status": statuses.get(answer.id, "pending"),
+        **_answer_review_state(statuses.get(answer.id)),
     } for answer in answers] + [{
         "q_id": question.q_id, "number": question.number, "type": normalize_question_type(question.type),
         "content": "", "flag": ["recognition_manual_pending", "recognition_failed"],
         "recognition_confidence": None, "review_status": "pending",
-    } for question in questions if not duplicates and question.q_id not in {answer.q_id for answer in answers}]
+    } for question in questions if not duplicates and question.q_id not in counts]
 
 
-def _serialize_student_data(task_id: str, owner_id: str, submissions) -> dict[str, dict]:
-    questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
+def _answer_review_questions(session, task_id):
+    question = AssignmentQuestionRecord
+    return session.execute(select(question.q_id, question.number, question.type, question.stem).where(
+        assignment_repository.active_question_clause(), question.assignment_id == task_id,
+    ).order_by(question.order_index, question.created_at)).all()
+
+
+def _serialize_student_data(task_id: str, owner_id: str, submissions, questions) -> dict[str, dict]:
     match_problems = _answer_match_problems(questions)
     presentations = workflow_repository.list_student_presentations(task_id)
     container_source = None
@@ -3726,7 +3742,6 @@ async def run_task_submission_parsing(
                 if source_complete:
                     completed_sources.add(result.source_id)
                     if student is not None:
-                        from backend.services.review_diagnostics import public_answer_diagnostics
                         diagnostics = public_answer_diagnostics([
                             {**answer, "flag": _public_answer_flags(answer.get("flag"), content=answer.get("content"),
                                 answer_type=answer.get("type"), q_id=answer["q_id"],
@@ -5317,7 +5332,6 @@ def grading_readiness(
     if workflow.active_operation and workflow.active_operation != "grading":
         issues.append("workflow_busy")
 
-    recognition_review_ids = []
     match_problems = _answer_match_problems(questions)
     if submissions:
         # Older tasks can have complete normalized questions and answers without
@@ -5358,9 +5372,18 @@ def grading_readiness(
                         answer.flag, content=answer.content, answer_type=answer.type,
                         q_id=answer.q_id, number=answer.number, match_problems=match_problems,
                     ))
-                    if (has_matching_related_advice or BOUNDARY_REVIEW_FLAG in (answer.flag or [])
-                            or confidence_needs_attention(_answer_recognition_confidence(answer.flag))):
-                        recognition_review_ids.append(answer.id)
+                    status = answer_reviews.get(answer.id)
+                    if status == "edited_content":
+                        pending_advice = bool(_ASSIGNMENT_REVIEW_FLAGS.intersection(answer.flag or []))
+                    else:
+                        pending_advice = status not in {"confirmed", "edited"} and (
+                            has_matching_related_advice or BOUNDARY_REVIEW_FLAG in (answer.flag or [])
+                            or confidence_needs_attention(_answer_recognition_confidence(answer.flag))
+                            or (status == "edited_assignment" and bool(public_answer_diagnostics([{
+                                "flag": answer.flag, "review_status": "edited", "reviewed_field": "assignment"}])))
+                        )
+                    if pending_advice:
+                        warnings.append("submission_recognition_needs_review")
                     if _answer_recognition_failures(answer.flag) and not (
                         matching_advisory or (answer_reviews.get(answer.id) == "confirmed"
                             and _answer_matching_confirmation_allowed(answer.flag, answer.content))
@@ -5382,9 +5405,6 @@ def grading_readiness(
             ):
                 issues.append("submission_identities_unresolved")
 
-    reviewed = workflow_repository.answer_review_statuses(recognition_review_ids) if recognition_review_ids else {}
-    if any(reviewed.get(answer_id) not in {"edited", "confirmed"} for answer_id in recognition_review_ids):
-        warnings.append("submission_recognition_needs_review")
     if any(row.get("unknown_question_ids") for row in source_rows):
         warnings.append("submission_question_ids_unmatched")
     ordered_issues = list(dict.fromkeys(issues))
@@ -5395,6 +5415,7 @@ def grading_readiness(
     }
 
 
+_ASSIGNMENT_REVIEW_FLAGS = QUESTION_IDENTIFIER_CONFLICT_FLAGS | {"recognition_matching_advisory", "recognition_matching_review"}
 _FAILED_ANSWER_REVIEW_FLAGS = frozenset({"recognition_failed", "parse_failed", "no_matching_answer", "recognition_manual_pending"})
 
 
@@ -5478,6 +5499,9 @@ def _public_answer_flags(flags, *, content=None, answer_type=None, review_status
             result.append("recognition_matching_review")
     if _answer_recognition_failures(result) and "recognition_failed" not in result:
         result.append("recognition_failed")
+    if review_status == "edited_content":
+        result.extend(flag for flag in flags or [] if flag in {"recognition_matching_advisory", "recognition_matching_review"}
+                      and flag not in result)
     return result
 
 
@@ -6025,7 +6049,7 @@ def _compile_review_edit(owner_id, edit, run_async):
 
 def update_question_provider(*, task_id: str, owner_id: str, provider_id: str, expected_revision: int) -> dict:
     """Choose the model for this task's future question edits and AI completion."""
-    task = get_task(task_id=task_id, owner_id=owner_id)
+    task = get_task(task_id=task_id, owner_id=owner_id, full=False)
     route = resolve_stage_provider_route(owner_id=owner_id, registry=_registry_for_owner(owner_id),
                                          requested_route_id=provider_id)
     if route.is_baidu_ocr:
@@ -6052,7 +6076,7 @@ def update_problem(
     *, task_id: str, owner_id: str, q_id: str, patch: dict,
     expected_revision: int | None = None, run_async=None,
 ) -> dict:
-    args = dict(task_id=task_id, owner_id=owner_id, q_id=q_id, patch=patch)
+    args = dict(task_id=task_id, owner_id=owner_id, q_id=q_id, patch=patch, teacher_patch=patch)
     compiled = None
     version = None
     if {"stem", "reference_answer", "solution_code", "test_cases"}.intersection(patch):
@@ -6086,11 +6110,13 @@ def update_problem(
 
 
 def publish_linked_question_edit(operation, question_version, patch, compiled):
+    field = operation.payload.get("field", "stem")
     args = dict(
         task_id=operation.assignment_id, owner_id=operation.owner_id,
         q_id=operation.payload["q_id"], patch=patch,
         expected_revision=operation.payload["expected_workflow_revision"],
         question_version=question_version, linked_edit=operation,
+        teacher_patch={field: operation.payload[field]},
     )
     pending = _save_problem_edit(**args, compiled=compiled)
     if isinstance(pending, _PendingRubricEdit):
@@ -6111,7 +6137,8 @@ def _run_question_edit(call):
 
 
 def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
-                       compiled=None, question_version=None, linked_edit=None):
+                       compiled=None, question_version=None, linked_edit=None, teacher_patch=None):
+    teacher_patch = patch if teacher_patch is None else teacher_patch
     workflow = workflow_repository.get_live_workflow(
         task_id, owner_id=owner_id
     )
@@ -6289,26 +6316,42 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                 presentation["preparation_issues"] = [
                     {**issue, "status": "resolved"} if issue.get("code") == "manual_completion_required" else issue
                     for issue in presentation["preparation_issues"]]
-        fixed_fields = {field for key, field in {"stem": "stem", "reference_answer": "answer", "criterion": "rubric", "test_cases": "programming_tests", "solution_code": "programming_tests"}.items()
-                        if patch.get(key) and (patch[key].strip() if isinstance(patch[key], str) else patch[key])
-                        != (original_problem[key].strip() if isinstance(original_problem.get(key), str) else original_problem.get(key))}
+        # Only the teacher's input acknowledges a module. Linked regeneration and
+        # unchanged values echoed by a grouped form do not acknowledge its siblings.
+        field_modules = {"stem": "stem", "reference_answer": "answer", "criterion": "rubric",
+                         "solution_code": "solution_code", "test_cases": "programming_tests",
+                         "number": "number", "type": "type", "max_score": "max_score"}
+        fixed_fields = {module for key, module in field_modules.items()
+                        if key in teacher_patch and teacher_patch[key] != original_problem.get(key)}
+        for key in ("number", "stem", "reference_answer", "criterion"):
+            if key in teacher_patch and str(teacher_patch[key] or "").strip() == str(original_problem.get(key) or "").strip():
+                fixed_fields.discard(field_modules[key])
+        if "type" in teacher_patch and normalize_question_type(teacher_patch["type"]) == normalize_question_type(question.type):
+            fixed_fields.discard("type")
+        scoring = original_problem.get("programming_scoring") or {}
+        if teacher_patch.get("alternative_rule_edits") or any(
+            scoring.get(key) != value for key, value in (teacher_patch.get("programming_scoring") or {}).items()
+        ):
+            fixed_fields.add("rubric")
         if fixed_fields and patch.get("review_status") is None:
-            # A previous whole-question confirmation cannot hide another field's
-            # still-open advice after this field is edited.
             presentation["review_status"] = "edited"
-        regenerated = {"reference_answer": "answer", "criterion": "rubric"}
-        checked_fields = {regenerated[key] for key in patch.get("regenerated_fields", ()) if key in regenerated}
-        if fixed_fields or checked_fields:
-            presentation["preparation_issues"] = [
-                {**issue, "status": "resolved"} if issue.get("status") == "open"
-                and (issue.get("field") in fixed_fields or (
-                    issue.get("code") == "generation_failed" and issue.get("field") in checked_fields))
-                and (not (issue.get("details") or {}).get("target")
-                     or patch.get(issue["details"]["target"]))
-                and (issue.get("details") or {}).get("reason") != "invalid_structured_rubric"
-                and issue.get("code") in {"parse_anomaly", "generation_failed", "recognition_partial", "recognition_needs_review", "low_confidence", "source_conflict", "ambiguous_question_match"}
-                else issue for issue in presentation.get("preparation_issues", [])
-            ]
+        generated = set(patch.get("regenerated_fields", ()))
+        prior_ids = {issue.get("issue_id") for issue in original_problem["preparation_issues"]}
+        def resolve_module(issue):
+            if issue.get("status") != "open" or issue.get("issue_id") not in prior_ids:
+                return issue
+            details = issue.get("details") or {}
+            if issue.get("code") == "manual_completion_required" or details.get("reason") == "invalid_structured_rubric":
+                return issue  # Required fields and frozen rule validity are checked separately.
+            target = details.get("target")
+            module = field_modules.get(target, issue.get("field"))
+            if module == "source" and issue.get("code") == "ambiguous_question_match":
+                module = "number"
+            if module in fixed_fields or (issue.get("code") == "generation_failed"
+                    and any(field_modules.get(key) == module and patch.get(key) for key in generated)):
+                return {**issue, "status": "resolved"}
+            return issue
+        presentation["preparation_issues"] = [resolve_module(issue) for issue in presentation.get("preparation_issues", [])]
         if (pending_rule_review and changed_rule
                 and str(patch.get("stem", question.stem) or "").strip()
                 and str(patch.get("criterion", question.criterion) or "").strip()
@@ -6348,7 +6391,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                 and not any(issue.get("status") == "open" for issue in presentation["preparation_issues"])
                 else "needs_review"
             )
-        if "max_score" in patch:
+        if "max_score" in fixed_fields:
             max_score = float(patch["max_score"])
             if not math.isfinite(max_score) or not 0 < max_score <= 10_000:
                 raise ValidationError(
@@ -6499,6 +6542,11 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             fingerprint = ((presentation.get("rubric_draft") or {}).get("plan") or {}).get("input_fingerprint")
             if fingerprint:
                 presentation["reviewed_rubric_advisory_fingerprint"] = fingerprint
+                from backend.services.rubric_display import alternative_cap_issue
+                rules = saved_draft(problem_from_question(question))
+                if rules and rules.plan.part_rubric:
+                    caps = alternative_cap_issue(q_id, rules.plan.part_rubric)
+                    presentation["reviewed_alternative_cap_id"] = caps[0]["issue_id"] if caps else None
                 question.source = {**source, "presentation": presentation}
         question.version += 1
         question.updated_at = now
@@ -6541,17 +6589,14 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             receipt.lease_owner = receipt.lease_token = None
             receipt.lease_expires_at = receipt.lease_heartbeat_at = None
         session.flush()
+        if linked_edit:
+            return
         workflow_revision = workflow_row.workflow_revision
-    if linked_edit:
-        return
-    updated = next(
-        item for item in assignment_repository.list_questions(
-            task_id, teacher_id=owner_id
-        ) if item.q_id == q_id
-    )
+        updated = assignment_repository._question_to_dto(question)
+        feedback_language = (workflow_row.grading_setup or {}).get("feedback_language", "zh")
     return {
         "status": "ok", "q_id": q_id,
-        "problem": _serialize_problem(updated),
+        "problem": _serialize_problem(updated, feedback_language=feedback_language),
         "workflow_revision": workflow_revision,
     }
 
@@ -6689,9 +6734,39 @@ def update_student_answer(
             patch = {**patch, "flag": list(dict.fromkeys([
                 *patch["flag"], *sorted(original_failures),
             ]))}
+        if assignment_changed or content_changed:
+            flags = list(patch.get("flag", target.flag) or [])
+            # Metadata failures can name multiple modules in one old flag.
+            # Retain the part that the teacher did not edit.
+            invalid = {key for flag in target.flag or [] if flag.startswith("recognition_invalid_fields:")
+                       for key in flag.split(":", 1)[1].split(",")}
+            if assignment_changed and not content_changed:
+                flags.extend(flag for flag in target.flag or [] if flag.startswith(("recognition_failed_pages:", "recognition_unprocessed_pages:")))
+            if assignment_changed:
+                invalid -= {"q_id", "number", "type"}
+                flags = [flag for flag in flags if flag not in QUESTION_IDENTIFIER_CONFLICT_FLAGS]
+            if content_changed and not assignment_changed:
+                metadata_fields -= {"number", "type"}
+            if content_changed and str(patch.get("content") or "").strip():
+                invalid -= {"content", "flag", "recognition_confidence"}
+            flags = [flag for flag in flags if not flag.startswith("recognition_invalid_fields:")]
+            if invalid:
+                flags.append("recognition_invalid_fields:" + ",".join(sorted(invalid)))
+            patch = {**patch, "flag": list(dict.fromkeys(flags))}
         if patch.get("flag") is not None:
-            patch = {**patch, "flag": [*_public_answer_flags(patch["flag"]),
-                                       *[flag for flag in target.flag or [] if flag.startswith("answer_recognition_confidence:")]]}
+            stored_flags = _public_answer_flags(patch["flag"])
+            if "recognition_failed" not in patch["flag"]:
+                stored_flags = [flag for flag in stored_flags if flag != "recognition_failed"]
+            original_confidence = [flag for flag in target.flag or [] if flag.startswith("answer_recognition_confidence:")]
+            patch = {**patch, "flag": [*stored_flags, *original_confidence]}
+        if content_changed and not assignment_changed:
+            matching_flags = [flag for flag in target.flag or [] if flag in {"recognition_matching_review", "recognition_matching_advisory"}]
+            if _answer_matching_confirmation_allowed(target.flag, target.content):
+                previous_flags = _public_answer_flags(target.flag, content=target.content, answer_type=target.type,
+                    q_id=target.q_id, number=target.number, match_problems=_answer_match_problems(_answer_review_questions(session, task_id)))
+                matching_flags += [flag for flag in previous_flags if flag in _ASSIGNMENT_REVIEW_FLAGS]
+            if matching_flags:
+                patch = {**patch, "flag": list(dict.fromkeys([*(patch.get("flag") or []), *sorted(matching_flags)]))}
         if patch.get("flag") is not None or content_changed or target_q_id != target.q_id:
             flags = [f for f in (patch.get("flag", target.flag) or []) if f not in SOURCE_LANGUAGE_FLAGS and not f.startswith("programming_source_entry:")]
             flags.extend(f for f in target.flag or [] if f in SOURCE_LANGUAGE_FLAGS)
@@ -6813,6 +6888,11 @@ def update_student_answer(
             updated_answers.append(updated_answer)
             if is_target:
                 next_review_status = str(patch.get("review_status") or "pending")
+                if next_review_status == "edited" and content_changed != assignment_changed:
+                    scope = "edited_content" if content_changed else "edited_assignment"
+                    previous = carried_review_statuses.get(answer.id)
+                    if previous in {None, "pending", scope}:
+                        next_review_status = scope
             else:
                 next_review_status = carried_review_statuses.get(answer.id)
             if next_review_status is not None:
@@ -6839,8 +6919,7 @@ def update_student_answer(
         workflow_row.updated_at = now
         session.flush()
         workflow_revision = workflow_row.workflow_revision
-        questions = session.scalars(select(AssignmentQuestionRecord).where(
-            assignment_repository.active_question_clause(), AssignmentQuestionRecord.assignment_id == task_id)).all()
+        questions = _answer_review_questions(session, task_id)
         answer_payloads = _serialize_review_answers(updated_answers, updated_statuses, questions)
         target_payload = next(answer for answer in answer_payloads if answer.get("answer_id") == target.answer_key)
     return {
@@ -6857,7 +6936,7 @@ def update_student_identity(
     workflow = workflow_repository.get_live_workflow(
         task_id, owner_id=owner_id
     )
-    _reconcile_terminal_active_operation(
+    workflow = _reconcile_terminal_active_operation(
         task_id=task_id, owner_id=owner_id, workflow=workflow
     )
     normalized_display_id = new_display_id.strip()
@@ -6871,6 +6950,29 @@ def update_student_identity(
             'Replace the default placeholder "[Unknown Student]" before confirming the identity.',
             code="student_identity_placeholder",
         )
+    if workflow.workflow_revision != expected_revision:
+        _raise_stale_revision()
+    if workflow.active_job_id:
+        raise InvalidTransition("The task is busy.", code="workflow_busy")
+    record = workflow_repository.AssignmentStudentPresentationRecord
+    active = select(record).where(record.assignment_id == task_id, record.is_active.is_(True))
+    with session_scope() as session:
+        identities = dict(session.execute(select(record.display_student_id, record.student_id).where(
+            record.assignment_id == task_id, record.is_active.is_(True),
+            record.display_student_id.in_({current_display_id, normalized_display_id}),
+        )).all())
+        internal_id = identities.get(current_display_id)
+        if internal_id and normalized_display_id != current_display_id and normalized_display_id in identities:
+            raise ValidationError("The student ID is already used in this task.", code="student_identity_conflict")
+        questions = _answer_review_questions(session, task_id)
+    if internal_id is None:
+        raise NotFound("student")
+    submission = submission_repository.get_submission_for_student(task_id, student_id=internal_id)
+    if submission is None or not submission.current_revision_id:
+        raise NotFound("submission")
+    student = _serialize_student_data(task_id, owner_id, [submission], questions).get(current_display_id)
+    if student is None:
+        _raise_stale_revision()
     # Serialize identity confirmation/editing with other workflow mutations.
     # A failed or busy item must not consume a revision during bulk review.
     with session_scope() as session:
@@ -6882,19 +6984,12 @@ def update_student_identity(
         )
         if workflow_row.active_job_id:
             raise InvalidTransition("The task is busy.", code="workflow_busy")
-        presentations = session.scalars(
-            select(workflow_repository.AssignmentStudentPresentationRecord).where(
-                workflow_repository.AssignmentStudentPresentationRecord.assignment_id == task_id,
-                workflow_repository.AssignmentStudentPresentationRecord.is_active.is_(True),
-            )
-        ).all()
-        presentation = next(
-            (item for item in presentations if item.display_student_id == current_display_id), None,
-        )
+        presentation = session.scalar(active.where(record.display_student_id == current_display_id))
         if presentation is None:
             raise NotFound("student")
-        if any(item.display_student_id == normalized_display_id
-               and item.student_id != presentation.student_id for item in presentations):
+        if normalized_display_id != current_display_id and session.scalar(
+            active.where(record.display_student_id == normalized_display_id)
+        ) is not None:
             raise ValidationError(
                 "The student ID is already used in this task.", code="student_identity_conflict",
             )
@@ -6906,10 +7001,9 @@ def update_student_identity(
         workflow_row.updated_at = presentation.updated_at
         session.flush()
         workflow_revision = workflow_row.workflow_revision
-    task = get_task(task_id=task_id, owner_id=owner_id, full=True)
     return {
         "status": "ok", "previous_student_id": current_display_id,
-        "student": task["student_data"][normalized_display_id],
+        "student": {**student, "stu_id": normalized_display_id, "stu_name": normalized_display_name, "identity_status": "matched"},
         "workflow_revision": workflow_revision,
     }
 
@@ -6965,11 +7059,15 @@ def update_correction_review(
             workflow_repository.AssignmentStudentPresentationRecord.display_student_id == display_student_id,
         ))
         internal_id = presentation.student_id if presentation else display_student_id
-        rows = session.scalars(select(GradeResultRecord).where(
+        row = session.scalar(select(GradeResultRecord).where(
             GradeResultRecord.grading_run_id == target_run.id,
-        )).all()
-        row = next((item for item in rows if item.student_id == internal_id and item.q_id == q_id), None)
+            GradeResultRecord.student_id == internal_id,
+            GradeResultRecord.q_id == q_id,
+        ))
         if row is None:
+            rows = session.execute(select(
+                GradeResultRecord.submission_revision_id, GradeResultRecord.question_id,
+            ).where(GradeResultRecord.grading_run_id == target_run.id)).all()
             row = next((item for item in grading_repository._missing_result_records(session, target_run, rows)
                         if item.student_id == internal_id and item.q_id == q_id), None)
         if row is None:

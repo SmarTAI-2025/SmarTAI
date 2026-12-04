@@ -451,7 +451,7 @@ describe("one-click grading review", () => {
     fireEvent.change(input, { target: { value: "" } });
     expect(screen.getByText(/Leaving this blank/)).toHaveTextContent("AI score of 2.55.");
     fireEvent.change(input, { target: { value: "2.6" } });
-    fireEvent.click(screen.getByRole("button", { name: "Q1 · Confirm review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByText("Enter a score from 0 to 2.55.")).toBeInTheDocument();
     expect(state.update).not.toHaveBeenCalled();
   });
@@ -713,14 +713,14 @@ describe("one-click grading review", () => {
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Q1 final score" })).toHaveValue("9"));
     expect(state.update).not.toHaveBeenCalled();
   });
-  it.each([true, false])("formal confirmation clears only its corresponding draft on success=%s", async (success) => {
+  it.each([true, false])("saving a grade clears only its corresponding draft on success=%s", async (success) => {
     show(true);
     const score = screen.getByRole("textbox", { name: "Q1 final score" });
     await userEvent.clear(score); await userEvent.type(score, "9");
     await userEvent.click(screen.getByRole("button", { name: "暂存" }));
     await screen.findByText(/已暂存 ·/);
     if (!success) state.update.mockRejectedValueOnce(new Error("Retry later"));
-    await userEvent.click(screen.getAllByRole("button", { name: /Q1.*Confirm review/ })[0]);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
     const scope = "results-review:T1:S1:Q1";
     await waitFor(async () => {
