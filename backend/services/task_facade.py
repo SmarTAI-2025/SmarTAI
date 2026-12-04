@@ -6745,7 +6745,11 @@ def update_student_answer(
             if assignment_changed:
                 invalid -= {"q_id", "number", "type"}
                 flags = [flag for flag in flags if flag not in QUESTION_IDENTIFIER_CONFLICT_FLAGS]
-            if content_changed and not assignment_changed:
+            if patch.get("review_status") == "confirmed":
+                # Explicit confirmation also verifies bounded metadata against
+                # the assigned question, including legacy edit-and-confirm calls.
+                invalid -= metadata_fields
+            elif content_changed and not assignment_changed:
                 metadata_fields -= {"number", "type"}
             if content_changed and str(patch.get("content") or "").strip():
                 invalid -= {"content", "flag", "recognition_confidence"}

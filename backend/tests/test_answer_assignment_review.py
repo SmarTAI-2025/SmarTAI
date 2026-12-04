@@ -309,3 +309,18 @@ def test_saved_modules_have_independent_advice_and_still_need_confirmation(first
     assert public_answer_diagnostics([saved]) == []
     assert saved["review_status"] == "edited"
     assert save(args, snapshot(args), saved, review_status="confirmed")["answer"]["review_status"] == "confirmed"
+
+
+def test_saving_text_leaves_type_metadata_for_explicit_confirmation():
+    flag = "recognition_invalid_fields:type"
+    args = seed(flags=["recognition_manual_pending", flag])
+    before = snapshot(args)
+    first = next(a for a in answers(before) if a["q_id"] == "q1")
+    saved = save(args, before, first, content="Revised answer text")["answer"]
+    assert saved["review_status"] == "edited"
+    assert flag in saved["flag"]
+    current = snapshot(args)
+    assert saved == next(a for a in answers(current) if a["answer_id"] == first["answer_id"])
+    confirmed = save(args, current, saved, review_status="confirmed")["answer"]
+    assert confirmed["review_status"] == "confirmed"
+    assert flag not in confirmed["flag"]
