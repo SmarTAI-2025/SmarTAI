@@ -112,7 +112,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       for (const [card, text] of [[first, "Teacher edited first answer"], [second, "Teacher edited second answer"]] as const) {
         await card.getByRole("button", { name: "修改", exact: true }).click();
         await card.locator("textarea").fill(text);
-        await card.getByRole("button", { name: /保存并确认/ }).click();
+        await card.getByRole("button", { name: "保存", exact: true }).click();
         await expect(dialog).toBeVisible(); await dialog.getByRole("button", { name: "返回", exact: true }).click();
       }
       await page.reload();
@@ -123,8 +123,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await expect(queue.getByRole("link")).toHaveCount(2);
       await queue.locator('a[href*="question=a1"]').click();
       await first.getByRole("combobox", { name: "题号", exact: true }).selectOption("q2");
-      await first.getByRole("button", { name: "保存", exact: true }).click();
-      await expect(first.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+      await first.getByRole("combobox", { name: "题号", exact: true }).locator("..").getByRole("button", { name: "保存", exact: true }).click();
+      await expect(first.getByRole("combobox", { name: "题号", exact: true }).locator("..").getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
       await expect(page.getByText("同一题号有多份作答", { exact: false })).toHaveCount(0);
       await expect(dialog).toHaveCount(0);
       await expect(first).toContainText("Teacher edited first answer"); await expect(second).toContainText("Teacher edited second answer");
@@ -176,14 +176,15 @@ for (const edit of [false, true]) test(`confirm matching doubt with unchanged te
   await page.goto("/tasks/assignment-review/students/S1?question=a1");
   const card = page.locator('[data-question-id="a1"]');
   if (edit) await card.getByRole("button", { name: "修改", exact: true }).click();
-  await card.getByRole("button", { name: edit ? /保存并确认/ : /待确认/ }).click();
+  await card.getByRole("button", { name: /待确认/ }).click();
   await expect(card.getByRole("button", { name: /已确认/ })).toBeVisible(); await page.reload();
   await expect(card.getByRole("button", { name: /已确认/ })).toBeVisible(); await expect(card).toContainText("Original answer 1");
   await page.goto("/tasks/assignment-review/submissions");
   await expect(page.getByRole("tab", { name: "需要处理 (0)" })).toBeVisible();
   await page.getByRole("button", { name: "进入批改设置", exact: true }).click();
   await expect(page).toHaveURL(/grading-setup$/); expect(mutations).toHaveLength(1);
-  if (edit) expect(mutations[0].content).toBe("Original answer 1"); expect(errors).toEqual([]);
+  expect(mutations[0].content).toBeUndefined();
+  expect(errors).toEqual([]);
 });
 
 test("duplicate answers restore separate text and question-number drafts", async ({ page }) => {
@@ -205,8 +206,8 @@ test("duplicate answers restore separate text and question-number drafts", async
   await expect(first.getByRole("combobox", { name: "题号", exact: true })).toHaveValue("q2");
   await expect(second.getByRole("combobox", { name: "题号", exact: true })).toHaveValue("q1");
   expect(mutations).toHaveLength(0);
-  await first.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(first.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  await first.getByRole("combobox", { name: "题号", exact: true }).locator("..").getByRole("button", { name: "保存", exact: true }).click();
+  await expect(first.getByRole("combobox", { name: "题号", exact: true }).locator("..").getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
   await expect(first.locator("textarea")).toHaveValue("First private draft");
   await expect(second.locator("textarea")).toHaveValue("Second private draft");
   expect(answers.map(answer => answer.content)).toEqual(["Original answer 1", "Original answer 2"]);

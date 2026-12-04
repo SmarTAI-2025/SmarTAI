@@ -152,7 +152,8 @@ for (const missing of ["name", "id"] as const) test(`original filename for missi
   await expect(page.getByRole("textbox", { name: "学号", exact: true })).toHaveValue(id);
   await expect(page.getByRole("textbox", { name: "姓名", exact: true })).toHaveValue(name);
   await page.screenshot({ path: testInfo.outputPath("identity-fields.png") });
-  await page.getByRole("button", { name: "确认身份", exact: true }).click();
+  await expect(page.getByRole("button", { name: "保存并确认身份", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "确认身份 · 待确认", exact: true }).click();
   await expect(page.getByText("请核对姓名与学号", { exact: true })).toHaveCount(0);
   await page.getByRole("link", { name: "返回作答总览", exact: true }).click();
   await page.getByRole("button", { name: "进入批改设置", exact: true }).click();

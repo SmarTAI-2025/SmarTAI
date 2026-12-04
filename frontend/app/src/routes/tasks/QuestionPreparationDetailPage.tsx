@@ -7,7 +7,7 @@ import { APIError, getAPIErrorCode, getAPIErrorDetail } from "@/api/client";
 import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { questionReviewConfirmed, questionReviewIssues, questionReviewNotes, questionReviewBlocked, questionReviewNextBlocked, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
-import { ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { ReviewConfirmButton, ReviewSaveButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { objectDraftCodec, type DraftCodec } from "@/lib/pageDraftStore";
 import { QUESTION_TYPES, hasQuestionType, questionTypeLabel, testCaseLabel } from "@/lib/reviewLabels";
@@ -22,7 +22,6 @@ import {
   Loader2,
   Pencil,
   Plus,
-  Save,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,7 +29,7 @@ import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } 
 import { toast } from "sonner";
 import { useTask, useUpdateQuestionProvider } from "@/api/hooks/tasks";
 import { useQuestionReview } from "@/hooks/useQuestionReview";
-import { useQuestionStemSaves } from "@/hooks/useQuestionStemSaves";
+import { useQuestionStemSaves, type QuestionFieldSave } from "@/hooks/useQuestionStemSaves";
 import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
 import { useTaskFilterIntent } from "@/hooks/useTaskFilterIntent";
 import { resolvePreparationQuery, selectPreparationQuestions } from "@/lib/taskPreparationFilter";
@@ -89,6 +88,7 @@ function QuestionPreparationDetailPageForm() {
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const { updateProblem, latestRevision: latestWorkflowRevisionRef, confirming, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
+  const [confirmingAll, setConfirmingAll] = useState(false);
   const [applyingModel, setApplyingModel] = useState(false);
   const savingQuestion = applyingModel || updateProblem.isPending || confirming || updateModel.isPending || stemSaves.busy;
   useEffect(() => {
@@ -231,6 +231,7 @@ function QuestionPreparationDetailPageForm() {
       setModelFailure(undefined);
     } catch (error) {
       if (mounted.current) setModelFailure(error);
+      throw error;
     } finally { changingModel.current = false; }
   }
 
@@ -292,14 +293,15 @@ function QuestionPreparationDetailPageForm() {
     latestWorkflowRevisionRef.current = response.workflow_revision;
   }
 
-  async function confirmReview(selected: ProblemInfo[]) {
+  async function confirmReview(selected: ProblemInfo[], all = false) {
     if (hasDirty) {
       setShowUnsavedReview(true);
       return;
     }
-    if (await confirm(selected)) {
-      toast.success(tx(locale, "题目资料已确认。", "Question materials confirmed."));
-    }
+    setConfirmingAll(all);
+    try {
+      if (await confirm(selected)) toast.success(tx(locale, "题目资料已确认。", "Question materials confirmed."));
+    } finally { setConfirmingAll(false); }
   }
 
   return (
@@ -415,6 +417,7 @@ function QuestionPreparationDetailPageForm() {
                 next={filtered[index + 1] ?? null}
                 readOnly={readOnly}
                 saving={savingQuestion}
+                confirming={confirming && updateProblem.variables?.qId === problem.q_id}
                 fieldSave={field => stemSaves.forField(problem.q_id, field)}
                 submittingField={stemSaves.submitting?.qId === problem.q_id ? stemSaves.submitting.field : undefined}
                 locale={locale}
@@ -429,7 +432,7 @@ function QuestionPreparationDetailPageForm() {
 
             <ReviewStageActions
               note={tx(locale, `共 ${problems.length} 道题`, `${problems.length} questions`)}
-              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={savingQuestion} onClick={() => void confirmReview(problems)} />}
+              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={confirmingAll && confirming} disabled={savingQuestion} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem)), true)} />}
               back={{ href: overviewHref, label: tx(locale, "返回题目资料总览", "Back to Question Material Overview") }}
               next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), disabled: savingQuestion, onClick: () => {
                 if (hasDirty) { setShowUnsavedReview(true); return; }
@@ -462,7 +465,7 @@ function QuestionPreparationDetailPageForm() {
   );
 }
 
-function QuestionPackageCard({ problem, index, total, previous, next, readOnly, saving, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
+function QuestionPackageCard({ problem, index, total, previous, next, readOnly, saving, confirming, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
   problem: ProblemInfo;
   index: number;
   total: number;
@@ -470,7 +473,8 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
   next: ProblemInfo | null;
   readOnly: boolean;
   saving: boolean;
-  fieldSave: (field: NonNullable<QuestionStemSave["field"]>) => QuestionStemSave | undefined;
+  confirming: boolean;
+  fieldSave: (field: NonNullable<QuestionStemSave["field"]>) => QuestionFieldSave | undefined;
   submittingField?: QuestionStemSave["field"];
   locale: string;
   onDirtyChange: (key: string, dirty: boolean) => void;
@@ -484,7 +488,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
   const binding = problem.programming_reference_binding;
   const risks = questionReviewNotes(problem, locale, code => riskShortLabel(code, locale), { view: "detail" });
   return (
-    <article id={questionAnchorId(problem.q_id)} data-question-id={problem.q_id} className="scroll-mt-[86px] overflow-hidden rounded-[10px] border bg-card">
+    <article id={questionAnchorId(problem.q_id)} data-question-id={problem.q_id} className="scroll-mt-[86px] overflow-clip rounded-[10px] border bg-card">
       <header className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -500,7 +504,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={saving} onClick={() => onConfirm(problem)} />
+          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving} onClick={() => onConfirm(problem)} />
           <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} />
         </div>
       </header>
@@ -522,7 +526,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
           <section className="bg-slate-50/45 px-5 py-5 dark:bg-slate-950/15 sm:px-6">
             <h3 className="text-[15px] font-bold text-foreground">{tx(locale, "编程题校验", "Programming Validation")}</h3>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">{tx(locale, "按成熟 OJ 习惯查看公开样例、隐藏测试、输入、期望输出与解释。", "Review examples and hidden tests with explicit input, expected output, and explanation.")}</p>
-            <div className="mt-4 overflow-hidden rounded-[9px] border bg-card">
+            <div className="mt-4 overflow-clip rounded-[9px] border bg-card">
               {binding?.field === "generated_code" && binding.generated_code &&
                 <section className="space-y-2 border-b px-4 py-4">
                   <h4 className="text-sm font-semibold">{tx(locale, "本版采用的参考代码（AI 补充）", "Active reference code (AI supplement)")}</h4>
@@ -586,7 +590,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
   const [alternateDrafts, setAlternateDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const dirty = editing && (
-    scoreDraft !== originalScore || criterionDraft !== originalCriterion || Object.keys(alternateDrafts).length > 0
+    scoreDraft !== originalScore || criterionDraft !== editableCriterion || Object.keys(alternateDrafts).length > 0
     || testPointsDraft !== originalTestPoints || inputRulesDraft !== originalInputRules
   );
   const scoreHundredths = parseScoreHundredths(scoreDraft);
@@ -634,7 +638,6 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
   const leave = useDraftLeave();
   const savedSummary = problem.rubric_point_summary
     ?? summarizeRubricPoints(originalCriterion, originalScore, problem.question_structure);
-  const needsReview = problem.max_score_review_status !== "confirmed";
 
   useEffect(() => {
     if (!editing && !localDraft.savedAt) {
@@ -746,9 +749,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
           </details> : null}
           <RubricPointStatus summary={draftSummary} locale={locale} />
           {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
-          <div className="flex justify-end gap-2">
-            <button type="button" disabled={saving || localDraft.formalPending || (!dirty && !needsReview) || !scoreValid || !draftSummary.is_valid} onClick={() => void save()} className="inline-flex h-9 items-center gap-2 rounded-[7px] bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45">{saving ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <Save aria-hidden="true" className="h-3.5 w-3.5" />}{tx(locale, "保存", "Save")}</button>
-          </div>
+
         </div>
       ) : (
         <div className="mt-3 space-y-3">
@@ -770,10 +771,18 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
           <textarea value={alternateDrafts[part.id] ?? part.text}
             aria-label={tx(locale, `其他解法评分标准 ${part.label ?? ""}`, `Alternative methods ${part.label ?? ""}`)}
             className="w-full rounded-md border bg-background p-2" maxLength={4000}
-            onChange={event => setAlternateDrafts({ ...alternateDrafts, [part.id]: event.target.value })} />
+            onChange={event => {
+              const next = { ...alternateDrafts };
+              if (event.target.value === part.text) delete next[part.id];
+              else next[part.id] = event.target.value;
+              setAlternateDrafts(next);
+            }} />
         </div>) : [...alternativeGroups].map(([text, labels]) => <p key={text} className="text-sm leading-6">
           {labels.length > 0 && <span className="mr-2 font-medium">{labels.join("、")}{labels.length > 1 ? tx(locale, " 各小问：", " — each part: ") : ""}</span>}{text}
         </p>)}
+      </div>}
+      {editing && (dirty || localDraft.formalPending) && <div className="pointer-events-none sticky bottom-3 z-10 mt-3 flex justify-end [&>button]:pointer-events-auto">
+        <ReviewSaveButton locale={locale} dirty={dirty} pending={localDraft.formalPending} disabled={saving || !scoreValid || !draftSummary.is_valid} onClick={() => void save()} />
       </div>}
     </section>
   );
@@ -811,7 +820,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   field: TextFieldKey;
   readOnly: boolean;
   saving: boolean;
-  stemSave?: QuestionStemSave;
+  stemSave?: QuestionFieldSave;
   submittingStem?: boolean;
   locale: string;
   compact?: boolean;
@@ -830,6 +839,11 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   const localDraft = useDraftProtection({ scope: `question:${useParams().taskId}:${encodeURIComponent(problem.q_id)}:${field}`, value: { draft }, baseline: { draft: value }, version: value, enabled: !readOnly, busy: saving, onRestore: (restored) => { setDraft(restored.draft); if (field !== "type" || restored.draft !== value) setEditing(true); } });
   const leave = useDraftLeave();
   const updatingStem = submittingStem || stemSave?.status === "pending" || stemSave?.status === "running";
+  const awaitingRefresh = stemSave?.awaitingRefresh;
+  const showingPreview = updatingStem || awaitingRefresh;
+  const displayValue = showingPreview
+    ? (submittingStem ? submittedStem.current : stemSave?.[stemSave.field ?? "stem"])
+    : value;
   const failedStem = stemSave?.status === "error" ? stemSave[stemSave.field ?? "stem"] : undefined;
   const lastValue = useRef(value);
   useEffect(() => {
@@ -879,11 +893,14 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
           {editing ? tx(locale, "取消", "Cancel") : tx(locale, "修改", "Edit")}
         </button> : null}
       </div>
-      {updatingStem ? <p role="status" className="mt-3 text-sm text-primary">
-        {field === "stem" ? tx(locale, "正在更新标答和评分标准…", "Updating the reference answer and scoring rubric…") : tx(locale, "正在核对关联材料…", "Checking related materials…")}
+      {showingPreview ? <p role="status" className="mt-3 text-sm text-primary">
+        {submittingStem ? tx(locale, "正在提交修改…", "Submitting changes…")
+          : awaitingRefresh ? tx(locale, "修改已保存，正在读取新版资料…", "Changes saved. Loading the updated materials…")
+          : field === "stem" ? tx(locale, "新题目已提交，正在更新标答和评分标准…", "Revised question submitted. Updating the reference answer and scoring rubric…")
+          : tx(locale, "修改已提交，正在核对关联材料…", "Changes submitted. Checking related materials…")}
       </p> : null}
       {failedStem !== undefined && !updatingStem && !editing && !readOnly ? <div role="alert" className="mt-3 text-sm text-danger">
-        <p>{tx(locale, "这次题目修改已保留。", "Your changes are available to resume.")} {questionSaveErrorCode(stemSave?.error_code, locale)}</p>
+        <p>{tx(locale, "更新失败，当前显示上次保存的版本。", "Update failed. The last saved version is shown.")} {questionSaveErrorCode(stemSave?.error_code, locale)}</p>
         <button type="button" disabled={saving} className="mt-1 rounded text-primary underline disabled:opacity-45" onClick={() => {
           setDraft(failedStem);
           setError(null);
@@ -902,14 +919,14 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
               : field === "solution_code"
                 ? tx(locale, "可直接编辑源码；保存后恢复语法高亮。", "Edit the source code directly; syntax highlighting returns after saving.")
                 : field === "type" ? "" : tx(locale, "支持 Markdown 和 LaTeX。", "Markdown and LaTeX are supported.")}</p>
-            <button type="button" disabled={saving || localDraft.formalPending || !dirty || (field === "type" && !hasQuestionType(draft))} onClick={() => void save()} className="inline-flex h-9 items-center gap-2 rounded-[7px] bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-45">{saving ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <Save aria-hidden="true" className="h-3.5 w-3.5" />}{tx(locale, "保存", "Save")}</button>
+            <ReviewSaveButton locale={locale} dirty={dirty} pending={localDraft.formalPending} disabled={saving || (field === "type" && !hasQuestionType(draft))} onClick={() => void save()} />
           </div>
         </div>
       ) : (
         <div className={cn("mt-3 min-h-[92px] rounded-[8px] bg-slate-50 px-4 py-3 text-sm leading-6 dark:bg-slate-950/20", compact && "min-h-[72px]", (field === "number" || field === "type") && "min-h-[50px]")}>
-          {field === "type" ? questionTypeLabel(value, locale) : value.trim() ? (field === "solution_code"
-            ? <SyntaxHighlightedCode code={value} languageHint={`${problem.type}\n${problem.stem}`} locale={locale} />
-            : <MarkdownMath>{value}</MarkdownMath>) : <p className="text-sm text-muted-foreground">{field === "reference_answer" ? tx(locale, "未提供标答（可选）。", "No reference answer provided (optional).") : tx(locale, "尚未提供。", "Not provided.")}</p>}
+          {field === "type" ? questionTypeLabel(value, locale) : displayValue == null && showingPreview ? null : displayValue?.trim() ? (field === "solution_code"
+            ? <SyntaxHighlightedCode code={displayValue} languageHint={`${problem.type}\n${problem.stem}`} locale={locale} />
+            : <MarkdownMath>{displayValue}</MarkdownMath>) : <p className="text-sm text-muted-foreground">{field === "reference_answer" ? tx(locale, "未提供标答（可选）。", "No reference answer provided (optional).") : tx(locale, "尚未提供。", "Not provided.")}</p>}
         </div>
       )}
     </section>
@@ -1009,7 +1026,7 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
           <h4 className="text-sm font-bold text-foreground">{tx(locale, "测试样例", "Test Cases")}</h4>
           <p className="mt-1 text-xs text-muted-foreground">{tx(locale, `${exampleCount} 个公开样例 · ${hiddenCount} 个隐藏测试`, `${exampleCount} examples · ${hiddenCount} hidden tests`)}</p>
         </div>
-        {!readOnly ? <button type="button" onClick={() => { if (editing) localDraft.requestLeave(() => { localDraft.discardEdits(); setEditing(false); setError(null); }); else setEditing(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-semibold hover:bg-muted">{editing ? <X aria-hidden="true" className="h-3.5 w-3.5" /> : <Pencil aria-hidden="true" className="h-3.5 w-3.5" />}{editing ? tx(locale, "取消", "Cancel") : tx(locale, "修改", "Edit")}</button> : null}
+        {!readOnly ? <button type="button" disabled={saving || localDraft.formalPending} onClick={() => { if (editing) localDraft.requestLeave(() => { localDraft.discardEdits(); setEditing(false); setError(null); }); else setEditing(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-semibold hover:bg-muted">{editing ? <X aria-hidden="true" className="h-3.5 w-3.5" /> : <Pencil aria-hidden="true" className="h-3.5 w-3.5" />}{editing ? tx(locale, "取消", "Cancel") : tx(locale, "修改", "Edit")}</button> : null}
       </div>
 
       {editing ? (
@@ -1031,9 +1048,9 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
           {origins?.includes(null) && (!original.length || original.some(row => row.io_mode === "function" || row.function_name)) &&
             <p className="text-xs text-muted-foreground">{tx(locale, "新增函数样例时，输入可写成参数数组。单个整数写 [4]，单个列表写 [[4]]。", "For a new function case, enter arguments as an array. Use [4] for one integer or [[4]] for one list.")}</p>}
           <button type="button" onClick={() => { setCases([...cases, emptyTestCase(cases.length + 1, original)]); setOrigins(origins && [...origins, null]); }} className="inline-flex h-9 items-center gap-2 rounded-[7px] border px-3 text-xs font-semibold hover:bg-muted"><Plus aria-hidden="true" className="h-3.5 w-3.5" />{tx(locale, "添加测试样例", "Add Test Case")}</button>
-          <div className="flex items-center justify-between gap-3 border-t pt-3">
+          <div className={cn("flex items-center justify-between gap-3 border-t bg-card py-2", (dirty || localDraft.formalPending) && "sticky bottom-0 z-10")}>
             <p className={cn("text-xs", error ? "text-danger" : "text-muted-foreground")}>{error ?? tx(locale, "隐藏测试只对教师可见。", "Hidden tests are visible only to teachers.")}</p>
-            <button type="button" disabled={saving || localDraft.formalPending || !dirty} onClick={() => void save()} className="inline-flex h-9 items-center gap-2 rounded-[7px] bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-45">{saving ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <Save aria-hidden="true" className="h-3.5 w-3.5" />}{tx(locale, "保存测试样例", "Save Test Cases")}</button>
+            <ReviewSaveButton locale={locale} dirty={dirty} pending={localDraft.formalPending} disabled={saving} onClick={() => void save()} />
           </div>
         </div>
       ) : original.length ? (

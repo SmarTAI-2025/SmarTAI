@@ -167,6 +167,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
     await expect(picker).toBeFocused();
     await expect(picker).toHaveValue("old-model");
     await picker.selectOption("retry-model");
+    await page.locator("#question-model-control").getByRole("button", { name: zh ? "保存" : "Save", exact: true }).click();
     await expect(picker).toHaveValue("retry-model");
     await save.click();
     await expect(input).toHaveCount(0);

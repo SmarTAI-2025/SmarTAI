@@ -1,5 +1,5 @@
 import { userFacingError } from "@/lib/taskActionGuards";
-import { ArrowRight, Check, LoaderCircle } from "lucide-react";
+import { ArrowRight, Check, LoaderCircle, Save } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useStartGrading } from "@/api/hooks/tasks";
@@ -48,13 +48,28 @@ function ReviewNavigationButton({ action, primary = false }: { action: ReviewNav
   }
   return <button id={action.id} type="button" className={className} disabled={action.disabled || action.busy} onClick={action.onClick}>{content}</button>;
 }
-export function ReviewConfirmButton({ locale, confirmed = false, blocked = false, busy = false, disabled = false, compact = false, all = false, save = false, onClick, title }: {
-  locale: string; confirmed?: boolean; blocked?: boolean; busy?: boolean; disabled?: boolean; compact?: boolean; all?: boolean; save?: boolean; onClick: () => void; title?: string;
+export function ReviewSaveButton({ locale, dirty, pending, disabled, onClick, confirmIdentity = false }: {
+  locale: string; dirty: boolean; pending: boolean; disabled: boolean; onClick: () => void; confirmIdentity?: boolean;
+}) {
+  if (!dirty && !pending) return null;
+  const zh = locale === "zh-CN";
+  const label = confirmIdentity ? (zh ? "保存并确认身份" : "Save and confirm identity") : (zh ? "保存" : "Save");
+  const busyLabel = confirmIdentity ? (zh ? "正在保存并确认身份…" : "Saving and confirming identity…") : (zh ? "正在保存…" : "Saving…");
+  return <button type="button" onClick={onClick} disabled={disabled || pending} aria-busy={pending}
+    className={cn("inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-[7px] bg-primary px-4 text-sm font-semibold text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+      pending ? "cursor-wait" : "hover:opacity-90 disabled:opacity-50")}>
+    {pending ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Save aria-hidden="true" className="h-4 w-4" />}
+    <span aria-live="polite">{pending ? busyLabel : label}</span>
+  </button>;
+}
+
+export function ReviewConfirmButton({ locale, confirmed = false, blocked = false, busy = false, disabled = false, compact = false, all = false, onClick, title }: {
+  locale: string; confirmed?: boolean; blocked?: boolean; busy?: boolean; disabled?: boolean; compact?: boolean; all?: boolean; onClick: () => void; title?: string;
 }) {
   const zh = locale === "zh-CN";
-  const label = busy ? (zh ? "确认中" : "Confirming") : confirmed ? (zh ? "已确认" : "Confirmed") : all ? (zh ? "全部确认" : "Confirm all") : save ? (zh ? "保存并确认" : "Save and confirm") : (zh ? "待确认" : "Confirm review");
-  return <button type="button" onClick={onClick} disabled={disabled || busy || confirmed} title={title} aria-label={title ? `${title} · ${label}` : label} className={cn(reviewActionClass, compact && "h-7 rounded-full px-3 text-xs", confirmed ? "border-emerald-200 bg-emerald-100 text-emerald-800 disabled:opacity-100 dark:bg-emerald-950/40 dark:text-emerald-200" : blocked ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-200")}>
-    {busy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Check className="h-4 w-4" aria-hidden="true" />}{label}
+  const label = busy ? (zh ? "确认中" : "Confirming") : confirmed ? (zh ? "已确认" : "Confirmed") : all ? (zh ? "全部确认" : "Confirm all") : (zh ? "待确认" : "Confirm review");
+  return <button type="button" onClick={onClick} disabled={disabled || busy || confirmed} aria-busy={busy} title={title} aria-label={title ? `${title} · ${label}` : label} className={cn(reviewActionClass, compact && "h-7 rounded-full px-3 text-xs", confirmed ? "border-emerald-200 bg-emerald-100 text-emerald-800 disabled:opacity-100 dark:bg-emerald-950/40 dark:text-emerald-200" : blocked ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-200")}>
+    {busy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Check className="h-4 w-4" aria-hidden="true" />}<span aria-live="polite">{label}</span>
   </button>;
 }
 export function ReviewBlockDialog({ locale, issues, onClose }: { locale: string; issues: ReviewBlocker[]; onClose: () => void }) {

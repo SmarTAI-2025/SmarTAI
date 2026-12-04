@@ -463,7 +463,7 @@ export function useUpdateStudentIdentity() {
     }),
     onSuccess: (data, variables) => {
       queryClient.setQueryData<Task>(taskKeys.detail(variables.taskId), (current) => {
-        if (!current) return current;
+        if (!current || current.workflow_revision > data.workflow_revision) return current;
         const studentData = { ...current.student_data };
         delete studentData[data.previous_student_id];
         studentData[data.student.stu_id] = data.student;
@@ -566,14 +566,12 @@ function useTaskUploadMutation(
 
 function invalidateTask(queryClient: ReturnType<typeof useQueryClient>, taskId: string) {
   // Do not resolve a mutation while the next editor still sees its old revision.
-  return Promise.all([
-    queryClient.invalidateQueries({ queryKey: taskKeys.all }),
-    queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) }),
-    queryClient.invalidateQueries({ queryKey: taskKeys.state(taskId) }),
-    queryClient.invalidateQueries({ queryKey: taskKeys.result(taskId) }),
-    queryClient.invalidateQueries({ queryKey: taskKeys.finalization(taskId) }),
-    queryClient.invalidateQueries({ queryKey: taskKeys.artifacts(taskId) }),
-  ]);
+  // One invalidation per matching query. The task prefix already includes
+  // detail, state, results and artifacts.
+  return queryClient.invalidateQueries({
+    queryKey: taskKeys.all,
+    predicate: ({ queryKey }) => queryKey[1] === "list" || queryKey[1] === "history" || queryKey[2] === taskId,
+  });
 }
 
 function historyQueryKey(query: TaskHistoryQuery): string {

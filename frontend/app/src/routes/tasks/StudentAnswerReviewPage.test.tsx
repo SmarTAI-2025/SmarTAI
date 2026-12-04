@@ -159,6 +159,28 @@ beforeEach(() => {
 });
 
 describe("StudentAnswerReviewPage review shortcuts", () => {
+  it("saves a missing answer from beside its editor", async () => {
+    const student = taskData.student_data.S001;
+    const original = student.stu_ans;
+    student.stu_ans = [];
+    try {
+      const user = userEvent.setup();
+      renderPage();
+      const card = within(document.querySelector<HTMLElement>('[data-question-id="Q1"]')!);
+      await user.click(card.getByRole("button", { name: "修改" }));
+      const text = card.getByRole("textbox");
+      await user.type(text, "Recovered work");
+      mutations.answer.mockResolvedValue({ workflow_revision: 4, answer: { content: "Recovered work" } });
+      await user.click(within(text.closest("section")!).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(card.queryByRole("textbox")).not.toBeInTheDocument());
+      expect(mutations.answer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        qId: "Q1", content: "Recovered work",
+      }));
+    } finally {
+      student.stu_ans = original;
+    }
+  });
+
   it("keeps both same-question answers independently editable after an Ask selection", async () => {
     const first = taskData.student_data.S001.stu_ans[0];
     first.answer_id = "answer-one";
@@ -204,9 +226,9 @@ describe("StudentAnswerReviewPage review shortcuts", () => {
     expect(screen.queryByText("识别失败，请修正并确认")).not.toBeInTheDocument();
     expect(screen.getByText("待核对：题型")).toBeInTheDocument();
     if (editing) await user.click(screen.getByRole("button", { name: "修改" }));
-    await user.click(screen.getByRole("button", { name: editing ? /第 1 题 · 保存并确认/ : /第 1 题 · 待确认/ }));
+    await user.click(screen.getByRole("button", { name: /第 1 题 · 待确认/ }));
     expect(mutations.answer).toHaveBeenCalledWith(expect.objectContaining({ qId: "Q1", reviewStatus: "confirmed" }));
-    if (editing) expect(mutations.answer).toHaveBeenCalledWith(expect.objectContaining({ content: "Student answer one" }));
+    expect(mutations.answer.mock.calls[0][0].content).toBeUndefined();
     expect(mutations.answer.mock.calls[0][0].flag).toBeUndefined();
   });
   it.each([false, true])("uses individual confirmation for a pending blank (editing=%s), never bulk confirmation", async editing => {
@@ -218,9 +240,9 @@ describe("StudentAnswerReviewPage review shortcuts", () => {
     expect(mutations.answer).not.toHaveBeenCalled();
     if (editing) {
       await user.click(screen.getByRole("button", { name: "修改" }));
-      await user.type(screen.getByPlaceholderText(/未识别到作答/), "   ");
+      expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
     }
-    await user.click(screen.getByRole("button", { name: editing ? /第 1 题 · 保存并确认/ : /第 1 题 · 待确认/ }));
+    await user.click(screen.getByRole("button", { name: /第 1 题 · 待确认/ }));
     expect(mutations.answer).toHaveBeenCalledWith(expect.objectContaining({ content: "", reviewStatus: "confirmed",
       flag: ["recognition_manual_pending", "recognition_paused", "manual_blank_confirmed"] }));
   });
@@ -247,7 +269,7 @@ describe("StudentAnswerReviewPage review shortcuts", () => {
     renderPage("?identity=edit");
     expect(await screen.findByRole("textbox", { name: "学号" })).toHaveValue("S001");
     expect(screen.getByRole("textbox", { name: "姓名" })).toHaveValue("Lin");
-    await user.click(screen.getByRole("button", { name: "确认身份" }));
+    await user.click(screen.getByRole("button", { name: "确认身份 · 待确认" }));
     expect(mutations.identity).toHaveBeenCalledWith({ taskId: "task-1", currentStudentId: "S001", studentId: "S001", studentName: "Lin", expectedWorkflowRevision: 3 });
   });
 
@@ -296,11 +318,12 @@ describe("StudentAnswerReviewPage review shortcuts", () => {
     expect(mutations.answer).not.toHaveBeenCalled();
     expect(draft).toHaveValue("Student answer one corrected");
     expect(screen.getByRole("status")).toHaveTextContent("请先保存正在修改的作答");
-    const saveConfirmation = screen.getByRole("button", { name: /第 1 题 · 保存并确认/ });
+    const saveConfirmation = screen.getByRole("button", { name: "保存" });
     expect(screen.queryByRole("button", { name: /answerReviewSaveNext/ })).not.toBeInTheDocument();
     expect(document.querySelector('[data-question-id="Q1"]')?.querySelectorAll('button[aria-label*="确认"]')).toHaveLength(1);
     await user.click(saveConfirmation);
-    expect(mutations.answer).toHaveBeenCalledWith(expect.objectContaining({ content: "Student answer one corrected", reviewStatus: "confirmed" }));
+    expect(mutations.answer.mock.calls[0][0]).not.toHaveProperty("reviewStatus");
+    expect(mutations.answer).toHaveBeenCalledWith(expect.objectContaining({ content: "Student answer one corrected" }));
   });
 });
 

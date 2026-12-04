@@ -1,7 +1,8 @@
+import { flushSync } from "react-dom";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { answerReviewNotes } from "@/lib/submissionReview";
 import { questionTypeLabel } from "@/lib/reviewLabels";
-import { ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { answerNeedsConfirmation, answerReviewAttention } from "@/lib/submissionReview";
 import { submissionReviewBlockers, submissionConfirmationBlockers, answerReviewBlocked, studentIdentityIssue, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
@@ -21,7 +22,6 @@ import {
   LoaderCircle,
   Pencil,
   RotateCcw,
-  Save,
   X,
 } from "lucide-react";
 import {
@@ -107,7 +107,8 @@ function StudentAnswerReviewForm() {
   const identityMutation = useUpdateStudentIdentity();
   const [drafts, setDrafts] = useState<Record<string, AnswerDraft>>({});
   const [editingQuestionIds, setEditingQuestionIds] = useState<Set<string>>(new Set());
-  const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
+  const [pendingAnswer, setPendingAnswer] = useState<{ id: string; action: "save" | "reassign" | "confirm" } | null>(null);
+  const savingQuestionId = pendingAnswer?.id ?? null;
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
   const [assignmentDirtyIds, setAssignmentDirtyIds] = useState<Set<string>>(new Set());
   const requestedQuestionId = searchParams.get("question") ?? "";
@@ -117,6 +118,7 @@ function StudentAnswerReviewForm() {
   const [identityId, setIdentityId] = useState("");
   const [identityName, setIdentityName] = useState("");
   const [identityError, setIdentityError] = useState<string | null>(null);
+  const [identityAction, setIdentityAction] = useState<"save" | "confirm" | null>(null);
   const [identitySavingStudent, setIdentitySavingStudent] = useState<StudentSubmission | null>(null);
   const [batchProgress, setBatchProgress] = useState<number | null>(null);
   const [batchTotal, setBatchTotal] = useState(0);
@@ -221,11 +223,11 @@ function StudentAnswerReviewForm() {
       : [];
   })), [answers, drafts, questions]);
   const identityDirty = identityOpen && (identityId !== (student?.stu_id ?? "") || identityName !== (student?.stu_name ?? ""));
-  const isDirty = dirtyQuestionIds.size > 0 || identityDirty;
+  const isDirty = dirtyQuestionIds.size > 0 || assignmentDirtyIds.size > 0 || identityDirty;
   const pendingAnswers = questions.filter((question) => answerNeedsConfirmation(answers.get(question.id)));
   const identityBlocked = Boolean(student && studentIdentityReviewBlocked(student, taskQuery.data?.submission_sources));
   const pendingIdentity = student?.identity_status === "needs_review" || identityBlocked;
-  const mutationBusy = savingQuestionId !== null || identityMutation.isPending || batchProgress !== null;
+  const mutationBusy = savingQuestionId !== null || identityAction !== null || identityMutation.isPending || batchProgress !== null;
   const answerDrafts = useRef(new Map<string, DraftFieldHandle>());
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -357,16 +359,16 @@ function StudentAnswerReviewForm() {
     });
   }
 
-  async function saveAnswer(question: SubmissionQuestion, moveNext: boolean) {
+  async function saveAnswer(question: SubmissionQuestion) {
     if (!taskId || !student || !taskQuery.data || readOnly || mutationLock.current) return;
     if (assignmentDirtyIds.has(question.id)) { setBatchMessage(tx(locale, "请先保存题号。", "Save the question number first.")); return; }
     const draft = drafts[question.id];
     if (!draft) return;
     const answer = answers.get(question.id);
-    const confirmBlank = answerReviewBlocked(answer) && !draft.content.trim();
+    if (!dirtyQuestionIds.has(question.id)) return;
     if (savingQuestionId || answerDrafts.current.get(question.id)?.conflict) return;
     mutationLock.current = true;
-    setSavingQuestionId(question.id);
+    setPendingAnswer({ id: question.id, action: "save" });
     setSaveErrors((current) => {
       const next = { ...current };
       delete next[question.id];
@@ -378,9 +380,7 @@ function StudentAnswerReviewForm() {
         studentId: student.stu_id,
         qId: question.qId ?? question.id, answerId: answers.get(question.id)?.answer_id,
         expectedWorkflowRevision: taskQuery.data.workflow_revision,
-        content: confirmBlank ? "" : draft.content,
-        ...(confirmBlank ? { flag: [...(answer?.flag ?? []), "manual_blank_confirmed"] } : {}),
-        reviewStatus: "confirmed",
+        content: draft.content,
       });
       if (!mounted.current) return;
       if (await answerDrafts.current.get(question.id)?.clear(draft) === false) return;
@@ -391,16 +391,11 @@ function StudentAnswerReviewForm() {
       });
       toast.success(t("answerReviewSaved"));
       if (result.answer.flag?.includes("answer_assignment_conflict")) showAssignmentConflicts(result.answers ?? [], answer?.q_id ?? question.qId ?? question.id, answer?.answer_id);
-      if (moveNext) {
-        const index = filteredQuestions.findIndex((candidate) => candidate.id === question.id);
-        const next = index >= 0 ? filteredQuestions[index + 1] : null;
-        if (next) window.requestAnimationFrame(() => scrollToQuestion(next.id));
-      }
     } catch (error) {
       setSaveErrors((current) => ({ ...current, [question.id]: answerErrorMessage(error, t) }));
     } finally {
       mutationLock.current = false;
-      setSavingQuestionId(null);
+      setPendingAnswer(null);
     }
   }
 
@@ -409,7 +404,7 @@ function StudentAnswerReviewForm() {
     const answer = answers.get(question.id);
     if (!answer?.answer_id) throw new Error("answer_missing");
     mutationLock.current = true;
-    setSavingQuestionId(question.id);
+    setPendingAnswer({ id: question.id, action: "reassign" });
     try {
       const result = await answerMutation.mutateAsync({ taskId, studentId: student.stu_id,
         qId: answer.q_id, answerId: answer.answer_id, targetQId,
@@ -419,7 +414,7 @@ function StudentAnswerReviewForm() {
       toast.success(t("answerReviewSaved"));
     } finally {
       mutationLock.current = false;
-      setSavingQuestionId(null);
+      setPendingAnswer(null);
     }
   }
 
@@ -444,7 +439,7 @@ function StudentAnswerReviewForm() {
     if (!taskId || !student || !taskQuery.data || mutationLock.current) return;
     if (answerDrafts.current.get(question.id)?.conflict) return;
     mutationLock.current = true;
-    setSavingQuestionId(question.id);
+    setPendingAnswer({ id: question.id, action: "confirm" });
     setSaveErrors((current) => {
       const next = { ...current };
       delete next[question.id];
@@ -465,7 +460,7 @@ function StudentAnswerReviewForm() {
       setSaveErrors((current) => ({ ...current, [question.id]: answerErrorMessage(error, t) }));
     } finally {
       mutationLock.current = false;
-      setSavingQuestionId(null);
+      setPendingAnswer(null);
     }
   }
 
@@ -535,7 +530,7 @@ function StudentAnswerReviewForm() {
   }
 
   async function saveIdentity(unchanged = false) {
-    if (!taskId || !student || !taskQuery.data || (readOnly && !unchanged) || mutationLock.current) return;
+    if (!taskId || !student || !taskQuery.data || mutationLock.current || (unchanged ? identityDirty : readOnly || !identityDirty)) return;
     const nextId = unchanged ? student.stu_id : identityId.trim();
     const nextName = unchanged ? student.stu_name : identityName.trim();
     const validationError = identityValidationError(nextId, nextName, t);
@@ -544,12 +539,13 @@ function StudentAnswerReviewForm() {
       setIdentityError(validationError);
       return;
     }
-    if (dirtyQuestionIds.size > 0) {
+    if (dirtyQuestionIds.size > 0 || assignmentDirtyIds.size > 0) {
       setIdentityOpen(true);
       setIdentityError(t("studentSubmissionIdentityAnswerUnsaved"));
       return;
     }
     mutationLock.current = true;
+    setIdentityAction(unchanged ? "confirm" : "save");
     setIdentitySavingStudent(nextId !== student.stu_id ? student : null);
     setIdentityError(null);
     let replacingStudentRoute = false;
@@ -564,9 +560,12 @@ function StudentAnswerReviewForm() {
       if (!identityDraft.isCurrent()) return;
       if (!await identityDraft.clear({ identityId, identityName }) || !identityDraft.isCurrent()) return;
       setIdentityOpen(false);
-      toast.success(t("studentSubmissionIdentitySaved"));
+      toast.success(unchanged ? tx(locale, "学生身份已确认。", "Student identity confirmed.") : tx(locale, "学生身份已保存并确认。", "Student identity saved and confirmed."));
       const nextSearch = new URLSearchParams(searchParams);
       nextSearch.delete("identity");
+      // Draft guards on this page must see the completed write before the URL changes.
+      // Keep the original student's row mounted through a rename.
+      flushSync(() => setIdentityAction(null));
       if (result.student.stu_id !== student.stu_id) {
         replacingStudentRoute = true;
         navigate({
@@ -583,7 +582,10 @@ function StudentAnswerReviewForm() {
       mutationLock.current = false;
       // Router transitions can commit after this promise finishes. Retain the
       // original student until the keyed form unmounts, avoiding a not-found flash.
-      if (mounted.current && !replacingStudentRoute) setIdentitySavingStudent(null);
+      if (mounted.current && !replacingStudentRoute) {
+        setIdentityAction(null);
+        setIdentitySavingStudent(null);
+      }
     }
   }
 
@@ -716,11 +718,11 @@ function StudentAnswerReviewForm() {
             className="mt-3"
           >
           <div className="min-w-0">
-          {student.identity_status && !identityOpen ? (
+          {student.identity_status || identityOpen ? (
             <div className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
               <p className="text-sm">{identityBlocked ? t("submissionReviewQueueIdentity") : tx(locale, "请核对姓名与学号；无误时可直接确认。", "Check the student name and ID, then confirm if correct.")}</p>
-              <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked} busy={mutationBusy} onClick={() => void saveIdentity(true)} />
-              {identityError ? <p role="alert" className="w-full text-xs text-danger">{identityError}</p> : null}
+              <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked} busy={identityAction === "confirm"} disabled={mutationBusy || identityDirty} onClick={() => void saveIdentity(true)} />
+              {identityError && !identityOpen ? <p role="alert" className="w-full text-xs text-danger">{identityError}</p> : null}
             </div>
           ) : null}
           {identityOpen ? (
@@ -753,10 +755,8 @@ function StudentAnswerReviewForm() {
                   {t("studentSubmissionStudentName")}
                   <input disabled={mutationBusy || Boolean(identitySavingStudent)} value={identityName} maxLength={160} aria-invalid={Boolean(identityError && studentIdentityIssue(identityName))} aria-describedby={identityError ? "identity-save-error" : undefined} onChange={(event) => { setIdentityName(event.target.value); setIdentityError(null); }} className="h-10 rounded-[7px] border bg-card px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
                 </label>
-                <Button type="submit" className="h-10 px-5" disabled={mutationBusy || Boolean(identitySavingStudent)}>
-                  {identityMutation.isPending || identitySavingStudent ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Check aria-hidden="true" className="h-4 w-4" />}
-                  {identityMutation.isPending || identitySavingStudent ? t("studentSubmissionIdentitySaving") : identityDirty ? tx(locale, "保存并确认身份", "Save and confirm identity") : tx(locale, "确认身份", "Confirm identity")}
-                </Button>
+                <ReviewSaveButton confirmIdentity locale={locale} dirty={identityDirty} pending={identityAction === "save"}
+                  disabled={mutationBusy || readOnly} onClick={() => void saveIdentity()} />
               </div>
               {identityError ? <p id="identity-save-error" className="mt-2 text-xs font-medium text-danger" role="alert">{identityError}</p> : null}
             </form>
@@ -841,11 +841,15 @@ function StudentAnswerReviewForm() {
                     next={filteredQuestions[index + 1] ?? null}
                     dirty={dirtyQuestionIds.has(question.id)}
                     saving={savingQuestionId === question.id}
+                    savingContent={savingQuestionId === question.id && pendingAnswer?.action === "save"}
+                    confirming={savingQuestionId === question.id && pendingAnswer?.action === "confirm"}
+                    assignmentDirty={assignmentDirtyIds.has(question.id)}
+                    locked={mutationBusy}
                     saveError={saveErrors[question.id]}
                     editing={editingQuestionIds.has(question.id)}
                     readOnly={readOnly || Boolean(identitySavingStudent) || mutationBusy && savingQuestionId !== question.id}
                     onDraftChange={(patch) => updateDraft(question.id, patch)}
-                    onSave={(moveNext) => void saveAnswer(question, moveNext)}
+                    onSave={() => void saveAnswer(question)}
                     onEdit={() => startEditing(question)}
                     onCancel={() => cancelEditing(question)}
                     onConfirm={() => void confirmAnswer(question)}
@@ -875,7 +879,7 @@ function StudentAnswerReviewForm() {
           )}
 
           <ReviewStageActions className="mb-8 mt-6"
-            confirmation={!student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
+            confirmation={!student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
             back={{ href: backHref, label: t("answerReviewBackOverview") }}
             next={{ label: t("submissionReviewEnterGradingSetup"), disabled: mutationBusy, onClick: () => {
               const issues = submissionReviewBlockers(taskQuery.data, locale);
@@ -1023,15 +1027,14 @@ function AnswerAssignmentField({ scope, value, options, locale, readOnly, saving
     </select>
     {!readOnly ? <div className="flex items-center justify-end gap-3">
       {error ? <p role="alert" className="text-xs text-danger">{tx(locale, "保存失败，请重试。", "Save failed. Try again.")}</p> : null}
-      <button type="button" disabled={saving || draft.formalPending || Boolean(draft.conflict) || selected === value || !options.some(question => question.id === selected)} onClick={() => void save()}
-        className="inline-flex h-9 items-center gap-2 rounded-[7px] bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-45">
-        {saving ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <Save aria-hidden="true" className="h-3.5 w-3.5" />}{tx(locale, "保存", "Save")}
-      </button>
+      <ReviewSaveButton locale={locale} dirty={selected !== value} pending={draft.formalPending}
+        disabled={saving || Boolean(draft.conflict) || !options.some(question => question.id === selected)}
+        onClick={() => void save()} />
     </div> : null}
   </section>;
 }
 
-function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, next, dirty, saving, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl }: {
+function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, next, dirty, saving, savingContent, confirming, assignmentDirty, locked, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl }: {
   assignmentControl?: ReactNode;
   question: SubmissionQuestion;
   answer?: StudentAnswerInfo;
@@ -1041,11 +1044,15 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
   next: SubmissionQuestion | null;
   dirty: boolean;
   saving: boolean;
+  savingContent: boolean;
+  confirming: boolean;
+  assignmentDirty: boolean;
+  locked: boolean;
   saveError?: string;
   editing: boolean;
   readOnly: boolean;
   onDraftChange: (patch: Partial<AnswerDraft>) => void;
-  onSave: (moveNext: boolean) => void;
+  onSave: () => void;
   onEdit: () => void;
   onCancel: () => void;
   onConfirm: () => void;
@@ -1069,7 +1076,7 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          {answer ? <ReviewConfirmButton title={tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} locale={locale} confirmed={state === "reviewed" && !editing} blocked={answerReviewAttention(answer) === "blocking"} busy={saving} save={editing} onClick={editing ? () => onSave(false) : onConfirm} /> : null}
+          {answer ? <ReviewConfirmButton title={tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} locale={locale} confirmed={state === "reviewed" && !dirty} blocked={answerReviewAttention(answer) === "blocking"} busy={confirming} disabled={locked || dirty || assignmentDirty} onClick={onConfirm} /> : null}
           <Button type="button" variant="secondary" className="h-9 px-3" aria-label={t("answerReviewPreviousQuestion")} disabled={!previous} onClick={() => previous && onNavigate(previous.id)}>
             <ArrowUp aria-hidden="true" className="h-4 w-4" />{tx(locale, "上一题", "Previous")}
           </Button>
@@ -1109,17 +1116,19 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
           {editing ? (
             <>
               <textarea
-                disabled={readOnly}
+                disabled={readOnly || saving}
                 value={draft.content}
                 onChange={(event) => onDraftChange({ content: event.target.value })}
                 placeholder={t("answerReviewContentPlaceholder")}
                 className="mt-3 min-h-[132px] w-full resize-y rounded-[8px] border bg-slate-50 px-4 py-3 font-mono text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground focus:border-primary focus:bg-card focus:ring-2 focus:ring-primary/15 dark:bg-slate-900/45"
               />
               <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:justify-end">
-                <Button type="button" variant="secondary" className="h-9 px-4" disabled={saving} onClick={onCancel}>
+                <Button type="button" variant="secondary" className="h-9 px-4" disabled={readOnly || locked} onClick={onCancel}>
                   <X aria-hidden="true" className="h-4 w-4" />
                   {tx(locale, "取消", "Cancel")}
                 </Button>
+                <ReviewSaveButton locale={locale} dirty={dirty} pending={savingContent}
+                  disabled={readOnly || locked || assignmentDirty} onClick={onSave} />
               </div>
             </>
           ) : (

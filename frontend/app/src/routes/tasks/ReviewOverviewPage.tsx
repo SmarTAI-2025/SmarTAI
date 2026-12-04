@@ -239,7 +239,7 @@ export function ReviewOverviewPage() {
               />
             )}
             queue={(
-              <ReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={!confirmableReviews.length && remainingReviewCount === 0} busy={confirmReviews.isPending} onClick={() => void confirmAllReviews()} />}
+              <ReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={model.students.every(student => student.corrections.every(isCorrectionReviewConfirmed)) && remainingReviewCount === 0} disabled={!confirmableReviews.length && !blockingReviewItems.length} busy={confirmReviews.isPending} onClick={() => void confirmAllReviews()} />}
                 locale={locale}
                 taskId={taskId}
                 items={pendingReviewItems.filter((item) => selection.matchedCellKeys.has(reviewCellKey(item.student.id, item.question.id)))}

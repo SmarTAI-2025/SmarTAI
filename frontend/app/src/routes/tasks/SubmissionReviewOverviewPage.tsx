@@ -165,13 +165,12 @@ export function SubmissionReviewOverviewPage() {
         setSearchParams({}, { replace: true });
       }
       setDeletingStudent(null);
-      await taskQuery.refetch();
     } catch {
       setRowError(locale === "zh-CN" ? "修改学生行失败，请刷新核对任务后重试。" : "Could not update student rows. Refresh the task and retry.");
     }
   }
   const addStudentButton = canEditRows ? <button type="button" disabled={rowBusy || !questions.length} onClick={() => void changeStudentRow()} className={reviewActionClass}>
-    <Plus aria-hidden="true" className="h-4 w-4" />{locale === "zh-CN" ? "添加学生" : "Add student"}
+    <Plus aria-hidden="true" className="h-4 w-4" />{addStudent.isPending ? (locale === "zh-CN" ? "正在添加学生…" : "Adding student…") : (locale === "zh-CN" ? "添加学生" : "Add student")}
   </button> : null;
 
   async function createStudentRows() {
@@ -182,7 +181,6 @@ export function SubmissionReviewOverviewPage() {
     try {
       await manualMutation.mutateAsync({ taskId, jobId: taskQuery.data.parse_job_id,
         expectedWorkflowRevision: taskQuery.data.workflow_revision, studentCount: count });
-      await taskQuery.refetch();
     } catch {
       setCountError(locale === "zh-CN" ? "建立学生行失败，请刷新核对任务后重试。" : "Could not create student rows. Refresh the task and retry.");
     }
@@ -229,7 +227,7 @@ export function SubmissionReviewOverviewPage() {
       </h1>
       {deletingStudent ? <UnsavedChangesDialog title={locale === "zh-CN" ? "删除此学生行？" : "Delete this student row?"}
         description={locale === "zh-CN" ? `将从当前复核矩阵移除 ${deletingStudent.stu_name || ""}（${deletingStudent.stu_id}）。` : `Remove ${deletingStudent.stu_name || ""} (${deletingStudent.stu_id}) from the current review matrix.`}
-        stayLabel={locale === "zh-CN" ? "取消" : "Cancel"} leaveLabel={locale === "zh-CN" ? "删除" : "Delete"}
+        stayLabel={locale === "zh-CN" ? "取消" : "Cancel"} leaveLabel={deleteStudent.isPending ? (locale === "zh-CN" ? "正在删除…" : "Deleting…") : (locale === "zh-CN" ? "删除" : "Delete")}
         saving={rowBusy} onStay={() => { if (!rowBusy) setDeletingStudent(null); }} onLeave={() => void changeStudentRow(deletingStudent)}>
         {rowError ? <p role="alert" className="text-sm text-danger">{rowError}</p> : null}
       </UnsavedChangesDialog> : null}
@@ -362,7 +360,7 @@ export function SubmissionReviewOverviewPage() {
                   </section>
                 )}
                 queue={(
-                  <SubmissionReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={!pendingReviews.length && !submissionReviewBlockers(taskQuery.data, locale).length} busy={batchProgress !== null} onClick={() => void confirmAll()} />} items={queueItems} t={t} />
+                  <SubmissionReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={!pendingIdentities.length && !pendingAnswers.length && !submissionReviewBlockers(taskQuery.data, locale).length} disabled={!pendingReviews.length} busy={batchProgress !== null} onClick={() => void confirmAll()} />} items={queueItems} t={t} />
                 )}
               />
 

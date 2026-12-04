@@ -158,6 +158,12 @@ async def test_linked_save_clears_preparation_failure_only_after_valid_rules(edi
     question = current(edit)
     source = question.source
     source["presentation"]["preparation_issues"] = [{
+        "issue_id": "check-formula", "q_id": "q1", "field": "stem", "code": "recognition_needs_review",
+        "status": "open", "severity": "warning", "details": {"reason": "conflicting_printed_formula"},
+    }, {
+        "issue_id": "check-rubric-source", "q_id": "q1", "field": "rubric", "code": "low_confidence",
+        "status": "open", "severity": "warning", "details": {"confidence": 0.3},
+    }, {
         "issue_id": "failed-rubric", "q_id": "q1", "field": "rubric", "code": "generation_failed",
         "status": "open", "severity": "blocking", "source_tokens": [],
         "details": {"target": "criterion", "reason": "invalid_structured_rubric"},
@@ -181,6 +187,10 @@ async def test_linked_save_clears_preparation_failure_only_after_valid_rules(edi
     assert saved_draft(problem_from_question(current(edit))) is not None
     visible = client.get(f"/tasks/{task}").json()["problem_data"]["q1"]
     assert visible["rubric_confirmation_required"] is False
+    statuses = {issue["issue_id"]: issue["status"] for issue in visible["preparation_issues"]}
+    assert statuses["check-formula"] == "resolved"
+    assert statuses["check-rubric-source"] == "open"
+    assert visible["review_status"] == "edited"
     assert any(i["issue_id"] == "review-source" and i["status"] == "open" for i in visible["preparation_issues"])
     assert not any(i["issue_id"] in {"failed-rubric", "failed-answer"} and i["status"] == "open"
                    for i in visible["preparation_issues"])

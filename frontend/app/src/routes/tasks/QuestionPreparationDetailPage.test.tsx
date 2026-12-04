@@ -243,13 +243,13 @@ it.each([false, true])("accepts a saved Chinese type and later clean snapshots (
   const currentType = externalUpdate ? "concept" : "programming";
   await user.click(card.getByRole("button", { name: "题型 · 修改" }));
   expect(card.getByRole("combobox", { name: "题型" })).toHaveValue(currentType);
-  expect(card.getByRole("button", { name: "保存" })).toBeDisabled();
+  expect(card.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
   await user.selectOptions(card.getByRole("combobox", { name: "题型" }), "calculation");
   await user.click(card.getByRole("button", { name: "题型 · 取消修改" }));
   await user.click(await screen.findByRole("button", { name: "不暂存并离开" }));
   await user.click(card.getByRole("button", { name: "题型 · 修改" }));
   expect(card.getByRole("combobox", { name: "题型" })).toHaveValue(currentType);
-  expect(card.getByRole("button", { name: "保存" })).toBeDisabled();
+  expect(card.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
   expect(await listPageDrafts("question-draft-teacher")).toEqual([]);
 });
 
@@ -416,7 +416,7 @@ describe("QuestionPreparationDetailPage navigation", () => {
     expect(card.getByRole("option", { name: "请选择" })).toBeDisabled();
     expect(card.queryByRole("option", { name: "简答题" })).not.toBeInTheDocument();
     expect(card.getByRole("option", { name: "推理题" })).toBeInTheDocument();
-    expect(card.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(card.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
     fireEvent.click(card.getByRole("button", { name: /待确认/ }));
     expect(mutateAsync).not.toHaveBeenCalled();
     await userEvent.selectOptions(select, "reasoning");
@@ -499,7 +499,7 @@ describe("QuestionPreparationDetailPage navigation", () => {
     expect((await screen.findAllByText("本题满分与评分标准")).length).toBeGreaterThan(0);
     expect(screen.getByText(/系统默认 10 分/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "修改第 1 题满分与评分标准" }));
-    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
     const input = screen.getByRole("spinbutton", { name: "第 1 题满分" });
     await user.clear(input);
     await user.type(input, "5");
@@ -883,8 +883,8 @@ it("protects a pending answer edit before submitting the stem and preserves the 
 });
 
 it.each([
-  ["zh-CN", "测试样例", "修改", "保存测试样例", "样例 1 未保存。同一输入有不同的预期结果，请核对。"],
-  ["en-US", "Test Cases", "Edit", "Save Test Cases", "Test case 1 was not saved. The same input has different expected results. Check the expected values."],
+  ["zh-CN", "测试样例", "修改", "保存", "样例 1 未保存。同一输入有不同的预期结果，请核对。"],
+  ["en-US", "Test Cases", "Edit", "Save", "Test case 1 was not saved. The same input has different expected results. Check the expected values."],
 ])("keeps a rejected programming case editable and explains the conflicting expectation (%s)", async (locale, title, edit, save, message) => {
   testState.locale = locale;
   await renderPage("/tasks/task-1/questions/Q3/answer");
@@ -919,7 +919,7 @@ it("restores added test rows and sends their original positions with the reviewe
   cleanup();
   await renderPage(path);
   expect(await panel().findByDisplayValue("13")).toBeVisible();
-  await user.click(panel().getByRole("button", { name: "保存测试样例" }));
+  await user.click(panel().getByRole("button", { name: "保存" }));
   expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({
     test_case_origins: [0, null], expectedWorkflowRevision: 7,
     test_cases: [expect.anything(), expect.objectContaining({ input: "7", expected_output: "13" })],
@@ -997,6 +997,8 @@ it("retries the preserved rubric with an explicitly selected model", async () =>
   expect(model).toHaveValue("");
   expect(rubric).toHaveValue(text);
   await userEvent.selectOptions(model, "retry-model");
+  expect(changeModel).not.toHaveBeenCalled();
+  await userEvent.click(within(document.getElementById("question-model-control")!).getByRole("button", { name: "保存" }));
   await userEvent.click(save);
   expect(changeModel).toHaveBeenCalledWith({ taskId: "task-1", providerId: "retry-model", expectedWorkflowRevision: 7 });
   expect(mutateAsync).toHaveBeenLastCalledWith(expect.objectContaining({ criterion: text, expectedWorkflowRevision: 8 }));

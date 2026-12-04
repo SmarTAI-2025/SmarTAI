@@ -119,7 +119,7 @@ export function QuestionPreparationOverviewPage() {
       setDeletingQuestion(null);
     } catch { setRowError(true); }
   }
-  const addButton = canEditRows ? <button type="button" disabled={rowBusy} onClick={() => void changeQuestionRow()} className={reviewActionClass}><Plus aria-hidden="true" className="h-4 w-4" />{tx(locale, "添加题目", "Add question")}</button> : null;
+  const addButton = canEditRows ? <button type="button" disabled={rowBusy} onClick={() => void changeQuestionRow()} className={reviewActionClass}><Plus aria-hidden="true" className="h-4 w-4" />{addQuestion.isPending ? tx(locale, "正在添加题目…", "Adding question…") : tx(locale, "添加题目", "Add question")}</button> : null;
   const firstQuestionId = rows[0]?.problem.q_id ?? problems[0]?.q_id;
   const totalMaxScore = problems.reduce((total, problem) => total + (problem.max_score ?? 10), 0);
   return (
@@ -127,7 +127,7 @@ export function QuestionPreparationOverviewPage() {
       <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
         {tx(locale, "题目资料总览", "Question Material Overview")}
       </h1>
-      {deletingQuestion ? <UnsavedChangesDialog title={tx(locale, "删除题目？", "Delete question?")} description={tx(locale, `将从当前复核矩阵移除第 ${deletingQuestion.number || "—"} 题。`, `Remove question ${deletingQuestion.number || "—"} from the current review matrix.`)} stayLabel={tx(locale, "取消", "Cancel")} leaveLabel={tx(locale, "删除", "Delete")} saving={rowBusy} onStay={() => { if (!rowBusy) setDeletingQuestion(null); }} onLeave={() => void changeQuestionRow(deletingQuestion)}>
+      {deletingQuestion ? <UnsavedChangesDialog title={tx(locale, "删除题目？", "Delete question?")} description={tx(locale, `将从当前复核矩阵移除第 ${deletingQuestion.number || "—"} 题。`, `Remove question ${deletingQuestion.number || "—"} from the current review matrix.`)} stayLabel={tx(locale, "取消", "Cancel")} leaveLabel={deleteQuestion.isPending ? tx(locale, "正在删除…", "Deleting…") : tx(locale, "删除", "Delete")} saving={rowBusy} onStay={() => { if (!rowBusy) setDeletingQuestion(null); }} onLeave={() => void changeQuestionRow(deletingQuestion)}>
         {rowError ? <p role="alert" className="text-sm text-danger">{tx(locale, "修改失败，请刷新后重试。", "Could not update rows. Refresh and retry.")}</p> : null}
       </UnsavedChangesDialog> : null}
       {rowError && !deletingQuestion ? <p role="alert" className="mt-3 text-sm text-danger">{tx(locale, "修改失败，请刷新后重试。", "Could not update rows. Refresh and retry.")}</p> : null}
@@ -188,7 +188,7 @@ export function QuestionPreparationOverviewPage() {
               <p className="mb-3 text-sm text-muted-foreground">{tx(locale, "尚未识别出题目数量。填写题数建立空白行，再进入详情填写题号和内容。", "The question count is unknown. Create blank rows, then enter question numbers and content in the existing details.")}</p>
               <div className="flex flex-wrap items-end gap-3">
                 <label className="text-sm font-semibold">{tx(locale, "题数", "Question count")}<input id="question-count" aria-label={tx(locale, "题数", "Question count")} type="number" min={1} max={500} step={1} required value={questionCount} onChange={event => setQuestionCount(event.target.value)} className="ml-3 h-9 w-24 rounded-md border bg-background px-3" /></label>
-                <button type="submit" disabled={createRows.isPending || !Number.isInteger(Number(questionCount)) || Number(questionCount) < 1 || Number(questionCount) > 500} className="h-9 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-45">{tx(locale, "建立题目行", "Create question rows")}</button>
+                <button type="submit" disabled={createRows.isPending || !Number.isInteger(Number(questionCount)) || Number(questionCount) < 1 || Number(questionCount) > 500} className="h-9 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-45">{createRows.isPending ? tx(locale, "正在建立题目行…", "Creating question rows…") : tx(locale, "建立题目行", "Create question rows")}</button>
               </div>
               {countError ? <p role="alert" className="mt-3 text-sm text-danger">{tx(locale, "未能建立题目行，请刷新后重试。", "Could not create question rows. Refresh and try again.")}</p> : null}
             </form>

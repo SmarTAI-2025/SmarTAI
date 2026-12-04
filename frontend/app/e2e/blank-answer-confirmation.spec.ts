@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-for (const edit of [false, true]) test(`confirm a required blank answer through the existing ${edit ? "save" : "confirm"} button`, async ({ page }) => {
+for (const edit of [false, true]) test(`confirm a required blank answer with the editor open=${edit}`, async ({ page }) => {
   const errors: string[] = [], mutations: unknown[] = [];
   page.on("pageerror", error => errors.push(error.message));
   const answer = { q_id: "q1", number: "1", type: "concept", content: "", review_status: "pending",
@@ -41,9 +41,9 @@ for (const edit of [false, true]) test(`confirm a required blank answer through 
   await expect(page.getByRole("button", { name: "全部确认" })).toHaveCount(0);
   if (edit) {
     await card.getByRole("button", { name: "修改", exact: true }).click();
-    await card.locator("textarea").fill("   \n ");
+    await expect(card.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
   }
-  const confirm = card.getByRole("button", { name: edit ? "第 1 题 · 保存并确认" : "第 1 题 · 待确认", exact: true });
+  const confirm = card.getByRole("button", { name: "第 1 题 · 待确认", exact: true });
   await confirm.evaluate(button => button.addEventListener("click", () => {
     document.body.dataset.confirmPosition = String(window.scrollY);
   }, { once: true }));

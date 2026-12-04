@@ -12,6 +12,8 @@ type StemSaveInput = {
   retryOf?: string;
 };
 
+export type QuestionFieldSave = QuestionStemSave & { awaitingRefresh: boolean };
+
 function inProgress(save: QuestionStemSave) {
   return save.status === "pending" || save.status === "running";
 }
@@ -25,7 +27,15 @@ export function useQuestionStemSaves(taskId: string, revision: number | undefine
     enabled,
     queryFn: async () => {
       const rows = await getJSON<QuestionStemSave[]>(`${taskPath}/question-stem-saves`);
-      return Array.isArray(rows) ? rows : [];
+      if (!Array.isArray(rows)) return [];
+      // Completed receipts omit their input. Keep the preview until the task
+      // read delivers the matching, atomically published materials.
+      const previous = client.getQueryData<QuestionStemSave[]>(queryKey);
+      return rows.map(row => {
+        if (row.status !== "done" || (row.workflow_revision ?? 0) <= (revision ?? 0)) return row;
+        const prior = previous?.find(save => save.id === row.id);
+        return prior ? { ...prior, ...row } : row;
+      });
     },
     refetchInterval: query => query.state.data?.some(
       save => inProgress(save) || (save.workflow_revision ?? 0) > (revision ?? 0),
@@ -33,7 +43,7 @@ export function useQuestionStemSaves(taskId: string, revision: number | undefine
   });
   const refreshRequired = saves.data?.some(save => (save.workflow_revision ?? 0) > (revision ?? 0));
   useEffect(() => {
-    if (refreshRequired) void client.invalidateQueries({ queryKey: taskKeys.detail(taskId) });
+    if (refreshRequired) void client.invalidateQueries({ queryKey: taskKeys.detail(taskId) }, { cancelRefetch: false });
   }, [client, refreshRequired, saves.dataUpdatedAt, taskId]);
 
   const submit = useMutation({
@@ -56,8 +66,10 @@ export function useQuestionStemSaves(taskId: string, revision: number | undefine
     },
   });
   return {
-    forField: (qId: string, field: QuestionStemSave["field"]) =>
-      saves.data?.find(save => save.q_id === qId && (save.field ?? "stem") === field),
+    forField: (qId: string, field: QuestionStemSave["field"]): QuestionFieldSave | undefined => {
+      const save = saves.data?.find(row => row.q_id === qId && (row.field ?? "stem") === field);
+      return save && { ...save, awaitingRefresh: (save.workflow_revision ?? 0) > (revision ?? 0) };
+    },
     busy: submit.isPending || Boolean(refreshRequired || saves.data?.some(inProgress)),
     submitting: submit.isPending ? submit.variables : undefined,
     submit: submit.mutateAsync,

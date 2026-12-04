@@ -1,4 +1,7 @@
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useDraftProtection } from "@/hooks/useDraftProtection";
+import { ReviewSaveButton } from "./ReviewConfirmation";
+import { Link, useParams } from "react-router-dom";
 import { getAPIErrorCode } from "@/api/client";
 import { ByokModelSelect } from "@/components/models/ByokModelSelect";
 import { useByokConnections } from "@/api/hooks/byok";
@@ -22,21 +25,38 @@ export function QuestionPreparationModelSelect({ locale, value, onChange, disabl
   const zh = locale === "zh-CN";
   const models = sortByProvider(enabledStageProviders(providers.data, "llm"));
   const selected = (value?.startsWith("ocr:") ? null : value) || models.find(model => model.is_default)?.provider_id || "";
+  const [candidate, setCandidate] = useState<string | null>(null);
+  const [binding, setBinding] = useState(false);
+  const choice = candidate ?? selected;
+  const dirty = choice !== selected;
+  const draft = useDraftProtection({ scope: `question-model:${useParams().taskId}`, value: { providerId: choice },
+    baseline: { providerId: selected }, version: selected, busy: disabled || binding,
+    onRestore: restored => setCandidate(restored.providerId === selected ? null : restored.providerId) });
+  useEffect(() => {
+    onApplyingChange?.(binding || dirty || draft.formalPending);
+    return () => onApplyingChange?.(false);
+  }, [binding, dirty, draft.formalPending, onApplyingChange]);
+  async function save() {
+    try {
+      if (await draft.runFormal(() => Promise.resolve(onChange(choice)), { providerId: choice })) setCandidate(null);
+    } catch { /* The parent displays the actionable provider error and retains the selection. */ }
+  }
   return <div className="flex min-w-0 flex-wrap items-center gap-2" id="question-model-control">
     {connections?.length ? <div className="grid w-full min-w-0 gap-2">
       <span className="text-sm font-medium">{zh ? "题目准备模型" : "Question preparation model"}</span>
-      <ByokModelSelect onApplyingChange={onApplyingChange} id="question-preparation-model" locale={zh ? "zh-CN" : "en-US"}
-        connections={connections} experts={models} value={selected} onChange={onChange}
+      <ByokModelSelect onApplyingChange={setBinding} id="question-preparation-model" locale={zh ? "zh-CN" : "en-US"}
+        connections={connections} experts={models} value={choice} onChange={setCandidate}
         disabled={disabled || providers.isPending} />
     </div> : <>
       <label htmlFor="question-preparation-model" className="text-sm font-medium">{zh ? "题目准备模型" : "Question preparation model"}</label>
-      <select id="question-preparation-model" value={selected} onChange={event => onChange(event.target.value)}
+      <select id="question-preparation-model" value={choice} onChange={event => setCandidate(event.target.value)}
         disabled={disabled || providers.isPending || !models.length}
         className="h-10 max-w-full rounded-md border bg-background px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 sm:max-w-72">
         {!models.some(model => model.provider_id === selected) ? <option value={selected} disabled>{zh ? "选择模型" : "Choose a model"}</option> : null}
         {models.map(model => <option key={model.provider_id} value={model.provider_id}>{modelDisplayName(model)}</option>)}
       </select>
     </>}
+    <ReviewSaveButton locale={locale} dirty={dirty} pending={draft.formalPending} disabled={disabled || binding || Boolean(draft.conflict)} onClick={() => void save()} />
     <Link to="/settings/byok" className="text-xs text-primary underline">{zh ? "管理模型" : "Manage models"}</Link>
     {providers.isError ? <button type="button" onClick={() => void providers.refetch()} className="text-xs text-primary underline">{zh ? "重新加载" : "Reload"}</button> : null}
   </div>;

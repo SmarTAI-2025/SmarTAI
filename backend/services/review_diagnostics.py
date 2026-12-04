@@ -49,6 +49,14 @@ def public_answer_diagnostics(answers, limit=20, *, required_only=False):
                    "very_low_confidence", "recognition_low_confidence", "low_confidence"}
         visible_flags = [flag for flag in flags if flag not in ignored
                          and not flag.startswith(("recognition_failed_pages:", "recognition_unprocessed_pages:"))]
+        if answer.get("review_status") == "edited":
+            field = answer.get("reviewed_field")
+            matching = QUESTION_IDENTIFIER_CONFLICT_FLAGS | {"recognition_matching_advisory", "recognition_matching_review"}
+            flags = [flag for flag in flags if required({"flag": [flag]})
+                     or (field == "content" and flag in matching) or (field == "assignment" and flag not in matching)]
+            visible_flags = [flag for flag in visible_flags if flag in flags]
+            if field != "assignment":
+                confidence = None
         if answer.get("review_status") == "confirmed" and not required({"flag": flags}):
             continue
         if not visible_flags and not confidence_needs_attention(confidence):

@@ -159,6 +159,7 @@ export interface AICompletionProvenance {
 }
 
 export interface StudentAnswerInfo {
+  reviewed_field?: "content" | "assignment";
   answer_id?: string;
   recognition_confidence?: number | null;
   q_id: string;

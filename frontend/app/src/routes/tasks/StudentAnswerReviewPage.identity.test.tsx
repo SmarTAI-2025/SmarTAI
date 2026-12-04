@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router-dom";
@@ -67,14 +67,14 @@ describe("identity confirmation with the real query cache and draft session", ()
     const { user, router } = openPage();
     await user.clear(await screen.findByRole("textbox", { name: "学号" }));
     await user.type(screen.getByRole("textbox", { name: "学号" }), "NEW");
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     expect(screen.getByRole("alert")).toHaveTextContent("姓名仍为系统默认的「[Unknown Student]」，请修改后再确认");
     expect(screen.getByRole("alert")).not.toHaveTextContent("不能为空");
     expect(api.identity).not.toHaveBeenCalled();
     await user.clear(screen.getByRole("textbox", { name: "姓名" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "姓名" }), "Unknown Student");
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/identity-task/students/NEW"));
     await waitFor(() => expect(screen.getByText("Original answer")).toBeInTheDocument());
     expect(api.identity).toHaveBeenCalledTimes(1);
@@ -92,7 +92,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     await user.type(screen.getByRole("textbox", { name: "学号" }), "NEW");
     await user.clear(screen.getByRole("textbox", { name: "姓名" }));
     await user.type(screen.getByRole("textbox", { name: "姓名" }), "Lin");
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/identity-task/students/NEW"));
     expect(router.state.historyAction).toBe("REPLACE");
     expect(router.state.location.search).toBe("?question=Q1&from=matrix");
@@ -109,7 +109,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     await user.click(screen.getByRole("button", { name: "修正身份" }));
     await user.clear(screen.getByRole("textbox", { name: "姓名" }));
     await user.type(screen.getByRole("textbox", { name: "姓名" }), "Lin Updated");
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "姓名" })).not.toBeInTheDocument());
     expect(api.identity).toHaveBeenLastCalledWith("identity-task", "NEW", expect.objectContaining({ student_name: "Lin Updated", expected_workflow_revision: 4 }));
     expect(missingStates).toEqual([]);
@@ -120,7 +120,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     const { user } = openPage();
     await user.clear(await screen.findByRole("textbox", { name: field }));
     await user.type(screen.getByRole("textbox", { name: field }), "   ");
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     expect(screen.getByRole("alert")).toHaveTextContent(`请填写${field}后再确认`);
     expect(api.identity).not.toHaveBeenCalled();
   });
@@ -138,7 +138,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     await user.clear(await screen.findByRole("textbox", { name: "学号" }));
     await user.type(screen.getByRole("textbox", { name: "学号" }), "NEW");
     if (editing) await user.click(screen.getByRole("button", { name: "修改" }));
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     try {
       await waitFor(() => expect(removal).toHaveBeenCalled());
       expect(router.state.location.pathname).toContain("/OLD");
@@ -159,7 +159,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     await user.click(screen.getByRole("button", { name: "修改" }));
     await user.type(document.querySelector("textarea")!, " edited");
     await user.type(screen.getByRole("textbox", { name: "学号" }), "NEW");
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     expect(api.identity).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent("请先保存正在修改的作答，再保存身份");
     expect(document.querySelector("textarea")).toHaveValue("Original answer edited");
@@ -177,7 +177,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     api.identity.mockRejectedValueOnce(new APIError(status, "unsafe internal detail", { detail: { code } }));
     const { user, router } = openPage();
     await user.type(await screen.findByRole("textbox", { name: "学号" }), "NEW");
-    await user.click(screen.getByRole("button", { name: "保存并确认身份" }));
+    await user.click(within(document.querySelector("form")!).getByRole("button", { name: "保存并确认身份" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(screen.getByRole("alert")).not.toHaveTextContent("unsafe internal detail");
     expect(screen.getByRole("textbox", { name: "学号" })).toHaveValue("OLDNEW");
@@ -192,7 +192,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     await user.click(await screen.findByRole("button", { name: "确认身份 · 待确认" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("未收到保存结果");
     expect(screen.getByRole("textbox", { name: "姓名" })).toHaveValue("Lin");
-    expect(screen.getByRole("button", { name: "确认身份" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "确认身份 · 待确认" })).toBeEnabled();
   });
 
   it("does not pull a different page back when an identity request finishes late", async () => {
@@ -200,7 +200,7 @@ describe("identity confirmation with the real query cache and draft session", ()
     let finish!: (value: unknown) => void;
     api.identity.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const { user, router } = openPage();
-    await user.click(await screen.findByRole("button", { name: "确认身份" }));
+    await user.click(await screen.findByRole("button", { name: "确认身份 · 待确认" }));
     await act(async () => { await clearPageDrafts(); await router.navigate("/elsewhere"); });
     await act(async () => { finish({ previous_student_id: "OLD", student: { ...task.student_data.OLD, stu_id: "LATE" }, workflow_revision: 4 }); });
     expect(router.state.location.pathname).toBe("/elsewhere");
