@@ -459,17 +459,17 @@
       {
         "id": "api-claude-quota",
         "title": "额度与使用说明",
-        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 新用户可能获得少量 API 试用额度，实际金额及期限看 Console 的 Billing。符合条件的 Max、Ultra 或 Team 订阅用户可领取所含 API 额度；科研项目也可申请专项额度。普通 API 按量计费。</p><p>Max、Ultra 或 Team 用户可在 Claude 网页 <strong>Billing → API credits</strong> 关联 Console 组织并领取；新订阅需满 7 天，额度按账期到期，不结转。条件和金额见<a href=\"https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers\">订阅 API 额度说明</a>。</p></div>"
+        "body": "<div class=\"note\"><p><strong>费用与赠额：</strong> API 按量计费。符合条件的 Max、Ultra 或 Team 订阅用户可领取 API 额度，科研项目也可申请专项额度。</p><p>Max、Ultra 或 Team 用户可在 Claude 网页 <strong>Billing → API credits</strong> 关联 Console 组织并领取；新订阅需满 7 天，额度按账期到期，不结转。条件和金额见<a href=\"https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers\">订阅 API 额度说明</a>。</p></div>"
       },
       {
         "id": "api-claude-1",
         "title": "申请密钥",
-        "body": "<ol><li>登录 <a href=\"https://platform.claude.com/\">Claude Platform</a>。</li><li>进入 <strong>Settings → API Keys</strong>，点击 <strong>Create key</strong>。</li><li>选择工作区，名称可填 <code>SmarTAI</code>，创建后复制密钥。</li><li>在 <a href=\"https://platform.claude.com/settings/billing\">Billing</a> 查看有效额度，在 <a href=\"https://platform.claude.com/usage/limits\">Usage → Limits</a> 查看当前 RPM。</li></ol>"
+        "body": "<ol><li>登录 <a href=\"https://platform.claude.com/\">Claude Platform</a>。</li><li>进入 <strong>Settings → API Keys</strong>，点击 <strong>Create key</strong>。</li><li>选择工作区，名称可填 <code>SmarTAI</code>，创建后复制密钥。</li><li>在 <a href=\"https://platform.claude.com/spending/billing\">Billing</a> 查余额、赠额和到期时间。在 <a href=\"https://platform.claude.com/spending/rate-limits\">Rate limits</a> 查每分钟请求数（RPM）。</li></ol>"
       },
       {
         "id": "api-claude-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Claude（Anthropic）</strong></td></tr><tr><td>模型名称</td><td><code>claude-sonnet-5-5</code>、<code>claude-opus-5-5</code>、<code>claude-haiku-5-5</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚创建的 Claude API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.anthropic.com</code></td></tr><tr><td>API 协议</td><td>跟随厂商（Anthropic Messages）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>claude-haiku-5-5</code> 侧重速度与低成本，<code>claude-sonnet-5-5</code> 兼顾速度与能力，<code>claude-opus-5-5</code> 面向更复杂的任务。三者均支持文字和图片输入。</p></div><p>官方参考：<a href=\"https://platform.claude.com/docs/en/api/overview\">API 入门</a> · <a href=\"https://platform.claude.com/docs/en/models/overview\">模型列表</a> · <a href=\"https://platform.claude.com/docs/en/about-claude/pricing\">价格与试用</a> · <a href=\"https://www.anthropic.com/news/expanding-support-for-scientists\">科研额度申请</a> · <a href=\"https://platform.claude.com/docs/en/api/supported-regions\">支持地区</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Claude（Anthropic）</strong></td></tr><tr><td>模型名称</td><td><code>claude-sonnet-5-5</code>、<code>claude-opus-5-5</code>、<code>claude-haiku-5-5</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚创建的 Claude API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.anthropic.com</code></td></tr><tr><td>API 协议</td><td>跟随厂商（Anthropic Messages）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>claude-haiku-5-5</code> 侧重速度与低成本，<code>claude-sonnet-5-5</code> 兼顾速度与能力，<code>claude-opus-5-5</code> 面向更复杂的任务。三者均支持文字和图片输入。</p></div><p>官方参考：<a href=\"https://platform.claude.com/docs/en/api/overview\">API 入门</a> · <a href=\"https://platform.claude.com/docs/en/models/overview\">模型列表</a> · <a href=\"https://platform.claude.com/docs/en/about-claude/pricing\">API 价格</a> · <a href=\"https://platform.claude.com/docs/en/api/rate-limits\">限速说明</a> · <a href=\"https://www.anthropic.com/news/expanding-support-for-scientists\">科研额度申请</a> · <a href=\"https://platform.claude.com/docs/en/api/supported-regions\">支持地区</a>。</p>"
       }
     ]
   },
@@ -512,7 +512,7 @@
       {
         "id": "api-deepseek-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>DeepSeek</strong></td></tr><tr><td>模型名称</td><td><code>deepseek-flash</code> 支持文字和图片。只批改文字时，也可选 <code>deepseek-v4-pro</code>。</td></tr><tr><td>API key</td><td>刚创建的 DeepSeek 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>RPM 填每分钟请求数。厂商只给出并发数时，RPM 留空即可。</p><p>官方参考：<a href=\"https://api-docs.deepseek.com/zh-cn/\">首次调用</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/\">模型与价格</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/\">限流说明</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>DeepSeek</strong></td></tr><tr><td>模型名称</td><td>读图片或扫描件，选 <code>deepseek-flash</code>。它也能处理文字。<code>deepseek-v4-pro</code> 只接收文字。</td></tr><tr><td>API key</td><td>刚创建的 DeepSeek 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>RPM 填每分钟请求数。厂商只给出并发数时，RPM 留空即可。</p><p>官方参考：<a href=\"https://api-docs.deepseek.com/zh-cn/\">首次调用</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/\">模型与价格</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/\">限流说明</a>。</p>"
       }
     ]
   },
@@ -571,7 +571,7 @@
       {
         "id": "api-qwen-quota",
         "title": "额度与使用说明",
-        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 华北 2（北京）的符合条件新用户，下面两个型号各有 100 万 Token 额度，通常有效 90 天。只想使用免费额度时，请开启<strong>免费额度用完即停</strong>。</p></div>"
+        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 符合条件的新用户可在华北 2（北京）使用免费额度。各型号的余量和到期时间可在百炼控制台查看。只想使用免费额度时，请开启<strong>免费额度用完即停</strong>。</p></div>"
       },
       {
         "id": "api-qwen-1",
@@ -581,7 +581,7 @@
       {
         "id": "api-qwen-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Qwen（通义千问）</strong></td></tr><tr><td>模型名称</td><td><code>qwen3.8-max</code> 或 <code>qwen3.8-flash</code>，均可处理文字和图片。</td></tr><tr><td>API key</td><td>北京区创建的普通 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://dashscope.aliyuncs.com/compatible-mode/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>qwen3.8-max</code> 是旗舰型号，侧重复杂推理与多模态理解；<code>qwen3.8-flash</code> 侧重速度与低成本。两者均支持文字和图片输入，新用户免费额度以本人控制台为准。</p></div><p>这两个型号采用动态限流；页面没有提供 RPM 时，留空或填 <code>0</code>。选择其他地域时，密钥和地址也要使用该地域对应值。</p><p>官方参考：<a href=\"https://help.aliyun.com/zh/model-studio/get-api-key\">获取密钥</a> · <a href=\"https://help.aliyun.com/zh/model-studio/new-free-quota\">新人额度规则</a> · <a href=\"https://help.aliyun.com/zh/model-studio/model-pricing\">模型与价格</a> · <a href=\"https://help.aliyun.com/zh/model-studio/rate-limit\">限流说明</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Qwen（通义千问）</strong></td></tr><tr><td>模型名称</td><td>复杂题目可选 <code>qwen4-max</code>。想节省费用，可选 <code>qwen3.8-flash</code>。两者都能处理文字和图片。</td></tr><tr><td>API key</td><td>北京区创建的普通 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://dashscope.aliyuncs.com/compatible-mode/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>北京区采用动态限流。控制台只显示每分钟 Token 上限时，RPM 可以留空。选择其他地域时，密钥和地址也要使用该地域对应值。</p><p>官方参考：<a href=\"https://help.aliyun.com/zh/model-studio/get-api-key\">获取密钥</a> · <a href=\"https://help.aliyun.com/zh/model-studio/new-free-quota\">新人额度规则</a> · <a href=\"https://help.aliyun.com/zh/model-studio/text-generation-model/\">模型选型</a> · <a href=\"https://help.aliyun.com/zh/model-studio/model-pricing\">模型与价格</a> · <a href=\"https://help.aliyun.com/zh/model-studio/rate-limit\">限流说明</a>。</p>"
       }
     ]
   },
