@@ -77,11 +77,29 @@ def normalize_formula_issue(issue):
     return {**issue, "code": "recognition_needs_review", "severity": "warning", "details": details}
 
 
+_RETIRED_DEFAULT_SCORE_ISSUE = "default_max_score_requires_review"
+
+
+def retire_default_max_score_review(presentation):
+    """Normalize old saved rows while preserving other score issues."""
+    issues = presentation.get("preparation_issues", [])
+    remaining = [issue for issue in issues if issue.get("code") != _RETIRED_DEFAULT_SCORE_ISSUE]
+    if len(remaining) == len(issues):
+        return
+    presentation["preparation_issues"] = remaining
+    if presentation.get("max_score_source") == "default_10" and not any(
+        issue.get("field") == "max_score" and issue.get("status") == "open" for issue in remaining
+    ):
+        presentation["max_score_review_status"] = "confirmed"
+
+
 def effective_question_issues(presentation, question_type=None):
     from backend.services.math_grading_context import uses_math_grading
     non_math = bool(normalize_question_type(question_type)) and not uses_math_grading(question_type)
     issues = []
     for issue in presentation.get("preparation_issues", []):
+        if issue.get("code") == _RETIRED_DEFAULT_SCORE_ISSUE:
+            continue
         issue = normalize_formula_issue(issue)
         if (non_math and issue.get("field") == "rubric"
                 and (issue.get("details") or {}).get("reason") == "invalid_structured_rubric"):
@@ -164,7 +182,7 @@ def public_preparation_review(value):
              "manual_completion_required", "parse_anomaly", "source_conflict", "ambiguous_question_match",
              "rubric_step_reference_conflict", "invalid_test_case", "reference_solution_failed_case",
              "math_rubric_advisory", "ai_source_conflict", "unmapped_source_content", "max_score_not_found",
-             "default_max_score_requires_review", "material_recognition_review_required", "material_parser_provider_required"}
+             "material_recognition_review_required", "material_parser_provider_required"}
     fields = {"stem", "answer", "rubric", "source", "programming_tests", "max_score"}
     reasons = {"conflicting_printed_formula", "incomplete_question_text", "invalid_structured_rubric", "test_case_output_conflict", "alternative_cap_review",
                "required_programming_tests_missing", "programming_test_award_unset", "teacher_rule_interpretation"}

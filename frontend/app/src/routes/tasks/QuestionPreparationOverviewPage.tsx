@@ -330,7 +330,7 @@ function MaxScoreStatus({ problem, locale }: { problem: ProblemInfo; locale: str
     : maxScoreIssues.length ? questionQueueReasons(problem, locale, "advisory") : "";
   const source = problem.max_score_source ?? "legacy";
   const sourceLabel = {
-    default_10: tx(locale, "系统默认，需确认", "System default; confirm it"),
+    default_10: tx(locale, "系统默认分值", "System default score"),
     uniform: tx(locale, "统一设置", "Uniform setting"),
     per_question_text: tx(locale, "按描述识别，需确认", "Interpreted from your note; confirm it"),
     teacher_edited: tx(locale, "教师已修改", "Teacher edited"),
@@ -338,7 +338,7 @@ function MaxScoreStatus({ problem, locale }: { problem: ProblemInfo; locale: str
   }[source];
   return (
     <span
-      title={reason || (needsReview ? sourceLabel : tx(locale, "满分已确认", "Maximum score confirmed"))}
+      title={reason || (source === "default_10" || needsReview ? sourceLabel : tx(locale, "满分已确认", "Maximum score confirmed"))}
       className={cn(
         "inline-flex min-w-[68px] items-center justify-center rounded-full px-2.5 py-1 text-xs font-semibold",
         blocking

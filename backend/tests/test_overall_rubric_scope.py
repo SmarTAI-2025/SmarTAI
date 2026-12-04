@@ -45,7 +45,8 @@ def fuzzy_candidates(text=RULE):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["fresh", "extracted_checkpoint", "ocr_only"])
-async def test_overall_rubric_keeps_original_scope_without_matching_call(monkeypatch, route):
+@pytest.mark.parametrize("mode", ["default_10", "uniform"])
+async def test_overall_rubric_keeps_original_scope_without_matching_call(monkeypatch, route, mode):
     extracted = questions()
 
     async def extract(_text, *args, **kwargs):
@@ -60,8 +61,8 @@ async def test_overall_rubric_keeps_original_scope_without_matching_call(monkeyp
     monkeypatch.setattr(agent, "generate_major_question_materials", generator)
     sources = [(source("problem", mode="organized", token="problems"), "Selected problem statements"),
                (source(), RULE)]
-    args = dict(provider_id="fake", reporter=ProgressReporter(f"overall-{route}"),
-                score_policy=QuestionScorePolicy(mode="uniform", uniform_max_score=10))
+    policy = QuestionScorePolicy(mode="uniform", uniform_max_score=10) if mode == "uniform" else QuestionScorePolicy()
+    args = dict(provider_id="fake", reporter=ProgressReporter(f"overall-{route}"), score_policy=policy)
     alignment_started = AsyncMock()
     if route == "ocr_only":
         result = await agent.prepare_ocr_question_packages(sources, **args)
@@ -75,6 +76,8 @@ async def test_overall_rubric_keeps_original_scope_without_matching_call(monkeyp
     for row in result.values():
         assert row["criterion"] == RULE
         assert row["max_score"] == 10
+        assert row["max_score_source"] == mode
+        assert row["max_score_review_status"] == "confirmed"
         assert not row.get("preparation_issues")
         provenance = row["material_provenance"]["criterion"]
         assert provenance["match_status"] == "exact" and provenance["confidence"] == 1

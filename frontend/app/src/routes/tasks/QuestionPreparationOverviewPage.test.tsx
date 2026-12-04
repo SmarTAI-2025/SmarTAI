@@ -33,7 +33,7 @@ vi.mock("@/api/hooks/tasks", () => ({
           stem: "三角函数基础",
           max_score: 10,
           max_score_source: "default_10",
-          max_score_review_status: "needs_review",
+          max_score_review_status: "confirmed",
           criterion: "说明基本概念",
           question_structure: {
             contract_version: 1,
@@ -48,13 +48,7 @@ vi.mock("@/api/hooks/tasks", () => ({
             structure_source: "deterministic",
             review_status: "confirmed",
           },
-          preparation_issues: [{
-            issue_id: "score-risk-1",
-            field: "max_score",
-            code: "default_max_score_requires_review",
-            severity: "warning",
-            status: "open",
-          }, ...extraIssues],
+          preparation_issues: [...extraIssues],
         },
         Q2: {
           q_id: "Q2",
@@ -184,18 +178,37 @@ describe("QuestionPreparationOverviewPage smart search", () => {
     expect(screen.queryByText("Upload submissions")).not.toBeInTheDocument();
   });
 
-  it("shows each maximum score and the total while flagging defaults", () => {
+  it("shows the default score and total without adding a review item", () => {
     renderPage("/tasks/task-1/questions");
 
     expect(screen.getByRole("columnheader", { name: "满分" })).toBeInTheDocument();
     const scoreCell = screen.getByRole("cell", { name: "10 分" });
-    const defaultScore = within(scoreCell).getByTitle(/^当前使用默认 10 分，请确认题目满分/);
+    const defaultScore = within(scoreCell).getByTitle("系统默认分值");
     expect(screen.getByText(/作业总分 16/)).toBeInTheDocument();
-    expect(defaultScore).toHaveClass("bg-amber-100");
+    expect(defaultScore).toHaveClass("bg-emerald-100");
     expect(screen.getByRole("region", { name: "待复核队列" })).toHaveTextContent("建议处理 (2)");
     expect(screen.getAllByRole("row")).toHaveLength(3);
     expect(screen.queryByRole("row", { name: /\(a\)/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("row", { name: /\(b\)/ })).not.toBeInTheDocument();
+  });
+
+  it("only queues an unmatched teacher score when another question uses the default score", async () => {
+    const prepared = { type: "概念题", stem: "题干", max_score: 10, max_score_source: "default_10",
+      criterion: "按推导评分", reference_answer: "完整推导", review_status: "needs_review" };
+    manualTask.problem_data = {
+      q1: { ...prepared, q_id: "q1", number: "1", max_score_review_status: "confirmed", preparation_issues: [] },
+      q2: { ...prepared, q_id: "q2", number: "2", max_score_review_status: "needs_review", preparation_issues: [
+        { issue_id: "unmatched", field: "max_score", code: "max_score_not_found", severity: "warning", status: "open" },
+      ] },
+    };
+    renderPage("/tasks/task-1/questions");
+
+    expect(screen.getByText("状态正常")).toBeVisible();
+    const queue = within(screen.getByRole("region", { name: "待复核队列" }));
+    expect(queue.getByRole("tab", { name: "建议处理 (1)" })).toBeVisible();
+    expect(queue.getByText(/未从每题分值说明中匹配到本题/)).toBeVisible();
+    await userEvent.click(queue.getByRole("button", { name: "全部确认" }));
+    expect(mutateAsync.mock.calls.map(([input]) => input.qId)).toEqual(["q2"]);
   });
 
   it("does not apply a native composing input event before composition ends", async () => {

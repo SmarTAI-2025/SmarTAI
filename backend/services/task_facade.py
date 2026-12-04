@@ -68,7 +68,10 @@ from backend.domain import education
 from backend.domain.grading_review import result_score_review_reason, teacher_resolved_review
 from backend.domain.confidence_policy import confidence_needs_attention, confidence_value, question_issue_blocks_progress
 from backend.domain.question_types import normalize_question_type
-from backend.services.question_preparation_diagnostics import current_programming_test_issues
+from backend.services.question_preparation_diagnostics import (
+    current_programming_test_issues,
+    retire_default_max_score_review,
+)
 from backend.services.question_matching import QUESTION_IDENTIFIER_CONFLICT_FLAGS, transcribed_answer_match
 from backend.recognition.quality import has_unreadable_marker
 from backend.services.question_preparation_diagnostics import effective_question_issues as _effective_question_issues
@@ -1069,6 +1072,7 @@ def _attribute_edited_test_cases(cases, previous, source):
 
 def _serialize_problem(question, *, math_plan=None, feedback_language="zh") -> dict:
     presentation = dict((question.source or {}).get("presentation") or {})
+    retire_default_max_score_review(presentation)
     # Older manually entered drafts used a value outside the public contract.
     # Normalize on read so their details remain usable without rewriting data.
     if presentation.get("max_score_source") == "teacher_input":
@@ -2710,6 +2714,7 @@ def _replace_draft_questions(
                     "preparation_issues": raw.get("preparation_issues", []),
                 },
             }
+            retire_default_max_score_review(source["presentation"])
             session.add(AssignmentQuestionRecord(
                 id=f"q_{uuid.uuid4().hex[:12]}", assignment_id=task_id,
                 q_id=str(raw.get("q_id") or q_id), order_index=index,
@@ -4462,6 +4467,7 @@ def apply_question_patches_atomic(
             # unrelated recognition failures remain evidence for teacher review.
             filled = {key for key, value in fields.items()
                       if value and (not isinstance(value, str) or value.strip())}
+            retire_default_max_score_review(presentation)
             issues = _effective_question_issues(presentation, fields.get("type", question.type))
             for issue in issues:
                 target = (issue.get("details") or {}).get("target") or {
@@ -6152,6 +6158,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
         prior_problem = problem_from_question(question) if changed_rule else None
         source = dict(question.source or {})
         presentation = dict(source.get("presentation") or {})
+        retire_default_max_score_review(presentation)
         presentation["preparation_issues"] = _effective_question_issues(presentation, patch.get("type", question.type))
         candidate_type = normalize_question_type(patch.get("type", question.type))
         from backend.services.programming_rubric import (

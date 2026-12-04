@@ -153,10 +153,8 @@ async def test_default_and_uniform_score_policies_do_not_call_provider():
 
     assert {row.max_score for row in default.values()} == {10}
     assert {row.source for row in default.values()} == {"default_10"}
-    assert {row.review_status for row in default.values()} == {"needs_review"}
-    assert {row.issue_code for row in default.values()} == {
-        "default_max_score_requires_review"
-    }
+    assert {row.review_status for row in default.values()} == {"confirmed"}
+    assert {row.issue_code for row in default.values()} == {None}
     assert {row.max_score for row in uniform.values()} == {5}
     assert {row.source for row in uniform.values()} == {"uniform"}
     assert {row.review_status for row in uniform.values()} == {"confirmed"}
@@ -257,10 +255,9 @@ def test_task_problem_contract_serializes_and_edits_authoritative_max_score():
     before = task_facade.get_task(task_id=task_id, owner_id=owner_id, full=True)
     assert before["problem_data"]["q1"]["max_score"] == 10
     assert before["problem_data"]["q1"]["max_score_source"] == "default_10"
-    assert (
-        before["problem_data"]["q1"]["max_score_review_status"]
-        == "needs_review"
-    )
+    assert before["problem_data"]["q1"]["max_score_review_status"] == "confirmed"
+    assert before["problem_data"]["q1"]["review_status"] == "needs_review"
+    assert before["problem_data"]["q1"]["preparation_issues"] == []
 
     response = task_facade.update_problem(
         task_id=task_id,
@@ -634,7 +631,7 @@ async def test_oversized_question_source_reports_the_exact_limit():
     }
 
 
-def test_confirming_question_also_confirms_default_max_score(review_compiler):
+def test_confirming_question_preserves_the_default_max_score(review_compiler):
     from backend.services import task_facade
 
     owner_id = "confirm-score-owner"

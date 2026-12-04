@@ -1099,18 +1099,10 @@ async def prepare_ocr_question_packages(
         else:
             problem["max_score"] = 10.0
             problem["max_score_source"] = "default_10"
-            problem["max_score_review_status"] = "needs_review"
-            issues.append(_issue(
-                q_id,
-                "max_score",
-                (
-                    "max_score_not_found"
-                    if score_policy.mode == "per_question"
-                    else "default_max_score_requires_review"
-                ),
-                "warning",
-                [],
-            ))
+            problem["max_score_review_status"] = "confirmed"
+            if score_policy.mode == "per_question":
+                problem["max_score_review_status"] = "needs_review"
+                issues.append(_issue(q_id, "max_score", "max_score_not_found", "warning", []))
         problem["preparation_issues"] = issues
         problem["rubric_generation_preferences"] = {"follow_through_strictness": score_policy.follow_through_strictness}
 
