@@ -423,7 +423,7 @@
       {
         "id": "api-google-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Google Gemini</strong></td></tr><tr><td>模型名称</td><td><code>gemini-3.5-flash-lite</code>、<code>gemini-3.8-flash</code>、<code>gemma-4-31b-it</code>、<code>gemma-4-26b-a4b-it</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚复制的 Google AI Studio 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://generativelanguage.googleapis.com</code></td></tr><tr><td>API 协议</td><td>跟随厂商（Gemini generateContent）。</td></tr></tbody></table></div><div class=\"note\"><p><code>gemini-3.5-flash-lite</code> 更快、成本较低，<code>gemini-3.8-flash</code> 适合更复杂的题目。Gemma 的两个型号也选择 Google Gemini。想用更新的 Gemini 4，可在付费项目中选择 <code>gemini-4-carbon</code>，支持文字和图片。</p></div><p>Gemma 也使用这里的 Google Gemini 入口。使用前请查看<a href=\"https://ai.google.dev/gemini-api/docs/available-regions\">支持地区</a>。</p><p>官方参考：<a href=\"https://ai.google.dev/gemini-api/docs/api-key\">密钥申请说明</a> · <a href=\"https://ai.google.dev/gemini-api/docs/models\">Gemini 模型</a> · <a href=\"https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api\">Gemma 模型</a> · <a href=\"https://ai.google.dev/gemini-api/docs/pricing\">价格与免费层</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Google Gemini</strong></td></tr><tr><td>模型名称</td><td><code>gemini-3.5-flash-lite</code>、<code>gemini-3.8-flash</code>、<code>gemma-4-31b-it</code>、<code>gemma-4-26b-a4b-it</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚复制的 Google AI Studio 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://generativelanguage.googleapis.com</code></td></tr><tr><td>API 协议</td><td>跟随厂商（Gemini generateContent）。</td></tr></tbody></table></div><div class=\"note\"><p><code>gemini-3.5-flash-lite</code> 更快、成本较低，<code>gemini-3.8-flash</code> 适合更复杂的题目。Gemma 的两个型号也选择 Google Gemini。付费项目可选 <code>gemini-4-carbon</code>，也支持文字和图片。</p></div><p>使用前请查看<a href=\"https://ai.google.dev/gemini-api/docs/available-regions\">支持地区</a>。</p><p>官方参考：<a href=\"https://ai.google.dev/gemini-api/docs/api-key\">密钥申请说明</a> · <a href=\"https://ai.google.dev/gemini-api/docs/models\">Gemini 模型</a> · <a href=\"https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api\">Gemma 模型</a> · <a href=\"https://ai.google.dev/gemini-api/docs/pricing\">价格与免费层</a>。</p>"
       }
     ]
   },
@@ -512,7 +512,7 @@
       {
         "id": "api-deepseek-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>DeepSeek</strong></td></tr><tr><td>模型名称</td><td><code>deepseek-flash</code>，支持文字和图片。</td></tr><tr><td>API key</td><td>刚创建的 DeepSeek 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p>旧的 <code>deepseek-v4-pro</code> 已转到 Flash。新配置请选 <code>deepseek-flash</code>。</p></div><p>RPM 填每分钟请求数。厂商只给出并发数时，RPM 留空即可。</p><p>官方参考：<a href=\"https://api-docs.deepseek.com/zh-cn/\">首次调用</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/\">模型与价格</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/\">限流说明</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>DeepSeek</strong></td></tr><tr><td>模型名称</td><td><code>deepseek-flash</code> 支持文字和图片。只批改文字时，也可选 <code>deepseek-v4-pro</code>。</td></tr><tr><td>API key</td><td>刚创建的 DeepSeek 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>RPM 填每分钟请求数。厂商只给出并发数时，RPM 留空即可。</p><p>官方参考：<a href=\"https://api-docs.deepseek.com/zh-cn/\">首次调用</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/\">模型与价格</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/\">限流说明</a>。</p>"
       }
     ]
   },
@@ -604,7 +604,7 @@
       {
         "id": "api-tencent-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>腾讯混元（TokenHub）</strong></td></tr><tr><td>模型名称</td><td><code>hy4-flash</code> 或 <code>hy4</code>，均可处理文字和图片。</td></tr><tr><td>API key</td><td>广州地域创建的 TokenHub 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://tokenhub.tencentmaas.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p>此前使用 <code>hy3</code> 或 <code>hy-vision-2.0-instruct</code> 的老师，请在 2026 年 12 月 30 日前换成新型号。<a href=\"https://cloud.tencent.com/announce/detail/2602\">查看腾讯下线公告</a>。</p></div><p>官方参考：<a href=\"https://cloud.tencent.com/document/product/1823/130058\">快速入门</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130051\">模型列表</a> · <a href=\"https://cloud.tencent.com/document/product/1823/136956\">图片理解</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130053/\">新人额度规则</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>腾讯混元（TokenHub）</strong></td></tr><tr><td>模型名称</td><td><code>hy4-flash</code> 或 <code>hy4</code>，均可处理文字和图片。</td></tr><tr><td>API key</td><td>广州地域创建的 TokenHub 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://tokenhub.tencentmaas.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>官方参考：<a href=\"https://cloud.tencent.com/document/product/1823/130058\">快速入门</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130051\">模型列表</a> · <a href=\"https://cloud.tencent.com/document/product/1823/136956\">图片理解</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130053/\">新人额度规则</a>。</p>"
       }
     ]
   },
@@ -640,7 +640,7 @@
       {
         "id": "api-minimax-quota",
         "title": "额度与使用说明",
-        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 普通 API 按量付费；当前官方公开说明未列出统一的新客赠额。网页免费体验及 M Plan 订阅额度与普通 API 余额分开。</p></div>"
+        "body": "<div class=\"note\"><p><strong>费用：</strong> 普通 API 按量付费，可在开放平台查看余额。网页免费体验和 M Plan 各有单独的额度。</p></div>"
       },
       {
         "id": "api-minimax-1",
@@ -650,7 +650,7 @@
       {
         "id": "api-minimax-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>MiniMax</strong></td></tr><tr><td>模型名称</td><td><code>MiniMax-M4</code>、<code>MiniMax-M3.1-Flash</code> 或 <code>MiniMax-M3</code>，均可处理文字和图片。请保留大小写。</td></tr><tr><td>API key</td><td>普通按量付费 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.minimax.cn/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>官方参考：<a href=\"https://platform.minimax.cn/docs/guides/quickstart-preparation\">申请与准备</a> · <a href=\"https://platform.minimax.cn/docs/faq/models\">模型列表</a> · <a href=\"https://platform.minimax.cn/docs/pricing/overview\">API 价格</a> · <a href=\"https://platform.minimax.cn/docs/faq/about-account\">账户说明</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>MiniMax</strong></td></tr><tr><td>模型名称</td><td><code>MiniMax-M4</code> 或 <code>MiniMax-M3.1-Flash</code>，均可处理文字和图片。请保留大小写。</td></tr><tr><td>API key</td><td>普通按量付费 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.minimax.cn/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>官方参考：<a href=\"https://platform.minimax.cn/docs/guides/quickstart-preparation\">申请与准备</a> · <a href=\"https://platform.minimax.cn/docs/faq/models\">模型列表</a> · <a href=\"https://platform.minimax.cn/docs/pricing/overview\">API 价格</a> · <a href=\"https://platform.minimax.cn/docs/faq/about-account\">账户说明</a>。</p>"
       }
     ]
   },
@@ -663,12 +663,12 @@
       {
         "id": "api-baidu-quota",
         "title": "额度与使用说明",
-        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 新用户完成实名认证后，可获每月 2,000 页。已有账号可按<a href=\"https://ai.baidu.com/support/news?action=detail&amp;id=3291\">百度的说明</a>申请升级。余量在 OCR 控制台查看。</p></div><p><strong>用途</strong>：选择 Unlimited-OCR 提取图片、PDF 等文档中的文字和结构。进入批改设置后，选择大模型给作业评分。</p>"
+        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 新用户完成实名认证后，每月可用 2,000 页。到 OCR 控制台查看剩余页数。</p></div><p><strong>用途</strong>：选择 Unlimited-OCR 提取图片、PDF 等文档中的文字和结构。进入批改设置后，选择大模型给作业评分。</p>"
       },
       {
         "id": "api-baidu-1",
         "title": "申请凭据并保存",
-        "body": "<ol><li>注册或登录<a href=\"https://console.bce.baidu.com/ai-engine/ocr/overview/index\">百度智能云</a>，完成个人或企业实名认证。</li><li>进入 <strong>OCR 控制台</strong>，开通 <strong>文档解析（Unlimited-OCR）</strong>，在资源列表查看免费页数。</li><li>进入 <strong>应用列表 → 创建应用</strong>，勾选文档解析接口权限。</li><li>在应用列表复制该应用的 <strong>API Key</strong> 和 <strong>Secret Key</strong>。</li><li>回到 SmarTAI「模型与 BYOK」，展开 <strong>百度 Unlimited-OCR</strong>，将 <strong>API Key</strong> 和 <strong>Secret Key</strong> 分别填入同名字段，点击「保存凭据」。</li></ol><p>保存后可点击<strong>验证 API Key / Secret Key</strong>检查凭据；实际识别时再在任务中选择百度 OCR。凭据验证不提交文件，实际 OCR 调用会消耗页数，失败调用也可能消耗免费资源。</p><p>官方参考：<a href=\"https://ai.baidu.com/ai-doc/OCR/dk3iqnq51\">新手操作指引</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fmr1p39gb\">Unlimited-OCR 说明</a> · <a href=\"https://ai.baidu.com/support/news?action=detail&amp;id=3291\">免费资源规则</a>。</p>"
+        "body": "<ol><li>注册或登录<a href=\"https://console.bce.baidu.com/ai-engine/ocr/overview/index\">百度智能云</a>，完成个人或企业实名认证。</li><li>进入 <strong>OCR 控制台</strong>，开通 <strong>文档解析（Unlimited-OCR）</strong>，在资源列表查看免费页数。</li><li>进入 <strong>应用列表 → 创建应用</strong>，勾选文档解析接口权限。</li><li>在应用列表复制该应用的 <strong>API Key</strong> 和 <strong>Secret Key</strong>。</li><li>回到 SmarTAI「模型与 BYOK」，展开 <strong>百度 Unlimited-OCR</strong>，将 <strong>API Key</strong> 和 <strong>Secret Key</strong> 分别填入同名字段，点击「保存凭据」。</li></ol><p>保存后可点击<strong>验证 API Key / Secret Key</strong>检查凭据；实际识别时再在任务中选择百度 OCR。凭据验证不提交文件，实际 OCR 调用会消耗页数，失败调用也可能消耗免费资源。</p><p>官方参考：<a href=\"https://ai.baidu.com/ai-doc/OCR/dk3iqnq51\">新手操作指引</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fmr1p39gb\">Unlimited-OCR 说明</a>。</p>"
       }
     ]
   },
