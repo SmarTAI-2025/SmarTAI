@@ -134,22 +134,24 @@ async def test_one_auxiliary_request_across_experts_concurrent_projection_and_fa
     records = [i for i in events["first"] if i["message"] == runs.AUXILIARY]
     assert [r["payload"]["value"]["status"] for r in records] == ["started", "done"]
 
-    for interrupted in (False, True):
-        if interrupted:
-            events["first"].remove(records[-1])
+    for previous in ("done", "started", "unavailable"):
+        row = records[-1]["payload"]
+        row["value"] = {**row["value"], "status": previous}
+        row["digest"] = runs.digest(row["value"])
         cp.run_id = "retry"
+        events["retry"] = []
         cp.manifest = {"programming_artifacts":runs.artifacts_for_retry("first", {}, "t")}
-        never = SimpleNamespace(ainvoke=AsyncMock(side_effect=AssertionError("must not redispatch")))
-        with runs.programming_run(registry(never), None) as retried:
+        recovered = fixed_provider(response({"confirmed":[1]}))
+        with runs.programming_run(registry(recovered), None) as retried:
             copied = corr.model_copy(deep=True)
             copied.review_reasons = []
             check = copied.expert_results[1].programming_evidence.partial_check
             check["status"] = "suspected"
             await review_partial_score(copied, state=retried, **options)
             assert check["status"] == "confirmed" and REVIEW_REASON in copied.review_reasons
-            assert check["model_check_status"] == ("interrupted" if interrupted else "completed")
+            assert check["model_check_status"] == "completed"
             assert check["issues"][0]["verification_source"] == "teacher_execution"
-            never.ainvoke.assert_not_awaited()
+            assert recovered.ainvoke.await_count == int(previous != "done")
 
 
 @pytest.mark.asyncio

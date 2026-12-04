@@ -22,6 +22,12 @@ from backend.rag.chunker import chunk_spans
 
 TERMINAL_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed", "failed"}
 GOOD_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed"}
+PAUSE_PROVIDER_ERRORS = frozenset({
+    "provider_overloaded", "provider_daily_quota_exceeded", "provider_auth_failed", "provider_permission_denied",
+    "provider_region_unsupported", "provider_quota_exceeded", "provider_zero_quota", "provider_rate_limited",
+    "provider_model_not_found", "provider_model_or_endpoint_not_found", "provider_vision_not_supported",
+    "provider_unreachable", "provider_credentials_unavailable",
+})
 BATCH_PAGES = 24
 LEASE_SECONDS = 300
 MAX_DERIVED_BYTES = 128 * 1024 * 1024
@@ -408,9 +414,16 @@ def resume(document_id, owner_id):
         row = session.get(KnowledgeIngestionRecord, (doc.ingestion_summary or {}).get("id"))
         if row is None or row.status not in {"paused", "cancelled"}:
             raise InvalidTransition("Only a paused or cancelled ingestion can resume.")
-        row.status, row.error_code = "queued", None
         from backend.services.workflow_deadlines import CHECKPOINT_KEY
-        row.configuration = {k: v for k, v in row.configuration.items() if k != CHECKPOINT_KEY}
+        configuration = {k: v for k, v in row.configuration.items() if k != CHECKPOINT_KEY}
+        if row.error_code in PAUSE_PROVIDER_ERRORS and row.total_pages:
+            configuration.pop("usage", None)
+            job_id = create_ingestion_in_session(session, doc, dict(configuration, retry_failed_only=True,
+                                                                     resubmit_uncertain=False))
+            _seed_gap_retry(session, session.get(KnowledgeIngestionRecord, job_id), row)
+            return
+        row.status, row.error_code = "queued", None
+        row.configuration = configuration
         row.updated_at = time.time()
         _publish(session, row)
 

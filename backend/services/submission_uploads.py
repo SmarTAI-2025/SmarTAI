@@ -26,6 +26,18 @@ MAX_UPLOAD_BYTES = INDIVIDUAL_SUBMISSION_MAX_BYTES
 MAX_TRANSCRIPT_CHARS = 200_000
 MAX_CANDIDATE_BYTES = 4 * 1024 * 1024
 
+# The retained upload endpoint has no duplicate-charge acknowledgement. Only
+# clear its dispatch checkpoint after a definite rejection or a returned answer.
+_KNOWN_PARSER_FAILURES = {
+    "provider_daily_quota_exceeded", "provider_quota_exceeded", "provider_zero_quota", "provider_rate_limited",
+    "provider_auth_failed", "provider_permission_denied", "provider_region_unsupported",
+    "provider_model_not_found", "provider_model_or_endpoint_not_found", "provider_request_rejected",
+    "provider_credentials_unavailable", "shared_pool_disabled", "shared_pool_weekly_limit_reached",
+    "shared_pool_daily_limit_reached", "shared_pool_sol_daily_limit_reached", "shared_pool_request_too_large",
+    "shared_pool_budget_pending",
+    "submission_model_field_too_long", "submission_parse_invalid",
+}
+
 
 def _digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
@@ -184,6 +196,8 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                     problems, provider, reporter=reporter, single_attempt=True,
                 ))[0]
                 if parsed.student is None or parsed.unknown_question_ids:
+                    if not native and (parsed.status != "parse_failed" or parsed.stable_error_code in _KNOWN_PARSER_FAILURES):
+                        await checkpoint("submission_parser_failed", parser_pending=False)
                     raise ValidationError("Answers could not be mapped reliably.",
                                           code=parsed.stable_error_code or "no_matching_answer")
                 raw_answers = parsed.student.get("stu_ans") or []

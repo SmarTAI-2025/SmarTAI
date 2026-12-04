@@ -60,16 +60,19 @@ class QueryPlanner:
             if now >= self._cache[old][0]:
                 self._cache.pop(old)
         if key in self._cache:
-            self._cache.move_to_end(key)
-            return replace(self._cache[key][1], provider_calls=0, input_tokens=None, output_tokens=None, cached=True)
+            cached = self._cache[key][1]
+            if cached.queries:
+                self._cache.move_to_end(key)
+                return replace(cached, provider_calls=0, input_tokens=None, output_tokens=None, cached=True)
+            del self._cache[key]
         if loop_key in self._pending:
             result = await asyncio.shield(self._pending[loop_key])
-            return replace(result, provider_calls=0, input_tokens=None, output_tokens=None, cached=True)
+            return replace(result, provider_calls=0, input_tokens=None, output_tokens=None, cached=bool(result.queries))
         if len(self._pending) >= 16 or sum(k[1][0] == scope for k in self._pending) >= 2:
             return QueryPlan(status="rewrite_busy")
         future = asyncio.get_running_loop().create_future()
         self._pending[loop_key] = future
-        result = QueryPlan(status="rewrite_unavailable", provider_calls=1)
+        result = QueryPlan(status="rewrite_unavailable")
         deadline = None
         try:
             with response_timeout_scope(self.timeout, response_only=True) as deadline:
@@ -111,10 +114,10 @@ class QueryPlanner:
         except Exception:
             pass  # Only stable status leaves this boundary, never provider payloads.
         finally:
-            if shared and deadline is not None:
+            if deadline is not None:
                 result = replace(result, provider_calls=deadline.attempt_count)
-            # A local budget rejection can be retried once the allowance changes.
-            if result.provider_calls:
+            # Only a validated rewrite can satisfy a later search.
+            if result.queries:
                 self._cache[key] = (time.monotonic() + self.ttl, result)
             while len(self._cache) > self.max_entries:
                 self._cache.popitem(last=False)

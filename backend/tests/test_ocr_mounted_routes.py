@@ -31,6 +31,40 @@ def headers(owner, role="teacher"):
     return {"Authorization": "Bearer " + create_token(owner, role)}
 
 
+@pytest.mark.parametrize("path,fields", [
+    ("question-preparation/sources/preflight", {"role": "problem"}),
+    ("material-imports/preflight", {"targets": '["criterion"]', "enable_material_ocr": "true"}),
+])
+def test_teacher_repeats_same_image_preflight_after_provider_recovers(client_registry, path, fields):
+    from backend.llm.providers import ProviderRequestError
+    from backend.tests.test_recognition_reader import llm
+    from backend.tests.test_recognition_recheck import source_file
+
+    client, registry = client_registry
+    owner, task = _seed_task(with_question=True)
+    provider, _ = llm(text="Question 1. Finite group.", provider="test-provider")
+    provider.provider_id = "test-provider"
+    registry.provider = provider
+    send = provider.ainvoke_vision
+    send.side_effect = [ProviderRequestError("provider_daily_quota_exceeded", status_code=429), send.return_value]
+    image, _ = source_file()
+
+    def submit():
+        return client.post(f"/tasks/{task}/{path}", headers=headers(owner),
+                           data={**fields, "recognition_provider_id": provider.provider_id},
+                           files={"file": ("source.png", image, "image/png")})
+
+    denied = submit()
+    assert denied.status_code >= 400 and "provider_daily_quota_exceeded" in denied.text
+    assert send.await_count == 1
+    recovered = submit()
+    assert recovered.status_code == 200, recovered.text
+    assert send.await_count == 2
+    reused = submit()
+    assert reused.status_code == 200, reused.text
+    assert send.await_count == 2
+
+
 @pytest.mark.parametrize("alias", ["problem-sources/preflight", "question-preparation/sources/preflight"])
 @pytest.mark.parametrize("role,purpose", [("problem", "problems"), ("reference_answer", "reference"),
     ("rubric", "rubric"), ("programming_tests", "test_cases")])

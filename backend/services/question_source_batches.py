@@ -55,6 +55,20 @@ def _usage(runs, attribute):
 
 
 async def read_with_truncation_recovery(service, request, content, *, reserve_recovery=None, **options):
+    """A synchronous teacher preflight may retry a failure from before this request."""
+    from backend.services.submission_work_budget import current_budget
+
+    run = await _read_with_truncation_recovery(service, request, content, reserve_recovery=reserve_recovery, **options)
+    budget = current_budget()
+    started = getattr(budget, "request_started_at", None)
+    restored = getattr(run, "restored_at", None)
+    if (started is not None and restored is not None and restored < started and run.status == "needs_review"
+            and not options.get("retry_key") and run.safe_error_code != "provider_submit_uncertain"):
+        return await service.run(request, content, **{**options, "retry_key": budget.job_id})
+    return run
+
+
+async def _read_with_truncation_recovery(service, request, content, *, reserve_recovery=None, **options):
     """Recover a confirmed truncated teacher material read once, preserving the original usage and evidence."""
     from backend.services.recognition_runs import TEACHER_OCR_PURPOSES, TRUNCATED_READ_RETRY, truncated_visual_read_limits
 

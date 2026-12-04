@@ -148,7 +148,7 @@ def _view(pool, rows, session):
                         "tariff": m.tariff} for m in models if m.connection_id == c.id]}
             for c in connections.values()],
         "keys": [{**key_catalog(row), "connection_id": row.connection_id, "offers": row.offers or {},"id": row.id, "label": row.label, "enabled": row.enabled,
-                  "upstream_exhausted": bool(row.upstream_exhausted),
+                  "upstream_exhausted": False,  # Compatibility with older admin clients.
                   "source": "admin",
                   "limit_cents": row.limit_cents, "spent_usd": row.spent_nano_usd / 1_000_000_000,
                   "held_usd": row.held_nano_usd / 1_000_000_000} for row in rows],

@@ -2420,6 +2420,7 @@ async def run_task_problem_extraction(
             registry=registry, extraction_hint=str((extraction_options or {}).get("extraction_hint") or ""),
             options=(extraction_options or {}).get("recognition_options"), reporter=reporter,
             text_reader=extract_text_from_upload,
+            retry_key=f"{job_id}:{job_attempt}" if job_attempt > 1 else None,
             media_slot_timeout_seconds=None,
         )
         text = read.text

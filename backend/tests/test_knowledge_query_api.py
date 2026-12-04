@@ -15,6 +15,8 @@ from backend.main import app
 from backend.models import User
 from backend.tests.test_knowledge_ingestion import owner
 from backend.tests.test_knowledge_retrieval_versions import document
+from backend.tests.test_admin_business_config import client, headers as admin_headers, save  # noqa: F401
+from backend.tests.test_admin_shared_keys import PATH, change, keys as admin_client  # noqa: F401
 
 
 class Registry:
@@ -76,7 +78,11 @@ def test_local_search_does_not_load_saved_provider_credentials(monkeypatch):
     assert response.json()["matches"] and response.json()["provider_calls"] == 0
 
 
-def test_teacher_can_search_with_a_published_model_and_settles_only_once(monkeypatch):
+@pytest.mark.parametrize("failure,charge_state", [
+    ("timeout", "unknown"), ("daily_quota", "released"), ("credit", "released"), ("key_limit", "released"),
+])
+def test_teacher_retries_same_published_model_after_failure_then_reuses_success(monkeypatch, admin_client, failure, charge_state):
+    from backend.db.shared_key_models import SharedKey
     from backend.llm.managed_shared import ManagedSharedProvider
     from backend.tests.shared_pool_fixtures import seed_model
 
@@ -84,8 +90,10 @@ def test_teacher_can_search_with_a_published_model_and_settles_only_once(monkeyp
     config, route = seed_model(monkeypatch, model="gpt-5.2", public="Classroom")
     doc = document(who, ["finite group even order PRIVATE_TEXTBOOK_PASSAGE"])
     headers = {"Authorization": "Bearer " + create_token(who, "teacher")}
-    search = {"query": "偶数阶有限群", "document_ids": [doc.id], "query_provider_id": config.shared_model_id}
+    search = {"query": "finite group", "document_ids": [doc.id], "query_provider_id": config.shared_model_id}
     sent = []
+    with session_scope() as session:
+        session.get(SharedKey, route.id).upstream_exhausted = True  # A pre-upgrade observation.
 
     def upstream(request):
         assert b"PRIVATE_TEXTBOOK_PASSAGE" not in request.content
@@ -95,6 +103,12 @@ def test_teacher_can_search_with_a_published_model_and_settles_only_once(monkeyp
         sent.append(payload)
         assert payload["model"] == config.model
         assert json.loads(payload["messages"][-1]["content"]) == {"query": search["query"]}
+        if len(sent) == 1:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("fixture", request=request)
+            if failure == "daily_quota":
+                return httpx.Response(429, json={"error": {"message": "Daily quota exhausted"}})
+            return httpx.Response(429, json={"error": {"code": "insufficient_quota"}})
         return httpx.Response(200, json={
             "model": config.model, "choices": [{"message": {"content": '{"queries":["finite group even order"]}'},
                                                 "finish_reason": "stop"}],
@@ -120,6 +134,30 @@ def test_teacher_can_search_with_a_published_model_and_settles_only_once(monkeyp
                 result = client.post("/knowledge/search", headers=headers, json=search).json()
                 assert result["query_plan"]["status"] == "rewrite_unavailable"
                 assert result["provider_calls"] == 0 and not sent
+            failed = client.post("/knowledge/search", headers=headers, json=search).json()
+            assert failed["retrieval"] == "local_bm25" and failed["matches"]
+            assert failed["provider_calls"] == len(sent) == 1
+            assert not failed["query_plan"]["cached"]
+            if failure == "key_limit":
+                def set_key_limit(cents):
+                    version = admin_client.get(PATH, headers=admin_headers()).json()["version"]
+                    result = change(admin_client, dict(action="edit", id=route.id, label="fixture", limit_cents=cents), version)
+                    assert result.status_code == 200, result.text
+
+                set_key_limit(0)
+                assert client.post("/knowledge/search", headers=headers, json=search).status_code == 404
+                assert len(sent) == 1
+                set_key_limit(500)
+            elif failure != "credit":
+                # Exercise administrator writes while this teacher keeps the same search open.
+                field, blocked_value, restored_value = (
+                    ("shared_pool_weekly_limit_cents", 0, 500) if failure == "timeout"
+                    else ("shared_pool_valid_through", "2000-01-01", "2099-12-31")
+                )
+                assert save(admin_client, {field: blocked_value}, user=who).status_code == 200
+                denied = client.post("/knowledge/search", headers=headers, json=search)
+                assert denied.status_code == 404 and len(sent) == 1
+                assert save(admin_client, {field: restored_value}, user=who).status_code == 200
             for cached in (False, True):
                 response = client.post("/knowledge/search", headers=headers, json=search)
                 assert response.status_code == 200, response.text
@@ -131,10 +169,12 @@ def test_teacher_can_search_with_a_published_model_and_settles_only_once(monkeyp
             assert client.post("/knowledge/search", headers=headers, json=search).status_code == 404
         finally:
             client.portal.call(http.aclose)
-    assert len(sent) == 1
+    assert len(sent) == 2
     with session_scope() as session:
-        charge = session.scalars(select(SharedModelChargeRecord).where(SharedModelChargeRecord.owner_id == who)).one()
-        assert charge.state == "settled" and charge.shared_key_id == route.id and charge.cost_nano_usd == 3500
+        charges = session.scalars(select(SharedModelChargeRecord).where(SharedModelChargeRecord.owner_id == who)).all()
+        assert sorted(c.state for c in charges) == sorted([charge_state, "settled"])
+        assert all(c.shared_key_id == route.id for c in charges)
+        assert next(c.cost_nano_usd for c in charges if c.state == "settled") == 3500
 
 
 @pytest.mark.parametrize(("role", "scope"), [("student", "user"), ("teacher", "frontier_demo")])

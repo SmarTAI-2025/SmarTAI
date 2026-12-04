@@ -33,7 +33,8 @@ def allowed(connection):
         connection.provider_type, connection.base_url, connection.wire_protocol)
 
 
-def active_offers(session, *, remaining=None, include_pending=False, minimum=1):
+def active_offers(session, *, remaining=None, include_pending=False, minimum=1, rejected_ids=frozenset(),
+                  retry_model_id=None):
     """Ordered eligible (key, model, destination) tuples for display and admission."""
     from backend.services.shared_keys import POOL_ID, available, inventory, usable
     pool = session.get(SharedKeyPool, POOL_ID)
@@ -48,13 +49,13 @@ def active_offers(session, *, remaining=None, include_pending=False, minimum=1):
                        .where(Charge.state == "reserved").group_by(Charge.shared_key_id)).all())
     result = []
     for key in inventory(session):
-        if not usable(key) or key.upstream_exhausted or (key.ciphertext and not settings.provider_encryption_key):
+        if not usable(key) or key.id in rejected_ids or not settings.provider_encryption_key:
             continue
         balance = available(key)
         if balance is not None:
             balance += pending.get(key.id, 0)
         for identity, enabled in (key.offers or {}).items():
-            if not enabled or identity not in models:
+            if not enabled or identity not in models or (retry_model_id and identity != retry_model_id):
                 continue
             model, connection = models[identity]
             if connection.id != key.connection_id or byok_repository.model_selection_error(

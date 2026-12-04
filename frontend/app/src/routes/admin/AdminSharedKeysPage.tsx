@@ -119,7 +119,7 @@ export function AdminSharedKeysPage() {
         const connection = pool.connections?.find(c => c.id === row.connection_id);
         return <Card key={row.id} aria-label={row.label} role="region">
         <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="min-w-0 break-all font-semibold">{index + 1}. {row.label}</h2>
-          <span className="text-sm">{!row.enabled ? "已禁用" : row.upstream_exhausted ? "上游额度已耗尽" : row.limit_cents != null && row.spent_usd >= row.limit_cents / 100 ? "已达费用上限"
+          <span className="text-sm">{!row.enabled ? "已禁用" : row.limit_cents != null && row.spent_usd >= row.limit_cents / 100 ? "已达费用上限"
             : row.limit_cents != null && row.spent_usd + row.held_usd >= row.limit_cents / 100 ? "剩余额度已预留" : "已启用"} · 管理员配置</span></div>
         <p className="mt-2 break-all text-sm">{connection ? connection.label + " · " + connection.endpoint_identity : "旧部署凭据 · 尚未开放模型"}</p>
         {connection && <div className="my-3 grid gap-2"><h3 className="text-sm font-semibold">此 Key 开放的模型与思考强度</h3>
@@ -138,7 +138,6 @@ export function AdminSharedKeysPage() {
           <Button variant="secondary" disabled={locked || index === pool.keys.length - 1} onClick={() => move(pool, index, 1)}><ArrowDown size={14} />下移</Button>
           <Button variant="secondary" disabled={locked} onClick={() => { setError(""); setMessage(""); setEditor({ row, version: pool.version }); }}>编辑</Button>
           <Button variant="secondary" disabled={locked} onClick={() => void write({ action: "set_enabled", id: row.id, enabled: !row.enabled }, pool.version)}>{row.enabled ? "禁用" : "解禁"}</Button>
-          {row.enabled && row.upstream_exhausted && <Button variant="secondary" disabled={locked} onClick={() => void write({ action: "set_enabled", id: row.id, enabled: true }, pool.version)}>恢复使用</Button>}
           <Button variant="ghost" disabled={locked} onClick={() => setPendingDelete({ row, version: pool.version })}>删除</Button>
         </div></Card>; })}
       <p className="text-xs text-muted-foreground">后台保存的 Key 加密存放在数据库。金额仅包含经本平台发出的共享调用。</p>

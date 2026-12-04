@@ -4,7 +4,7 @@ import asyncio
 from backend.llm.providers import ProviderRequestError
 from backend.llm.request_timeouts import current_response_scope, provider_local_step
 from backend.progress.recognition_activity import report_provider_state
-from backend.services.shared_keys import RouteChanged, check_dispatch_route, mark_upstream_exhausted, select_route
+from backend.services.shared_keys import RouteChanged, check_dispatch_route, select_route
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import reserve
 from backend.services.submission_work_budget import wait_for_admission
@@ -37,10 +37,13 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
     minimum = 1
     waiting_for_key = False
     rejected_ids = set()
+    last_rejection = None
     while True:
         try:
             route = select_route(minimum, rejected_ids=rejected_ids, config=provider.config)
         except ModelQuotaError as exc:
+            if str(exc) == "provider_quota_exceeded" and last_rejection is not None:
+                raise last_rejection from None
             if str(exc) != "shared_pool_budget_pending":
                 raise
             if not waiting_for_key:
@@ -61,9 +64,9 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
         except RouteChanged as exc:
             # Only local admission can request reselection, before paid generation.
             minimum = exc.minimum
-        except _UpstreamCreditExhausted:
-            mark_upstream_exhausted(route)
+        except _UpstreamCreditExhausted as exc:
             scope = current_response_scope()
             if scope and (scope.submission_may_exist or scope.had_uncertain_attempt):
                 raise
             rejected_ids.add(route.id)
+            last_rejection = exc
