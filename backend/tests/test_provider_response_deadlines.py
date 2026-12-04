@@ -888,7 +888,7 @@ async def test_question_phase_charges_provider_retry_after_long_local_queue(monk
 
     async def retry_wait(seconds):
         nonlocal now
-        assert seconds == 65
+        assert seconds == pytest.approx(65, rel=0, abs=1e-8)
         now += seconds
         scheduler.wake.set()
 
@@ -929,7 +929,8 @@ async def test_question_phase_charges_provider_retry_after_long_local_queue(monk
             scheduler.wake.set()
             result, spent = await task
             assert result == "retained result"
-            assert len(sends) == 2 and sends[1] - sends[0] == 65
+            assert len(sends) == 2
+            assert sends[1] - sends[0] == pytest.approx(65, rel=0, abs=1e-8)
             assert spent == pytest.approx(365, abs=.01)
         finally:
             if holder is not None:
