@@ -30,7 +30,7 @@ describe("task contract compatibility", () => {
       }
     }
     const ocr = classifyRecoverableError("ocr_credential_not_found", { locale });
-    expect(ocr.description).toMatch(locale === "zh-CN" ? /百度 OCR/ : /Baidu OCR/);
+    expect(ocr.description).toMatch(locale === "zh-CN" ? /百度 Unlimited-OCR/ : /Baidu Unlimited-OCR/);
   });
 
   it.each(["zh-CN", "en-US"] as const)("shows the single-source packaging correction (%s)", locale => {

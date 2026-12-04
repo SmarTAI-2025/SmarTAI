@@ -946,13 +946,13 @@ it("saves test points, code criteria and the input domain separately", async () 
 });
 
 it.each([
-  ["no_provider_configured", "请先在 API 设置中启用模型"],
+  ["no_provider_configured", "请先在「模型与 BYOK」启用一个模型"],
   ["invalid_alternative_rule", "请核对其他解法的上下限与扣分规则"],
   ["invalid_structured_rubric", "请核对评分标准中的分值、条件和对应小问"],
   ["invalid_programming_test_award", "请在「测试配分」填写测试分"],
-  ["provider_auth_failed", "请在 API 设置中更新模型密钥或权限"],
-  ["provider_permission_denied", "请在 API 设置中更新模型密钥或权限"],
-  ["provider_credentials_unavailable", "请在 API 设置中更新模型密钥或权限"],
+  ["provider_auth_failed", "请在「模型与 BYOK」检查模型密钥和调用权限"],
+  ["provider_permission_denied", "请在「模型与 BYOK」检查模型密钥和调用权限"],
+  ["provider_credentials_unavailable", "请在「模型与 BYOK」检查模型密钥和调用权限"],
   ["provider_quota_exceeded", "请更换可用模型，或等模型额度恢复"],
   ["provider_zero_quota", "请更换可用模型，或等模型额度恢复"],
   ["provider_daily_quota_exceeded", "请更换可用模型，或等模型额度恢复"],
@@ -969,7 +969,7 @@ it.each([
 });
 
 it.each([
-  ["provider_auth_failed", "Update the model's API key or permissions in API settings, then save again."],
+  ["provider_auth_failed", "Check the model's API key and permissions in Models & BYOK, then try saving again."],
   ["provider_quota_exceeded", "Choose another available model, or save again once the model's quota is restored."],
 ])("explains model save failures in English (%s)", async (code, message) => {
   testState.locale = "en-US";
