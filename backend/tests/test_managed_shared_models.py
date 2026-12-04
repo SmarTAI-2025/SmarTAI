@@ -1,4 +1,5 @@
 """End-to-end administration, publication, dispatch and metering with a controlled upstream."""
+from copy import deepcopy
 from datetime import datetime
 from io import BytesIO
 from random import Random
@@ -50,10 +51,10 @@ def add(admin, provider="openai", label="private", count=1):
     return conn["id"], ids
 
 
-def publish(admin, conn, key, model="gpt-5.2", effort=None, public="Shared model"):
+def publish(admin, conn, key, model="gpt-5.2", effort=None, public="Shared model", *, tariff=PRICE):
     view, write = admin
     state = write("publish", connection_id=conn, key_id=key, model=model,
-                  public_name=public, reasoning_effort=effort, tariff=PRICE)
+                  public_name=public, reasoning_effort=effort, tariff=tariff)
     return next(m["id"] for c in state["connections"] if c["id"] == conn for m in c["models"]
                 if m["model"] == model and m["reasoning_effort"] == effort)
 
@@ -143,12 +144,14 @@ def test_tiered_tariff_is_saved_and_constrains_output_using_the_frozen_price(adm
         assert session.get(SharedKey, key).held_nano_usd == 0
 
 
-@pytest.mark.parametrize(("input_count", "expected"), [(272_000, 24_481_170), (272_001, 48_961_620)])
-def test_relay_gpt_cache_lifetimes_and_long_context(input_count, expected):
+@pytest.mark.parametrize(("input_count", "split_cost", "aggregate_cost"), [
+    (272_000, 24_481_170, 24_481_022), (272_001, 48_961_620, 48_961_320),
+])
+def test_relay_gpt_cache_lifetimes_and_long_context(input_count, split_cost, aggregate_cost):
     model = "gpt-6-luna"
-    short = dict(input_rate=90, cached_rate=9, write_rate=112.5, output_rate=450,
+    short = dict(input_rate=90, cached_rate=9, write_rate=100.5, output_rate=450,
                  max_input_tokens=272_000, cache_write_rates={"30m": 112.5, "12h": 225})
-    tariff = dict(input_rate=180, cached_rate=18, write_rate=225, output_rate=675,
+    tariff = dict(input_rate=180, cached_rate=18, write_rate=200, output_rate=675,
                   context_tiers=[short], cache_write_rates={"30m": 225, "12h": 450})
     details = {"cached_tokens": 10, "cache_write_tokens": 3,
                "cache_write_tokens_details": {"ttl_30m_tokens": 2, "ttl_12h_tokens": 1}}
@@ -156,12 +159,19 @@ def test_relay_gpt_cache_lifetimes_and_long_context(input_count, expected):
             "completion_tokens": 4, "total_tokens": input_count + 4, "prompt_tokens_details": details}}
     measured = normalized_usage("openai_chat_completions", body, model, tariff)
     cost, facts = actual_charge(model, measured, tariff)
-    assert cost == expected
+    assert cost == split_cost
     assert facts["cache_write_tokens_details"] == {"ttl_30m_tokens": 2, "ttl_12h_tokens": 1}
 
     del details["cache_write_tokens_details"]
+    measured = normalized_usage("openai_chat_completions", body, model, tariff)
+    cost, facts = actual_charge(model, measured, tariff)
+    assert cost == aggregate_cost
+    assert facts["cache_write_tokens"] == 3
+    assert "cache_write_tokens_details" not in facts
+
+    details["cache_write_tokens_details"] = {"ttl_30m_tokens": 2}
     with pytest.raises(ModelQuotaError, match="shared_pool_usage_unavailable"):
-        actual_charge(model, normalized_usage("openai_chat_completions", body, model, tariff), tariff)
+        normalized_usage("openai_chat_completions", body, model, tariff)
 
 
 @pytest.mark.parametrize(("protocol", "usage_fields"), [
@@ -182,6 +192,14 @@ def test_ephemeral_writes_on_native_and_compatible_messages(protocol, usage_fiel
     assert cost == 3705
     assert facts["cache_write_tokens"] == 3 and facts["input_tokens"] == 13
     assert facts["cache_write_tokens_details"] == {"ttl_5m_tokens": 1, "ttl_1h_tokens": 2}
+
+    aggregate = deepcopy(usage_fields)
+    details = aggregate.get("prompt_tokens_details", aggregate)
+    del details["cache_creation"]
+    measured = normalized_usage(protocol, {"model": "m", "usage": aggregate}, "m", tariff)
+    cost, facts = actual_charge("m", measured, tariff)
+    assert cost == 3630 and facts["cache_write_tokens"] == 3
+    assert "cache_write_tokens_details" not in facts
 
 
 def test_disagreeing_cache_write_counts_cannot_be_settled():
@@ -363,6 +381,7 @@ def test_shared_chat_receipt_model_identity(requested, returned, configured, val
 @pytest.mark.parametrize("input_kind", ["text", "image"])
 async def test_dated_gpt_receipt_settles_through_the_shared_byok_transport(admin, monkeypatch, scheduler, input_kind):
     from sqlalchemy import select
+    from backend.db.shared_key_models import SharedKey
     from backend.llm import shared_token_count
     from backend.llm.providers import SafeRelayProvider
 
@@ -372,12 +391,15 @@ async def test_dated_gpt_receipt_settles_through_the_shared_byok_transport(admin
     monkeypatch.setattr(shared_token_count, "count_free_input", no_free_count)
     connection, (key,) = add(admin, provider="openai")
     model = "gpt-6.1-terra"
-    identity = publish(admin, connection, key, model=model)
+    tariff = dict(input_rate=900, cached_rate=45, write_rate=1125, output_rate=4500,
+                  cache_write_rates={"30m": 1125, "12h": 2250})
+    identity = publish(admin, connection, key, model=model, tariff=tariff)
     body = {
+        "id": "chatcmpl-test",
         "model": f"{model}-2026-10-26",
         "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
-                  "prompt_tokens_details": {"cached_tokens": 4}},
+        "usage": {"prompt_tokens": 2673, "completion_tokens": 4, "total_tokens": 2677,
+                  "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 2670}},
     }
 
     def upstream(request):
@@ -401,11 +423,16 @@ async def test_dated_gpt_receipt_settles_through_the_shared_byok_transport(admin
             result = await provider.ainvoke([HumanMessage(content="Reply with OK.")])
         assert result.content == "OK"
         assert result.model == "Shared model"
-        assert (result.input_tokens, result.output_tokens) == (10, 5)
+        assert (result.input_tokens, result.output_tokens) == (2673, 4)
 
     with session_scope() as session:
         row = session.scalars(select(SharedModelChargeRecord)).one()
-        assert row.state == "settled" and row.cost_nano_usd == 3180
+        assert row.state == "settled" and row.cost_nano_usd == 3_024_450
+        assert row.response_id == "chatcmpl-test"
+        assert row.usage["cache_write_tokens"] == 2670
+        assert "cache_write_tokens_details" not in row.usage
+        key_row = session.get(SharedKey, key)
+        assert key_row.spent_nano_usd == row.cost_nano_usd and key_row.held_nano_usd == 0
 
 
 @pytest.mark.asyncio
