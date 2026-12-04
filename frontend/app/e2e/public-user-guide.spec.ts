@@ -25,7 +25,7 @@ for (const language of ['zh', 'en'] as const) {
 
     // Check every chapter and both localized image collections, not just the first screen.
     const chapters = await page.locator('.chapter').evaluateAll(nodes => nodes.map(node => node.id));
-    expect(chapters).toHaveLength(27);
+    expect(chapters).toHaveLength(28);
     const missingAnchors = await page.locator('a[href^="#"]').evaluateAll(nodes => nodes.map(node => (node as HTMLAnchorElement).hash.slice(1)).filter(id => !document.getElementById(id)));
     expect(missingAnchors).toEqual([]);
     const imageFailures = await page.locator('.figure img').evaluateAll(async nodes => {

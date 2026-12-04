@@ -31,29 +31,32 @@
     "id": "04-byok",
     "chapter": "models",
     "src": "assets/captures/zh/04-byok.jpg",
-    "caption": "模型配置与百度文档解析凭据分别管理。",
+    "caption": "模型配置按 API 密钥分组，百度 OCR 凭据单独填写。",
     "afterSection": 1,
-    "width": 2800,
-    "height": 1732
+    "width": 2600,
+    "height": 888,
+    "alt": "模型配置按 API 密钥分组，百度 OCR 凭据单独填写。"
   },
   {
     "id": "04b-model-dialog",
     "chapter": "models",
     "src": "assets/captures/zh/04b-model-dialog.jpg",
-    "caption": "添加模型时填写服务商、模型名称和 API 配置。",
+    "caption": "添加密钥时选择服务商，粘贴 API key，再保存。",
     "afterSection": 0,
     "maxWidth": 560,
     "width": 1120,
-    "height": 1584
+    "height": 1148,
+    "alt": "添加密钥时选择服务商，粘贴 API key，再保存。"
   },
   {
     "id": "04c-provider-links",
     "chapter": "models",
     "src": "assets/captures/zh/04c-provider-links.jpg",
-    "caption": "服务商官方入口可查找密钥申请、用量和文档。",
+    "caption": "点服务商旁的链接申请密钥、查用量或打开文档。",
     "afterSection": 2,
     "width": 2600,
-    "height": 342
+    "height": 432,
+    "alt": "点服务商旁的链接申请密钥、查用量或打开文档。"
   },
   {
     "id": "05-library",
@@ -150,10 +153,11 @@
     "id": "16-grading-setup",
     "chapter": "grading",
     "src": "assets/captures/zh/16-grading-setup.jpg",
-    "caption": "选择参与批改的模型，并设置分数合成方式与权重。",
+    "caption": "在首行选主模型，点“添加专家模型”增加一行。",
     "afterSection": 0,
-    "width": 2800,
-    "height": 3194
+    "width": 2216,
+    "height": 1044,
+    "alt": "在首行选主模型，点“添加专家模型”增加一行。"
   },
   {
     "id": "16b-grading-advanced",
@@ -277,18 +281,20 @@
     "id": "API1c-add",
     "chapter": "api-smartai",
     "src": "assets/captures/zh/API1c-add.jpg",
-    "caption": "在配置页右上角点“添加模型配置”。",
+    "caption": "在“模型与 BYOK”右上角点“添加 API 密钥”。",
     "afterSection": 1,
-    "width": 2800,
-    "height": 1732
+    "width": 2600,
+    "height": 168,
+    "alt": "在“模型与 BYOK”右上角点“添加 API 密钥”。"
   },
   {
     "id": "API3-real",
     "chapter": "api-smartai",
     "src": "assets/captures/zh/API3-real.jpg",
-    "caption": "红框分别标出模型配置中的文本连通性测试与图像能力测试入口。",
+    "caption": "红框标出这条模型配置的文本测试和图像测试。",
     "afterSection": 3,
-    "width": 2600,
-    "height": 532
+    "width": 2532,
+    "height": 390,
+    "alt": "红框标出这条模型配置的文本测试和图像测试。"
   }
 ]

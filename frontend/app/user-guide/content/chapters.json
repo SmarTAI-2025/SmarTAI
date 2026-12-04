@@ -6,7 +6,7 @@
     "sections": [
       {
         "title": "第一次使用，先准备这些",
-        "body": "<ul><li>用<a href=\"#account\">教师账号</a>登录，在<a href=\"#models\">模型与 BYOK</a>中查看已启用的模型。</li><li>准备题目。可一并提供标答、评分标准和编程测试材料。</li><li>每位学生准备一份作答。编程题每人交一份可独立运行的源码，也可交手写 Python 作答。全班材料可打成一个 ZIP 上传。按名单匹配时，再准备一份含学号的名单。</li></ul><p><a href=\"#upload-formats\">上传格式速查</a> · <a href=\"#submissions-2\">名单示例</a></p>"
+        "body": "<ul><li>用<a href=\"#account\">教师账号</a>登录，在<a href=\"#models\">模型与 BYOK</a>中查看已启用的模型。</li><li>准备题目。可一并提供标答、评分标准和编程测试材料。</li><li>每位学生准备一份作答。要求编写程序时，每人交一份可独立运行的源码，也可交手写 Python 作答。全班材料可打成一个 ZIP 上传。按名单匹配时，再准备一份含学号的名单。</li></ul><p><a href=\"#upload-formats\">上传格式速查</a> · <a href=\"#submissions-2\">名单示例</a></p><p class=\"secondary\">最后更新：<time datetime=\"2026-12-04\">2026 年 12 月 4 日</time></p>"
       },
       {
         "title": "完成一轮批改",
@@ -23,7 +23,7 @@
         "details": [
           {
             "title": "图片尺寸与 Word 读取范围",
-            "body": "<p>图片最长边 8,192 像素，总像素最多 1,600 万，TIFF 取单页文件。文字型 Word 可读取普通段落、表格、显式空格、制表符和换行。若题目依赖公式对象、嵌图或修订痕迹，上传能保留这些内容的 PDF。</p>"
+            "body": "<p>图片最长边 8,192 像素，总像素最多 3,000 万，TIFF 取单页文件。文字型 Word 可读取普通段落、表格、显式空格、制表符和换行。若题目依赖公式对象、嵌图或修订痕迹，上传能保留这些内容的 PDF。</p>"
           },
           {
             "title": "Word 文档提示超过读取上限时",
@@ -79,11 +79,11 @@
   {
     "id": "models",
     "title": "模型与 BYOK",
-    "intro": "BYOK 就是使用自己的模型 API 配置。配置一次后，可在不同任务和阶段选择使用。",
+    "intro": "你可以使用平台提供的免费共享模型，也可以添加自己的 API 密钥（BYOK）。",
     "sections": [
       {
         "title": "添加并启用模型",
-        "body": "<ol><li>打开右上角用户名菜单 →“模型与 BYOK”→“添加模型配置”。</li><li>选择服务商，填写模型名称和 API Key；配置名称可留空。</li><li>通常保留默认 API Base URL。使用中转时，按中转方文档填写地址和模型 ID。</li><li>保存并启用，在任务页选择模型。</li></ol><p class=\"note\">保存并启用后，就能在任务中选择这个模型。想先试用时，可运行下面的文本或图像测试。</p>",
+        "body": "<ol><li>打开右上角用户名菜单 →“模型与 BYOK”→“添加 API 密钥”。</li><li>选择服务商，粘贴密钥。密钥名称可留空。使用官方接口时，保留默认 API Base URL。</li><li>保存后，在“我的 API 密钥”下展开密钥，点“添加模型配置”，选择模型和推理强度，再点“添加配置”。</li></ol><p>在任务中可以直接按密钥选择模型，也可以选已保存的配置。常用的配置可设为默认。</p><p class=\"note\">可在本页查看免费共享模型、剩余额度和重置时间。共享额度可按日、周或月重置。</p>",
         "details": [
           {
             "title": "Base URL、协议与 RPM 怎么填",
@@ -93,11 +93,11 @@
       },
       {
         "title": "测试与管理配置",
-        "body": "<p>“验证（可选）”检查文本连通性；“验证视觉能力”检查图片输入。确认测试提示后才会发出请求，测试可能消耗服务商额度。</p><ul><li>看到“本次未能确认”时，点原因文字查看详情，核对模型名称和图片输入权限后重试。</li><li>编辑配置时 API key 留空保留原密钥。</li><li>可设为默认、启用、停用或删除；停用或删除默认模型前，先选另一个默认模型。</li><li>题目识别、作答识别和正式批改可选择不同模型。</li></ul><p class=\"secondary\">“已启用”的模型可以在任务中选择。要看余额和用量，打开页面下方“服务商官方入口”中的“用量”。</p>"
+        "body": "<p>“验证（可选）”检查文本连通性；“验证视觉能力”检查图片输入。确认测试提示后才会发出请求，测试可能消耗服务商额度。</p><ul><li>看到“本次未能确认”时，点原因文字查看详情，核对模型名称和图片输入权限后重试。</li><li>更换密钥时，在“我的 API 密钥”下点“编辑密钥”。</li><li>可设为默认、启用、停用或删除；停用或删除默认模型前，先选另一个默认模型。</li><li>题目识别、作答识别和正式批改可选择不同模型。</li></ul><p class=\"secondary\">“已启用”的模型可以在任务中选择。要看余额和用量，打开页面下方“服务商官方入口”中的“用量”。</p>"
       },
       {
-        "title": "大模型与 OCR 服务的选择与使用",
-        "body": "<p>大模型与 OCR 服务承担不同工作：大模型用于理解题目、生成参考内容与批改；支持图片输入的大模型也可识别图片、扫描件和手写作答。OCR 服务用于提取文档中的文字与结构，识别完成后的批改仍需选择批改模型。请根据文件类型、识别效果和服务额度选择，并校对识别结果。</p><p>大模型 API 在“添加模型配置”中填写服务商、模型名称、API Key 与接口基础地址。OCR 使用对应服务的凭据配置区：例如，百度文档解析使用独立的 API Key / Secret Key 配置区，保存后可验证凭据；服务权限与额度会在实际 OCR 任务中检查。</p><p>服务商入口包括 Google、OpenAI、Anthropic、DeepSeek、智谱、Kimi、千问、腾讯 TokenHub、豆包、MiniMax，以及百度 OCR。在页面下方找到对应服务商，点击“密钥”进入官方控制台申请，再回到相应配置区填写。模型名称从该服务商的“文档”核对；免费额度、余额和账单从“用量”查看。中转渠道使用中转方提供的 Key、Base URL 和模型 ID，有问题优先联系中转方。</p><p class=\"note\">需要逐项填写或申请密钥？查看 <a href=\"#api-smartai\">模型配置步骤</a>、<a href=\"#api-providers\">11 家厂商申请指南</a>，或 <a href=\"#api-relay\">学校及其他中转接口</a>。</p>"
+        "title": "什么时候用 OCR",
+        "body": "<p>要识别扫描件、照片或手写作答，选支持图片输入的模型，或使用百度文档解析。百度文档解析只提取文字和版面，给分和写评语需要批改模型。</p><p>在页面下方的“服务商官方入口”，用“密钥”去申请，用“用量”查额度和账单，用“文档”核对模型名称。百度文档解析有单独的 API Key 和 Secret Key 填写区。</p><p class=\"note\">查看<a href=\"#api-smartai\">模型配置步骤</a>、<a href=\"#api-providers\">厂商申请指南</a>或<a href=\"#api-relay\">学校及其他中转接口</a>。</p>"
       }
     ],
     "group": "manual"
@@ -169,11 +169,11 @@
       },
       {
         "title": "设置满分与生成语言",
-        "body": "<p>在“设置题目满分”中填写统一分值，或打开“每题满分不同”，按题号描述各题分值。例如“第 1–3 题每题 5 分，第 4 题 15 分”。</p><p class=\"note\">未主动设置或未匹配到的题目会暂按 10 分，并提醒核对。识别后务必在题目详情检查满分；模型批改使用该题的已保存满分。</p><p>选择中文或英文生成语言，再选择“题目识别模型”，点击“识别并准备题目资料”。生成语言会沿用于材料生成、补充生成及重试；切换界面语言不会覆盖已选语言。</p>"
+        "body": "<p>在“设置题目满分”中填写统一分值，或打开“每题满分不同”，按题号描述各题分值。例如“第 1–3 题每题 5 分，第 4 题 15 分”。</p><p class=\"note\">满分留空时，每题默认 10 分。按题号设置分值时，如果有题目没匹配上，页面会提示核对。批改按题目详情中保存的满分计分。</p><p>选择中文或英文生成语言，再选择“题目识别模型”，点击“识别并准备题目资料”。生成语言会沿用于材料生成、补充生成及重试；切换界面语言不会覆盖已选语言。</p>"
       },
       {
         "title": "看进度，或中途接手",
-        "body": "<p>进度页显示完成数、百分比和识别动态。等待名额、等待响应与重试会分别显示。可以返回工作台，稍后继续查看。</p><p>暂停或失败后，按提示重试或“人工继续处理”。人工继续处理进入原题目矩阵，已识别内容与可用原件保留。若不知道完整题数，先补齐数量，再逐题填写。</p><p class=\"warning\">看到未读页或题目缺失，先重试相应页面，或对照原件补齐题目。如果页面提示上次请求可能已计费，请先核对费用提示再重试。</p>",
+        "body": "<p>进度页显示完成数、百分比和识别动态。等待名额、等待响应与重试会分别显示。可以返回工作台，稍后继续查看。</p><p>暂停或失败后，按提示重试或“人工继续处理”。人工继续处理进入原题目矩阵，已识别内容与可用原件保留。若不知道完整题数，先补齐数量，再逐题填写。</p><p class=\"warning\">看到未读页或题目缺失，先重试相应页面，或对照原件补齐题目。遇到暂时的网络或模型服务故障，系统会先自动重试，并保留已完成的内容。</p>",
         "details": [
           {
             "title": "人工继续会保留什么",
@@ -209,7 +209,7 @@
       },
       {
         "title": "编程题多检查这几项",
-        "body": "<p>查看示例正确代码、运行模式、各测试输入、期望输出和解释。函数模式与标准输入模式的资料分别按对应结构显示；展开样例列表，逐一核对输入与期望输出。</p><p>空字符串可能是有效测试值，与缺少字段不同。页面用“公开样例”和“隐藏测试”区分测试类型。点击“修改”可编辑标题、输入、期望输出、解释和公开/隐藏类型，也可增删样例；编辑后点击“保存测试样例”。留意材料来源标签，区分生成内容、上传内容与教师确认状态。</p>"
+        "body": "<p>先确认题目是要求学生写程序，还是根据给定程序推断输出。需要运行学生代码时，展开测试样例，核对参考代码、运行模式、输入和期望输出。</p><p>空字符串可能是有效测试值，与缺少字段不同。页面用“公开样例”和“隐藏测试”区分测试类型。点击“修改”可编辑标题、输入、期望输出、解释和公开/隐藏类型，也可增删样例；编辑后点击“保存测试样例”。留意材料来源标签，区分生成内容、上传内容与教师确认状态。</p>"
       }
     ],
     "group": "manual"
@@ -221,7 +221,7 @@
     "sections": [
       {
         "title": "整理并上传作答",
-        "body": "<p><strong>编程作答每人一份独立源码。</strong>Python 支持顶层函数或标准输入输出程序。C11 和 C++17 支持从标准输入读数据、向标准输出写结果的完整程序。全班 ZIP 中不同学生的文件可以同名，请分别放入以学生命名的文件夹。手写 Python 可提交清晰图片或扫描 PDF，选择支持图像识别的模型，并核对转写后的缩进与符号。同一学生的程序若依赖其他源码文件，请先整理成一个可独立运行的文件。</p><p><strong>普通题作答：</strong>每位学生准备一份文档或静态图片，例如 <code>00123_张同学.pdf</code>。可直接上传一份作答，也可上传全班压缩包。图片和扫描 PDF 请选择视觉/OCR 模型。</p><p>每次选一个文件，最多 100 MiB；单张图片最多 10 MiB。选择身份匹配方式后，点击“开始识别作答”。</p>",
+        "body": "<p><strong>编写程序的作答每人一份独立源码。</strong>Python 支持顶层函数或标准输入输出程序。C11 和 C++17 支持从标准输入读数据、向标准输出写结果的完整程序。全班 ZIP 中不同学生的文件可以同名，请分别放入以学生命名的文件夹。手写 Python 可提交清晰图片或扫描 PDF，选择支持图像识别的模型，并核对转写后的缩进与符号。同一学生的程序若依赖其他源码文件，请先整理成一个可独立运行的文件。只要求推断给定程序输出时，按普通题上传作答即可。</p><p><strong>普通题作答：</strong>每位学生准备一份文档或静态图片，例如 <code>00123_张同学.pdf</code>。可直接上传一份作答，也可上传全班压缩包。图片和扫描 PDF 请选择视觉/OCR 模型。</p><p>每次选一个文件，最多 100 MiB；单张图片最多 10 MiB。选择身份匹配方式后，点击“开始识别作答”。</p>",
         "details": [
           {
             "title": "班级压缩包的格式与大小",
@@ -249,7 +249,7 @@
       },
       {
         "title": "识别未完成怎么办",
-        "body": "<p>在识别结果中查看哪些文件需要处理。已暂停的任务可继续；有未读页时，可用原文件重试，也可选择人工补齐。处理完红色项目后进入批改设置。</p>",
+        "body": "<p>遇到暂时的识别或保存故障，系统会自动重试，并保留已识别的页面和作答。处理结束后，查看结果页中仍需处理的文件或页码。可用原文件重试，也可对照原件人工补齐。处理完红色项目后进入批改设置。</p>",
         "details": [
           {
             "title": "空文件和解压提示",
@@ -270,8 +270,8 @@
     "intro": "选择本次使用的模型、评分方式和反馈风格，再核对摘要开始批改。",
     "sections": [
       {
-        "title": "选择模型与综合方式",
-        "body": "<p>至少选择一个已启用模型。本页选择只影响本次任务，不会改动“模型与 BYOK”的全局启用状态。</p><ul><li><strong>单模型批改</strong>：仅调用所选模型。</li><li><strong>加权平均</strong>：默认按置信度合成有效评分，可改为自定义正数比例，如 1:2。</li><li><strong>综合评审</strong>：主模型综合评语；分数仍按设置的权重合成，会增加模型调用。</li></ul><p class=\"secondary\">失败专家不参与分数合成，其余权重重新归一化。没有有效置信度时使用等权平均。AI 最终分保留一位小数。</p>"
+        "title": "选择模型和计分方式",
+        "body": "<p>在第一行选择“主模型”。要让多个模型一起批改，点“添加专家模型”，每行单独选择模型和推理强度。只用一个模型时，选好主模型即可。</p><ul><li><strong>单模型批改</strong>：仅调用所选模型。</li><li><strong>加权平均</strong>：默认按置信度合成有效评分，可改为自定义正数比例，如 1:2。</li><li><strong>综合评审</strong>：主模型综合评语；分数仍按设置的权重合成，会增加模型调用。</li></ul><p class=\"secondary\">失败专家不参与分数合成，其余权重重新归一化。没有有效置信度时使用等权平均。AI 最终分保留一位小数。</p>"
       },
       {
         "title": "评分方式、反馈和资料",
@@ -283,7 +283,7 @@
       },
       {
         "title": "进度、暂停与继续",
-        "body": "<p>进度页分别显示各模型已完成、等待名额、等待响应、重试状态，以及已保存 AI 工作与已汇总题次。展开动态查看过程；可以离开页面，后台继续。</p><p>任务暂停后，可继续剩余批改，也可点“人工继续处理”，在复核表中补齐分数和评语。查看进度时，各模型的完成数表示各自已批多少项，“已汇总题次”表示已有综合分数的作答数。</p><p class=\"secondary\">继续运行会复用兼容的已保存结果。重新识别全部资料或整批重批属于更大范围的重新执行，启动前看清按钮与提示。</p>"
+        "body": "<p>进度页分别显示各模型已完成、等待名额、等待响应、重试状态，以及已保存的批改结果。展开动态查看详情。你可以离开页面，批改会在后台继续。</p><p>任务暂停后，可继续剩余批改，也可点“人工继续处理”，在复核表中补齐分数和评语。查看进度时，各模型的完成数表示各自已批多少项，“已汇总题次”表示已有综合分数的作答数。</p><p class=\"secondary\">继续运行会复用兼容的已保存结果。重新识别全部资料或整批重批属于更大范围的重新执行，启动前看清按钮与提示。</p>"
       }
     ],
     "group": "manual"
@@ -295,7 +295,7 @@
     "sections": [
       {
         "title": "先处理红色，再看黄色",
-        "body": "<p>红色“需要处理”会列出具体原因。缺分或分数越界时，在详情里对照作答给分并保存，分数可以是 0 到本题满分之间的值。编程题提示需要教师定分时，核对测试结果，确认采用建议分，或修改分数并保存。</p><p>黄色“建议处理”可能来自低置信度、模型评分分歧，或只有部分模型给出了分数。你可以先看这些建议，也可以继续查看结果。</p>",
+        "body": "<p>红色“需要处理”会列出具体原因。缺分或分数越界时，在详情里对照作答给分并保存，分数可以是 0 到本题满分之间的值。编程题提示需要定分时，可展开测试结果，对照期望输出和实际输出，再确认建议分或改分保存。</p><p>黄色“建议处理”可能来自低置信度、模型评分分歧，或只有部分模型给出了分数。你可以先看这些建议，也可以继续查看结果。</p>",
         "details": [
           {
             "title": "什么时候会出现低置信度或评分分歧提示？",
@@ -329,7 +329,7 @@
       },
       {
         "title": "Ask 与可视化分析",
-        "body": "<p>打开“可视化分析”，在 Ask SmarTAI 搜索框上方点一个示例，或输入自己的问题。例如“比较各题平均得分率”。点“Ask SmarTAI”生成图表，按需使用模型额度。</p><p>Ask 可在一次请求中提出图表、筛选与排序；图表和主表可使用不同范围，例如全班图表配合低分学生列表。请核对图表标注的样本和范围。</p><p>默认图表包括得分率分布、及格构成、逐题得分率与复核量、散点图和学生×题目热力图。可按页面入口导出图表或打印。</p><p class=\"note\">想留存或分享图表，点图表上的 PNG 下载按钮。“保存到本次浏览”可让你在当前浏览期间回看自定义图表。</p>"
+        "body": "<p>打开“可视化分析”，在 Ask SmarTAI 搜索框上方点一个示例，或输入自己的问题。例如“比较各题平均得分率”。点“Ask SmarTAI”生成图表，按需使用模型额度。</p><p>你可以用一句话让 Ask 画图，同时筛选或排序学生表。例如，查看全班成绩分布，再列出得分率低于 60% 的学生。留意图表上标注的统计范围。</p><p>默认图表包括得分率分布、及格构成、逐题得分率与复核量、散点图和学生×题目热力图。可按页面入口导出图表或打印。</p><p class=\"note\">想留存或分享图表，点图表上的 PNG 下载按钮。“保存到本次浏览”可让你在当前浏览期间回看自定义图表。</p>"
       },
       {
         "title": "生成与下载报告",
@@ -341,7 +341,7 @@
   {
     "id": "settings",
     "title": "账户设置与常见问题",
-    "intro": "调整显示偏好，查看空间占用；遇到阻断时，从页面给出的原因开始处理。",
+    "intro": "在账户设置里调整界面和查看空间。任务无法继续时，先看页面提示。",
     "sections": [
       {
         "title": "界面与存储",
@@ -362,27 +362,27 @@
     "id": "api-smartai",
     "group": "api",
     "title": "在 SmarTAI 中配置模型",
-    "intro": "添加自己的 API Key，保存配置，再按需测试文字与图片能力。",
+    "intro": "先保存厂商的 API 密钥，再选模型。",
     "sections": [
       {
         "id": "api-overview",
         "title": "开始之前",
-        "body": "<p>SmarTAI 支持通过自带 API Key 调用不同厂商的模型，按照以下步骤添加配置即可使用。</p><div class=\"note\"><p><strong>无需配置本地代理：</strong> 模型请求由 SmarTAI 平台服务器发起，使用时无需针对不同厂商开启或切换本地 VPN／网络代理。实际调用仍需满足厂商的账号权限、支持地区及接口连通性要求。</p></div><p class=\"secondary\">本指南内容版本：2026 年 11 月。型号、免费额度、申请流程与调用限额可能调整，请以厂商官方文档及本人账号控制台为准。</p>"
+        "body": "<p>在 SmarTAI 里使用自有模型前，先到<a href=\"#api-providers\">厂商</a>申请 API 密钥。设置好之后，模型请求由 SmarTAI 的服务器发送。</p><p class=\"secondary\">最后更新：<time datetime=\"2026-12-04\">2026 年 12 月 4 日</time>。型号、额度和价格以厂商控制台为准。</p>"
       },
       {
         "id": "api-entry",
         "title": "打开「模型与 BYOK」",
-        "body": "<p>点右上角用户名，选“模型与 BYOK”。也可以点顶部的已启用模型数量，再选“管理模型与 BYOK”。</p><p>进入配置页后，点右上角“添加模型配置”。</p>"
+        "body": "<p>点右上角用户名，选“模型与 BYOK”。也可以点顶部的已启用模型数量，再选“管理模型与 BYOK”。</p><p>进入配置页后，点右上角“添加 API 密钥”。</p>"
       },
       {
         "id": "api-fields",
-        "title": "填写并保存",
-        "body": "<p>先在<a href=\"#api-providers\">第 2 节</a>找到要使用的厂商，按步骤申请密钥，再填写以下内容。</p><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">怎么填</th></tr></thead><tbody><tr><td><strong>服务商</strong></td><td>选择对应厂商。</td></tr><tr><td><strong>配置名称</strong></td><td>可选，例如“作业批改”“图片识别”；留空则默认使用模型名称。</td></tr><tr><td><strong>模型名称</strong></td><td>复制厂商的 <strong>Model ID</strong>。这是模型的调用名称，例如 <code>gemini-3.5-flash-lite</code>。</td></tr><tr><td><strong>API key</strong></td><td>粘贴完整密钥，去掉首尾多余的空格。</td></tr><tr><td><strong>API Base URL</strong></td><td>填接口基础地址，可直接复制各厂商小节中的地址。</td></tr><tr><td><strong>API 协议</strong></td><td>使用厂商官方接口时，保持<strong>跟随厂商</strong>。</td></tr><tr><td><strong>RPM</strong></td><td>每分钟允许发送的请求数。厂商提供了该数值就照填；不清楚可留空或填 <code>0</code>。</td></tr><tr><td><strong>并发</strong></td><td>自动调节，无需填写。</td></tr></tbody></table></div><p>点击 <strong>保存配置</strong>，确认配置为<strong>已启用</strong>。常用的配置可以<strong>设为默认</strong>；需要使用多个模型时，分别添加即可。</p><p>请像保管密码一样保存 API Key。分享配置截图前，遮住密钥。SmarTAI 会隐藏已保存的完整密钥；编辑配置时，密钥栏留空即可沿用原密钥。</p><p><strong>费用与限额</strong>　在厂商控制台的 Billing 或费用页面查看余额、免费额度及有效期，在 Limits 或限流页面查看请求上限。输入和输出都计入 Token 用量。免费额度用完后的费用取决于账户计费设置。RPM 留空或填 0 时，SmarTAI 自动调节请求节奏，调用仍使用该账号的额度。</p>"
+        "title": "保存密钥并添加模型",
+        "body": "<ol><li>选择服务商并粘贴 API key。可给密钥起个好认的名字，例如“高数课”。用官方接口时，API Base URL 和协议保留默认值。使用中转时，按<a href=\"#api-relay\">中转接口说明</a>填写。</li><li>点“保存配置”。在“我的 API 密钥”展开这把密钥，再点“添加模型配置”。</li><li>选择“模型 ID”和“推理强度”，点“添加配置”。目录暂时读不到时，点“刷新”或填写厂商提供的模型 ID。厂商表格里的“模型名称”就是这里的模型 ID。</li></ol><p>RPM 是每分钟请求数。有明确限额就按厂商提供的值填写，留空由系统自动调节。余额、用量和赠额有效期在厂商控制台查看。</p><p>请像保管密码一样保存 API Key。分享截图前遮住密钥。</p>"
       },
       {
         "id": "api-api-connectivity",
         "title": "测试 API 连通性",
-        "body": "<p>保存后，可以按需测试配置：</p><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">测试</th><th scope=\"col\">操作</th><th scope=\"col\">适合检查什么</th></tr></thead><tbody><tr><td><strong>文本测试</strong></td><td>点击 <strong>验证（可选）</strong> → <strong>发起连通性验证</strong>。</td><td>密钥、模型名称和接口地址能否正常使用。</td></tr><tr><td><strong>图像测试</strong></td><td>点击 <strong>验证视觉能力</strong> → <strong>发起图像测试</strong>。</td><td>当前模型配置能否正确读取图片。</td></tr></tbody></table></div><p>确认发起测试时，系统会发送一次真实请求，使用服务商额度，可能产生费用。想稍后测试，可点“取消”。</p><p>图像测试使用系统提供的小图。若显示“本次未能确认”，点原因文字查看详情，再核对模型的图片输入能力和账户额度。</p><p>测试通过后，仍请在任务中核对作业原件的实际识别结果。</p>"
+        "body": "<p>在“我的 API 密钥”展开密钥，找到要测试的模型配置。</p><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">测试</th><th scope=\"col\">操作</th><th scope=\"col\">适合检查什么</th></tr></thead><tbody><tr><td><strong>文本测试</strong></td><td>点击 <strong>验证（可选）</strong> → <strong>发起连通性验证</strong>。</td><td>密钥、模型名称和接口地址能否正常使用。</td></tr><tr><td><strong>图像测试</strong></td><td>点击 <strong>验证视觉能力</strong> → <strong>发起图像测试</strong>。</td><td>当前模型配置能否正确读取图片。</td></tr></tbody></table></div><p>确认发起测试时，系统会发送一次真实请求，使用服务商额度，可能产生费用。想稍后测试，可点“取消”。</p><p>图像测试使用系统提供的小图。若显示“本次未能确认”，点原因文字查看详情，再核对模型的图片输入能力和账户额度。</p><p>测试通过后，仍请在任务中核对作业原件的实际识别结果。</p>"
       },
       {
         "id": "api-help",
@@ -400,7 +400,7 @@
       {
         "id": "api-provider-index",
         "title": "选择厂商",
-        "body": "<p>选择你使用的服务商，查看申请密钥的步骤以及在 SmarTAI 中要填的值。</p><div class=\"note\"><p><strong>网络访问提示：</strong> 在部分网络环境下，访问 Google Gemini、OpenAI、Anthropic Claude 的官网及 API 控制台可能需要 VPN／网络代理。申请和使用 API 时，请同时遵守厂商的支持地区要求。</p><p>配置完成后，SmarTAI 通过平台服务器发送模型请求。</p></div><ul><li><a href=\"#api-google\">Google Gemini / Gemma</a></li><li><a href=\"#api-openai\">OpenAI</a></li><li><a href=\"#api-claude\">Anthropic Claude</a></li><li><a href=\"#api-deepseek\">DeepSeek</a></li><li><a href=\"#api-glm\">智谱 BigModel / GLM</a></li><li><a href=\"#api-kimi\">Kimi / Moonshot</a></li><li><a href=\"#api-qwen\">阿里云百炼 / Qwen</a></li><li><a href=\"#api-baidu\">百度文档解析 Unlimited-OCR</a></li><li><a href=\"#api-tencent\">腾讯混元 / TokenHub</a></li><li><a href=\"#api-doubao\">字节豆包 / 火山方舟</a></li><li><a href=\"#api-minimax\">MiniMax</a></li></ul><p>下列填写示例使用厂商官方接口。学校或其他中转接口请看<a href=\"#api-relay\">第 3 节</a>。</p>"
+        "body": "<p>选择你使用的服务商，查看申请密钥的步骤以及在 SmarTAI 中要填的值。</p><div class=\"note\"><p><strong>网络访问提示：</strong> 在部分网络环境下，访问 Google Gemini、OpenAI、Anthropic Claude 的官网及 API 控制台可能需要 VPN／网络代理。申请和使用 API 时，请同时遵守厂商的支持地区要求。</p><p>配置完成后，SmarTAI 通过平台服务器发送模型请求。</p></div><ul><li><a href=\"#api-google\">Google Gemini / Gemma</a></li><li><a href=\"#api-openai\">OpenAI</a></li><li><a href=\"#api-claude\">Anthropic Claude</a></li><li><a href=\"#api-xai\">xAI Grok</a></li><li><a href=\"#api-deepseek\">DeepSeek</a></li><li><a href=\"#api-glm\">智谱 BigModel / GLM</a></li><li><a href=\"#api-kimi\">Kimi / Moonshot</a></li><li><a href=\"#api-qwen\">阿里云百炼 / Qwen</a></li><li><a href=\"#api-tencent\">腾讯混元 / TokenHub</a></li><li><a href=\"#api-doubao\">字节豆包 / 火山方舟</a></li><li><a href=\"#api-minimax\">MiniMax</a></li><li><a href=\"#api-baidu\">百度文档解析 Unlimited-OCR</a></li></ul><p>下列填写示例使用厂商官方接口。学校或其他中转接口请看<a href=\"#api-relay\">第 3 节</a>。</p>"
       }
     ]
   },
@@ -423,7 +423,7 @@
       {
         "id": "api-google-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Google Gemini</strong></td></tr><tr><td>模型名称</td><td><code>gemini-3.5-flash-lite</code>、<code>gemini-3.8-flash</code>、<code>gemma-4-31b-it</code>、<code>gemma-4-26b-a4b-it</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚复制的 Google AI Studio 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://generativelanguage.googleapis.com</code></td></tr><tr><td>API 协议</td><td>跟随厂商（Gemini generateContent）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>gemini-3.5-flash-lite</code> 侧重速度与低成本，<code>gemini-3.8-flash</code> 侧重综合能力；<code>gemma-4-31b-it</code> 和<code>gemma-4-26b-a4b-it</code> 是开放权重模型，后者采用更高效的 MoE 架构。以上型号均支持文字和图片输入。</p></div><p>Gemma 也使用这里的 Google Gemini 入口。使用前请查看<a href=\"https://ai.google.dev/gemini-api/docs/available-regions\">支持地区</a>。</p><p>官方参考：<a href=\"https://ai.google.dev/gemini-api/docs/api-key\">密钥申请说明</a> · <a href=\"https://ai.google.dev/gemini-api/docs/models\">Gemini 模型</a> · <a href=\"https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api\">Gemma 模型</a> · <a href=\"https://ai.google.dev/gemini-api/docs/pricing\">价格与免费层</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Google Gemini</strong></td></tr><tr><td>模型名称</td><td><code>gemini-3.5-flash-lite</code>、<code>gemini-3.8-flash</code>、<code>gemma-4-31b-it</code>、<code>gemma-4-26b-a4b-it</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚复制的 Google AI Studio 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://generativelanguage.googleapis.com</code></td></tr><tr><td>API 协议</td><td>跟随厂商（Gemini generateContent）。</td></tr></tbody></table></div><div class=\"note\"><p><code>gemini-3.5-flash-lite</code> 更快、成本较低，<code>gemini-3.8-flash</code> 适合更复杂的题目。Gemma 的两个型号也选择 Google Gemini。想用更新的 Gemini 4，可在付费项目中选择 <code>gemini-4-carbon</code>，支持文字和图片。</p></div><p>Gemma 也使用这里的 Google Gemini 入口。使用前请查看<a href=\"https://ai.google.dev/gemini-api/docs/available-regions\">支持地区</a>。</p><p>官方参考：<a href=\"https://ai.google.dev/gemini-api/docs/api-key\">密钥申请说明</a> · <a href=\"https://ai.google.dev/gemini-api/docs/models\">Gemini 模型</a> · <a href=\"https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api\">Gemma 模型</a> · <a href=\"https://ai.google.dev/gemini-api/docs/pricing\">价格与免费层</a>。</p>"
       }
     ]
   },
@@ -446,7 +446,7 @@
       {
         "id": "api-openai-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>OpenAI</strong></td></tr><tr><td>模型名称</td><td><code>gpt-6-luna</code>、<code>gpt-6.1-sol</code>、<code>gpt-6-astra</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚创建的 OpenAI API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.openai.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>gpt-6-luna</code> 侧重速度与低成本，<code>gpt-6.1-sol</code> 兼顾能力与成本，<code>gpt-6-astra</code> 面向更复杂的推理任务。三者均支持文字和图片输入。</p></div><p>官方参考：<a href=\"https://developers.openai.com/api/docs/quickstart\">快速开始</a> · <a href=\"https://developers.openai.com/api/docs/models\">模型列表</a> · <a href=\"https://developers.openai.com/api/docs/pricing\">API 价格</a> · <a href=\"https://developers.openai.com/api/docs/supported-countries\">支持地区</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>OpenAI</strong></td></tr><tr><td>模型名称</td><td><code>gpt-6-luna</code>、<code>gpt-6.2-sol</code>、<code>gpt-6.2-astra</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚创建的 OpenAI API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.openai.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>gpt-6-luna</code> 侧重速度与低成本，<code>gpt-6.2-sol</code> 兼顾能力与成本，<code>gpt-6.2-astra</code> 面向更复杂的推理任务。三者均支持文字和图片输入。</p></div><p>官方参考：<a href=\"https://developers.openai.com/api/docs/quickstart\">快速开始</a> · <a href=\"https://developers.openai.com/api/docs/models\">模型列表</a> · <a href=\"https://developers.openai.com/api/docs/pricing\">API 价格</a> · <a href=\"https://developers.openai.com/api/docs/supported-countries\">支持地区</a>。</p>"
       }
     ]
   },
@@ -459,7 +459,7 @@
       {
         "id": "api-claude-quota",
         "title": "额度与使用说明",
-        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 新用户可能获得少量 API 试用额度，实际金额及期限看 Console 的 Billing。符合条件的 Max / Team 订阅用户可领取所含 API 额度；科研项目也可申请专项额度。普通 API 按量计费。</p><p>Max / Team 用户可在 Claude 网页 <strong>Billing → API credits</strong> 关联 Console 组织并领取；新订阅需满 7 天，额度按账期到期，不结转。条件和金额见<a href=\"https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers\">订阅 API 额度说明</a>。</p></div>"
+        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 新用户可能获得少量 API 试用额度，实际金额及期限看 Console 的 Billing。符合条件的 Max、Ultra 或 Team 订阅用户可领取所含 API 额度；科研项目也可申请专项额度。普通 API 按量计费。</p><p>Max、Ultra 或 Team 用户可在 Claude 网页 <strong>Billing → API credits</strong> 关联 Console 组织并领取；新订阅需满 7 天，额度按账期到期，不结转。条件和金额见<a href=\"https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers\">订阅 API 额度说明</a>。</p></div>"
       },
       {
         "id": "api-claude-1",
@@ -470,6 +470,26 @@
         "id": "api-claude-3",
         "title": "在 SmarTAI 中填写",
         "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Claude（Anthropic）</strong></td></tr><tr><td>模型名称</td><td><code>claude-sonnet-5-5</code>、<code>claude-opus-5-5</code>、<code>claude-haiku-5-5</code>，任选一个；均可处理文字和图片。</td></tr><tr><td>API key</td><td>刚创建的 Claude API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.anthropic.com</code></td></tr><tr><td>API 协议</td><td>跟随厂商（Anthropic Messages）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>claude-haiku-5-5</code> 侧重速度与低成本，<code>claude-sonnet-5-5</code> 兼顾速度与能力，<code>claude-opus-5-5</code> 面向更复杂的任务。三者均支持文字和图片输入。</p></div><p>官方参考：<a href=\"https://platform.claude.com/docs/en/api/overview\">API 入门</a> · <a href=\"https://platform.claude.com/docs/en/models/overview\">模型列表</a> · <a href=\"https://platform.claude.com/docs/en/about-claude/pricing\">价格与试用</a> · <a href=\"https://www.anthropic.com/news/expanding-support-for-scientists\">科研额度申请</a> · <a href=\"https://platform.claude.com/docs/en/api/supported-regions\">支持地区</a>。</p>"
+      }
+    ]
+  },
+  {
+    "id": "api-xai",
+    "title": "xAI Grok",
+    "group": "api",
+    "intro": "用 xAI 的 API 密钥在 SmarTAI 中使用 Grok。",
+    "sections": [
+      {
+        "title": "费用与用量",
+        "body": "<p>Grok API 按用量计费。在 <a href=\"https://console.x.ai/team/default/usage\">xAI 控制台</a>查看本团队的用量、余额和赠额。</p>"
+      },
+      {
+        "title": "申请密钥",
+        "body": "<ol><li>登录 <a href=\"https://console.x.ai/\">xAI 控制台</a>，选择要使用的团队。</li><li>打开 <a href=\"https://console.x.ai/team/default/api-keys\">API Keys</a>，创建并复制密钥。</li></ol>"
+      },
+      {
+        "title": "在 SmarTAI 中填写",
+        "body": "<p>在“添加 API 密钥”中选择 <strong>xAI Grok</strong>，粘贴密钥。接口地址是 <code>https://api.x.ai/v1</code>，协议选“跟随厂商”。保存后，在这把密钥下选择 <code>grok-4.7</code>。该模型可读文字和图片。</p><p class=\"secondary\">官方资料 · <a href=\"https://docs.grok.com/developers/models/grok-4.7\">模型与价格</a> · <a href=\"https://docs.grok.com/console/billing\">账单与余额</a></p>"
       }
     ]
   },
@@ -492,7 +512,7 @@
       {
         "id": "api-deepseek-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>DeepSeek</strong></td></tr><tr><td>模型名称</td><td><code>deepseek-flash</code>：文字、图片；<code>deepseek-v4-pro</code>：文字。任选一个。</td></tr><tr><td>API key</td><td>刚创建的 DeepSeek 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>deepseek-flash</code> 支持文字和图片输入，适合通用批改与图像识别；<code>deepseek-v4-pro</code> 仅支持文字输入，可用于纯文本批改和复核。需要识别图片时请选择 <code>deepseek-flash</code>。</p></div><p>RPM 填每分钟请求数。厂商只给出并发数时，RPM 留空即可。</p><p>官方参考：<a href=\"https://api-docs.deepseek.com/zh-cn/\">首次调用</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/\">模型与价格</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/\">限流说明</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>DeepSeek</strong></td></tr><tr><td>模型名称</td><td><code>deepseek-flash</code>，支持文字和图片。</td></tr><tr><td>API key</td><td>刚创建的 DeepSeek 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p>旧的 <code>deepseek-v4-pro</code> 已转到 Flash。新配置请选 <code>deepseek-flash</code>。</p></div><p>RPM 填每分钟请求数。厂商只给出并发数时，RPM 留空即可。</p><p>官方参考：<a href=\"https://api-docs.deepseek.com/zh-cn/\">首次调用</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/\">模型与价格</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/\">限流说明</a>。</p>"
       }
     ]
   },
@@ -505,7 +525,7 @@
       {
         "id": "api-glm-quota",
         "title": "额度与使用说明",
-        "body": "<div class=\"note\"><p><strong>免费额度：</strong> <code>glm-4.7-flash</code> 和 <code>glm-4.6v-flash</code> 当前免费；<code>glm-5.3</code>、<code>glm-5.3-flash</code> 按量付费。新用户资源包的适用模型和有效期，请在到账后查看。</p></div>"
+        "body": "<div class=\"note\"><p><strong>免费额度：</strong> <code>glm-4.7-flash</code> 和 <code>glm-4.6v-flash</code> 当前免费；<code>glm-5.4</code>、<code>glm-5.3</code>、<code>glm-5.3-flash</code> 按量付费。新用户资源包的适用模型和有效期，请在到账后查看。</p></div>"
       },
       {
         "id": "api-glm-1",
@@ -515,7 +535,7 @@
       {
         "id": "api-glm-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Zhipu（智谱）</strong></td></tr><tr><td>模型名称</td><td>文字：<code>glm-4.7-flash</code>、<code>glm-5.3</code>；文字/图片：<code>glm-4.6v-flash</code>、<code>glm-5.3-flash</code>。任选一个。</td></tr><tr><td>API key</td><td>刚创建的<strong>标准 API Key</strong>。</td></tr><tr><td>API Base URL</td><td><code>https://open.bigmodel.cn/api/paas/v4</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>glm-4.7-flash</code> 为免费文字模型，<code>glm-4.6v-flash</code> 为免费视觉模型；glm-5.3 面向复杂文本任务，<code>glm-5.3-flash</code> 支持文字和图片输入。后两者普通 API 通常按量计费。</p></div><p>以上为国内 BigModel 配置。使用海外 Z.ai 账号时，应使用该站的 Key 和地址 <code>https://api.z.ai/api/paas/v4</code>。</p><p>官方参考：<a href=\"https://docs.bigmodel.cn/cn/guide/start/quick-start/\">快速开始</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/model-overview\">模型列表</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/pricing\">价格</a> · <a href=\"https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management\">密钥类型说明</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Zhipu（智谱）</strong></td></tr><tr><td>模型名称</td><td>文字：<code>glm-4.7-flash</code>、<code>glm-5.3</code>。文字和图片：<code>glm-4.6v-flash</code>、<code>glm-5.3-flash</code>、<code>glm-5.4</code>。</td></tr><tr><td>API key</td><td>刚创建的<strong>标准 API Key</strong>。</td></tr><tr><td>API Base URL</td><td><code>https://open.bigmodel.cn/api/paas/v4</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p>想用免费模型，纯文字选 <code>glm-4.7-flash</code>，要读图选 <code>glm-4.6v-flash</code>。</p></div><p>以上为国内 BigModel 配置。使用海外 Z.ai 账号时，应使用该站的 Key 和地址 <code>https://api.z.ai/api/paas/v4</code>。</p><p>官方参考：<a href=\"https://docs.bigmodel.cn/cn/guide/start/quick-start/\">快速开始</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/model-overview\">模型列表</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/pricing\">价格</a> · <a href=\"https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management\">密钥类型说明</a>。</p>"
       }
     ]
   },
@@ -538,7 +558,7 @@
       {
         "id": "api-kimi-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Kimi（Moonshot）</strong></td></tr><tr><td>模型名称</td><td><code>kimi-k3</code>，可处理文字和图片。</td></tr><tr><td>API key</td><td>Kimi 开放平台的 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.moonshot.cn/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型说明：</strong> <code>kimi-k3</code> 面向复杂推理与长文本任务，支持文字和图片输入，但不适用该新人代金券。</p></div><p>Kimi 网页会员、Kimi Code 与 API 的余额分开。海外平台 <code>platform.kimi.ai</code> 使用 <code>https://api.moonshot.ai/v1</code>，其账号、密钥和余额与国内站独立。</p><p>官方参考：<a href=\"https://www.kimi.com/help/kimi-api/api-free-trial\">新人免费权益</a> · <a href=\"https://platform.kimi.com/docs/models\">模型列表</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-rate-limits\">速率限制</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-troubleshooting\">常见问题</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>Kimi（Moonshot）</strong></td></tr><tr><td>模型名称</td><td><code>kimi-k3</code> 或 <code>kimi-k3.1-pro</code>，均可处理文字和图片。</td></tr><tr><td>API key</td><td>Kimi 开放平台的 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.moonshot.cn/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><code>kimi-k3</code> 使用充值余额。使用其他型号前，在“费用明细”确认代金券能否抵扣。</p></div><p>Kimi 网页会员、Kimi Code 与 API 的余额分开。海外平台 <code>platform.kimi.ai</code> 使用 <code>https://api.moonshot.ai/v1</code>，其账号、密钥和余额与国内站独立。</p><p>官方参考：<a href=\"https://www.kimi.com/help/kimi-api/api-free-trial\">新人免费权益</a> · <a href=\"https://platform.kimi.com/docs/models\">模型列表</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-rate-limits\">速率限制</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-troubleshooting\">常见问题</a>。</p>"
       }
     ]
   },
@@ -566,24 +586,6 @@
     ]
   },
   {
-    "id": "api-baidu",
-    "group": "api",
-    "title": "百度文档解析 Unlimited-OCR",
-    "intro": "申请与配置 · 百度文档解析 Unlimited-OCR",
-    "sections": [
-      {
-        "id": "api-baidu-quota",
-        "title": "额度与使用说明",
-        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 当前限时免费额度为个人实名认证 200 页、企业实名认证 1000 页。剩余页数及有效期请在 OCR 控制台查看。</p></div><p><strong>用途</strong>：选择 Unlimited-OCR 提取图片、PDF 等文档中的文字和结构。进入批改设置后，选择大模型给作业评分。</p>"
-      },
-      {
-        "id": "api-baidu-1",
-        "title": "申请凭据并保存",
-        "body": "<ol><li>注册或登录<a href=\"https://console.bce.baidu.com/ai-engine/ocr/overview/index\">百度智能云</a>，完成个人或企业实名认证。</li><li>进入 <strong>OCR 控制台</strong>，开通 <strong>文档解析（Unlimited-OCR）</strong>，在资源列表查看免费页数。</li><li>进入 <strong>应用列表 → 创建应用</strong>，勾选文档解析接口权限。</li><li>在应用列表复制该应用的 <strong>API Key</strong> 和 <strong>Secret Key</strong>。</li><li>回到 SmarTAI「模型与 BYOK」，找到 <strong>百度文档解析（Unlimited-OCR）</strong>，将 <strong>API Key</strong> 和 <strong>Secret Key</strong> 分别填入同名字段，点击「保存凭据」。</li></ol><p>保存后可点击<strong>验证 API Key / Secret Key</strong>检查凭据；实际识别时再在任务中选择百度 OCR。凭据验证不提交文件，实际 OCR 调用会消耗页数，失败调用也可能消耗免费资源。</p><p>官方参考：<a href=\"https://ai.baidu.com/ai-doc/OCR/dk3iqnq51\">新手操作指引</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fmr1p39gb\">Unlimited-OCR 说明</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fk3h7xu7h\">免费资源规则</a>。</p>"
-      }
-    ]
-  },
-  {
     "id": "api-tencent",
     "group": "api",
     "title": "腾讯混元 / TokenHub",
@@ -602,7 +604,7 @@
       {
         "id": "api-tencent-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>腾讯混元（TokenHub）</strong></td></tr><tr><td>模型名称</td><td><code>hy3</code>：文字；<code>hy-vision-2.0-instruct</code>：文字、图片。任选一个。</td></tr><tr><td>API key</td><td>广州地域创建的 TokenHub 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://tokenhub.tencentmaas.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p><strong>模型区别：</strong> <code>hy3</code> 是通用文字推理模型；<code>hy-vision-2.0-instruct</code> 是视觉理解模型，支持图片内容识别、OCR 和图表理解。需要识别图片时请选择后者。</p></div><p>官方参考：<a href=\"https://cloud.tencent.com/document/product/1823/130058\">快速入门</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130051\">模型列表</a> · <a href=\"https://cloud.tencent.com/document/product/1823/136956\">图片理解</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130053/\">新人额度规则</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>腾讯混元（TokenHub）</strong></td></tr><tr><td>模型名称</td><td><code>hy4-flash</code> 或 <code>hy4</code>，均可处理文字和图片。</td></tr><tr><td>API key</td><td>广州地域创建的 TokenHub 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://tokenhub.tencentmaas.com/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><div class=\"note\"><p>此前使用 <code>hy3</code> 或 <code>hy-vision-2.0-instruct</code> 的老师，请在 2026 年 12 月 30 日前换成新型号。<a href=\"https://cloud.tencent.com/announce/detail/2602\">查看腾讯下线公告</a>。</p></div><p>官方参考：<a href=\"https://cloud.tencent.com/document/product/1823/130058\">快速入门</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130051\">模型列表</a> · <a href=\"https://cloud.tencent.com/document/product/1823/136956\">图片理解</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130053/\">新人额度规则</a>。</p>"
       }
     ]
   },
@@ -648,7 +650,25 @@
       {
         "id": "api-minimax-3",
         "title": "在 SmarTAI 中填写",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>MiniMax</strong></td></tr><tr><td>模型名称</td><td><code>MiniMax-M3</code> 或 <code>MiniMax-M3.1-Flash</code>，均可处理文字和图片；注意保留大小写。</td></tr><tr><td>API key</td><td>普通按量付费 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.minimax.cn/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>官方参考：<a href=\"https://platform.minimax.cn/docs/guides/quickstart-preparation\">申请与准备</a> · <a href=\"https://platform.minimax.cn/docs/faq/models\">模型列表</a> · <a href=\"https://platform.minimax.cn/docs/pricing/overview\">API 价格</a> · <a href=\"https://platform.minimax.cn/docs/faq/about-account\">账户说明</a>。</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">字段</th><th scope=\"col\">内容</th></tr></thead><tbody><tr><td>服务商</td><td><strong>MiniMax</strong></td></tr><tr><td>模型名称</td><td><code>MiniMax-M4</code>、<code>MiniMax-M3.1-Flash</code> 或 <code>MiniMax-M3</code>，均可处理文字和图片。请保留大小写。</td></tr><tr><td>API key</td><td>普通按量付费 API 密钥。</td></tr><tr><td>API Base URL</td><td><code>https://api.minimax.cn/v1</code></td></tr><tr><td>API 协议</td><td>跟随厂商（OpenAI Chat Completions）。</td></tr></tbody></table></div><p>官方参考：<a href=\"https://platform.minimax.cn/docs/guides/quickstart-preparation\">申请与准备</a> · <a href=\"https://platform.minimax.cn/docs/faq/models\">模型列表</a> · <a href=\"https://platform.minimax.cn/docs/pricing/overview\">API 价格</a> · <a href=\"https://platform.minimax.cn/docs/faq/about-account\">账户说明</a>。</p>"
+      }
+    ]
+  },
+  {
+    "id": "api-baidu",
+    "group": "api",
+    "title": "百度文档解析 Unlimited-OCR",
+    "intro": "申请与配置 · 百度文档解析 Unlimited-OCR",
+    "sections": [
+      {
+        "id": "api-baidu-quota",
+        "title": "额度与使用说明",
+        "body": "<div class=\"note\"><p><strong>免费额度：</strong> 新用户完成实名认证后，可获每月 2,000 页。已有账号可按<a href=\"https://ai.baidu.com/support/news?action=detail&amp;id=3291\">百度的说明</a>申请升级。余量在 OCR 控制台查看。</p></div><p><strong>用途</strong>：选择 Unlimited-OCR 提取图片、PDF 等文档中的文字和结构。进入批改设置后，选择大模型给作业评分。</p>"
+      },
+      {
+        "id": "api-baidu-1",
+        "title": "申请凭据并保存",
+        "body": "<ol><li>注册或登录<a href=\"https://console.bce.baidu.com/ai-engine/ocr/overview/index\">百度智能云</a>，完成个人或企业实名认证。</li><li>进入 <strong>OCR 控制台</strong>，开通 <strong>文档解析（Unlimited-OCR）</strong>，在资源列表查看免费页数。</li><li>进入 <strong>应用列表 → 创建应用</strong>，勾选文档解析接口权限。</li><li>在应用列表复制该应用的 <strong>API Key</strong> 和 <strong>Secret Key</strong>。</li><li>回到 SmarTAI「模型与 BYOK」，展开 <strong>百度 Unlimited-OCR</strong>，将 <strong>API Key</strong> 和 <strong>Secret Key</strong> 分别填入同名字段，点击「保存凭据」。</li></ol><p>保存后可点击<strong>验证 API Key / Secret Key</strong>检查凭据；实际识别时再在任务中选择百度 OCR。凭据验证不提交文件，实际 OCR 调用会消耗页数，失败调用也可能消耗免费资源。</p><p>官方参考：<a href=\"https://ai.baidu.com/ai-doc/OCR/dk3iqnq51\">新手操作指引</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fmr1p39gb\">Unlimited-OCR 说明</a> · <a href=\"https://ai.baidu.com/support/news?action=detail&amp;id=3291\">免费资源规则</a>。</p>"
       }
     ]
   },

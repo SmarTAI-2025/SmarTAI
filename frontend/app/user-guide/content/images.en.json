@@ -31,29 +31,32 @@
     "id": "04-byok",
     "chapter": "models",
     "src": "assets/captures/en/04-byok.jpg",
-    "caption": "Model configurations and Baidu document parsing credentials are managed separately.",
+    "caption": "Model presets are grouped by API key. Baidu OCR has its own credentials.",
     "afterSection": 1,
-    "width": 2800,
-    "height": 1732
+    "width": 2600,
+    "height": 888,
+    "alt": "Model presets are grouped by API key. Baidu OCR has its own credentials."
   },
   {
     "id": "04b-model-dialog",
     "chapter": "models",
     "src": "assets/captures/en/04b-model-dialog.jpg",
-    "caption": "When adding a model, enter the provider, model name, and API configuration.",
+    "caption": "Choose a provider, paste your API key, and save.",
     "afterSection": 0,
     "maxWidth": 560,
     "width": 1120,
-    "height": 1624
+    "height": 1148,
+    "alt": "Choose a provider, paste your API key, and save."
   },
   {
     "id": "04c-provider-links",
     "chapter": "models",
     "src": "assets/captures/en/04c-provider-links.jpg",
-    "caption": "Official provider links lead to key applications, usage, and documentation.",
+    "caption": "Use the links by each provider to get a key, check usage, or open its docs.",
     "afterSection": 2,
     "width": 2600,
-    "height": 342
+    "height": 432,
+    "alt": "Use the links by each provider to get a key, check usage, or open its docs."
   },
   {
     "id": "05-library",
@@ -150,10 +153,11 @@
     "id": "16-grading-setup",
     "chapter": "grading",
     "src": "assets/captures/en/16-grading-setup.jpg",
-    "caption": "Select grading models and configure score aggregation and weights.",
+    "caption": "Choose the primary model in the first row. Select “Add expert model” to add another row.",
     "afterSection": 0,
-    "width": 2800,
-    "height": 3194
+    "width": 2216,
+    "height": 1044,
+    "alt": "Choose the primary model in the first row. Select “Add expert model” to add another row."
   },
   {
     "id": "16b-grading-advanced",
@@ -277,18 +281,20 @@
     "id": "API1c-add",
     "chapter": "api-smartai",
     "src": "assets/captures/en/API1c-add.jpg",
-    "caption": "Select “Add configuration” at the top right of the configuration page.",
+    "caption": "In “Models & BYOK,” select “Add API key” at the top right.",
     "afterSection": 1,
-    "width": 2800,
-    "height": 1732
+    "width": 2600,
+    "height": 168,
+    "alt": "In “Models & BYOK,” select “Add API key” at the top right."
   },
   {
     "id": "API3-real",
     "chapter": "api-smartai",
     "src": "assets/captures/en/API3-real.jpg",
-    "caption": "The outlines identify the text-connectivity and image-capability test controls on the model configuration.",
+    "caption": "The outlines mark the text and image tests for this preset.",
     "afterSection": 3,
-    "width": 2600,
-    "height": 532
+    "width": 2532,
+    "height": 390,
+    "alt": "The outlines mark the text and image tests for this preset."
   }
 ]
