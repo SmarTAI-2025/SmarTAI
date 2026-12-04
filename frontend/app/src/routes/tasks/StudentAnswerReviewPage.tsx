@@ -107,7 +107,7 @@ function StudentAnswerReviewForm() {
   const identityMutation = useUpdateStudentIdentity();
   const [drafts, setDrafts] = useState<Record<string, AnswerDraft>>({});
   const [editingQuestionIds, setEditingQuestionIds] = useState<Set<string>>(new Set());
-  const [pendingAnswer, setPendingAnswer] = useState<{ id: string; action: "save" | "assignment" | "confirm" } | null>(null);
+  const [pendingAnswer, setPendingAnswer] = useState<{ id: string; action: "save" | "reassign" | "confirm" } | null>(null);
   const savingQuestionId = pendingAnswer?.id ?? null;
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
   const [assignmentDirtyIds, setAssignmentDirtyIds] = useState<Set<string>>(new Set());
@@ -404,7 +404,7 @@ function StudentAnswerReviewForm() {
     const answer = answers.get(question.id);
     if (!answer?.answer_id) throw new Error("answer_missing");
     mutationLock.current = true;
-    setPendingAnswer({ id: question.id, action: "assignment" });
+    setPendingAnswer({ id: question.id, action: "reassign" });
     try {
       const result = await answerMutation.mutateAsync({ taskId, studentId: student.stu_id,
         qId: answer.q_id, answerId: answer.answer_id, targetQId,
