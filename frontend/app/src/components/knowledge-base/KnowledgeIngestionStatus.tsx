@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Pause, Play, RefreshCw, RotateCcw } from "lucide-react";
 import { getJSON, postJSON, postMultipart } from "@/api/client";
 import type { KnowledgeIngestionSummary } from "@/types/personalKnowledge";
 import { backgroundErrorTitle, userFacingError } from "@/lib/taskActionGuards";
 import { useFrontierWorkspace } from "@/lib/frontierContext";
 import { listStageProviders } from "@/api/experts";
-import { modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
+import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import type { ExpertConfig } from "@/types";
 import { useWorkflowTimeouts } from "@/providers/WorkflowTimeouts";
 import { isWorkflowTimeout, workflowTimeoutNote } from "@/lib/workflowTimeouts";
@@ -38,6 +38,8 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const [experts, setExperts] = useState<ExpertConfig[]>([]);
   const [modelError, setModelError] = useState(false);
   const [routeId, setRouteId] = useState("");
+  const [applyingModel, setApplyingModel] = useState(false);
+  const modelSelectId = useId();
   const identity = useRef(documentId);
   identity.current = documentId;
   useEffect(() => { setCoverage(null); setError(false); }, [documentId, ingestion?.id, ingestion?.processed_pages, ingestion?.status]);
@@ -52,7 +54,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
     let cancelled = false;
     setModelError(false);
     void listStageProviders().then((items) => {
-      if (!cancelled) setExperts(sortByProvider(items.filter((item) => item.enabled)));
+      if (!cancelled) setExperts(items);
     }).catch(() => { if (!cancelled) setModelError(true); });
     return () => { cancelled = true; };
   }, [frontier, expanded, canRetry, documentId]);
@@ -88,7 +90,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
     finally { if (identity.current === documentId) setBusy(false); }
   }
   async function command(action: "resume" | "cancel" | "retry-failed") {
-    if (!documentId) return;
+    if (!documentId || (action === "retry-failed" && applyingModel)) return;
     setBusy(true); setError(false);
     try {
       const path = `/knowledge/documents/${documentId}/${action}`;
@@ -117,15 +119,13 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
         {coverage?.pages.filter((page) => !["searchable", "searchable_with_warning", "blank_confirmed"].includes(page.state)).map((page) => <p key={page.page_number}>{page.page_number}: {pageStateLabel(page.state, zh)}{page.error_code ? ` · ${backgroundErrorTitle(page.error_code, zh ? "zh-CN" : "en-US")}` : ""}</p>)}
       </div>
       {error ? <p role="alert">{zh ? "暂时无法更新状态" : "Unable to update status"}</p> : null}
-      {canRetry ? <label className="block space-y-1">
-        <span>{zh ? "重试模型" : "Retry model"}</span>
-        <select className="h-8 w-full min-w-0 rounded-md border bg-background px-2 text-xs disabled:opacity-50" value={routeId} disabled={busy} onChange={(event) => setRouteId(event.target.value)}>
-          <option value="">{zh ? "当前默认模型" : "Current default model"}</option>
-          {experts.map((expert) => <option key={expert.provider_id} value={expert.provider_id}>{modelDisplayName(expert)}{expert.provider_kind === "ocr" ? " · OCR" : ""}</option>)}
-        </select>
-        <span className="block text-muted-foreground">{zh ? "仅处理缺页，保留已成功页面。" : "Only gaps are retried; successful pages are kept."}</span>
+      {expanded && canRetry ? <div className="space-y-1">
+        <StageProviderSelect key={documentId} allowByok allowEmpty id={modelSelectId} locale={zh ? "zh-CN" : "en-US"}
+          label={zh ? "重试模型" : "Retry model"} placeholder={zh ? "当前默认模型" : "Current default model"}
+          hint={zh ? "仅处理缺页，保留已成功页面。" : "Only gaps are retried; successful pages are kept."}
+          experts={experts} value={routeId} disabled={busy} onChange={setRouteId} onApplyingChange={setApplyingModel} />
         {modelError ? <span role="alert">{zh ? "模型列表暂不可用，请重新展开。" : "Model list unavailable. Reopen to refresh."}</span> : null}
-      </label> : null}
+      </div> : null}
       {!active && !!summary.failed_pages ? <label className="flex items-start gap-2">
         <input type="checkbox" checked={resubmitUncertain} disabled={busy} onChange={(event) => setResubmitUncertain(event.target.checked)} />
         <span>{zh ? "同时重试请求状态不明的页面（可能重复计费）" : "Also retry pages with unknown request status (may incur duplicate charges)"}</span>
@@ -133,7 +133,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
       <div className="flex flex-wrap gap-2">
         <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void load()} title={zh ? "刷新状态" : "Refresh status"} aria-label={zh ? "刷新状态" : "Refresh status"}><RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "刷新状态" : "Refresh status"}</span></button>
         {active || paused ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void command(paused ? "resume" : "cancel")} title={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")} aria-label={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}>{paused ? <Play aria-hidden="true" className="h-4 w-4 shrink-0" /> : <Pause aria-hidden="true" className="h-4 w-4 shrink-0" />}<span>{paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}</span></button> : null}
-        {canRetry ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void command("retry-failed")} title={zh ? "重试缺页" : "Retry gaps"} aria-label={zh ? "重试缺页" : "Retry gaps"}><RotateCcw aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "重试缺页" : "Retry gaps"}</span></button> : null}
+        {canRetry ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy || applyingModel} onClick={() => void command("retry-failed")} title={zh ? "重试缺页" : "Retry gaps"} aria-label={zh ? "重试缺页" : "Retry gaps"}><RotateCcw aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "重试缺页" : "Retry gaps"}</span></button> : null}
         {coverage?.next_offset != null ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void load(coverage.next_offset!)} title={zh ? "下一批页" : "Next pages"} aria-label={zh ? "下一批页" : "Next pages"}><ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "下一批页" : "Next pages"}</span></button> : null}
       </div>
     </div>

@@ -134,8 +134,9 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
   const selected = experts.find(e => e.provider_id === value);
   const presets = experts.filter(e => e.enabled && !excludedProviderIds.includes(e.provider_id)
     && (!e.byok_connection_id || e.byok_saved_preset !== false));
+  const defaultMode = presets.length || !connections.length ? "preset" : "key";
   const [draft,setDraft] = useState<Selection>(() => selected ? initialSelection(selected)
-    : {...initialSelection(), mode:presets.length || !connections.length ? "preset" : "key"});
+    : {...initialSelection(), mode:defaultMode});
   const [error,setError] = useState<string|null>(null);
   const [saving,setSaving] = useState(false);
   const version = useRef(0);
@@ -155,6 +156,10 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     changed.current = false;
     setDraft(initialSelection(selected)); setSaving(false); setError(null); pending.current?.(false);
   },[value, selected?.provider_id]);
+  useEffect(() => {
+    if (value || changed.current) return;
+    setDraft(current => current.mode === defaultMode ? current : { ...initialSelection(), mode: defaultMode });
+  }, [value, defaultMode]);
   const bind = useBindByokModel();
   const refresh = useRefreshByokConnection();
   const connection = connections.find(c => c.id === draft.connectionId);

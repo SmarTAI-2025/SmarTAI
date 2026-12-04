@@ -409,7 +409,7 @@ export function ExpertsPage() {
 
       {recovery && returnTo ? <div className="mb-5 rounded-lg border bg-card p-4">
         <p className="mb-3 text-sm">{zh ? "验证或选择模型后，返回上传页面并主动点击原有下一步识别。暂存的文件和填写内容会恢复。" : "After verifying or choosing a model, return and click the original recognition action. Saved files and fields will be restored."}</p>
-        <StageProviderSelect allowByok onApplyingChange={setApplyingReturnModel} id="recovery-model" label={zh ? "继续识别所用模型" : "Model for continuing"} experts={allExperts.filter(e => e.enabled)} hint={zh ? "保留最新选择，返回后不自动识别。" : "Keeps your latest selection; no automatic recognition."} locale={locale} value={returnModel} onChange={chooseReturnModel} disabled={controlsPending} />
+        <StageProviderSelect allowByok onApplyingChange={setApplyingReturnModel} id="recovery-model" label={zh ? "继续识别所用模型" : "Model for continuing"} experts={allExperts} hint={zh ? "保留最新选择，返回后不自动识别。" : "Keeps your latest selection; no automatic recognition."} locale={locale} value={returnModel} onChange={chooseReturnModel} disabled={controlsPending} />
       </div> : null}
       <section
         aria-label={zh ? "模型配置概览" : "Model configuration overview"}

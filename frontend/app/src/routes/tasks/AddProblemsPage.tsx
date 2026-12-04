@@ -1,3 +1,4 @@
+import { enabledStageProviders } from "@/lib/modelPresentation";
 import { canSaveSourceToLibrary, IMAGE_SOURCE_EXTENSIONS, librarySourceFormatHint, MAX_SOURCE_UPLOAD_BYTES, sourceUploadExtensions, sourceUploadFormatHint, sourceUploadValidationError } from "@/lib/sourceUploadPolicy";
 import { ManualReviewButton } from "@/components/tasks/ManualReviewButton";
 import { DemoSourceUpload } from "@/components/tasks/DemoSourceUpload";
@@ -115,7 +116,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
 
   const activeSources = sources.filter((source) => source.role === activeRole);
   const configuredSources = sources.filter(sourceHasValue);
-  const enabledExperts = (expertsQuery.data ?? []).filter((expert) => expert.enabled);
+  const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");
   const [applyingModel, setApplyingModel] = useState(false);
   const isBusy = applyingModel || preflight.isPending || startPreparation.isPending;
   const hasExistingProblems = Boolean(taskQuery.data?.problem_file_name || taskQuery.data?.problem_count);
@@ -130,7 +131,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
 
   useEffect(() => {
     if (expertsQuery.isLoading || expertsQuery.isError) return;
-    const enabled = (expertsQuery.data ?? []).filter((expert) => expert.enabled);
+    const enabled = enabledStageProviders(expertsQuery.data, "recognition");
     const defaultProvider = taskQuery.data?.question_recognition_provider_id
       ?? enabled.find((expert) => expert.is_default)?.provider_id
       ?? enabled[0]?.provider_id

@@ -1,3 +1,4 @@
+import { enabledStageProviders } from "@/lib/modelPresentation";
 import { isTaskAwaitingGrading, isTaskPaused } from "@/lib/taskFlow";
 import { TASK_ACTION_KEYS, TASK_STAGE_KEYS } from "@/lib/taskPresentation";
 import { HANDWRITTEN_FIXTURE, QUESTION_FIXTURE, SUBMISSION_FIXTURE, DEMO_SCORE_POLICY, fixtureFile } from "@/lib/frontierFixtures";
@@ -1151,7 +1152,7 @@ function TaskLinks({ taskId, status, locale }: { taskId: string; status?: TaskSt
 
 async function demoRecognitionProvider(taskId: string) {
   const setup = await getGradingSetup(taskId);
-  const enabled = setup.available_experts.filter((provider) => provider.enabled);
+  const enabled = enabledStageProviders(setup.available_experts, "recognition");
   const preferred = setup.grading_setup?.primary_provider_id ?? setup.suggested_setup?.primary_provider_id;
   const selected = enabled.find((provider) => provider.provider_id === preferred) ?? enabled[0];
   if (!selected) throw new Error("No enabled provider is available for this demo session.");

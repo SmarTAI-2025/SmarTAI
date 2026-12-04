@@ -37,7 +37,7 @@ import { SmartCatalogField } from "@/components/new-task/SmartCatalogField";
 import { usePageDraft } from "@/hooks/usePageDraft";
 import { metadataDraftCodec } from "@/lib/taskPageDrafts";
 import { useI18n } from "@/i18n/I18nProvider";
-import { modelDisplayName } from "@/lib/modelPresentation";
+import { enabledStageProviders, modelDisplayName } from "@/lib/modelPresentation";
 import { buildSemesterOptions, formatSemesterLabel, getCurrentSemesterId } from "@/lib/semesters";
 import type { Course, TaskMetadataPatch, TaskTag } from "@/types";
 
@@ -105,7 +105,7 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
   const reachableStep = isEditing
     ? Math.max(returnReachableStep, (taskQuery.data?.problem_count ?? 0) > 0 ? 2 : 0)
     : 0;
-  const enabledExperts = (expertsQuery.data ?? []).filter((expert) => expert.enabled);
+  const enabledExperts = enabledStageProviders(expertsQuery.data, "llm");
   const courseQueryIsCurrent = debouncedCourseDraft.trim() === courseDraft.trim();
   const tagQueryIsCurrent = debouncedTagDraft.trim() === tagDraft.trim();
   const isSaving = createTask.isPending || updateTask.isPending || draft.protection.formalPending;

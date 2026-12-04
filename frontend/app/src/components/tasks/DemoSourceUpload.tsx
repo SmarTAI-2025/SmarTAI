@@ -1,3 +1,4 @@
+import { enabledStageProviders } from "@/lib/modelPresentation";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { FileCheck2, LoaderCircle } from "lucide-react";
@@ -65,7 +66,7 @@ export function DemoSourceUpload({ stage }: { stage: "questions" | "submissions"
     try {
       const latest = await step(() => getTask(taskId));
       const setup = await step(() => getGradingSetup(taskId));
-      const enabled = setup.available_experts.filter(item => item.enabled);
+      const enabled = enabledStageProviders(setup.available_experts, "recognition");
       const preferred = setup.grading_setup?.primary_provider_id ?? setup.suggested_setup?.primary_provider_id;
       const provider = enabled.find(item => item.provider_id === preferred) ?? enabled[0];
       if (!provider) throw new Error("no_provider_configured");

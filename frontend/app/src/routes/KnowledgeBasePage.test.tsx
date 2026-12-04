@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 const stageProviders: ExpertConfig[] = [
   { provider_id: "library-vision", provider_type: "openai", model: "fixture-vision", display_name: "Library vision", enabled: true, supports_vision: true, max_concurrent: 1, rpm: 0 },
-  { provider_id: "library-text", provider_type: "openai", model: "fixture-text", display_name: "Text only", enabled: true, supports_vision: false, max_concurrent: 1, rpm: 0 },
+  { provider_id: "library-text", provider_type: "openai", model: "fixture-text", display_name: "Previous rejection", enabled: true, supports_vision: false, max_concurrent: 1, rpm: 0 },
   { provider_id: "disabled-vision", provider_type: "openai", model: "fixture-disabled", display_name: "Disabled vision", enabled: false, supports_vision: true, max_concurrent: 1, rpm: 0 },
 ];
 
@@ -108,23 +108,23 @@ describe("KnowledgeBasePage storage quota", () => {
     expect(within(dialog).getByText("chapter.md")).toBeInTheDocument();
   });
 
-  it("offers usable recognition models and preserves the chosen model after an image upload failure", async () => {
+  it("offers models despite historical image rejection and retains the selection after upload failure", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><KnowledgeBasePage /></MemoryRouter>);
     await user.click(screen.getByRole("button", { name: "上传资料" }));
     const dialog = screen.getByRole("dialog", { name: "上传资料" });
     const model = within(dialog).getByRole("combobox", { name: "视觉/OCR 模型" });
     expect(within(model).getAllByRole("option").map(option => (option as HTMLOptionElement).value))
-      .toEqual(["", "library-vision"]);
-    await user.selectOptions(model, "library-vision");
+      .toEqual(["", "library-vision", "library-text"]);
+    await user.selectOptions(model, "library-text");
     const file = new File(["image fixture"], "lecture.png", { type: "image/png" });
     await user.upload(within(dialog).getByLabelText(/选择一份资料文件/), file);
     mocks.uploadCourseMaterial.mockRejectedValueOnce(new APIError(503, "Retry later"));
     await user.click(within(dialog).getByRole("button", { name: "上传资料" }));
     await waitFor(() => expect(mocks.uploadCourseMaterial).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ file, nativeOnly: false, recognitionRouteId: "library-vision" }),
+      expect.objectContaining({ file, nativeOnly: false, recognitionRouteId: "library-text" }),
     ));
-    expect(model).toHaveValue("library-vision");
+    expect(model).toHaveValue("library-text");
     expect(within(dialog).getByText("lecture.png")).toBeInTheDocument();
     expect(within(dialog).getByRole("alert")).toBeInTheDocument();
   });

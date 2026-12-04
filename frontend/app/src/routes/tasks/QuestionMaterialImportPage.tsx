@@ -1,3 +1,4 @@
+import { enabledStageProviders } from "@/lib/modelPresentation";
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { canSaveSourceToLibrary, librarySourceFormatHint, MAX_SOURCE_UPLOAD_BYTES, sourceUploadExtensions, sourceUploadFormatHint, sourceUploadValidationError } from "@/lib/sourceUploadPolicy";
 import { userFacingError } from "@/lib/taskActionGuards";
@@ -107,7 +108,7 @@ function QuestionMaterialImportPageForm() {
     sourceMode === "library" && taskQuery.isSuccess,
   );
   const enabledExperts = useMemo(
-    () => (expertsQuery.data ?? []).filter((expert) => expert.enabled),
+    () => enabledStageProviders(expertsQuery.data, "llm"),
     [expertsQuery.data],
   );
 

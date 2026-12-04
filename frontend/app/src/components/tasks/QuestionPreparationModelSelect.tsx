@@ -3,7 +3,7 @@ import { getAPIErrorCode } from "@/api/client";
 import { ByokModelSelect } from "@/components/models/ByokModelSelect";
 import { useByokConnections } from "@/api/hooks/byok";
 import { useStageProviders } from "@/api/hooks/experts";
-import { modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
+import { enabledStageProviders, modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
 
 const MODEL_ERRORS = new Set([
   "no_provider_configured", "recognition_provider_not_enabled", "provider_not_enabled",
@@ -20,7 +20,7 @@ export function QuestionPreparationModelSelect({ locale, value, onChange, disabl
   const providers = useStageProviders();
   const connections = useByokConnections().data?.filter((connection) => connection.enabled !== false);
   const zh = locale === "zh-CN";
-  const models = sortByProvider((providers.data ?? []).filter(model => model.enabled && model.provider_kind !== "ocr"));
+  const models = sortByProvider(enabledStageProviders(providers.data, "llm"));
   const selected = (value?.startsWith("ocr:") ? null : value) || models.find(model => model.is_default)?.provider_id || "";
   return <div className="flex min-w-0 flex-wrap items-center gap-2" id="question-model-control">
     {connections?.length ? <div className="grid w-full min-w-0 gap-2">
