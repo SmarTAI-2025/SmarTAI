@@ -7,13 +7,15 @@ const ocr = { provider_id: "ocr:fixture", model: "OCR", provider_type: "baidu_un
   provider_kind: "ocr", enabled: true, max_concurrent: 1, rpm: 0 };
 const material = { material_id: "material", document_id: "doc", filename: "Algebra.txt", category: "textbook",
   labels: [], parse_status: "ready", size_bytes: 20, updated_at: 1, created_at: 1, task_reference_count: 0 };
+const partial = { id: "run", status: "partial", total_pages: 3, processed_pages: 3, searchable_pages: 2, failed_pages: 1 };
 
 for (const [account, withKey, width] of [["shared only", false, 1440], ["shared and BYOK", true, 390]] as const) {
-  test(`library uses the selected shared model for search and upload (${account})`, async ({ page }) => {
+  test(`library model selection for search, upload and retry (${account})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     const searches: unknown[] = [];
+    const retries: string[] = [];
     let uploadBody = "";
     let releaseModels!: () => void;
     const modelsReady = new Promise<void>(resolve => { releaseModels = resolve; });
@@ -37,7 +39,7 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
         uploadBody = request.postDataBuffer()?.toString() ?? "";
         return json({ ...material, created: true });
       }
-      if (path === "/course-materials/") return json({ items: [material], total: 1,
+      if (path === "/course-materials/") return json({ items: [{ ...material, parse_status: "partial", ingestion: partial }], total: 1,
         summary: { materials: 1, parsed: 1, groups: 0, referenced: 0 } });
       if (path === "/knowledge/storage/usage") return json({ used_bytes: 20, limit_bytes: 10000, available_bytes: 9980,
         available_document_bytes: 9980, reserved_bytes: 0, retrying_cleanup_bytes: 0, cleanup_pending_bytes: 0 });
@@ -46,6 +48,12 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
         return json({ matches: [], query_plan: { status: "rewritten", provider_calls: 1 } });
       }
       if (path === "/knowledge/activity") return json({ items: [], total: 0, active_count: 0 });
+      if (path === "/knowledge/documents/doc/coverage") return json({ summary: partial,
+        pages: [{ page_number: 3, state: "failed" }], next_offset: null });
+      if (path === "/knowledge/documents/doc/retry-failed") {
+        retries.push(request.postDataBuffer()?.toString() ?? "");
+        return json({ status: "queued" });
+      }
       throw new Error("Unexpected route " + path);
     });
     await page.goto("/knowledge-base");
@@ -73,6 +81,22 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
     await dialog.getByRole("button", { name: "Upload", exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(uploadBody).toContain('name="recognition_route_id"\r\n\r\n' + shared.provider_id);
+    if (withKey) {
+      const details = page.getByRole("row", { name: /Algebra\.txt/ }).locator("details");
+      await details.locator("summary").click();
+      const retry = details.getByRole("button", { name: "Retry gaps" });
+      await expect(retry).toBeEnabled();
+      const mode = details.getByLabel("Select by");
+      await mode.selectOption("key");
+      await expect(retry).toBeDisabled();
+      await mode.selectOption("preset");
+      await expect(details.getByLabel("Preset name").locator("option:checked")).toHaveText("Current default model");
+      await expect(retry).toBeEnabled();
+      expect(retries).toHaveLength(0);
+      await retry.click();
+      await expect.poll(() => retries.length).toBe(1);
+      expect(retries[0]).not.toContain("recognition_route_id");
+    }
     expect(errors).toEqual([]);
   });
 }

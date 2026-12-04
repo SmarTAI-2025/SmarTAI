@@ -44,6 +44,24 @@ const experts: ExpertConfig[] = [
 ];
 
 describe("StageProviderSelect", () => {
+  it.each([true, false])("applies the empty preset on return only when it is a valid choice (allowEmpty=%s)", async (allowEmpty) => {
+    const onChange = vi.fn();
+    const onApplyingChange = vi.fn();
+    render(<StageProviderSelect id="retry" label="Retry model" hint="" locale="en-US" allowByok
+      experts={experts} value="provider-default" allowEmpty={allowEmpty}
+      onChange={onChange} onApplyingChange={onApplyingChange} />);
+    const mode = screen.getByLabelText("Select by");
+    await userEvent.selectOptions(mode, "key");
+    await userEvent.selectOptions(screen.getByLabelText("Key name"), "personal");
+    expect(onApplyingChange).toHaveBeenLastCalledWith(true);
+    expect(onChange).not.toHaveBeenCalled();
+    await userEvent.selectOptions(mode, "preset");
+    expect(screen.getByLabelText("Preset name")).toHaveValue("");
+    expect(onApplyingChange).toHaveBeenLastCalledWith(!allowEmpty);
+    if (allowEmpty) expect(onChange).toHaveBeenCalledExactlyOnceWith("");
+    else expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("preserves a teacher's in-progress key selection when the shared model list arrives", async () => {
     const props = { id: "picker", label: "Model", hint: "", locale: "en-US" as const,
       value: "", allowByok: true, onChange: vi.fn() };
