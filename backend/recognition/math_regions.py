@@ -41,6 +41,26 @@ def interval(text, quote):
     return None
 
 
+def review_intervals(text, quote):
+    """Locate the same source math after the answer parser changes display layout."""
+    def signature(body):
+        return [t.key if t.key != "<opaque>" else body[t.start:t.end]
+                for t in tokens(body) if t.key != r"\displaystyle"]
+    wanted = signature(quote)
+    code = list(_CODE.finditer(text))
+    result = []
+    for match in _MATH.finditer(text):
+        if any(c.start() < match.end() and match.start() < c.end() for c in code):
+            continue
+        body = match[match.lastindex]
+        if quote in body:
+            start = match.start(match.lastindex)
+            result.extend((start + m.start(), start + m.end()) for m in re.finditer(re.escape(quote), body))
+        elif len(body) <= 1800 and signature(body) == wanted:
+            result.append(match.span(match.lastindex))
+    return result
+
+
 # OCR can render a deletion as either text or struck-out TeX. Never use
 # the contents of such a mark as an anchor or as replacement material.
 _OPAQUE = re.compile(
@@ -192,6 +212,83 @@ def math_edits(quote, reading):
     ):
         return None
     return edits
+
+
+def _review_atoms(text):
+    """Align script positions even when one reading has a braced, multi-token value."""
+    atoms = tokens(text)
+    result = []
+    i = 0
+    while i < len(atoms):
+        atom = atoms[i]
+        i += 1
+        if atom.key not in {"^", "_"} or i == len(atoms):
+            result.append(atom)
+            continue
+        start = i
+        i += 1
+        if atoms[start].key == "{":
+            depth = 1
+            while i < len(atoms) and depth:
+                depth += (atoms[i].key == "{") - (atoms[i].key == "}")
+                i += 1
+            if depth:
+                return []
+        result.append(Token(atom.key, atoms[start].start, atoms[i - 1].end))
+    return result
+
+
+def tentative_fills(quote, reading):
+    """Project actual crop glyphs only into explicit holes, without approving the result."""
+    def hole(value):
+        inner = value[1:-1] if value.startswith("{") and value.endswith("}") else value
+        return balanced(value) and re.fullmatch(
+            r"(?:\\text\s*\{\[(?:unclear|illegible|unreadable)\]\}|\[(?:unclear|illegible|unreadable)\])",
+            inner, re.I)
+
+    edits = []
+    body = crop_body(reading)
+    if not body:
+        return edits
+    source, local = _review_atoms(quote), _review_atoms(body)
+    a, b = [t.key for t in source], [t.key for t in local]
+    for block in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        if block.size < 3:
+            continue
+        context = a[block.a:block.a + block.size]
+        if any(i != block.a and a[i:i + block.size] == context for i in range(len(a) - block.size + 1)):
+            continue
+        starts = [j for j in range(len(b) - block.size + 1) if b[j:j + block.size] == context]
+        for offset in range(1, block.size - 1):
+            x, y = block.a + offset, block.b + offset
+            slot, seen = source[x], local[y]
+            if slot.key not in {"_", "^"} or not hole(quote[slot.start:slot.end]):
+                continue
+            # A repeated base/slot can refer to distinct terms. Demand a unique
+            # shared context, or the same literal value at every possible match.
+            values = {body[local[j+offset].start:local[j+offset].end] for j in starts}
+            if len(values) != 1:
+                continue
+            value = body[seen.start:seen.end]
+            # Only literal, bounded TeX math. Never introduce a deletion, an
+            # instruction, another placeholder, or a clipped expression.
+            if (len(value) <= 80 and re.fullmatch(r"(?:[a-zA-Z0-9{}+*/(). \t-]|\\(?:log|ln|sqrt|frac|pi|omega|alpha|beta)\b)+", value)
+                    and balanced(value)):
+                # Unbraced control words must not absorb the next source letter.
+                argument = value if value.startswith("{") else "{" + value + "}"
+                edits.append(Edit(slot.start, slot.end, argument))
+    # The ordinary literal alignment can recover an isolated glyph even when
+    # surrounding script shapes repeat. Do not accept edits that span operands.
+    script_slots = [t for t in source if t.key in {"_", "^"}]
+    for edit in math_edits(quote, reading) or ():
+        if not hole(quote[edit.start:edit.end]) or not re.fullmatch(r"\d{1,8}|[a-zA-Z]", edit.replacement):
+            continue
+        slot = next((t for t in script_slots if t.start < edit.end and edit.start < t.end), None)
+        if slot is None:
+            edits.append(edit)
+        elif hole(quote[slot.start:slot.end]) and not any(e.start == slot.start for e in edits):
+            edits.append(Edit(slot.start, slot.end, "{" + edit.replacement + "}"))
+    return sorted(edits, key=lambda edit: edit.start)
 
 
 def _aligned_reading(quote, raw):

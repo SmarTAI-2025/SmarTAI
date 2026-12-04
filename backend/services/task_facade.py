@@ -3594,6 +3594,7 @@ async def run_task_submission_parsing(
             from backend.services.submission_output_spacing import output_spacing_questions, restore_output_lines
             output_targets = output_spacing_questions(questions, aliases)
             source_output_lines = {}
+            source_crop_readings = {}
             from backend.services.submission_program_literals import (
                 program_page_evidence, python_answer_targets, restore_program_literals,
             )
@@ -3963,6 +3964,8 @@ async def run_task_submission_parsing(
 
             async def on_saved_pages(raw, stored_file_id, pages):
                 source_id = source_contexts[(stored_file_id, raw.filename)]
+                for page in pages:
+                    source_crop_readings.setdefault(source_id, {})[page["page_number"]] = page.get("formula_crop_readings", {})
                 if output_targets:
                     source_output_lines.setdefault(source_id, {}).update(
                         {p["page_number"]: p["output_lines"] for p in pages if p.get("output_lines")})
@@ -4012,6 +4015,9 @@ async def run_task_submission_parsing(
                     await gather_work(*unit_tasks, return_exceptions=True)
                 result = merge_source_answer_units(values, source,
                     {q_id: problem_data[q_id] for q_id in problem_data if q_id in targets})
+                if source_crop_readings.get(source.source_id):
+                    from backend.services.submission_crop_review import apply_crop_readings
+                    apply_crop_readings(result.student, source_crop_readings[source.source_id])
                 if complete and source_output_lines.get(source.source_id):
                     restore_output_lines(result.student, source_output_lines[source.source_id], output_targets)
                 if complete and verified_program_pages.get(source.source_id):

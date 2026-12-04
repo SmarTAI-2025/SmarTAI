@@ -89,7 +89,7 @@ export function answerHasOptionalAdvice(answer?: StudentAnswerInfo): boolean {
   const confidence = confidenceValue(answer.recognition_confidence);
   return Boolean(answer.flag?.some(flag => ["authorship_uncertain", "external_annotation_present",
     "recognition_boundary_uncertain", "recognition_matching_advisory", "question_identifier_conflict",
-    "question_identifier_mismatch", "identifier_mismatch", "unclear_crossed_out_work", "crossed_out_text_unclear"].includes(flag)
+    "question_identifier_mismatch", "identifier_mismatch", "unclear_crossed_out_work", "crossed_out_text_unclear", "formula_crop_review"].includes(flag)
     || (flag.trim().toLowerCase() !== "recognition_uncertain" && isUnclearAnswerFlag(flag))))
     || confidenceNeedsAttention(confidence);
 

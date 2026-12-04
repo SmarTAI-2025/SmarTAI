@@ -26,8 +26,13 @@ def printed_formula_summary(pages):
     return summary
 
 
-def saved_page_evidence(page, *, output_targets=None, include_program_native=False):
+def saved_page_evidence(page, *, output_targets=None, include_program_native=False, submission_assembly=None):
     extra = {}
+    if submission_assembly is not None:
+        from backend.services.submission_crop_review import page_crop_readings
+        readings = page_crop_readings(submission_assembly, page)
+        if readings:
+            extra["formula_crop_readings"] = readings
     if include_program_native and getattr(page, "geometry_unit", None) == "points":
         extra["native_program_page"] = page.native_text
     if output_targets:
@@ -206,7 +211,8 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         for page in document.pages:
             if page.page_number in document.coverage.processed_pages:
                 pages[page.page_number] = page
-                ready.append(saved_page_evidence(page, output_targets=output_targets, include_program_native=include_program_native))
+                ready.append(saved_page_evidence(page, output_targets=output_targets, include_program_native=include_program_native,
+                    submission_assembly=run.assembly if scoped.purpose == "submissions" else None))
         if ready and on_pages is not None:
             # service.run has already persisted and verified these page results.
             # A page completion is deliberately not a question-boundary claim.
