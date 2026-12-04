@@ -6,7 +6,7 @@
     "sections": [
       {
         "title": "What you need for your first assignment",
-        "body": "<ul><li>Sign in with your <a href=\"#account\">teacher account</a> and check which models are enabled in <a href=\"#models\">Models &amp; BYOK</a>.</li><li>Prepare the questions. You can also supply reference answers, grading criteria and programming test cases.</li><li>Collect one submission per student. For programming assignments, collect one self-contained source file per student. Handwritten Python is also supported. You can upload the class set as one ZIP. Prepare a list of student IDs if you want to match by roster.</li></ul><p><a href=\"#upload-formats\">Upload formats at a glance</a> · <a href=\"#submissions-2\">roster example</a></p>"
+        "body": "<ul><li>Sign in with your <a href=\"#account\">teacher account</a> and check which models are enabled in <a href=\"#models\">Models &amp; BYOK</a>.</li><li>Prepare the questions. You can also supply reference answers, grading criteria and programming test cases.</li><li>Collect one submission per student. For questions that ask students to write a program, collect one self-contained source file per student. Handwritten Python is also supported. You can upload the class set as one ZIP. Prepare a list of student IDs if you want to match by roster.</li></ul><p><a href=\"#upload-formats\">Upload formats at a glance</a> · <a href=\"#submissions-2\">roster example</a></p><p class=\"secondary\">Last updated <time datetime=\"2026-12-04\">December 4, 2026</time></p>"
       },
       {
         "title": "Complete a grading cycle",
@@ -23,7 +23,7 @@
         "details": [
           {
             "title": "Image dimensions and Word content",
-            "body": "<p>Use images up to 8,192 pixels on the longest side and 16 million pixels in total. Use single-page TIFFs. Text-based Word files preserve ordinary paragraphs, tables, spaces, tabs and line breaks. If a question relies on equation objects, embedded figures or tracked changes, upload a PDF that preserves them.</p>"
+            "body": "<p>Use images up to 8,192 pixels on the longest side and 30 million pixels in total. Use single-page TIFFs. Text-based Word files preserve ordinary paragraphs, tables, spaces, tabs and line breaks. If a question relies on equation objects, embedded figures or tracked changes, upload a PDF that preserves them.</p>"
           },
           {
             "title": "When a Word document exceeds the reading limit",
@@ -79,11 +79,11 @@
   {
     "id": "models",
     "title": "Models & BYOK",
-    "intro": "BYOK means using your own model API configuration. Configure it once, then select it for different tasks and stages.",
+    "intro": "Use a free shared model or add your own API key (BYOK).",
     "sections": [
       {
         "title": "Add and enable a model",
-        "body": "<ol><li>Open the username menu in the upper-right corner → “Models &amp; BYOK” → “Add configuration.”</li><li>Select a provider and enter the model name and API key. The configuration name is optional.</li><li>Normally, keep the default API Base URL. For a relay service, use the URL and model ID from the relay provider’s documentation.</li><li>Save and enable the configuration, then select the model on the task page.</li></ol><p class=\"note\">Once saved and enabled, the model is available in your tasks. To try it first, use one of the optional tests below.</p>",
+        "body": "<ol><li>Open your username menu at the top right, then choose “Models &amp; BYOK” → “Add API key.”</li><li>Choose a provider and paste your key. The key name is optional. Keep the default API Base URL for the official API.</li><li>Once saved, open the key under “My API keys” and click “Add model preset.” Choose a model and reasoning effort, then click “Add preset.”</li></ol><p>In a task, you can choose a model directly from a key or pick a saved preset. Set a preset as your default if you use it often.</p><p class=\"note\">This page lists free shared models and shows how much allowance you have left and when it resets. Your allowance can reset daily, weekly, or monthly.</p>",
         "details": [
           {
             "title": "Base URL, protocol, and RPM",
@@ -93,11 +93,11 @@
       },
       {
         "title": "Test and manage configurations",
-        "body": "<p>“Verify (optional)” tests text connectivity; “Verify vision capability” tests image input. Requests are sent only after you confirm the test prompt, and tests may consume provider quota.</p><ul><li>If you see “Could not confirm this time,” open the reason and check the model name and image permissions before retrying.</li><li>When editing a configuration, leave API key blank to retain the existing key.</li><li>You can set a default, enable, disable, or delete configurations. Choose another default before disabling or deleting the current default model.</li><li>You can use different models for question recognition, submission recognition, and grading.</li></ul><p class=\"secondary\">You can select an enabled model in a task. To check your balance and usage, open “Usage” under the provider links at the bottom of the page.</p>"
+        "body": "<p>“Verify (optional)” tests text connectivity; “Verify vision capability” tests image input. Requests are sent only after you confirm the test prompt, and tests may consume provider quota.</p><ul><li>If you see “Could not confirm this time,” open the reason and check the model name and image permissions before retrying.</li><li>To replace a key, select “Edit key” under “My API keys.”</li><li>You can set a default, enable, disable, or delete configurations. Choose another default before disabling or deleting the current default model.</li><li>You can use different models for question recognition, submission recognition, and grading.</li></ul><p class=\"secondary\">You can select an enabled model in a task. To check your balance and usage, open “Usage” under the provider links at the bottom of the page.</p>"
       },
       {
-        "title": "Choosing and using LLM and OCR services",
-        "body": "<p>Large language models and OCR services serve different purposes: LLMs interpret questions, generate reference materials, and grade assignments. Image-capable LLMs can also recognize images, scans, and handwritten answers. OCR services extract text and structure from documents; grading after recognition still requires a grading model. Choose based on file type, recognition quality, and service quota, and check the recognized results.</p><p>For an LLM API, enter the provider, model name, API Key, and API base address in “Add model configuration.” For OCR, use the credential configuration area for that service. For example, Baidu document parsing has a separate API Key / Secret Key configuration area; credentials can be validated after saving. Service permissions and quotas are checked during actual OCR tasks.</p><p>Provider links cover Google, OpenAI, Anthropic, DeepSeek, Zhipu, Kimi, Qwen, Tencent TokenHub, Doubao, MiniMax, and Baidu OCR. Find the provider at the bottom of the page, click “Keys” to apply in its official console, then return to the relevant configuration area. Check model names under the provider’s “Documentation”; check free quota, balances, and billing under “Usage.” For relay services, use the Key, Base URL, and model ID supplied by the relay provider, and contact that provider first if there are problems.</p><p class=\"note\">Need field-by-field instructions or help applying for a key? See <a href=\"#api-smartai\">Model configuration steps</a>, <a href=\"#api-providers\">Application guides for 11 providers</a>, or <a href=\"#api-relay\">School and other relay APIs</a>.</p>"
+        "title": "When to use OCR",
+        "body": "<p>For scans, photos, or handwritten answers, choose a model that accepts images or use Baidu Document Parsing. Baidu extracts text and layout. Use a grading model to score answers and write feedback.</p><p>At the bottom of the page, use the provider links to get a key, check usage and billing, or look up model names. Baidu Document Parsing has separate fields for its API Key and Secret Key.</p><p class=\"note\">See <a href=\"#api-smartai\">model setup</a>, <a href=\"#api-providers\">provider guides</a>, or <a href=\"#api-relay\">school and other relay APIs</a>.</p>"
       }
     ],
     "group": "manual"
@@ -127,7 +127,7 @@
       },
       {
         "title": "Find a passage inside a file",
-        "body": "<p>Use the search box at the top of the Course library to find a file. To find a passage inside files, narrow the list to 20 files or fewer. Enter a keyword or question under “Search material content” and select the magnifying glass. Open a source reference in the results to see the passage in context.</p><p>“Local search” is the default. “Model-assisted” search sends only your query to a model and may incur a charge. Local results remain available if the assisted search fails. The same search is available in the task materials area of grading settings.</p>"
+        "body": "<p>Use the search box at the top of the Course library to find a file. To find a passage inside files, narrow the list to 20 files or fewer. Enter a keyword or question under “Search material content” and select the magnifying glass. Open a source reference in the results to see the passage in context.</p><p>Under “Search mode,” the default is “Local search.” To use model assistance, choose a model there. Only your query is sent to the model, and charges may apply. If model assistance fails, you can still view local results. The same search is available in the task materials area of grading settings.</p>"
       }
     ],
     "group": "manual"
@@ -169,11 +169,11 @@
       },
       {
         "title": "Set maximum scores and generation language",
-        "body": "<p>Under “Set question maximum scores,” enter a uniform value, or enable “Different maximum scores per question” and describe the scores by question number. For example: “Questions 1–3: 5 points each; Question 4: 15 points.”</p><p class=\"note\">Questions without an explicit setting or a matching rule temporarily default to 10 points, with a reminder to check. After recognition, verify maximum scores in question details. Model grading uses each question’s saved maximum score.</p><p>Choose Chinese or English as the generation language, select a “Question recognition model,” then click “Recognize and prepare question materials.” The chosen language is retained for material generation, supplementary generation, and retries. Changing the interface language does not overwrite it.</p>"
+        "body": "<p>Under “Set question maximum scores,” enter a uniform value, or enable “Different maximum scores per question” and describe the scores by question number. For example: “Questions 1–3: 5 points each; Question 4: 15 points.”</p><p class=\"note\">If you leave this blank, each question is worth 10 points. If you set points by question number, the page flags any question it could not match. Grading uses the maximum score saved in each question’s details.</p><p>Choose Chinese or English as the generation language, select a “Question recognition model,” then click “Recognize and prepare question materials.” The chosen language is retained for material generation, supplementary generation, and retries. Changing the interface language does not overwrite it.</p>"
       },
       {
         "title": "Track progress or take over midway",
-        "body": "<p>The progress page shows completion counts, percentages, and recognition activity. Waiting for capacity, waiting for a response, and retrying are shown separately. You can return to the workspace and check again later.</p><p>After a pause or failure, follow the prompts to retry or “Continue manually.” Manual takeover opens the original question matrix and retains recognized content and available originals. If the total number of questions is unknown, set the complete count first, then fill in each question.</p><p class=\"warning\">If pages are unread or questions are missing, retry those pages or use the original file to add the missing questions. If the previous request may have been billed, check the charge notice before retrying.</p>",
+        "body": "<p>The progress page shows completion counts, percentages, and recognition activity. Waiting for capacity, waiting for a response, and retrying are shown separately. You can return to the workspace and check again later.</p><p>After a pause or failure, follow the prompts to retry or “Continue manually.” Manual takeover opens the original question matrix and retains recognized content and available originals. If the total number of questions is unknown, set the complete count first, then fill in each question.</p><p class=\"warning\">If pages are unread or questions are missing, retry those pages or use the original file to add the missing questions. SmarTAI retries temporary network or model service errors and keeps the work already completed.</p>",
         "details": [
           {
             "title": "What manual review retains",
@@ -209,7 +209,7 @@
       },
       {
         "title": "Extra checks for programming questions",
-        "body": "<p>Check the sample correct code, execution mode, each test input, expected output, and explanation. Function-mode and standard-input-mode materials use their corresponding structures. Expand the cases and check each input against its expected output.</p><p>An empty string can be a valid test value and is different from a missing field. The page distinguishes “Public examples” from “Hidden tests.” Click “Edit” to change titles, inputs, expected outputs, explanations, and public/hidden types, or to add and remove cases. Then click “Save test cases.” Check source labels to distinguish generated content, uploaded content, and teacher confirmation status.</p>"
+        "body": "<p>First check whether the question asks students to write code or predict the output of code you provide. If student code will be run, open the test cases and check the reference code, execution mode, inputs, and expected outputs.</p><p>An empty string can be a valid test value and is different from a missing field. The page distinguishes “Public examples” from “Hidden tests.” Click “Edit” to change titles, inputs, expected outputs, explanations, and public/hidden types, or to add and remove cases. Then click “Save.” Check source labels to distinguish generated content, uploaded content, and teacher confirmation status.</p>"
       }
     ],
     "group": "manual"
@@ -221,7 +221,7 @@
     "sections": [
       {
         "title": "Organize and upload submissions",
-        "body": "<p><strong>Collect one self-contained source file per student.</strong> Python supports top-level functions and standard input/output programs. C11 and C++17 support complete programs that read standard input and write standard output. In a class ZIP, files with the same name can be placed in separate student folders. For handwritten Python, upload a clear image or scanned PDF, select a vision-capable model and check the transcribed indentation and symbols. If a program depends on other source files, combine it into one independently runnable file before submission.</p><p><strong>Written assignments.</strong> Collect one document or still image per student, for example <code>00123_Alex.pdf</code>. Upload an individual submission or a class archive. Choose an OCR or vision-capable model for images and scanned PDFs.</p><p>Choose one file at a time, up to 100 MiB. Individual images can be up to 10 MiB. Choose how to match students, then select <strong>Start Submission Recognition</strong>.</p>",
+        "body": "<p><strong>For questions that ask students to write code, collect one self-contained source file per student.</strong> Python supports top-level functions and standard input/output programs. C11 and C++17 support complete programs that read standard input and write standard output. In a class ZIP, files with the same name can be placed in separate student folders. For handwritten Python, upload a clear image or scanned PDF, select a vision-capable model and check the transcribed indentation and symbols. If a program depends on other source files, combine it into one independently runnable file before submission. For questions that only ask students to predict a program’s output, upload their answers as written submissions.</p><p><strong>Written assignments.</strong> Collect one document or still image per student, for example <code>00123_Alex.pdf</code>. Upload an individual submission or a class archive. Choose an OCR or vision-capable model for images and scanned PDFs.</p><p>Choose one file at a time, up to 100 MiB. Individual images can be up to 10 MiB. Choose how to match students, then select <strong>Start Submission Recognition</strong>.</p>",
         "details": [
           {
             "title": "Class archive formats and limits",
@@ -245,11 +245,11 @@
       },
       {
         "title": "Check identities, answers, and originals",
-        "body": "<p>In the student submission matrix, check student rows and question statuses. Open student details and compare identities and answers against the originals. You can add or remove student rows in the current scope. During manual takeover, if the student count is unknown, enter the full count first.</p><p>Resolve name, student ID, and identity conflicts, as well as missing expected answer records. If content is correct but still marked as awaiting confirmation, retain its value and explicitly confirm it.</p><p class=\"warning\">If an answer appears blank, open the student’s original file. If it contains an answer, retry recognition or enter the answer manually and save it. If the student left it blank, confirm the blank response.</p>"
+        "body": "<p>In the student submission matrix, check student rows and question statuses. Open student details and compare identities and answers against the originals. You can add or remove student rows in the current scope. During manual takeover, if the student count is unknown, enter the full count first.</p><p>Resolve name, student ID, and identity conflicts, as well as missing expected answer records. If the name and student ID are correct, click “Confirm review” in the identity section. If you edit either field, click “Save and confirm identity.” After editing an answer, click “Save.” If the question still shows “Confirm review,” click it to finish the review.</p><p class=\"warning\">If an answer appears blank, open the student’s original file. If it contains an answer, retry recognition or enter the answer manually and save it. If the student left it blank, confirm the blank response.</p>"
       },
       {
         "title": "When recognition is incomplete",
-        "body": "<p>Open the recognition results and check which files need attention. Resume a paused job, retry unread pages with the original file, or continue manually to fill gaps. Resolve the red items before opening grading setup.</p>",
+        "body": "<p>SmarTAI retries temporary errors while reading or saving submissions and keeps the pages and answers it has already read. When processing ends, check the results for any files or pages that still need attention. Retry using the original files or fill in the gaps by hand. Resolve red items before opening grading setup.</p>",
         "details": [
           {
             "title": "Empty files and archive errors",
@@ -270,8 +270,8 @@
     "intro": "Choose models, a scoring method, and a feedback style for this task, then check the summary and begin grading.",
     "sections": [
       {
-        "title": "Choose models and score aggregation",
-        "body": "<p>Select at least one enabled model. Selections here apply only to this task and do not change global enabled states in “Models &amp; BYOK.”</p><ul><li><strong>Single-model grading</strong>: calls only the selected model.</li><li><strong>Weighted average</strong>: by default, combines valid scores using confidence weights. You can change this to custom positive ratios, such as 1:2.</li><li><strong>Combined review</strong>: the lead model synthesizes comments. Scores still use the configured weights, and additional model calls are required.</li></ul><p class=\"secondary\">Failed experts are excluded from score aggregation, and the remaining weights are renormalized. If no valid confidence values are available, an equally weighted average is used. Final AI scores retain one decimal place.</p>"
+        "title": "Choose models and how to combine scores",
+        "body": "<p>Choose a “Primary model” in the first row. To grade with multiple models, click “Add expert model” and choose a model and reasoning effort for each row. To grade with one model, just choose the primary model.</p><ul><li><strong>Single-model grading</strong>: calls only the selected model.</li><li><strong>Weighted average</strong>: by default, combines valid scores using confidence weights. You can change this to custom positive ratios, such as 1:2.</li><li><strong>Judge synthesis</strong>: the lead model synthesizes comments. Scores still use the configured weights, and additional model calls are required.</li></ul><p class=\"secondary\">Failed experts are excluded from score aggregation, and the remaining weights are renormalized. If no valid confidence values are available, an equally weighted average is used. Final AI scores retain one decimal place.</p>"
       },
       {
         "title": "Scoring, feedback, and materials",
@@ -279,11 +279,11 @@
       },
       {
         "title": "Saving starts an automatic countdown",
-        "body": "<p>Click “Save and view grading summary” and check question and student counts, grading criteria, reference answers, expert selection, and scoring strategy. Once checks pass, a countdown starts automatically. You can also click “Start grading now.” To make changes, click “Back to grading settings.”</p><p>If red issues remain, the summary provides links to questions, submissions, or model settings. Resolve them, then save the settings again. After a pause or failure, saving again starts a new summary flow even if the configuration is unchanged.</p>"
+        "body": "<p>Click “Save &amp; Review Grading” and check question and student counts, grading criteria, reference answers, expert selection, and scoring strategy. Once checks pass, a countdown starts automatically. You can also click “Start grading now.” To make changes, click “Back to grading settings.”</p><p>If red issues remain, the summary provides links to questions, submissions, or model settings. Resolve them, then save the settings again. After a pause or failure, saving again starts a new summary flow even if the configuration is unchanged.</p>"
       },
       {
         "title": "Progress, pause, and resume",
-        "body": "<p>The progress page shows each model’s completed work, waiting for capacity, waiting for responses, and retries, along with saved AI work and aggregated student-question results. Expand the activity log for details. You can leave the page while processing continues in the background.</p><p>When grading is paused, resume the remaining work or choose the manual option to complete missing scores and comments in review. Each model’s progress counts its own completed items. The aggregated count shows how many answers have a combined score.</p><p class=\"secondary\">Resuming reuses compatible saved results. Recognizing all materials again or regrading the entire batch reruns a broader scope. Read the button labels and prompts carefully before starting.</p>"
+        "body": "<p>The progress page shows each model’s completed work, waiting for capacity, waiting for responses, and retries, along with saved results. Open the activity log for details. You can leave the page while grading continues in the background.</p><p>When grading is paused, resume the remaining work or choose the manual option to complete missing scores and comments in review. Each model’s progress counts its own completed items. The aggregated count shows how many answers have a combined score.</p><p class=\"secondary\">Resuming reuses compatible saved results. Recognizing all materials again or regrading the entire batch reruns a broader scope. Read the button labels and prompts carefully before starting.</p>"
       }
     ],
     "group": "manual"
@@ -295,7 +295,7 @@
     "sections": [
       {
         "title": "Resolve red items first, then check yellow",
-        "body": "<p>Red “Action required” items show the reason. For a missing or out-of-range score, open the item, check the answer, enter a score from zero to the question maximum and save. When a programming question asks for your grading decision, review the test results and either confirm the proposed score or edit and save your own.</p><p>Yellow “Suggested review” items can indicate low confidence, disagreement between models, or a result from only some models. You can review them now or continue to results.</p>",
+        "body": "<p>Red “Action required” items show the reason. For a missing or out-of-range score, open the item, check the answer, enter a score from zero to the question maximum and save. When a programming question needs your review, open the test results to compare the expected and actual output. Accept the suggested score or enter your own and save.</p><p>Yellow “Suggested review” items can indicate low confidence, disagreement between models, or a result from only some models. You can review them now or continue to results.</p>",
         "details": [
           {
             "title": "When are low confidence and score disagreement flagged?",
@@ -309,7 +309,7 @@
       },
       {
         "title": "Retry failed items or regrade the entire batch",
-        "body": "<ul><li><strong>Retry failed items only</strong>: completes unfinished model work while retaining saved teacher score changes and annotations.</li><li><strong>Regrade entire batch</strong>: opens regrading settings and a summary, then explicitly starts a new round. It reruns grading even when inputs are unchanged.</li></ul><p>After reviewing the new round, open “Reports &amp; downloads” to generate a new version. Earlier reports retain the scores and comments they contained when generated.</p>"
+        "body": "<ul><li><strong>Retry failed items</strong>: regrade answers without a valid score. If grading is paused, choose “Resume incomplete grading.” Saved teacher scores and comments are kept.</li><li><strong>Regrade entire batch</strong>: opens regrading settings and a summary, then explicitly starts a new round. It reruns grading even when inputs are unchanged.</li></ul><p>After reviewing the new round, open “Reports &amp; downloads” to generate a new version. Earlier reports retain the scores and comments they contained when generated.</p>"
       }
     ],
     "group": "manual"
@@ -329,7 +329,7 @@
       },
       {
         "title": "Ask and visual analysis",
-        "body": "<p>Open “Visual analysis.” Choose an example above the Ask SmarTAI box or type a question such as “Compare average scores as a percentage of the maximum for each question.” Select “Ask SmarTAI” to generate a chart, using model quota as needed.</p><p>Ask can request charts, filters, and sorting in one request. Charts and the main table can use different scopes, such as a whole-class chart alongside a list of low-scoring students. Check the sample and scope labeled on each chart.</p><p>Default charts include score-percentage distribution, pass/fail composition, per-question score percentages and review counts, scatter plots, and student × question heatmaps. Use the page controls to export charts or print.</p><p class=\"note\">Use the PNG button on the chart to keep or share a copy. Saving a custom chart for this visit makes it available during the current browsing session.</p>"
+        "body": "<p>Open “Visual analysis.” Choose an example above the Ask SmarTAI box or type a question such as “Compare average scores as a percentage of the maximum for each question.” Select “Ask SmarTAI” to generate a chart, using model quota as needed.</p><p>In one request, you can ask for a chart and filter or sort the student table. For example, ask for the class score distribution and a list of students who scored below 60%. Check who or what the chart includes.</p><p>Default charts include score-percentage distribution, pass/fail composition, per-question score percentages and review counts, scatter plots, and student × question heatmaps. Use the page controls to export charts or print.</p><p class=\"note\">Use the PNG button on the chart to keep or share a copy. Saving a custom chart for this visit makes it available during the current browsing session.</p>"
       },
       {
         "title": "Generate and download reports",
@@ -341,7 +341,7 @@
   {
     "id": "settings",
     "title": "Account settings and common issues",
-    "intro": "Adjust display preferences and check storage usage. When something blocks progress, start with the reason shown on the page.",
+    "intro": "Change how SmarTAI looks, check your storage, or find out why a task is stuck.",
     "sections": [
       {
         "title": "Interface and storage",
@@ -362,27 +362,27 @@
     "id": "api-smartai",
     "group": "api",
     "title": "Configure models in SmarTAI",
-    "intro": "Add your own API Key, save the configuration, and test text and image capabilities as needed.",
+    "intro": "Save your provider’s API key, then choose a model.",
     "sections": [
       {
         "id": "api-overview",
         "title": "Before you begin",
-        "body": "<p>SmarTAI supports models from different providers using your own API Key. Add a configuration by following the steps below.</p><div class=\"note\"><p><strong>No local proxy setup required:</strong> Model requests are sent by SmarTAI's platform servers. You do not need to enable or switch a local VPN/network proxy for different providers. Actual requests must still meet the provider's account permission, supported-region, and API connectivity requirements.</p></div><p class=\"secondary\">Guide version: November 2026. Models, free quotas, application procedures, and request limits may change. Refer to the provider's official documentation and your own account console for current information.</p>"
+        "body": "<p>To use your own model in SmarTAI, first get an API key from your <a href=\"#api-providers\">provider</a>. Once set up, SmarTAI sends model requests from its servers.</p><p class=\"secondary\">Last updated <time datetime=\"2026-12-04\">December 4, 2026</time>. Check your provider’s console for current models, allowances, and prices.</p>"
       },
       {
         "id": "api-entry",
         "title": "Open “Models & BYOK”",
-        "body": "<p>Open your username menu at the top right and select “Models &amp; BYOK.” You can also select the enabled-model count at the top, then “Manage Models &amp; BYOK.”</p><p>On the configuration page, select “Add configuration” at the top right.</p>"
+        "body": "<p>Open your username menu at the top right and select “Models &amp; BYOK.” You can also select the enabled-model count at the top, then “Manage Models &amp; BYOK.”</p><p>On the configuration page, select “Add API key” at the top right.</p>"
       },
       {
         "id": "api-fields",
-        "title": "Complete and save the configuration",
-        "body": "<p>First, find your provider in <a href=\"#api-providers\">Section 2</a>, follow the steps to obtain a key, and then enter the following details.</p><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">What to enter</th></tr></thead><tbody><tr><td><strong>Provider</strong></td><td>Select the relevant provider.</td></tr><tr><td><strong>Configuration name</strong></td><td>Optional, for example, “Assignment grading” or “Image recognition.” If left blank, the model name is used by default.</td></tr><tr><td><strong>Model name</strong></td><td>Copy the provider's <strong>Model ID</strong>. This is the name used to call the model, such as <code>gemini-3.5-flash-lite</code>, as shown in the provider’s documentation.</td></tr><tr><td><strong>API key</strong></td><td>Paste the complete key and remove any leading or trailing spaces.</td></tr><tr><td><strong>API Base URL</strong></td><td>Enter the API base address. You can copy it directly from the relevant provider section.</td></tr><tr><td><strong>API protocol</strong></td><td>When using the provider's official API, keep this set to <strong>Follow provider</strong>.</td></tr><tr><td><strong>RPM</strong></td><td>The number of requests allowed per minute. Enter the value supplied by the provider; if you are unsure, leave it blank or enter <code>0</code>.</td></tr><tr><td><strong>Concurrency</strong></td><td>Adjusted automatically; no entry is needed.</td></tr></tbody></table></div><p>Click <strong>Save configuration</strong> and confirm that the configuration is <strong>Enabled</strong>. For configurations you use often, choose <strong>Set as default</strong>. To use multiple models, add a separate configuration for each.</p><p>Keep your API key private like a password. Cover it before sharing a screenshot. SmarTAI hides the full key after saving. When editing a configuration, leave the key field blank to keep the existing key.</p><p><strong>Costs and limits.</strong> Open Billing in the provider console to check your balance, free credits and expiry dates. Open Limits to check request limits. Both input and output count toward token usage. Charges after free credits run out depend on your billing settings. Leaving RPM blank or entering 0 enables automatic pacing within your provider account’s limits.</p>"
+        "title": "Save a key and add a model",
+        "body": "<ol><li>Choose a provider and paste the API key. Give the key a name you’ll recognize, such as “Calculus,” or leave the name blank. Keep the default API Base URL and protocol for the official API. For a relay, see <a href=\"#api-relay\">relay setup</a>.</li><li>Click “Save configuration.” Open the key under “My API keys,” then click “Add model preset.”</li><li>Choose the model ID and reasoning effort, then click “Add preset.” If the model list is unavailable, click “Refresh” or enter the ID provided by the vendor. In the provider tables below, “Model name” means the model ID.</li></ol><p>RPM means requests per minute. Enter the limit from your provider or leave it blank for automatic pacing. Check your balance, usage, and credit expiry in the provider’s console.</p><p>Treat your API key like a password. Cover it before sharing a screenshot.</p>"
       },
       {
         "id": "api-api-connectivity",
         "title": "Test API connectivity",
-        "body": "<p>After saving, you can test the configuration as needed:</p><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Test</th><th scope=\"col\">Action</th><th scope=\"col\">What it checks</th></tr></thead><tbody><tr><td><strong>Text test</strong></td><td>Click <strong>Verify (optional)</strong> → <strong>Run connectivity check</strong>.</td><td>Whether the key, model name, and API address work correctly.</td></tr><tr><td><strong>Image test</strong></td><td>Click <strong>Verify vision capability</strong> → <strong>Run image test</strong>.</td><td>Whether the current model configuration can read images correctly.</td></tr></tbody></table></div><p>Confirming a test sends one request to the provider, uses quota and may incur a charge. To test later, choose Cancel.</p><p>The image test uses a built-in sample. If the result is inconclusive, open the reason and check the model’s image support and your account quota.</p><p>After the test passes, check the recognized text against the original file in your assignment.</p>"
+        "body": "<p>Under “My API keys,” open the key and find the model preset you want to test.</p><div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Test</th><th scope=\"col\">Action</th><th scope=\"col\">What it checks</th></tr></thead><tbody><tr><td><strong>Text test</strong></td><td>Click <strong>Verify (optional)</strong> → <strong>Run connectivity check</strong>.</td><td>Whether the key, model name, and API address work correctly.</td></tr><tr><td><strong>Image test</strong></td><td>Click <strong>Verify vision capability</strong> → <strong>Run image test</strong>.</td><td>Whether the current model configuration can read images correctly.</td></tr></tbody></table></div><p>Confirming a test sends one request to the provider, uses quota and may incur a charge. To test later, choose Cancel.</p><p>The image test uses a built-in sample. If the result is inconclusive, open the reason and check the model’s image support and your account quota.</p><p>After the test passes, check the recognized text against the original file in your assignment.</p>"
       },
       {
         "id": "api-help",
@@ -400,7 +400,7 @@
       {
         "id": "api-provider-index",
         "title": "Choose a provider",
-        "body": "<p>Select your provider to find the steps for getting a key and the values to enter in SmarTAI.</p><div class=\"note\"><p><strong>Network access note:</strong> In some network environments, accessing the official websites and API consoles for Google Gemini, OpenAI, and Anthropic Claude may require a VPN/network proxy. When applying for and using an API, also comply with the provider's supported-region requirements.</p><p>Once the model is configured, SmarTAI sends the requests from its servers.</p></div><ul><li><a href=\"#api-google\">Google Gemini / Gemma</a></li><li><a href=\"#api-openai\">OpenAI</a></li><li><a href=\"#api-claude\">Anthropic Claude</a></li><li><a href=\"#api-deepseek\">DeepSeek</a></li><li><a href=\"#api-glm\">Zhipu BigModel / GLM</a></li><li><a href=\"#api-kimi\">Kimi / Moonshot</a></li><li><a href=\"#api-qwen\">Alibaba Cloud Model Studio / Qwen</a></li><li><a href=\"#api-baidu\">Baidu Document Parsing Unlimited-OCR</a></li><li><a href=\"#api-tencent\">Tencent Hunyuan / TokenHub</a></li><li><a href=\"#api-doubao\">ByteDance Doubao / Volcano Ark</a></li><li><a href=\"#api-minimax\">MiniMax</a></li></ul><p>The configuration examples below use the providers' official APIs. For school-provided or other relay APIs, see <a href=\"#api-relay\">Section 3</a>.</p>"
+        "body": "<p>Select your provider to find the steps for getting a key and the values to enter in SmarTAI.</p><div class=\"note\"><p><strong>Network access note:</strong> In some network environments, accessing the official websites and API consoles for Google Gemini, OpenAI, and Anthropic Claude may require a VPN/network proxy. When applying for and using an API, also comply with the provider's supported-region requirements.</p><p>Once the model is configured, SmarTAI sends the requests from its servers.</p></div><ul><li><a href=\"#api-google\">Google Gemini / Gemma</a></li><li><a href=\"#api-openai\">OpenAI</a></li><li><a href=\"#api-claude\">Anthropic Claude</a></li><li><a href=\"#api-xai\">xAI Grok</a></li><li><a href=\"#api-deepseek\">DeepSeek</a></li><li><a href=\"#api-glm\">Zhipu BigModel / GLM</a></li><li><a href=\"#api-kimi\">Kimi / Moonshot</a></li><li><a href=\"#api-qwen\">Alibaba Cloud Model Studio / Qwen</a></li><li><a href=\"#api-tencent\">Tencent Hunyuan / TokenHub</a></li><li><a href=\"#api-doubao\">ByteDance Doubao / Volcano Ark</a></li><li><a href=\"#api-minimax\">MiniMax</a></li><li><a href=\"#api-baidu\">Baidu Document Parsing Unlimited-OCR</a></li></ul><p>The configuration examples below use the providers' official APIs. For school-provided or other relay APIs, see <a href=\"#api-relay\">Section 3</a>.</p>"
       }
     ]
   },
@@ -423,7 +423,7 @@
       {
         "id": "api-google-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Google Gemini</strong></td></tr><tr><td>Model name</td><td><code>gemini-3.5-flash-lite</code>, <code>gemini-3.8-flash</code>, <code>gemma-4-31b-it</code>, <code>gemma-4-26b-a4b-it</code>. Choose any one; all support text and images.</td></tr><tr><td>API key</td><td>The Google AI Studio key you just copied.</td></tr><tr><td>API Base URL</td><td><code>https://generativelanguage.googleapis.com</code></td></tr><tr><td>API protocol</td><td>Follow provider (Gemini generateContent).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>gemini-3.5-flash-lite</code> focuses on speed and low cost; <code>gemini-3.8-flash</code> focuses on overall capabilities; <code>gemma-4-31b-it</code> and <code>gemma-4-26b-a4b-it</code> are open-weight models, with the latter using a more efficient MoE architecture. All the models above support text and image input.</p></div><p>Gemma also uses the Google Gemini entry here. Before use, check the <a href=\"https://ai.google.dev/gemini-api/docs/available-regions\">Supported regions</a>.</p><p>Official references: <a href=\"https://ai.google.dev/gemini-api/docs/api-key\">API key instructions</a> · <a href=\"https://ai.google.dev/gemini-api/docs/models\">Gemini models</a> · <a href=\"https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api\">Gemma models</a> · <a href=\"https://ai.google.dev/gemini-api/docs/pricing\">Pricing and free tier</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Google Gemini</strong></td></tr><tr><td>Model name</td><td><code>gemini-3.5-flash-lite</code>, <code>gemini-3.8-flash</code>, <code>gemma-4-31b-it</code>, <code>gemma-4-26b-a4b-it</code>. Choose any one; all support text and images.</td></tr><tr><td>API key</td><td>The Google AI Studio key you just copied.</td></tr><tr><td>API Base URL</td><td><code>https://generativelanguage.googleapis.com</code></td></tr><tr><td>API protocol</td><td>Follow provider (Gemini generateContent).</td></tr></tbody></table></div><div class=\"note\"><p><code>gemini-3.5-flash-lite</code> is faster and costs less, while <code>gemini-3.8-flash</code> suits more complex questions. Choose Google Gemini for either Gemma model. For a paid project, <code>gemini-4-carbon</code> also accepts text and images.</p></div><p>Before use, check the <a href=\"https://ai.google.dev/gemini-api/docs/available-regions\">Supported regions</a>.</p><p>Official references: <a href=\"https://ai.google.dev/gemini-api/docs/api-key\">API key instructions</a> · <a href=\"https://ai.google.dev/gemini-api/docs/models\">Gemini models</a> · <a href=\"https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api\">Gemma models</a> · <a href=\"https://ai.google.dev/gemini-api/docs/pricing\">Pricing and free tier</a>.</p>"
       }
     ]
   },
@@ -446,7 +446,7 @@
       {
         "id": "api-openai-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>OpenAI</strong></td></tr><tr><td>Model name</td><td><code>gpt-6-luna</code>, <code>gpt-6.1-sol</code>, <code>gpt-6-astra</code>. Choose any one; all support text and images.</td></tr><tr><td>API key</td><td>The OpenAI API key you just created.</td></tr><tr><td>API Base URL</td><td><code>https://api.openai.com/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>gpt-6-luna</code> focuses on speed and low cost; <code>gpt-6.1-sol</code> balances capabilities and cost; <code>gpt-6-astra</code> is designed for more complex reasoning tasks. All three support text and image input.</p></div><p>Official references: <a href=\"https://developers.openai.com/api/docs/quickstart\">Quickstart</a> · <a href=\"https://developers.openai.com/api/docs/models\">Model list</a> · <a href=\"https://developers.openai.com/api/docs/pricing\">API pricing</a> · <a href=\"https://developers.openai.com/api/docs/supported-countries\">Supported regions</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>OpenAI</strong></td></tr><tr><td>Model name</td><td><code>gpt-6-luna</code>, <code>gpt-6.2-sol</code>, <code>gpt-6.2-astra</code>. Choose any one; all support text and images.</td></tr><tr><td>API key</td><td>The OpenAI API key you just created.</td></tr><tr><td>API Base URL</td><td><code>https://api.openai.com/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>gpt-6-luna</code> focuses on speed and low cost; <code>gpt-6.2-sol</code> balances capabilities and cost; <code>gpt-6.2-astra</code> is designed for more complex reasoning tasks. All three support text and image input.</p></div><p>Official references: <a href=\"https://developers.openai.com/api/docs/quickstart\">Quickstart</a> · <a href=\"https://developers.openai.com/api/docs/models\">Model list</a> · <a href=\"https://developers.openai.com/api/docs/pricing\">API pricing</a> · <a href=\"https://developers.openai.com/api/docs/supported-countries\">Supported regions</a>.</p>"
       }
     ]
   },
@@ -459,17 +459,37 @@
       {
         "id": "api-claude-quota",
         "title": "Quotas and usage notes",
-        "body": "<div class=\"note\"><p><strong>Free quota:</strong> New users may receive a small API trial credit; check Billing in the Console for the actual amount and expiry date. Eligible Max / Team subscribers can claim included API credits, and research projects can apply for dedicated credits. Standard API usage is billed on a pay-as-you-go basis.</p><p>Max / Team users can open <strong>Billing → API credits</strong> on the Claude website to link a Console organization and claim credits. New subscriptions must be at least 7 days old. Credits expire at the end of the billing period and do not roll over. For eligibility and amounts, see <a href=\"https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers\">API credits for subscribers</a>.</p></div>"
+        "body": "<div class=\"note\"><p><strong>Billing and credits:</strong> API calls are billed by usage. Eligible Max, Ultra, or Team subscribers can claim API credits. Research projects can apply for dedicated credits.</p><p>Max, Ultra, or Team users can open <strong>Billing → API credits</strong> on the Claude website to link a Console organization and claim credits. New subscriptions must be at least 7 days old. Credits expire at the end of the billing period and do not roll over. For eligibility and amounts, see <a href=\"https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers\">API credits for subscribers</a>.</p></div>"
       },
       {
         "id": "api-claude-1",
         "title": "Obtain an API key",
-        "body": "<ol><li>Sign in to <a href=\"https://platform.claude.com/\">Claude Platform</a>.</li><li>Go to <strong>Settings → API Keys</strong> and click <strong>Create key</strong>.</li><li>Select a workspace. You can use the name <code>SmarTAI</code>, then copy the key after creating it.</li><li>In <a href=\"https://platform.claude.com/settings/billing\">Billing</a>, check your valid credits, and in <a href=\"https://platform.claude.com/usage/limits\">Usage → Limits</a>, check your current RPM.</li></ol>"
+        "body": "<ol><li>Sign in to <a href=\"https://platform.claude.com/\">Claude Platform</a>.</li><li>Go to <strong>Settings → API Keys</strong> and click <strong>Create key</strong>.</li><li>Select a workspace. You can use the name <code>SmarTAI</code>, then copy the key after creating it.</li><li>Check your balance, credits, and expiry dates under <a href=\"https://platform.claude.com/spending/billing\">Billing</a>. Check requests per minute (RPM) under <a href=\"https://platform.claude.com/spending/rate-limits\">Rate limits</a>.</li></ol>"
       },
       {
         "id": "api-claude-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Claude (Anthropic)</strong></td></tr><tr><td>Model name</td><td><code>claude-sonnet-5-5</code>, <code>claude-opus-5-5</code>, <code>claude-haiku-5-5</code>. Choose any one; all support text and images.</td></tr><tr><td>API key</td><td>The Claude API key you just created.</td></tr><tr><td>API Base URL</td><td><code>https://api.anthropic.com</code></td></tr><tr><td>API protocol</td><td>Follow provider (Anthropic Messages).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>claude-haiku-5-5</code> focuses on speed and low cost; <code>claude-sonnet-5-5</code> balances speed and capabilities; <code>claude-opus-5-5</code> is designed for more complex tasks. All three support text and image input.</p></div><p>Official references: <a href=\"https://platform.claude.com/docs/en/api/overview\">API introduction</a> · <a href=\"https://platform.claude.com/docs/en/models/overview\">Model list</a> · <a href=\"https://platform.claude.com/docs/en/about-claude/pricing\">Pricing and trials</a> · <a href=\"https://www.anthropic.com/news/expanding-support-for-scientists\">Apply for research credits</a> · <a href=\"https://platform.claude.com/docs/en/api/supported-regions\">Supported regions</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Claude (Anthropic)</strong></td></tr><tr><td>Model name</td><td><code>claude-sonnet-5-5</code>, <code>claude-opus-5-5</code>, <code>claude-haiku-5-5</code>. Choose any one; all support text and images.</td></tr><tr><td>API key</td><td>The Claude API key you just created.</td></tr><tr><td>API Base URL</td><td><code>https://api.anthropic.com</code></td></tr><tr><td>API protocol</td><td>Follow provider (Anthropic Messages).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>claude-haiku-5-5</code> focuses on speed and low cost; <code>claude-sonnet-5-5</code> balances speed and capabilities; <code>claude-opus-5-5</code> is designed for more complex tasks. All three support text and image input.</p></div><p>Official references: <a href=\"https://platform.claude.com/docs/en/api/overview\">API introduction</a> · <a href=\"https://platform.claude.com/docs/en/models/overview\">Model list</a> · <a href=\"https://platform.claude.com/docs/en/about-claude/pricing\">API pricing</a> · <a href=\"https://platform.claude.com/docs/en/api/rate-limits\">Rate-limit details</a> · <a href=\"https://www.anthropic.com/news/expanding-support-for-scientists\">Apply for research credits</a> · <a href=\"https://platform.claude.com/docs/en/api/supported-regions\">Supported regions</a>.</p>"
+      }
+    ]
+  },
+  {
+    "id": "api-xai",
+    "title": "xAI Grok",
+    "group": "api",
+    "intro": "Use Grok in SmarTAI with an xAI API key.",
+    "sections": [
+      {
+        "title": "Billing and usage",
+        "body": "<p>Grok API charges are based on usage. Check your team’s usage, balance, and credits in the <a href=\"https://console.x.ai/team/default/usage\">xAI Console</a>.</p>"
+      },
+      {
+        "title": "Get an API key",
+        "body": "<ol><li>Sign in to the <a href=\"https://console.x.ai/\">xAI Console</a> and choose your team.</li><li>Open <a href=\"https://console.x.ai/team/default/api-keys\">API Keys</a>, then create and copy a key.</li></ol>"
+      },
+      {
+        "title": "Enter the details in SmarTAI",
+        "body": "<p>In “Add API key,” choose <strong>xAI Grok</strong> and paste the key. Use <code>https://api.x.ai/v1</code> as the base URL and keep the protocol set to “Follow provider.” Save the key, then choose <code>grok-4.7</code> under that key. It accepts text and images.</p><p class=\"secondary\">Official guides · <a href=\"https://docs.grok.com/developers/models/grok-4.7\">Model and pricing</a> · <a href=\"https://docs.grok.com/console/billing\">Billing and credits</a></p>"
       }
     ]
   },
@@ -492,7 +512,7 @@
       {
         "id": "api-deepseek-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>DeepSeek</strong></td></tr><tr><td>Model name</td><td><code>deepseek-flash</code>: text and images; <code>deepseek-v4-pro</code>: text. Choose either one.</td></tr><tr><td>API key</td><td>The DeepSeek key you just created.</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>deepseek-flash</code> supports text and image input and is suitable for general grading and image recognition; <code>deepseek-v4-pro</code> supports text input only and can be used for text-only grading and review. For image recognition, select <code>deepseek-flash</code>.</p></div><p>RPM measures requests per minute. If the provider lists only a concurrency limit, leave RPM blank.</p><p>Official references: <a href=\"https://api-docs.deepseek.com/zh-cn/\">Your first API call</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/\">Models and pricing</a> · <a href=\"https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/\">Rate-limit details</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>DeepSeek</strong></td></tr><tr><td>Model name</td><td>Choose <code>deepseek-flash</code> for images or scans. It also works with text. <code>deepseek-v4-pro</code> accepts text only.</td></tr><tr><td>API key</td><td>The DeepSeek key you just created.</td></tr><tr><td>API Base URL</td><td><code>https://api.deepseek.com/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><p>RPM measures requests per minute. If the provider lists only a concurrency limit, leave RPM blank.</p><p>Official references: <a href=\"https://api-docs.deepseek.com/\">Your first API call</a> · <a href=\"https://api-docs.deepseek.com/quick_start/pricing/\">Models and pricing</a> · <a href=\"https://api-docs.deepseek.com/quick_start/rate_limit/\">Rate-limit details</a>.</p>"
       }
     ]
   },
@@ -505,17 +525,17 @@
       {
         "id": "api-glm-quota",
         "title": "Quotas and usage notes",
-        "body": "<div class=\"note\"><p><strong>Free quota:</strong> <code>glm-4.7-flash</code> and <code>glm-4.6v-flash</code> are currently free; <code>glm-5.3</code>, <code>glm-5.3-flash</code> use pay-as-you-go billing. After receiving a new-user resource package, check which models it covers and when it expires.</p></div>"
+        "body": "<div class=\"note\"><p><strong>Free quota:</strong> <code>glm-4.7-flash</code> and <code>glm-4.6v-flash</code> are currently free; <code>glm-5.4</code>, <code>glm-5.3</code>, <code>glm-5.3-flash</code> use pay-as-you-go billing. After receiving a new-user resource package, check which models it covers and when it expires.</p></div>"
       },
       {
         "id": "api-glm-1",
         "title": "Obtain an API key",
-        "body": "<ol><li>Register or sign in to <a href=\"https://open.bigmodel.cn/\">BigModel</a>.</li><li>Open <a href=\"https://bigmodel.cn/usercenter/proj-mgmt/apikeys\">API Keys</a>, select <strong>Standard API Key</strong>, and create a key.</li><li>Copy the standard API key you just created.</li><li>Check resource packages, usage, and limits in the console, then return to SmarTAI to enter the details.</li></ol>"
+        "body": "<ol><li>Register or sign in to <a href=\"https://open.bigmodel.cn/\">BigModel</a>.</li><li>Create a key on the <a href=\"https://bigmodel.cn/usercenter/proj-mgmt/apikeys\">Standard API Key</a> page.</li><li>Copy the standard API key you just created.</li><li>Check resource packages, usage, and limits in the console, then return to SmarTAI to enter the details.</li></ol>"
       },
       {
         "id": "api-glm-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Zhipu</strong></td></tr><tr><td>Model name</td><td>Text: <code>glm-4.7-flash</code>, <code>glm-5.3</code>; text/images: <code>glm-4.6v-flash</code>, <code>glm-5.3-flash</code>. Choose any one.</td></tr><tr><td>API key</td><td>The newly created <strong>Standard API Key</strong>.</td></tr><tr><td>API Base URL</td><td><code>https://open.bigmodel.cn/api/paas/v4</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>glm-4.7-flash</code> is a free text model; <code>glm-4.6v-flash</code> is a free vision model. glm-5.3 is designed for complex text tasks, and <code>glm-5.3-flash</code> supports text and image input. Standard API usage for the latter two is normally billed on a pay-as-you-go basis.</p></div><p>The configuration above is for the mainland China BigModel platform. If you have an overseas Z.ai account, use that site's Key and address, <code>https://api.z.ai/api/paas/v4</code>.</p><p>Official references: <a href=\"https://docs.bigmodel.cn/cn/guide/start/quick-start/\">Quickstart</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/model-overview\">Model list</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/pricing\">Pricing</a> · <a href=\"https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management\">Key types</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Zhipu</strong></td></tr><tr><td>Model name</td><td>Text: <code>glm-4.7-flash</code> or <code>glm-5.3</code>. Text and images: <code>glm-4.6v-flash</code>, <code>glm-5.3-flash</code>, or <code>glm-5.4</code>.</td></tr><tr><td>API key</td><td>The newly created <strong>Standard API Key</strong>.</td></tr><tr><td>API Base URL</td><td><code>https://open.bigmodel.cn/api/paas/v4</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p>For a free option, use <code>glm-4.7-flash</code> for text or <code>glm-4.6v-flash</code> for images.</p></div><p>The configuration above is for the mainland China BigModel platform. If you have an overseas Z.ai account, use that site's Key and address, <code>https://api.z.ai/api/paas/v4</code>.</p><p>Official references: <a href=\"https://docs.bigmodel.cn/cn/guide/start/quick-start/\">Quickstart</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/model-overview\">Model list</a> · <a href=\"https://docs.bigmodel.cn/cn/guide/start/pricing\">Pricing</a> · <a href=\"https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management\">Key types</a>.</p>"
       }
     ]
   },
@@ -538,7 +558,7 @@
       {
         "id": "api-kimi-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Kimi (Moonshot)</strong></td></tr><tr><td>Model name</td><td><code>kimi-k3</code> supports text and images.</td></tr><tr><td>API key</td><td>Your API key from the Kimi Platform.</td></tr><tr><td>API Base URL</td><td><code>https://api.moonshot.cn/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model notes:</strong> <code>kimi-k3</code> is designed for complex reasoning and long-text tasks. It supports text and image input but is not covered by this new-user voucher.</p></div><p>Kimi web subscriptions, Kimi Code, and API balances are separate. The overseas platform <code>platform.kimi.ai</code> uses <code>https://api.moonshot.ai/v1</code>, and its accounts, keys, and balances are independent of the mainland China site.</p><p>Official references: <a href=\"https://www.kimi.com/help/kimi-api/api-free-trial\">Free benefits for new users</a> · <a href=\"https://platform.kimi.com/docs/models\">Model list</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-rate-limits\">Rate limits</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-troubleshooting\">FAQ</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Kimi (Moonshot)</strong></td></tr><tr><td>Model name</td><td><code>kimi-k3</code> or <code>kimi-k3.1-pro</code>. Both accept text and images.</td></tr><tr><td>API key</td><td>Your API key from the Kimi Platform.</td></tr><tr><td>API Base URL</td><td><code>https://api.moonshot.cn/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><code>kimi-k3</code> uses your prepaid balance. For other models, check Billing to see whether your voucher applies.</p></div><p>Kimi web subscriptions, Kimi Code, and API balances are separate. The overseas platform <code>platform.kimi.ai</code> uses <code>https://api.moonshot.ai/v1</code>, and its accounts, keys, and balances are independent of the mainland China site.</p><p>Official references: <a href=\"https://www.kimi.com/help/kimi-api/api-free-trial\">Free benefits for new users</a> · <a href=\"https://platform.kimi.com/docs/models\">Model list</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-rate-limits\">Rate limits</a> · <a href=\"https://www.kimi.com/help/kimi-api/api-troubleshooting\">FAQ</a>.</p>"
       }
     ]
   },
@@ -551,7 +571,7 @@
       {
         "id": "api-qwen-quota",
         "title": "Quotas and usage notes",
-        "body": "<div class=\"note\"><p><strong>Free quota:</strong> Eligible new users in China (Beijing), China North 2, receive a quota of 1 million tokens for each of the two models below, usually valid for 90 days. If you only want to use the free quota, enable <strong>Stop when free quota is exhausted</strong>.</p></div>"
+        "body": "<div class=\"note\"><p><strong>Free quota:</strong> Eligible new users can use the free quota in China North 2 (Beijing). Check the Model Studio console for each model’s remaining quota and expiry date. If you only want to use the free quota, enable <strong>Stop when free quota is exhausted</strong>.</p></div>"
       },
       {
         "id": "api-qwen-1",
@@ -561,25 +581,7 @@
       {
         "id": "api-qwen-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Qwen (Tongyi Qianwen)</strong></td></tr><tr><td>Model name</td><td><code>qwen3.8-max</code> or <code>qwen3.8-flash</code>. Both support text and images.</td></tr><tr><td>API key</td><td>A standard API key created in the Beijing region.</td></tr><tr><td>API Base URL</td><td><code>https://dashscope.aliyuncs.com/compatible-mode/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>qwen3.8-max</code> is the flagship model, focusing on complex reasoning and multimodal understanding; <code>qwen3.8-flash</code> focuses on speed and low cost. Both support text and image input. Check your own console for the new-user free quota.</p></div><p>These two models use dynamic rate limiting. If the page does not provide an RPM value, leave it blank or enter <code>0</code>. If you select a different region, use the key and address for that region as well.</p><p>Official references: <a href=\"https://help.aliyun.com/zh/model-studio/get-api-key\">Obtain a key</a> · <a href=\"https://help.aliyun.com/zh/model-studio/new-free-quota\">New-user quota rules</a> · <a href=\"https://help.aliyun.com/zh/model-studio/model-pricing\">Models and pricing</a> · <a href=\"https://help.aliyun.com/zh/model-studio/rate-limit\">Rate-limit details</a>.</p>"
-      }
-    ]
-  },
-  {
-    "id": "api-baidu",
-    "group": "api",
-    "title": "Baidu Document Parsing Unlimited-OCR",
-    "intro": "Access and configuration · Baidu Document Parsing Unlimited-OCR",
-    "sections": [
-      {
-        "id": "api-baidu-quota",
-        "title": "Quotas and usage notes",
-        "body": "<div class=\"note\"><p><strong>Free quota:</strong> The current limited-time free quota is 200 pages for individually verified accounts and 1000 pages for enterprise-verified accounts. Check the OCR console for your remaining pages and expiry date.</p></div><p><strong>When to use it.</strong> Select Unlimited-OCR to extract text and structure from images, PDFs and other documents. In grading settings, select a grading model to score the assignments.</p>"
-      },
-      {
-        "id": "api-baidu-1",
-        "title": "Obtain and save credentials",
-        "body": "<ol><li>Register or sign in to <a href=\"https://console.bce.baidu.com/ai-engine/ocr/overview/index\">Baidu AI Cloud</a> and complete individual or enterprise real-name verification.</li><li>Go to <strong>OCR console</strong>, activate <strong>Document Parsing (Unlimited-OCR)</strong>, and check the resource list for your free page quota.</li><li>Go to <strong>Application list → Create application</strong> and select the permissions for the document parsing API.</li><li>In the application list, copy the application's <strong>API Key</strong> and <strong>Secret Key</strong>.</li><li>Return to “Models & BYOK” in SmarTAI and find <strong>Baidu Document Parsing (Unlimited-OCR)</strong>. Enter the <strong>API Key</strong> and <strong>Secret Key</strong> into their respective fields, then click “Save credentials.”</li></ol><p>After saving, click <strong>Verify API Key / Secret Key</strong> to check the credentials. For actual recognition, select Baidu OCR in the task. Credential verification does not submit a file. Actual OCR calls consume pages, and failed calls may also consume free resources.</p><p>Official references: <a href=\"https://ai.baidu.com/ai-doc/OCR/dk3iqnq51\">Beginner's guide</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fmr1p39gb\">Unlimited-OCR overview</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fk3h7xu7h\">Free resource rules</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Qwen (Tongyi Qianwen)</strong></td></tr><tr><td>Model name</td><td>Choose <code>qwen4-max</code> for complex questions or <code>qwen3.8-flash</code> to keep costs down. Both accept text and images.</td></tr><tr><td>API key</td><td>A standard API key created in the Beijing region.</td></tr><tr><td>API Base URL</td><td><code>https://dashscope.aliyuncs.com/compatible-mode/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><p>The Beijing region uses dynamic rate limits. Leave RPM blank if the console only lists a token limit per minute. If you select a different region, use the key and address for that region as well.</p><p>Official references: <a href=\"https://help.aliyun.com/zh/model-studio/get-api-key\">Obtain a key</a> · <a href=\"https://help.aliyun.com/zh/model-studio/new-free-quota\">New-user quota rules</a> · <a href=\"https://help.aliyun.com/en/model-studio/text-generation-model\">Choose a model</a> · <a href=\"https://help.aliyun.com/en/model-studio/model-pricing\">Models and pricing</a> · <a href=\"https://help.aliyun.com/zh/model-studio/rate-limit\">Rate-limit details</a>.</p>"
       }
     ]
   },
@@ -602,7 +604,7 @@
       {
         "id": "api-tencent-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Tencent Hunyuan (TokenHub)</strong></td></tr><tr><td>Model name</td><td><code>hy3</code>: text; <code>hy-vision-2.0-instruct</code>: text and images. Choose either one.</td></tr><tr><td>API key</td><td>A TokenHub key created in the Guangzhou region.</td></tr><tr><td>API Base URL</td><td><code>https://tokenhub.tencentmaas.com/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><div class=\"note\"><p><strong>Model differences:</strong> <code>hy3</code> is a general-purpose text reasoning model; <code>hy-vision-2.0-instruct</code> is a vision-understanding model that supports image content recognition, OCR, and chart understanding. Choose the latter when you need image recognition.</p></div><p>Official references: <a href=\"https://cloud.tencent.com/document/product/1823/130058\">Getting started</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130051\">Model list</a> · <a href=\"https://cloud.tencent.com/document/product/1823/136956\">Image understanding</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130053/\">New-user quota rules</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>Tencent Hunyuan (TokenHub)</strong></td></tr><tr><td>Model name</td><td><code>hy4-flash</code> or <code>hy4</code>. Both accept text and images.</td></tr><tr><td>API key</td><td>A TokenHub key created in the Guangzhou region.</td></tr><tr><td>API Base URL</td><td><code>https://tokenhub.tencentmaas.com/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><p>Official references: <a href=\"https://cloud.tencent.com/document/product/1823/130058\">Getting started</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130051\">Model list</a> · <a href=\"https://cloud.tencent.com/document/product/1823/136956\">Image understanding</a> · <a href=\"https://cloud.tencent.com/document/product/1823/130053/\">New-user quota rules</a>.</p>"
       }
     ]
   },
@@ -638,7 +640,7 @@
       {
         "id": "api-minimax-quota",
         "title": "Quotas and usage notes",
-        "body": "<div class=\"note\"><p><strong>Free quota:</strong> Standard API usage is billed on a pay-as-you-go basis. Current public official documentation does not specify a standard new-customer credit. Free web trials and M Plan subscription quotas are separate from the standard API balance.</p></div>"
+        "body": "<div class=\"note\"><p><strong>Billing:</strong> Standard API calls are billed by usage. Check your API balance in the console. Web trials and M Plan have separate allowances.</p></div>"
       },
       {
         "id": "api-minimax-1",
@@ -648,7 +650,25 @@
       {
         "id": "api-minimax-3",
         "title": "Enter the details in SmarTAI",
-        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>MiniMax</strong></td></tr><tr><td>Model name</td><td><code>MiniMax-M3</code> or <code>MiniMax-M3.1-Flash</code>. Both support text and images. Preserve the capitalization exactly.</td></tr><tr><td>API key</td><td>A standard pay-as-you-go API key.</td></tr><tr><td>API Base URL</td><td><code>https://api.minimax.cn/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><p>Official references: <a href=\"https://platform.minimax.cn/docs/guides/quickstart-preparation\">Access and preparation</a> · <a href=\"https://platform.minimax.cn/docs/faq/models\">Model list</a> · <a href=\"https://platform.minimax.cn/docs/pricing/overview\">API pricing</a> · <a href=\"https://platform.minimax.cn/docs/faq/about-account\">Account information</a>.</p>"
+        "body": "<div class=\"table-wrap\"><table><thead><tr><th scope=\"col\">Field</th><th scope=\"col\">Value</th></tr></thead><tbody><tr><td>Provider</td><td><strong>MiniMax</strong></td></tr><tr><td>Model name</td><td><code>MiniMax-M4</code> or <code>MiniMax-M3.1-Flash</code>. Both accept text and images. Copy the capitalization exactly.</td></tr><tr><td>API key</td><td>A standard pay-as-you-go API key.</td></tr><tr><td>API Base URL</td><td><code>https://api.minimax.cn/v1</code></td></tr><tr><td>API protocol</td><td>Follow provider (OpenAI Chat Completions).</td></tr></tbody></table></div><p>Official references: <a href=\"https://platform.minimax.cn/docs/guides/quickstart-preparation\">Access and preparation</a> · <a href=\"https://platform.minimax.cn/docs/faq/models\">Model list</a> · <a href=\"https://platform.minimax.cn/docs/pricing/overview\">API pricing</a> · <a href=\"https://platform.minimax.cn/docs/faq/about-account\">Account information</a>.</p>"
+      }
+    ]
+  },
+  {
+    "id": "api-baidu",
+    "group": "api",
+    "title": "Baidu Document Parsing Unlimited-OCR",
+    "intro": "Access and configuration · Baidu Document Parsing Unlimited-OCR",
+    "sections": [
+      {
+        "id": "api-baidu-quota",
+        "title": "Quotas and usage notes",
+        "body": "<div class=\"note\"><p><strong>Free quota:</strong> New users get 2,000 pages per month after verifying their identity. Check your remaining pages in the OCR console.</p></div><p><strong>When to use it.</strong> Select Unlimited-OCR to extract text and structure from images, PDFs and other documents. In grading settings, select a grading model to score the assignments.</p>"
+      },
+      {
+        "id": "api-baidu-1",
+        "title": "Obtain and save credentials",
+        "body": "<ol><li>Register or sign in to <a href=\"https://console.bce.baidu.com/ai-engine/ocr/overview/index\">Baidu AI Cloud</a> and complete individual or enterprise real-name verification.</li><li>Go to <strong>OCR console</strong>, activate <strong>Document Parsing (Unlimited-OCR)</strong>, and check the resource list for your free page quota.</li><li>Go to <strong>Application list → Create application</strong> and select the permissions for the document parsing API.</li><li>In the application list, copy the application's <strong>API Key</strong> and <strong>Secret Key</strong>.</li><li>Return to “Models & BYOK” in SmarTAI and expand <strong>Baidu Unlimited-OCR</strong>. Enter the <strong>API Key</strong> and <strong>Secret Key</strong> into their respective fields, then click “Save credentials.”</li></ol><p>After saving, click <strong>Verify API Key / Secret Key</strong> to check the credentials. For actual recognition, select Baidu OCR in the task. Credential verification does not submit a file. Actual OCR calls consume pages, and failed calls may also consume free resources.</p><p>Official references: <a href=\"https://ai.baidu.com/ai-doc/OCR/dk3iqnq51\">Beginner's guide</a> · <a href=\"https://ai.baidu.com/ai-doc/OCR/fmr1p39gb\">Unlimited-OCR overview</a>.</p>"
       }
     ]
   },
