@@ -7,7 +7,8 @@ import { APIError, getAPIErrorCode, getAPIErrorDetail } from "@/api/client";
 import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { questionReviewConfirmed, questionReviewIssues, questionReviewNotes, questionReviewBlocked, questionReviewNextBlocked, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
-import { ReviewConfirmButton, ReviewSaveButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { focusReviewLocation, ReviewConfirmButton, ReviewSaveButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { linkedSaveLocations, questionSaveAnchor, questionSaveLocation, type QuestionSaveField } from "@/lib/questionSaveLocation";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { objectDraftCodec, type DraftCodec } from "@/lib/pageDraftStore";
 import { QUESTION_TYPES, hasQuestionType, questionTypeLabel, testCaseLabel } from "@/lib/reviewLabels";
@@ -87,7 +88,7 @@ function QuestionPreparationDetailPageForm() {
   const changingModel = useRef(false);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const { updateProblem, latestRevision: latestWorkflowRevisionRef, recordRevision, confirming, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
+  const { updateProblem, latestRevision: latestWorkflowRevisionRef, recordRevision, confirming, confirmingProblem, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
   const [confirmingAll, setConfirmingAll] = useState(false);
   const [applyingModel, setApplyingModel] = useState(false);
   const savingQuestion = applyingModel || updateProblem.isPending || confirming || updateModel.isPending || stemSaves.busy;
@@ -136,6 +137,7 @@ function QuestionPreparationDetailPageForm() {
       secondFrame = window.requestAnimationFrame(() => {
         positionedPathRef.current = pathKey;
         const requestedAnchor = decodeURIComponent(location.hash.replace(/^#/, ""));
+        if (requestedAnchor.startsWith("question-save-") && focusReviewLocation(requestedAnchor)) return;
         if (requestedAnchor === questionAnchorId(target.q_id)) scrollQuestionIntoView(target.q_id, "auto");
       });
     });
@@ -219,6 +221,19 @@ function QuestionPreparationDetailPageForm() {
   }
 
   const overviewHref = `/tasks/${encodeURIComponent(taskId)}/questions${searchParams.size ? `?${searchParams.toString()}` : ""}`;
+  const pendingSaves = linkedSaveLocations(taskId, taskQuery.data?.problem_data, stemSaves.pending, locale);
+  const patch = updateProblem.variables;
+  if (confirmingProblem) {
+    pendingSaves.push(questionSaveLocation(taskId, confirmingProblem, "confirm", locale));
+  } else if (updateProblem.isPending && patch) {
+    const field: QuestionSaveField = (["stem", "type", "number", "reference_answer", "solution_code", "test_cases"] as const).find(key => key in patch) ?? "scoring";
+    pendingSaves.push(questionSaveLocation(taskId, taskQuery.data?.problem_data?.[patch.qId] ?? { q_id: patch.qId, number: patch.qId }, field, locale));
+  }
+  if (applyingModel || updateModel.isPending) pendingSaves.push({
+    label: updateModel.isPending ? tx(locale, "正在保存题目准备模型", "Saving the question preparation model")
+      : tx(locale, "题目准备模型 · 请完成选择并保存", "Question preparation model · Finish and save your selection"),
+    href: "#question-model-control",
+  });
 
   async function chooseModel(providerId: string) {
     if (changingModel.current || latestWorkflowRevisionRef.current === undefined) return;
@@ -420,7 +435,7 @@ function QuestionPreparationDetailPageForm() {
                 next={filtered[index + 1] ?? null}
                 readOnly={readOnly}
                 saving={savingQuestion}
-                confirming={confirming && updateProblem.variables?.qId === problem.q_id}
+                confirming={confirmingProblem?.q_id === problem.q_id}
                 fieldSave={field => stemSaves.forField(problem.q_id, field)}
                 submittingField={stemSaves.submitting?.qId === problem.q_id ? stemSaves.submitting.field : undefined}
                 locale={locale}
@@ -437,7 +452,7 @@ function QuestionPreparationDetailPageForm() {
               note={tx(locale, `共 ${problems.length} 道题`, `${problems.length} questions`)}
               confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={confirmingAll && confirming} disabled={savingQuestion} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem)), true)} />}
               back={{ href: overviewHref, label: tx(locale, "返回题目资料总览", "Back to Question Material Overview") }}
-              next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), disabled: savingQuestion, onClick: () => {
+              next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
                 if (hasDirty) { setShowUnsavedReview(true); return; }
                 const issues = questionReviewBlockers(problems, taskId, locale);
                 if (issues.length) setNextBlockers(issues);
@@ -495,7 +510,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
   const risks = questionReviewNotes(problem, locale, code => riskShortLabel(code, locale), { view: "detail" });
   return (
     <article id={questionAnchorId(problem.q_id)} data-question-id={problem.q_id} className="scroll-mt-[86px] overflow-clip rounded-[10px] border bg-card">
-      <header className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <header id={questionSaveAnchor(problem.q_id, "confirm")} className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-xl font-bold text-foreground">{tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)}</h2>
@@ -689,7 +704,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
 
   const sourceLabel = maxScoreSourceLabel(problem.max_score_source, locale);
   return (
-    <section className="min-w-0 px-5 py-5 sm:px-6">
+    <section id={questionSaveAnchor(problem.q_id, "scoring")} className="min-w-0 px-5 py-5 sm:px-6">
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -891,7 +906,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   }
 
   return (
-    <section className={cn("min-w-0 px-5 py-5 sm:px-6", compact && "px-4 py-4 sm:px-5")}>
+    <section id={questionSaveAnchor(problem.q_id, field)} className={cn("min-w-0 px-5 py-5 sm:px-6", compact && "px-4 py-4 sm:px-5")}>
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-foreground">{label}</h3>
         {!readOnly ? <button type="button" disabled={saving} aria-label={`${label} · ${editing ? tx(locale, "取消修改", "Cancel edit") : tx(locale, "修改", "Edit")}`} onClick={() => { if (editing) localDraft.requestLeave(() => { localDraft.discardEdits(); setEditing(false); setError(null); }); else setEditing(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-45">
@@ -1027,7 +1042,7 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
   }
 
   return (
-    <section className="border-t px-4 py-4 sm:px-5">
+    <section id={questionSaveAnchor(problem.q_id, "test_cases")} className="border-t px-4 py-4 sm:px-5">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h4 className="text-sm font-bold text-foreground">{tx(locale, "测试样例", "Test Cases")}</h4>

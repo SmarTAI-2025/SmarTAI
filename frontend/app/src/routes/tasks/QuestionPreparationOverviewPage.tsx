@@ -1,3 +1,5 @@
+import { linkedSaveLocations } from "@/lib/questionSaveLocation";
+import { useQuestionStemSaves } from "@/hooks/useQuestionStemSaves";
 import { questionSaveError } from "@/lib/questionSaveError";
 import { questionIssueCodeLabel as issueCodeLabel } from "@/lib/reviewLabels";
 import { getTaskDestination } from "@/lib/taskFlow";
@@ -57,8 +59,9 @@ export function QuestionPreparationOverviewPage() {
   // Progress polls /state independently. Revalidate detail before its cached
   // running status can send the completed task straight back to progress.
   const taskQuery = useTask(taskId, { refetchOnMount: "always" });
+  const stemSaves = useQuestionStemSaves(taskId ?? "", taskQuery.data?.workflow_revision, taskQuery.data?.status === "problems_ready");
   const readingCompletion = taskQuery.isFetching && ["draft", "extracting_problems"].includes(taskQuery.data?.status ?? "");
-  const { confirm, confirming, updateProblem, failure, blocked, clearBlocked } = useQuestionReview(taskId ?? "", taskQuery.data?.workflow_revision, locale);
+  const { confirm, confirming, confirmingProblem, updateProblem, failure, blocked, clearBlocked } = useQuestionReview(taskId ?? "", taskQuery.data?.workflow_revision, locale);
   const urlQuery = searchParams.get("q") ?? "";
   const query = urlQuery;
   const problems = useMemo(
@@ -119,8 +122,14 @@ export function QuestionPreparationOverviewPage() {
       setDeletingQuestion(null);
     } catch { setRowError(true); }
   }
-  const addButton = canEditRows ? <button type="button" disabled={rowBusy} onClick={() => void changeQuestionRow()} className={reviewActionClass}><Plus aria-hidden="true" className="h-4 w-4" />{addQuestion.isPending ? tx(locale, "正在添加题目…", "Adding question…") : tx(locale, "添加题目", "Add question")}</button> : null;
+  const addButton = canEditRows ? <button id="add-question" type="button" disabled={rowBusy} onClick={() => void changeQuestionRow()} className={reviewActionClass}><Plus aria-hidden="true" className="h-4 w-4" />{addQuestion.isPending ? tx(locale, "正在添加题目…", "Adding question…") : tx(locale, "添加题目", "Add question")}</button> : null;
   const firstQuestionId = rows[0]?.problem.q_id ?? problems[0]?.q_id;
+  const pendingSaves = linkedSaveLocations(taskId ?? "", taskQuery.data?.problem_data, stemSaves.pending, locale);
+  const confirmingNumber = confirmingProblem?.number || confirmingProblem?.q_id;
+  const confirmStatus = confirmingNumber && tx(locale, `正在确认第 ${confirmingNumber} 题`, `Confirming question ${confirmingNumber}`);
+  if (confirmStatus) pendingSaves.push({ href: "#question-confirm-progress", label: confirmStatus });
+  if (addQuestion.isPending) pendingSaves.push({ href: "#add-question", label: tx(locale, "正在添加题目", "Adding question") });
+  if (createRows.isPending) pendingSaves.push({ href: "#question-count", label: tx(locale, "正在建立题目行", "Creating question rows") });
   const totalMaxScore = problems.reduce((total, problem) => total + (problem.max_score ?? 10), 0);
   return (
     <div className="w-full max-w-[1300px]">
@@ -154,6 +163,7 @@ export function QuestionPreparationOverviewPage() {
           <Link to={`/tasks/${taskId}/questions/${encodeURIComponent(failure.problem.q_id)}/content#question-${encodeURIComponent(failure.problem.q_id)}`} className="mt-2 font-semibold text-primary">{tx(locale, "前往该题", "Go to question")}</Link>
         </div> : null}
 
+        {confirmStatus && <p id="question-confirm-progress" role="status" className="mt-3 text-sm">{confirmStatus}</p>}
         <MatrixQueueWorkspace className="mt-4" queue={<QuestionReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={confirming || updateProblem.isPending} onClick={async () => {
               if (await confirm(problems.filter(problem => questionReviewIssues(problem).length > 0 && !questionReviewNextBlocked(problem, { confirming: true }) && rows.some(row => row.problem.q_id === problem.q_id)))) toast.success(tx(locale, "题目资料已确认。", "Question materials confirmed."));
             }} />} risks={allRisks.filter(row => rows.some(item => item.problem.q_id === row.problem.q_id))} taskId={taskId ?? ""} locale={locale} />} matrix={<div className="overflow-hidden rounded-[10px] border bg-card">
@@ -201,7 +211,7 @@ export function QuestionPreparationOverviewPage() {
               : `Showing ${rows.length} of ${problems.length} questions · ${formatScore(totalMaxScore)} total points · ${reviewCount} review items`}
 
             back={{ disabled: !firstQuestionId, href: firstQuestionId ? `/tasks/${taskId}/questions/${encodeURIComponent(firstQuestionId)}/content` : undefined, label: tx(locale, "查看题目详情", "View Question Details") }}
-            next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), disabled: confirming || updateProblem.isPending, onClick: () => {
+            next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
               const issues = questionReviewBlockers(problems, taskId, locale);
               if (issues.length) setNextBlockers(issues);
               else navigate(`/tasks/${taskId}/submissions/upload`);

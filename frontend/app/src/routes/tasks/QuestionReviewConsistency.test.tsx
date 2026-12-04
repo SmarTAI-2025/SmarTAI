@@ -55,6 +55,7 @@ it.each(["zh-CN", "en-US"])("synchronizes cells, counts and queue after confirmi
     preparation_issues: [{ issue_id: "uncertain", code: "low_confidence", field: "stem", severity: "warning", status: "open", details: { confidence: .4 } }],
   } as ProblemInfo;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(taskKeys.stemSaves("T"), []);
   client.setQueryData(taskKeys.detail("T"), { task_id: "T", status: "problems_ready", workflow_revision: 1, problem_data: { Q1: problem }, student_data: {} } as unknown as Task);
   // A slow refresh must not leave an acknowledged issue visible after a successful write.
   vi.mocked(api.getTask).mockImplementation(() => new Promise(() => {}));

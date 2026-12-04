@@ -6,6 +6,8 @@ const path = "/tasks/linked-stem";
 const oldStem = "计算 6 × 7。";
 const newStem = "计算 6 × 8。";
 
+test.use({ hasTouch: true });
+
 for (const width of [1280, 390]) {
   test(`linked question save resumes after reload at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
@@ -88,11 +90,31 @@ for (const width of [1280, 390]) {
     await card.getByText(newStem, { exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath("pending-question.png") });
     await expect(card.getByRole("button", { name: "题目 · 修改", exact: true })).toBeDisabled();
+    const next = page.getByRole("button", { name: "进入上传作答" });
+    const dialog = page.getByRole("alertdialog", { name: "暂时无法进入下一步" });
+    // On desktop enter from the overview, so locating the item must also open the correct detail route.
+    if (width === 1280) await page.goto(path + "/questions");
+    await expect(next).toHaveAttribute("aria-haspopup", "dialog");
+    if (width === 390) await next.tap();
+    else await next.press("Enter");
+    const location = dialog.getByRole("link", { name: /第 1 题 · 题干 · 正在保存并核对标答和评分标准/ });
+    await expect(location).toHaveAttribute("href", path + "/questions/q1/content#question-save-q1-stem");
+    await page.screenshot({ path: testInfo.outputPath("next-step-during-save.png") });
+    if (width === 390) await location.tap();
+    else await dialog.getByRole("button", { name: "查看处理位置" }).press("Enter");
+    await expect(dialog).toHaveCount(0);
+    const target = page.locator("#question-save-q1-stem");
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport();
+    await next.click();
+    await expect(dialog).toBeVisible();
     expect(submissions).toBe(1);
 
     operation = { ...operation!, status: "error",
       error_code: width === 390 ? "provider_timeout" : "question_rubric_review_failed" };
     await expect(card.getByText(width === 390 ? /更新标答和评分标准超时/ : /新评分标准未通过复核/)).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/questions\/q1\/content/);
     await page.reload();
     await card.getByRole("button", { name: "继续修改" }).click();
     await expect(stem).toHaveValue(newStem);
@@ -108,7 +130,13 @@ for (const width of [1280, 390]) {
     operation = { id: operation!.id, q_id: "q1", status: "done", workflow_revision: 5, error_code: null };
     await expect(card.getByText("修改已保存，正在读取新版资料…")).toBeVisible();
     await expect(card.getByText(newStem, { exact: true })).toBeVisible();
+    await next.click();
+    await expect(dialog.getByRole("link", { name: /第 1 题 · 题干 · 正在读取已保存的资料/ })).toBeVisible();
     finishTaskRead!();
+    await expect(dialog).toHaveCount(0);
+    await expect(next).toBeFocused();
+    await expect(page).toHaveURL(/questions\/q1\/content/);
+
     await expect(card.getByText("答案是 48。")).toBeVisible();
     await expect(card.getByText("正确得出 48 可得 10 分。")).toBeVisible();
     await expect(updating).toHaveCount(0);
@@ -122,6 +150,28 @@ for (const width of [1280, 390]) {
     await expect(page.locator("vite-error-overlay")).toHaveCount(0);
     expect(errors).toEqual([]);
     await page.screenshot({ path: testInfo.outputPath("linked-question-saved.png"), fullPage: true });
+
+    let acceptNumber!: () => void;
+    const pendingNumber = new Promise<void>(resolve => { acceptNumber = resolve; });
+    await page.route(backend + path + "/problems/q1", async route => {
+      expect(route.request().method()).toBe("PUT");
+      expect(route.request().postDataJSON()).toEqual({ number: "1.2", expected_workflow_revision: 5 });
+      await pendingNumber;
+      problem.number = "1.2";
+      task.workflow_revision = 6;
+      await route.fulfill({ json: { status: "ok", q_id: "q1", workflow_revision: 6, problem } });
+    });
+    const number = card.locator("#question-save-q1-number");
+    await number.getByRole("button", { name: "题号 · 修改" }).click();
+    await number.getByRole("textbox", { name: "题号" }).fill("1.2");
+    await number.getByRole("button", { name: "保存", exact: true }).click();
+    await next.click();
+    await dialog.getByRole("link", { name: "第 1 题 · 题号 · 正在保存", exact: true }).click();
+    await expect(number).toBeFocused();
+    acceptNumber();
+    await expect(card.getByRole("heading", { name: "第 1.2 题" })).toBeVisible();
+    await expect(page).toHaveURL(/questions\/q1\/content/);
+    expect(errors).toEqual([]);
   });
 }
 
@@ -168,6 +218,11 @@ for (const field of ["type", "reference_answer", "solution_code"] as const) {
       await expect(section).toContainText(displayed);
       await expect(section).not.toContainText(original);
     }
+    await page.getByRole("button", { name: "进入上传作答" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "暂时无法进入下一步" });
+    await expect(dialog.getByRole("link")).toHaveAttribute("href", path + "/questions/q1/content#question-save-q1-" + field);
+    await dialog.getByRole("link").click();
+    await expect(section).toBeFocused();
     if (field === "type") {
       receipt = { ...receipt!, status: "error", error_code: "provider_response_invalid" };
       await expect(section.getByRole("alert")).toContainText("更新失败");

@@ -201,6 +201,10 @@ describe("identity confirmation with the real query cache and draft session", ()
     api.identity.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const { user, router } = openPage();
     await user.click(await screen.findByRole("button", { name: "确认身份 · 待确认" }));
+    await user.click(screen.getByRole("button", { name: "进入批改设置" }));
+    const dialog = screen.getByRole("alertdialog", { name: "暂时无法进入下一步" });
+    expect(within(dialog).getByRole("link", { name: "正在确认学生身份" })).toHaveAttribute("href", expect.stringMatching(/#identity-save-location$/));
+    await user.click(within(dialog).getByRole("button", { name: "返回" }));
     await act(async () => { await clearPageDrafts(); await router.navigate("/elsewhere"); });
     await act(async () => { finish({ previous_student_id: "OLD", student: { ...task.student_data.OLD, stu_id: "LATE" }, workflow_revision: 4 }); });
     expect(router.state.location.pathname).toBe("/elsewhere");

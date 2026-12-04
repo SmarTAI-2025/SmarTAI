@@ -2,7 +2,7 @@ import { flushSync } from "react-dom";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { answerReviewNotes } from "@/lib/submissionReview";
 import { questionTypeLabel } from "@/lib/reviewLabels";
-import { ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { focusReviewLocation, ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { answerNeedsConfirmation, answerReviewAttention } from "@/lib/submissionReview";
 import { submissionReviewBlockers, submissionConfirmationBlockers, answerReviewBlocked, studentIdentityIssue, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
@@ -246,14 +246,16 @@ function StudentAnswerReviewForm() {
       secondFrame = window.requestAnimationFrame(() => {
         positionedRouteRef.current = routeKey;
         setActiveQuestionId(requested.id);
-        scrollQuestionIntoView(requested.id, "auto");
+        const anchor = [`answer-save-${requested.id}`, `answer-reassign-${requested.id}`]
+          .find(id => location.hash === `#${encodeURIComponent(id)}`);
+        if (!anchor || !focusReviewLocation(anchor)) scrollQuestionIntoView(requested.id, "auto");
       });
     });
     return () => {
       window.cancelAnimationFrame(firstFrame);
       if (secondFrame) window.cancelAnimationFrame(secondFrame);
     };
-  }, [filteredQuestions, location.key, preserveScroll, questionFilterParam, requestedQuestionId, studentId]);
+  }, [filteredQuestions, location.key, location.hash, preserveScroll, questionFilterParam, requestedQuestionId, studentId]);
 
   useEffect(() => {
     if (!filteredQuestions.length) return;
@@ -589,6 +591,22 @@ function StudentAnswerReviewForm() {
     }
   }
 
+  const batchStatus = batchProgress !== null ? `${tx(locale, "正在确认学生作答", "Confirming student answers")} · ${batchProgress}/${batchTotal}` : null;
+  const pendingSaves: ReviewBlocker[] = [];
+  if (pendingAnswer && student && taskId) {
+    const number = questions.find(q => q.id === pendingAnswer.id)?.label ?? pendingAnswer.id;
+    const section = pendingAnswer.action === "confirm" ? questionAnchorId(pendingAnswer.id) : `answer-${pendingAnswer.action}-${pendingAnswer.id}`;
+    const action = pendingAnswer.action === "save" ? tx(locale, "正在保存作答", "Saving answer")
+      : pendingAnswer.action === "reassign" ? tx(locale, "正在保存作答归属题号", "Saving the assigned question") : tx(locale, "正在确认作答", "Confirming answer");
+    pendingSaves.push({ label: `${student.stu_name || student.stu_id} · ${tx(locale, `第 ${number} 题`, `Question ${number}`)} · ${action}`,
+      href: `/tasks/${encodeURIComponent(taskId)}/students/${encodeURIComponent(student.stu_id)}?question=${encodeURIComponent(pendingAnswer.id)}#${encodeURIComponent(section)}` });
+  } else if (batchStatus) {
+    pendingSaves.push({ href: "#answer-confirm-progress", label: batchStatus });
+  } else if (identityAction || identityMutation.isPending) {
+    pendingSaves.push({ href: "#identity-save-location", label: identityAction === "confirm"
+      ? tx(locale, "正在确认学生身份", "Confirming student identity")
+      : tx(locale, "正在保存学生姓名与学号", "Saving student name and ID") });
+  }
   const backHref = buildBackHref(taskId, searchParams);
 
   return (
@@ -719,14 +737,14 @@ function StudentAnswerReviewForm() {
           >
           <div className="min-w-0">
           {student.identity_status || identityOpen ? (
-            <div className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
+            <div id={identityOpen ? undefined : "identity-save-location"} className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
               <p className={cn("text-sm", identityBlocked && "font-medium text-red-700 dark:text-red-300")}>{identityBlocked ? t("submissionReviewQueueIdentity") : tx(locale, "请核对姓名与学号；无误时可直接确认。", "Check the student name and ID, then confirm if correct.")}</p>
               <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked} busy={identityAction === "confirm"} disabled={mutationBusy || identityDirty} onClick={() => void saveIdentity(true)} />
               {identityError && !identityOpen ? <p role="alert" className="w-full text-xs text-danger">{identityError}</p> : null}
             </div>
           ) : null}
           {identityOpen ? (
-            <form
+            <form id="identity-save-location"
               className="rounded-[10px] border bg-card p-4"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -877,10 +895,11 @@ function StudentAnswerReviewForm() {
             </div>
           )}
 
+          {batchStatus && <p id="answer-confirm-progress" role="status" className="mt-3 text-sm">{batchStatus}</p>}
           <ReviewStageActions className="mb-8 mt-6"
             confirmation={!student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
             back={{ href: backHref, label: t("answerReviewBackOverview") }}
-            next={{ label: t("submissionReviewEnterGradingSetup"), disabled: mutationBusy, onClick: () => {
+            next={{ label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
               const issues = submissionReviewBlockers(taskQuery.data, locale);
               if (issues.length) setBlocked(issues);
               else navigate(`/tasks/${encodeURIComponent(taskId)}/grading-setup`);
@@ -1086,7 +1105,7 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
       </header>
 
       <div className="p-5">
-        {assignmentControl}
+        {assignmentControl && <div id={`answer-reassign-${question.id}`}>{assignmentControl}</div>}
         <section>
           <h3 className="text-sm font-semibold text-foreground">{t("answerReviewQuestionContextTitle")}</h3>
           <div className="mt-3 min-h-[72px] rounded-[8px] bg-slate-50 px-4 py-3 dark:bg-slate-900/45">
@@ -1094,7 +1113,7 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
           </div>
         </section>
 
-        <section className="mt-5">
+        <section id={`answer-save-${question.id}`} className="mt-5">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-foreground">{t("answerReviewRecognizedTextTitle")}</h3>

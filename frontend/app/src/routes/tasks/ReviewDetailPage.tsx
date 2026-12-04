@@ -4,7 +4,7 @@ import { userFacingError } from "@/lib/taskActionGuards";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { validExpertResults, hasPartialExperts } from "@/components/tasks/resultsModel";
 import { isCorrectionReviewConfirmed, correctionReviewBlocked, correctionReviewNextBlocked } from "@/components/tasks/resultsReviewModel";
-import { ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, RetryFailedGrading, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { focusReviewLocation, ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, RetryFailedGrading, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
 import { ResultQuestionQuery, useResultQuestionFilter } from "@/components/tasks/ResultQuestionQuery";
@@ -217,14 +217,15 @@ function ReviewDetailForm() {
       secondFrame = window.requestAnimationFrame(() => {
         positionedRouteRef.current = routeKey;
         setActiveQuestionId(requested.id);
-        scrollToQuestion(requested.id, "auto");
+        const anchor = `teacher-result-${requested.id}`;
+        if (location.hash !== `#${encodeURIComponent(anchor)}` || !focusReviewLocation(anchor)) scrollToQuestion(requested.id, "auto");
       });
     });
     return () => {
       window.cancelAnimationFrame(firstFrame);
       if (secondFrame) window.cancelAnimationFrame(secondFrame);
     };
-  }, [location.key, preserveScroll, questionQuery, requestedQuestionId, scrollToQuestion, studentId, visibleQuestions]);
+  }, [location.key, location.hash, preserveScroll, questionQuery, requestedQuestionId, scrollToQuestion, studentId, visibleQuestions]);
 
   useEffect(() => {
     if (!visibleQuestions.length) return;
@@ -499,6 +500,17 @@ function ReviewDetailForm() {
     }
   }
 
+  const pendingSaves: ReviewBlocker[] = [];
+  if (pendingReview && student) {
+    const number = model.questions.find(q => q.id === pendingReview.id)?.label ?? pendingReview.id;
+    const label = pendingReview.edited ? tx(locale, "正在保存分数与评语", "Saving score and feedback") : tx(locale, "正在确认批改结果", "Confirming grading result");
+    const anchor = pendingReview.edited ? `teacher-result-${pendingReview.id}` : questionAnchorId(pendingReview.id);
+    pendingSaves.push({ label: `${student.name} · ${tx(locale, `第 ${number} 题`, `Question ${number}`)} · ${label}`,
+      href: `${buildHref(student.id, pendingReview.id, false)}#${encodeURIComponent(anchor)}` });
+  } else if (savingReviews) {
+    pendingSaves.push({ href: "#result-confirm-progress", label: tx(locale, "正在保存复核结果", "Saving review results")
+      + (batchProgress ? ` · ${batchProgress.completed}/${batchProgress.total}` : "") });
+  }
   return (
     <div className="w-full max-w-[1300px] pb-8">
       {student?.corrections.map((correction) => {
@@ -549,7 +561,7 @@ function ReviewDetailForm() {
             next={nextStudent}
             onSelect={goToStudent}
           />
-          {savingReviews ? <p role="status" className="mt-2 rounded-lg bg-primary/5 px-3 py-2 text-xs text-primary">{savingNavigationMessage}</p> : null}
+          {savingReviews ? <p id="result-confirm-progress" role="status" className="mt-2 rounded-lg bg-primary/5 px-3 py-2 text-xs text-primary">{savingNavigationMessage}</p> : null}
 
           {student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
 
@@ -615,7 +627,7 @@ function ReviewDetailForm() {
             note={tx(locale, "核对无误后可一次确认该学生已保存的批改结果。", "Confirm all saved grading results for this student.")}
             confirmation={<ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
             back={{ href: overviewHref, label: tx(locale, "返回复核总览", "Back to Review Overview") }}
-            next={{ label: tx(locale, "查看结果分析", "View Results & Analysis"), disabled: savingReviews, onClick: () => {
+            next={{ label: tx(locale, "查看结果分析", "View Results & Analysis"), pending: pendingSaves, onClick: () => {
               if (dirty) { toast.info(tx(locale, "请先保存修改后的分数和评语。", "Save your edited scores and comments first.")); return; }
               if (blockingReviewItems.length || !finalizationQuery.data?.ready_for_confirmation) {
                 if (blockingReviewItems.length) setBlockedReviews(blockingReviewItems.flatMap(item => correctionReviewNotes(item.correction, locale).filter(note => note.severity === "blocking").map(note => ({ label: `${item.student.name} · ${locale === "zh-CN" ? `第 ${item.question.label} 题` : `Question ${item.question.label}`} · ${note.label}`, href: buildHref(item.student.id, item.question.id, false) }))));

@@ -13,6 +13,7 @@ const deleteRow = vi.hoisted(() => vi.fn());
 beforeEach(() => { addRow.mockReset().mockResolvedValue({ workflow_revision: 8 }); deleteRow.mockReset().mockResolvedValue({ workflow_revision: 8 }); });
 beforeEach(() => { Object.keys(manualTask).forEach(key => delete manualTask[key]); createRows.mockReset().mockResolvedValue({ workflow_revision: 8 }); extraIssues.length = 0; mutateAsync.mockReset().mockResolvedValue({ workflow_revision: 8 }); });
 
+vi.mock("@/hooks/useQuestionStemSaves", () => ({ useQuestionStemSaves: () => ({ pending: [] }) }));
 vi.mock("@/api/hooks/tasks", () => ({
   useAddTaskQuestion: () => ({ isPending: false, mutateAsync: addRow }),
   useDeleteTaskQuestion: () => ({ isPending: false, mutateAsync: deleteRow }),

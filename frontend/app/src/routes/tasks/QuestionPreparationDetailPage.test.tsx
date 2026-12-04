@@ -146,7 +146,7 @@ vi.mock("@/api/hooks/tasks", () => ({
 }));
 
 vi.mock("@/hooks/useQuestionStemSaves", () => ({
-  useQuestionStemSaves: () => ({ forField: () => undefined, busy: false, submit: submitStem }),
+  useQuestionStemSaves: () => ({ forField: () => undefined, busy: false, pending: [], submit: submitStem }),
 }));
 
 vi.mock("@/components/new-task/NewTaskStepper", () => ({
@@ -688,6 +688,10 @@ describe("QuestionPreparationDetailPage navigation", () => {
     await userEvent.click(button);
     expect(button).toBeDisabled();
     expect(batchButton).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "进入上传作答" }));
+    const dialog = screen.getByRole("alertdialog", { name: "暂时无法进入下一步" });
+    expect(within(dialog).getByRole("link", { name: /第 1 题 · 复核确认/ })).toHaveAttribute("href", expect.stringMatching(/#question-save-Q1-confirm$/));
+    await userEvent.click(within(dialog).getByRole("button", { name: "返回" }));
     await userEvent.click(button);
     expect(mutateAsync).toHaveBeenCalledTimes(1);
     finish({ workflow_revision: 8 });

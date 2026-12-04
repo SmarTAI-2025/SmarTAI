@@ -10,7 +10,7 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
   const taskRef = useRef(taskId);
   const inFlight = useRef(false);
   const [blocked, setBlocked] = useState<ReviewBlocker[]>([]);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmingProblem, setConfirmingProblem] = useState<ProblemInfo | null>(null);
   const [failure, setFailure] = useState<{ problem: ProblemInfo; completed: number; error: unknown } | null>(null);
 
   useEffect(() => {
@@ -35,12 +35,12 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
       return false;
     }
     inFlight.current = true;
-    setConfirming(true);
     setFailure(null);
     let completed = 0;
     let expectedWorkflowRevision = latestRevision.current;
     try {
       for (const problem of problems) {
+        setConfirmingProblem(problem);
         try {
           const response = await updateProblem.mutateAsync({
             taskId, qId: problem.q_id,
@@ -59,9 +59,9 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
       return true;
     } finally {
       inFlight.current = false;
-      setConfirming(false);
+      setConfirmingProblem(null);
     }
   }
 
-  return { updateProblem, latestRevision, recordRevision, confirming, confirm, failure, blocked, clearBlocked: () => setBlocked([]) };
+  return { updateProblem, latestRevision, recordRevision, confirming: confirmingProblem !== null, confirmingProblem, confirm, failure, blocked, clearBlocked: () => setBlocked([]) };
 }

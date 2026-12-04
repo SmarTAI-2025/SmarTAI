@@ -716,6 +716,24 @@ describe("one-click grading review", () => {
     expect(screen.getByDisplayValue("Other student's note")).toBeInTheDocument();
     expect(screen.queryByText(/Saving review results\. Please wait before switching students/)).not.toBeInTheDocument();
   });
+  it("locates the score and feedback being saved without navigating or confirming", async () => {
+    let finish!: () => void;
+    state.update.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ workflow_revision: 6, correction: correction("Q1", { teacher_score: 8 }) });
+    }));
+    const router = show(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Q1 final score" }), { target: { value: "8" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const next = screen.getByRole("button", { name: "View Results & Analysis" });
+    await userEvent.click(next);
+    const dialog = screen.getByRole("alertdialog", { name: "This step is still in progress" });
+    await userEvent.click(within(dialog).getByRole("link", { name: "Sample · Question Q1 · Saving score and feedback" }));
+    await waitFor(() => expect(document.getElementById("teacher-result-Q1")).toHaveFocus());
+    expect(router.state.location.pathname).toBe("/tasks/T1/review/S1/Q1");
+    expect(state.update).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(state.bulk).not.toHaveBeenCalled();
+  });
   it("stashes without confirming and continues the original destination only once", async () => {
     const router = show(true);
     const score = screen.getByRole("textbox", { name: "Q1 final score" });
