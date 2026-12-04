@@ -32,6 +32,28 @@ const tasksApi = await import("@/api/tasks");
 describe("task report and review cache", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("keeps a newer grading confirmation when an earlier save arrives late", async () => {
+    const client = new QueryClient();
+    const taskId = "task-1";
+    const correction = { q_id: "q1", review_status: "confirmed", teacher_comment: "New comment" };
+    const latest = { results: [{ student_id: "student-1", corrections: [correction] }] };
+    client.setQueryData(taskKeys.detail(taskId), { workflow_revision: 9 });
+    client.setQueryData(taskKeys.result(taskId), latest);
+    client.setQueryData(taskKeys.finalization(taskId), { workflow_revision: 9, remaining_reviews: [] });
+    vi.mocked(tasksApi.updateCorrectionReview).mockResolvedValue({
+      workflow_revision: 8, correction: { ...correction, review_status: "edited", teacher_comment: "Earlier" },
+    } as CorrectionReviewResponse);
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const { result } = renderHook(() => useUpdateCorrectionReview(), { wrapper });
+    await act(async () => { await result.current.mutateAsync({
+      taskId, studentId: "student-1", qId: "q1", expected_workflow_revision: 7,
+      teacher_score: 4, teacher_comment: "Earlier", confirm: false,
+    }); });
+    expect(client.getQueryData(taskKeys.detail(taskId))).toMatchObject({ workflow_revision: 9 });
+    expect(client.getQueryData(taskKeys.result(taskId))).toEqual(latest);
+    expect(client.getQueryState(taskKeys.result(taskId))?.isInvalidated).toBe(true);
+  });
+
   it("keeps concise AI feedback when a review response carries the stored legacy text", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const steps = [{ step_no: 1, desc: "Missing the required condition.", score: 1, is_correct: false }];
@@ -40,6 +62,12 @@ describe("task report and review cache", () => {
       { q_id: "q1", score: 1, provisional_score: 1, steps, expert_results: experts },
       { q_id: "q2", score: 2, steps: [] },
     ] }] });
+    const resultKey = taskKeys.result("task-1");
+    const oldResult = client.getQueryData(resultKey);
+    let finishRead!: () => void;
+    const pendingRead = client.fetchQuery({ queryKey: resultKey,
+      queryFn: () => new Promise(resolve => { finishRead = () => resolve(oldResult); }),
+    }).catch(() => undefined);
     vi.mocked(tasksApi.updateCorrectionReview).mockResolvedValue({ status: "ok", unchanged: false,
       student_id: "student-1", q_id: "q1", workflow_revision: 8,
       correction: { result_id: "review-copy", q_id: "q1", score: 2, provisional_score: 1,
@@ -54,6 +82,8 @@ describe("task report and review cache", () => {
     const { result } = renderHook(() => useUpdateCorrectionReview(), { wrapper });
     await act(async () => { await result.current.mutateAsync({ taskId: "task-1", studentId: "student-1", qId: "q1",
       expected_workflow_revision: 7, teacher_score: 2, teacher_comment: "Condition is implicit.", confirm: true }); });
+    finishRead();
+    await pendingRead;
     const corrections = client.getQueryData<TaskResultResponse>(taskKeys.result("task-1"))!.results![0].corrections;
     expect(corrections[0]).toMatchObject({ result_id: "review-copy", score: 2, provisional_score: 1,
       teacher_score: 2, teacher_comment: "Condition is implicit.", review_status: "confirmed", steps, expert_results: experts });

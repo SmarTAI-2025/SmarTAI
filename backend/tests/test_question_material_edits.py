@@ -18,6 +18,30 @@ def criterion_reply(rule):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("uncertain_charge", [False, True])
+async def test_unusable_wording_assessment_runs_normal_material_checks_only_after_a_known_response(edit, monkeypatch, uncertain_charge):
+    from backend.tools.structured_llm import StructuredOutputInvalidError
+    from backend.services import question_material_edits
+
+    async def invalid_assessment(*args, **kwargs):
+        error = StructuredOutputInvalidError("Invalid impact response")
+        error.submission_may_exist = uncertain_charge
+        raise error
+    monkeypatch.setattr(question_material_edits, "structured_llm_call", invalid_assessment)
+    provider = Provider([response(answer="Six groups of seven make 42.", rule="Award credit for explaining the groups.")])
+    submit(edit, stem="Calculate 6 × 7 and explain the groups.")
+    await run_once(worker(monkeypatch, provider))
+    if uncertain_charge:
+        assert status(edit)["error_code"] == "provider_submit_uncertain"
+        assert not provider.calls
+        return
+    assert status(edit)["status"] == "done"
+    updated = current(edit)
+    assert "explain the groups" in updated.stem and "explaining" in updated.criterion
+    assert updated.reference_answer == "Six groups of seven make 42."
+
+
+@pytest.mark.asyncio
 async def test_display_edit_does_not_resolve_a_provider_or_replace_materials(edit, monkeypatch):
     owner, task, _, _ = edit
     assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,

@@ -23,6 +23,10 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
     }
   }, [taskId, workflowRevision]);
 
+  function recordRevision(revision: number) {
+    if (taskRef.current === taskId) latestRevision.current = Math.max(latestRevision.current ?? 0, revision);
+  }
+
   async function confirm(problems: ProblemInfo[], fields?: PreparationIssue["field"][]) {
     if (inFlight.current || updateProblem.isPending) return false;
     const blockers = problems.filter(questionReviewBlocked);
@@ -44,7 +48,7 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
             review_status: "confirmed",
             ...(fields ? { review_fields: fields } : {}),
           });
-          latestRevision.current = response.workflow_revision;
+          recordRevision(response.workflow_revision);
           expectedWorkflowRevision = response.workflow_revision;
           completed += 1;
         } catch (error) {
@@ -59,5 +63,5 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
     }
   }
 
-  return { updateProblem, latestRevision, confirming, confirm, failure, blocked, clearBlocked: () => setBlocked([]) };
+  return { updateProblem, latestRevision, recordRevision, confirming, confirm, failure, blocked, clearBlocked: () => setBlocked([]) };
 }

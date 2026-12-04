@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from backend.domain.errors import DomainError, ValidationError
 from backend.services.background_errors import classify_background_error
 from backend.services.question_structure import _allocation_marker_pattern, scoring_stem
-from backend.tools.structured_llm import structured_llm_call
+from backend.tools.structured_llm import StructuredOutputInvalidError, structured_llm_call
 
 
 def semantic_text_edits(before, patch):
@@ -22,7 +22,8 @@ class MaterialImpact(BaseModel):
     execution: StrictBool
 
 
-_TECHNICAL = re.compile(r"```[\s\S]*?(?:```|\Z)|`[^`\n]*`|\$[^$]*\$|\\[A-Za-z]+|"
+_TECHNICAL = re.compile(r"```[\s\S]*?(?:```|\Z)|`[^`\n]*`|\$\$[^$]*\$\$|\$[^$]*\$|"
+                        r"\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\\[A-Za-z]+|"
                         r"""'[^'\n]*'|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|\b[A-Za-z_]\w*\([^()\n]*\)|"""
                         r'\b[A-Za-z_0-9]+(?:\s*[=+*<>^/≤≥≠×÷±−%-]+\s*[A-Za-z_0-9]+)+|'
                         r'\d+(?:\.\d+)?|[=+*<>^/!≤≥≠×÷±−%-]')
@@ -50,6 +51,16 @@ async def review_wording(before, patch, semantic, get_provider, reporter):
         return impact
     except DomainError:
         raise
+    except StructuredOutputInvalidError as exc:
+        from backend.agents.question_preparation_agent import provider_submission_is_uncertain
+        if provider_submission_is_uncertain(exc):
+            raise ValidationError("The wording assessment has an unknown provider outcome.",
+                                  code="provider_submit_uncertain") from exc
+        # An unusable wording assessment cannot establish equivalence. Use
+        # the same dependency checks as for an explicit mathematical edit.
+        if reporter:
+            await reporter._emit_message("Checking dependent materials because the wording assessment was inconclusive.")
+        return None
     except Exception as exc:
         raise ValidationError("Could not determine which materials need updating.",
                               code=classify_background_error(exc, "provider_response_invalid")) from exc

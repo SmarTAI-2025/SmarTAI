@@ -51,7 +51,7 @@ for (const width of [1280, 390]) {
         operation = { id: submissions++ ? "second-save" : "first-save", q_id: "q1", status: "running",
           workflow_revision: null, error_code: null, stem: newStem };
         // The durable operation already exists when the browser loses the response.
-        if (width === 1280) return route.abort("connectionreset");
+        if (width === 1280 && submissions === 1) return route.abort("connectionreset");
         return json(operation, 202);
       }
       if (requestPath === path) {
@@ -90,16 +90,15 @@ for (const width of [1280, 390]) {
     await expect(card.getByRole("button", { name: "题目 · 修改", exact: true })).toBeDisabled();
     expect(submissions).toBe(1);
 
-    if (width === 390) {
-      operation = { ...operation!, status: "error", error_code: "provider_timeout" };
-      await expect(card.getByText(/更新标答和评分标准超时/)).toBeVisible();
-      await page.reload();
-      await card.getByRole("button", { name: "继续修改" }).click();
-      await expect(stem).toHaveValue(newStem);
-      await save.click();
-      await expect(updating).toBeVisible();
-      expect(submissions).toBe(2);
-    }
+    operation = { ...operation!, status: "error",
+      error_code: width === 390 ? "provider_timeout" : "question_rubric_review_failed" };
+    await expect(card.getByText(width === 390 ? /更新标答和评分标准超时/ : /新评分标准未通过复核/)).toBeVisible();
+    await page.reload();
+    await card.getByRole("button", { name: "继续修改" }).click();
+    await expect(stem).toHaveValue(newStem);
+    await save.click();
+    await expect(updating).toBeVisible();
+    expect(submissions).toBe(2);
 
     Object.assign(problem, {
       stem: newStem, criterion: "答案 48 得 10 分。", reference_answer: "答案是 48。",

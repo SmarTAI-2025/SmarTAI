@@ -335,8 +335,9 @@ async def test_generic_tiers_are_rejected_without_spending_an_audit_call():
     from backend.tests.proof_ledger_fixture import goal_ledger
     rules = goal_ledger(rubric(), [(STEM, 10)])
     provider = Provider([])
-    with pytest.raises(proof.ProofRubricUnverified, match="concrete funded proof steps"):
+    with pytest.raises(proof.ProofRubricUnverified, match="concrete funded proof steps") as rejected:
         await proof.prepare_proof_steps(provider, STEM, rules, language="en")
+    assert rejected.value.findings[0]["part"] == rules.parts[0].label
     assert not provider.calls
 
 

@@ -220,6 +220,57 @@ async def test_concurrent_teacher_edit_prevents_late_model_overwrite(edit, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("repair_succeeds", "direct"), [(True, False), (False, False), (True, True)])
+async def test_display_math_edit_repairs_rejected_rubric_before_publication(edit, monkeypatch, repair_succeeds, direct):
+    owner, task, revision, client = edit
+    stem = "按增长率由小至大的顺序排列下列各函数：\n" + (
+        "$$\n" + r"n,\quad n^{3/2}," + "\n$$\n$$\n"
+        + r"\frac{n}{\log_n 2},\quad n\log_2 n." + "\n$$"
+    )
+    old = stem.replace(r"\log_n 2", r"\log_2 n")
+    assignment_repository.update_question(task, teacher_id=owner, q_id="q1",
+        expected_version=current(edit).version, type="推理题", stem=old)
+    original = current(edit)
+    reference = r"$n < \frac{n}{\log_n 2}=n\log_2 n < n^{3/2}$"
+    initial = response(reference, "Place the quotient below n.")
+    corrected = json.loads(response(reference, "Recognize the tied growth rates above n."))["candidates"][1]
+    reason = "The quotient grows faster than n and ties with n log n."
+
+    def verdict(accepted):
+        return json.dumps({"parts": [{"part_id": "p1", "verdict": "consistent" if accepted else "inconsistent",
+                                     "reason": "Correct." if accepted else reason, "bundled_steps": []}]})
+
+    provider = Provider([initial, verdict(False), json.dumps({"candidates": [corrected]}), verdict(repair_succeeds)])
+    runner = worker(monkeypatch, provider)
+    if direct:
+        saved = client.put(f"/tasks/{task}/problems/q1", json={"stem": stem, "expected_workflow_revision": revision})
+        assert saved.status_code == 200, saved.text
+    else:
+        submit(edit, stem=stem)
+        await run_once(runner)
+        assert status(edit)["status"] == ("done" if repair_succeeds else "error"), status(edit)
+    assert len(provider.calls) == 4
+    generation = json.loads(provider.calls[0][1].content.split("\n", 1)[1])
+    groups = [["n"], [r"\frac{n}{\log_n 2}", r"n\log_2 n"], ["n^{3/2}"]]
+    assert generation["known_problems"][0]["source_growth_order"] == groups
+    assert json.loads(provider.calls[1][1].content)["source"]["source_growth_order"] == groups
+    repair = json.loads(provider.calls[2][1].content.split("\n", 1)[1])
+    assert [row["target"] for row in repair["requested_targets"]] == ["criterion"]
+    assert reason in repair["validation_feedback"]["q1:criterion"]
+    assert repair["known_problems"][0]["existing_reference_answer"] == reference
+    if repair_succeeds:
+        updated = current(edit)
+        assert updated.stem == stem and updated.reference_answer == reference
+        assert "Recognize the tied growth rates" in updated.criterion
+        assert saved_draft(problem_from_question(updated)).plan.adopted_material.reference_answer == reference
+        assert updated.source["presentation"]["review_status"] == "edited"
+    else:
+        assert status(edit)["error_code"] == "question_rubric_review_failed"
+        assert status(edit)["stem"] == stem
+        assert current(edit) == original
+
+
+@pytest.mark.asyncio
 async def test_log_base_correction_rebuilds_both_materials(edit, monkeypatch):
     owner, task, _, _ = edit
     stem = r"按增长率由小到大排列：$n^{2/3}$, $n$, $n/\log_n 2$, $n\log_2 n$, $n^{3/2}$。"

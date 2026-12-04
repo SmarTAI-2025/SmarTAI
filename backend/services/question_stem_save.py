@@ -2,6 +2,7 @@
 from functools import cache
 from hashlib import sha256
 import json
+import logging
 
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
@@ -17,6 +18,7 @@ from backend.services import task_facade
 from backend.services.background_errors import classify_background_error
 from backend.services.math_grading_context import problem_from_question, uses_math_grading
 from backend.services.part_rubric import render_parts
+from backend.services.proof_rubric import ProofRubricUnverified
 from backend.services.question_material_edits import (
     answer_sections, missing_answer_parts, missing_derivation, review_wording, semantic_text_edits, teacher_material,
 )
@@ -25,6 +27,9 @@ from backend.services.question_structure import build_major_question_structure
 from backend.services.rubric_drafts import RubricDraft, edit_alternatives, retarget_draft, saved_draft
 from backend.services.stage_provider_routing import baidu_ocr_credential_id, resolve_stage_provider_route
 from backend.services.workflow_worker import LeasedOperation
+from backend.tools.structured_llm import llm_attempt_budget
+
+logger = logging.getLogger(__name__)
 
 
 def _result(row) -> dict:
@@ -291,10 +296,12 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
             generation_source = {**generation_source, "missing_derivation": True}
         targets = [{"target_id": f"{q_id}:{field}", "target": field, "q_id": q_id} for field in fields]
         try:
-            candidates = await generate_major_question_materials(
-                problems_data={q_id: generation_source}, requested_targets=targets, test_case_count=1,
-                provider=get_provider(), reporter=reporter, generation_language=language,
-            )
+            with llm_attempt_budget():
+                candidates = await generate_major_question_materials(
+                    problems_data={q_id: generation_source}, requested_targets=targets, test_case_count=1,
+                    provider=get_provider(), reporter=reporter, generation_language=language,
+                    repair_reviewed_rubric=True,
+                )
             values = {item.target: item for item in candidates}
             result["regenerated_fields"] = list(values)
             if "reference_answer" in values:
@@ -325,8 +332,16 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
                     })
         except DomainError:
             raise
+        except ProofRubricUnverified as exc:
+            if exc.findings:
+                raise ValidationError("The revised scoring criteria did not pass mathematical review.",
+                                      code="question_rubric_review_failed") from exc
+            logger.warning("Question edit rubric verification failed (%s)", type(exc.__cause__).__name__)
+            raise ValidationError("The updated scoring criteria could not be verified.",
+                                  code=classify_background_error(exc, "provider_response_invalid")) from exc
         except Exception as exc:
             code = classify_background_error(exc, "provider_response_invalid")
+            logger.warning("Question edit material validation failed (%s, %s)", type(exc).__name__, code)
             raise ValidationError("The updated question materials could not be validated.", code=code) from exc
     if fields or provenance != before["ai_completion_provenance"]:
         result["ai_completion_provenance"] = provenance

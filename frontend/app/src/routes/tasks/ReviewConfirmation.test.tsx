@@ -76,6 +76,21 @@ beforeEach(async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 describe("one-click grading review", () => {
+  it("shows the current saved score and comment when an earlier receipt arrives late", async () => {
+    const newer = correction("Q1", { teacher_score: 9, teacher_comment: "Newer confirmed comment" });
+    state.update.mockImplementationOnce(async () => {
+      state.result = { results: [{ student_id: "S1", corrections: [newer] }] };
+      return { workflow_revision: 6, correction: correction("Q1", { teacher_score: 8, teacher_comment: "Earlier" }) };
+    });
+    show(true);
+    const score = screen.getByRole("textbox", { name: "Q1 final score" });
+    fireEvent.change(score, { target: { value: "8" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(score).toHaveValue("9"));
+    expect(screen.getByDisplayValue("Newer confirmed comment")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
   it.each(["zh-CN", "en-US"])("keeps review instructions outside final expert feedback (%s)", async locale => {
     state.locale = locale;
     const zh = locale === "zh-CN";

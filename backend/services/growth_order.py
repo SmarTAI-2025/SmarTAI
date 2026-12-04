@@ -122,6 +122,8 @@ def _order(raw):
         r"n/\(?log_n(?:[2-9]|[1-9][0-9]{1,4})\)?", t
     ):
         return (1, 1, 1, 0)
+    if t.startswith("n/") and re.fullmatch(log, _ungroup(t[2:])):
+        return (1, 1, -1, 0)
     m = re.fullmatch(r"n\^\(?" + log + r"\)?", t)
     if m:
         return (2, Fraction(1, int(m[1])), 0, 0)
@@ -141,6 +143,23 @@ def ordered_growth_classes(stem):
     if len(body) != 2 or not _infinity_ordering(body[0]):
         return []
     listing = body[1].strip().removesuffix("。").removesuffix(".").rstrip()
+    if "$$" in listing or r"\[" in listing:
+        # OCR can split one comma-separated list across display blocks. Only
+        # unwrap complete blocks with an explicit separator between terms.
+        blocks = re.split(r"(\$\$[^$]+\$\$|\\\[[\s\S]*?\\\])", listing)
+        separators = {",", "，", "、", ";", "；"}
+        if len(blocks) < 3 or blocks[0].strip() or blocks[-1].strip():
+            return []
+        blocks[1::2] = [block[2:-2].strip() for block in blocks[1::2]]
+        if not all(blocks[1::2]):
+            return []
+        for index in range(2, len(blocks) - 1, 2):
+            between = blocks[index].strip()
+            if between and between not in separators:
+                return []
+            if not between and blocks[index - 1][-1] not in separators and blocks[index + 1][0] not in separators:
+                return []
+        listing = " ".join(blocks).strip().removesuffix("。").removesuffix(".")
     if listing.startswith("$") and listing.endswith("$") and listing.count("$") == 2:
         listing = listing[1:-1]
     terms = []
@@ -148,7 +167,7 @@ def ordered_growth_classes(stem):
         term = raw.strip()
         if term.startswith("$") and term.endswith("$"):
             term = term[1:-1]
-        terms.append(term)
+        terms.append(re.sub(r"^(?:\\quad\b\s*)+", "", term))
     if not 3 <= len(terms) <= 60:
         return []
     try:

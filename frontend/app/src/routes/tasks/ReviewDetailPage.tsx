@@ -57,6 +57,10 @@ type ReviewDraft = {
   comment: string;
 };
 
+function savedReviewDraft(correction?: Correction): ReviewDraft {
+  return { score: correction ? correctionReviewDraftScore(correction) : "", comment: correction?.teacher_comment ?? "" };
+}
+
 /** R02: one student, every question, one continuous and auditable teacher-review workspace. */
 export function ReviewDetailPage() { const { taskId, studentId } = useParams(); return <ReviewDetailForm key={`${taskId}:${studentId}`} />; }
 function ReviewDetailForm() {
@@ -118,7 +122,6 @@ function ReviewDetailForm() {
   const saveInFlightRef = useRef(false);
   const activeStudentKeyRef = useRef("");
   activeStudentKeyRef.current = `${taskId ?? ""}:${student?.id ?? ""}`;
-  const initializedStudentRef = useRef<string | null>(null);
   const positionedRouteRef = useRef<string | null>(null);
   const searchParamsRef = useRef(searchParams);
 
@@ -130,22 +133,6 @@ function ReviewDetailForm() {
   useEffect(() => {
     searchParamsRef.current = searchParams;
   }, [searchParams]);
-
-  useEffect(() => {
-    const studentKey = `${taskId ?? ""}:${student?.id ?? ""}`;
-    if (!student || initializedStudentRef.current === studentKey) return;
-    initializedStudentRef.current = studentKey;
-    setDrafts(Object.fromEntries(student.corrections.map((correction) => [
-      correction.q_id,
-      {
-        score: correctionReviewDraftScore(correction),
-        comment: correction.teacher_comment ?? "",
-      },
-    ])));
-    setScoreErrors({});
-    setSaveErrors({});
-    setPendingReview(null);
-  }, [student, taskId]);
 
   const dirtyQuestionIds = useMemo(() => new Set(student?.corrections.flatMap((correction) => {
     const draft = drafts[correction.q_id];
@@ -301,10 +288,12 @@ function ReviewDetailForm() {
   const failed = taskQuery.isError || resultQuery.isError;
 
   function updateDraft(qId: string, patch: Partial<ReviewDraft>) {
-    setDrafts((current) => ({
-      ...current,
-      [qId]: { ...(current[qId] ?? { score: "", comment: "" }), ...patch },
-    }));
+    const baseline = savedReviewDraft(correctionByQuestionId.get(qId));
+    setDrafts((current) => {
+      const next = { ...(current[qId] ?? baseline), ...patch };
+      return next.score === baseline.score && next.comment === baseline.comment
+        ? omitKey(current, qId) : { ...current, [qId]: next };
+    });
     setScoreErrors((current) => omitKey(current, qId));
     setSaveErrors((current) => omitKey(current, qId));
   }
@@ -317,10 +306,7 @@ function ReviewDetailForm() {
     if (!correction) {
       return { ok: false as const, message: tx(locale, "找不到这道题的批改结果。", "This grading result could not be found.") };
     }
-    const draft = drafts[question.id] ?? {
-      score: correctionReviewDraftScore(correction),
-      comment: correction.teacher_comment ?? "",
-    };
+    const draft = drafts[question.id] ?? savedReviewDraft(correction);
     const normalizedScore = draft.score.trim();
     const numericScore = reviewConfirmationScore(correction, draft.score);
     if (!normalizedScore && numericScore === null) {
@@ -373,10 +359,9 @@ function ReviewDetailForm() {
       if (!mounted.current || activeStudentKeyRef.current !== savingStudentKey) return { ok: false as const, message: tx(locale, "编辑页面已变化。", "The editor has changed.") };
       if (await reviewDrafts.current.get(question.id)?.clear(submittedDraft) === false) return { ok: false as const, message: tx(locale, "保存期间又有修改，当前输入已保留。", "Input changed while saving. Your current input is preserved.") };
       if (!mounted.current || activeStudentKeyRef.current !== savingStudentKey) return { ok: false as const, message: tx(locale, "编辑页面已变化。", "The editor has changed.") };
-      setDrafts((current) => ({
-        ...current,
-        [question.id]: { score: correctionReviewDraftScore(response.correction), comment: response.correction.teacher_comment ?? "" },
-      }));
+      // A clean editor follows the current result, even if a newer revision
+      // arrived while this save was completing.
+      setDrafts((current) => omitKey(current, question.id));
       return { ok: true as const, workflowRevision: response.workflow_revision };
     } catch (error) {
       const normalized = normalizeAPIError(error);
@@ -516,7 +501,13 @@ function ReviewDetailForm() {
 
   return (
     <div className="w-full max-w-[1300px] pb-8">
-      {student?.corrections.filter((correction) => drafts[correction.q_id]).map((correction) => <DraftField key={correction.q_id} id={correction.q_id} handles={reviewDrafts} scope={`results-review:${taskId}:${encodeURIComponent(studentId ?? "")}:${encodeURIComponent(correction.q_id)}`} value={drafts[correction.q_id]} baseline={{ score: correctionReviewDraftScore(correction), comment: correction.teacher_comment ?? "" }} version={JSON.stringify(correction)} busy={savingReviews} onRestore={(restored) => setDrafts((current) => ({ ...current, [correction.q_id]: restored }))} />)}
+      {student?.corrections.map((correction) => {
+        const baseline = savedReviewDraft(correction);
+        return <DraftField key={correction.q_id} id={correction.q_id} handles={reviewDrafts}
+          scope={`results-review:${taskId}:${encodeURIComponent(studentId ?? "")}:${encodeURIComponent(correction.q_id)}`}
+          value={drafts[correction.q_id] ?? baseline} baseline={baseline} version={JSON.stringify(correction)}
+          busy={savingReviews} onRestore={(restored) => updateDraft(correction.q_id, restored)} />;
+      })}
       <div className="flex min-h-9 flex-col-reverse items-start justify-between gap-3 sm:flex-row sm:gap-5">
         <div className="min-w-0">
           <h1 className="text-[28px] font-bold leading-9 tracking-[-0.02em] text-foreground sm:text-[30px]">
@@ -588,10 +579,7 @@ function ReviewDetailForm() {
               <div className="min-w-0 space-y-5">
                 {visibleQuestions.map((question, index) => {
                   const correction = correctionByQuestionId.get(question.id);
-                  const draft = drafts[question.id] ?? {
-                    score: correction ? correctionReviewDraftScore(correction) : "",
-                    comment: correction?.teacher_comment ?? "",
-                  };
+                  const draft = drafts[question.id] ?? savedReviewDraft(correction);
                   return (
                     <ReviewQuestionCard
                       key={question.id}

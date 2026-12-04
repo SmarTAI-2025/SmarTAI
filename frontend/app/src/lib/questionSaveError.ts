@@ -9,6 +9,10 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
   switch (code) {
     case "question_stem_required":
       return tx(locale, "请输入题干后再保存。", "Enter the question before saving.");
+    case "question_rubric_review_failed":
+      return tx(locale, "新评分标准未通过复核。可继续修改或重试保存。", "The revised rubric did not pass review. Resume editing or try saving again.");
+    case "provider_response_invalid":
+      return tx(locale, "模型返回的材料未通过校验。可继续修改或重试保存。", "The materials returned by the model did not pass validation. Resume editing or try saving again.");
     case "question_stem_has_other_edits":
       return tx(locale, "请先处理本题其他未保存的修改，再保存。", "Resolve other unsaved edits to this question before saving.");
     case "programming_execution_unavailable":
@@ -61,6 +65,7 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
     case "rubric_subpart_points_missing":
       return tx(locale, "请补全各小问配分，并使合计等于本题满分。", "Complete the points for each part and make their sum equal this question's maximum.");
     case "version_conflict":
+    case "workflow_revision_conflict":
     case "stale_revision":
       return tx(locale, "题目已有新版本。请先复制当前修改，刷新核对后再保存。", "A newer version is available. Copy your edits, refresh to review it, then save again.");
     default:

@@ -999,6 +999,7 @@ it("retries the preserved rubric with an explicitly selected model", async () =>
   await userEvent.selectOptions(model, "retry-model");
   expect(changeModel).not.toHaveBeenCalled();
   await userEvent.click(within(document.getElementById("question-model-control")!).getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(save).toBeEnabled());
   await userEvent.click(save);
   expect(changeModel).toHaveBeenCalledWith({ taskId: "task-1", providerId: "retry-model", expectedWorkflowRevision: 7 });
   expect(mutateAsync).toHaveBeenLastCalledWith(expect.objectContaining({ criterion: text, expectedWorkflowRevision: 8 }));

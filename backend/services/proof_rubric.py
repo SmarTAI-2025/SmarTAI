@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.domain.code_output import code_output_data
 from backend.domain.question_types import normalize_question_type
 from backend.llm.providers import ProviderRequestError
+from backend.services.growth_order import ordered_growth_classes
 from backend.services.part_rubric import (
     Key, Points, Text, has_explicit_scoring_policy, validate_generated_step_granularity,
     GENERATED_STEP_GRANULARITY_INSTRUCTION,
@@ -245,9 +246,12 @@ async def prepare_proof_steps(provider, question, rules, *, reference_answer="",
         return None
     for part in rules.parts:
         if not part.steps or part.deductions:
-            raise ProofRubricUnverified(f"{part.id}: use concrete funded proof steps, not generic deduction tiers.")
-        if len({s.criterion.strip() for s in part.steps}) != len(part.steps):
-            raise ProofRubricUnverified(f"{part.id}: do not fund the same criterion twice.")
+            defect = "use concrete funded proof steps, not generic deduction tiers."
+        elif len({s.criterion.strip() for s in part.steps}) != len(part.steps):
+            defect = "do not fund the same criterion twice."
+        else:
+            continue
+        raise ProofRubricUnverified(f"{part.id}: {defect}", findings=[{"part": part.label, "reason": defect}])
     task = {
         "question": question,
         "reference_answer": reference_answer or "",
@@ -256,6 +260,8 @@ async def prepare_proof_steps(provider, question, rules, *, reference_answer="",
         "parts": [{"part_id": p.id, "label": p.label, "source_part": p.stem or question, "budget": p.total_pts}
                   for p in rules.parts],
     }
+    if growth := ordered_growth_classes(question):
+        task["source_growth_order"] = growth
     try:
         # Actual defects go to the existing targeted material-repair loop.
         with llm_attempt_budget(independent=True):

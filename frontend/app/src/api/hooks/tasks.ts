@@ -499,10 +499,23 @@ export function useUpdateCorrectionReview() {
       confirm: boolean;
     }) => tasksApi.updateCorrectionReview(taskId, studentId, qId, input),
     onSuccess: (data, variables) => {
+      const detail = queryClient.getQueryData<Task>(taskKeys.detail(variables.taskId));
+      const finalization = queryClient.getQueryData<TaskFinalizationResponse>(taskKeys.finalization(variables.taskId));
+      if (data.workflow_revision < Math.max(detail?.workflow_revision ?? 0, finalization?.workflow_revision ?? 0)) {
+        // A newer edit or confirmation is already visible. Refresh from the
+        // server so another cell's late response cannot replace that version.
+        void invalidateTask(queryClient, variables.taskId);
+        return;
+      }
+      const resultKey = taskKeys.result(variables.taskId);
+      const resultReadPending = queryClient.getQueryState(resultKey)?.fetchStatus === "fetching";
+      // The result GET has no revision. Retire a read started before this
+      // receipt, then refresh it after applying the teacher's changes.
+      if (resultReadPending) void queryClient.cancelQueries({ queryKey: resultKey, exact: true });
       queryClient.setQueryData<Task>(taskKeys.detail(variables.taskId), (current) =>
         current ? { ...current, status: "graded", workflow_revision: data.workflow_revision } : current,
       );
-      queryClient.setQueryData<TaskResultResponse>(taskKeys.result(variables.taskId), (current) => {
+      queryClient.setQueryData<TaskResultResponse>(resultKey, (current) => {
         if (!current?.results) return current;
         return {
           ...current,
@@ -544,6 +557,7 @@ export function useUpdateCorrectionReview() {
       queryClient.invalidateQueries({ queryKey: taskKeys.list() });
       queryClient.invalidateQueries({ queryKey: taskKeys.detail(variables.taskId) });
       queryClient.invalidateQueries({ queryKey: taskKeys.state(variables.taskId) });
+      if (resultReadPending) void queryClient.invalidateQueries({ queryKey: resultKey, exact: true });
       queryClient.invalidateQueries({ queryKey: taskKeys.comments(variables.taskId) });
       queryClient.invalidateQueries({ queryKey: taskKeys.finalization(variables.taskId) });
     },

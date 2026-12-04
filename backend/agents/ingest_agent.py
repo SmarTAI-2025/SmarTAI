@@ -2483,6 +2483,7 @@ async def generate_missing_question_materials(
     follow_through_strictness: int | None = None,
     repair_feedback: dict[str, str] | None = None,
     review_feedback: dict[str, dict] | None = None,
+    repair_reviewed_rubric: bool = False,
 ) -> List[AICompletionCandidateOutput]:
     """Generate Q-09 values in one structured call; this function never stores them."""
 
@@ -3158,6 +3159,27 @@ async def generate_missing_question_materials(
                                                 reference_answer=reference, language=generation_language or "zh",
                                                 validate_refinement=bind_proof_rubric)
         except ProofRubricUnverified as exc:
+            if repair_reviewed_rubric and exc.findings:
+                # A completed mathematical audit found a defect after the JSON
+                # validation/repair loop. Repair only the rubric against the
+                # same reference. The replacement goes through the full audit.
+                if reporter:
+                    await reporter._emit_message("Revising scoring criteria after mathematical review.")
+                if reference and not original.get("reference_answer"):
+                    material["ai_completion_provenance"] = {
+                        **(original.get("ai_completion_provenance") or {}),
+                        "reference_answer": {"source_kind": "ai_generated"},
+                    }
+                replacement, = await generate_missing_question_materials(
+                    problems_data={candidate.q_id: material},
+                    requested_targets=[expected_targets[candidate.target_id]],
+                    test_case_count=test_case_count, provider=provider, reporter=reporter,
+                    generation_language=generation_language, manage_progress_lifecycle=False,
+                    follow_through_strictness=follow_through_strictness,
+                    repair_feedback={candidate.target_id: str(exc)},
+                )
+                parsed.candidates[parsed.candidates.index(candidate)] = replacement
+                continue
             if not allow_partial:
                 raise
             parsed.candidates.remove(candidate)

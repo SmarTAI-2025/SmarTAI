@@ -87,7 +87,7 @@ function QuestionPreparationDetailPageForm() {
   const changingModel = useRef(false);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const { updateProblem, latestRevision: latestWorkflowRevisionRef, confirming, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
+  const { updateProblem, latestRevision: latestWorkflowRevisionRef, recordRevision, confirming, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
   const [confirmingAll, setConfirmingAll] = useState(false);
   const [applyingModel, setApplyingModel] = useState(false);
   const savingQuestion = applyingModel || updateProblem.isPending || confirming || updateModel.isPending || stemSaves.busy;
@@ -227,7 +227,7 @@ function QuestionPreparationDetailPageForm() {
       const saved = await updateModel.mutateAsync({ taskId: stableTaskId, providerId,
         expectedWorkflowRevision: latestWorkflowRevisionRef.current });
       if (!mounted.current) return;
-      latestWorkflowRevisionRef.current = Math.max(latestWorkflowRevisionRef.current, saved.workflow_revision);
+      recordRevision(saved.workflow_revision);
       setModelFailure(undefined);
     } catch (error) {
       if (mounted.current) setModelFailure(error);
@@ -266,7 +266,7 @@ function QuestionPreparationDetailPageForm() {
       expectedWorkflowRevision: latestWorkflowRevisionRef.current,
       [field]: value,
     });
-    latestWorkflowRevisionRef.current = response.workflow_revision;
+    recordRevision(response.workflow_revision);
   }
 
   async function saveTests(problem: ProblemInfo, cases: TestCase[], origins?: (number | null)[]) {
@@ -277,7 +277,7 @@ function QuestionPreparationDetailPageForm() {
       test_cases: cases,
       ...(origins && latestWorkflowRevisionRef.current !== undefined ? { test_case_origins: origins } : {}),
     });
-    latestWorkflowRevisionRef.current = response.workflow_revision;
+    recordRevision(response.workflow_revision);
   }
 
   async function saveScoring(problem: ProblemInfo, maxScore: number, criterion: string, alternatives?: Record<string, string>, programmingScoring?: ProgrammingScoringPolicy) {
@@ -290,7 +290,7 @@ function QuestionPreparationDetailPageForm() {
       ...(alternatives ? { alternative_rule_edits: alternatives } : {}),
       ...(programmingScoring ? { programming_scoring: programmingScoring } : {}),
     });
-    latestWorkflowRevisionRef.current = response.workflow_revision;
+    recordRevision(response.workflow_revision);
   }
 
   async function confirmReview(selected: ProblemInfo[], all = false) {

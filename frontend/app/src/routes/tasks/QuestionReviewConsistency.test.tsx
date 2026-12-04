@@ -13,6 +13,18 @@ vi.mock("@/api/tasks", () => ({ getTask: vi.fn(), addTaskQuestion: vi.fn(), dele
 vi.mock("@/components/new-task/NewTaskStepper", () => ({ NewTaskStepper: () => null }));
 const api = await import("@/api/tasks");
 beforeEach(() => { vi.clearAllMocks(); localStorage.setItem("smartai_locale", "zh-CN"); });
+it("keeps the latest question revision when an older save finishes after a refresh", async () => {
+  const client = new QueryClient();
+  const { result, rerender } = renderHook(({ revision }) => useQuestionReview("T", revision, "zh-CN"), {
+    initialProps: { revision: 1 },
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  const earlierSave = result.current.recordRevision;
+  rerender({ revision: 3 });
+  earlierSave(2);
+  expect(result.current.latestRevision.current).toBe(3);
+  client.clear();
+});
 it.each(["zh-CN", "en-US"])("lists current missing fields on confirmation and drops each saved repair (%s)", async locale => {
   const problem = { q_id: "Q1", number: "1", type: "", stem: "", criterion: "", reference_answer: "", max_score: 10,
     review_status: "needs_review", max_score_review_status: "confirmed", preparation_issues: [
