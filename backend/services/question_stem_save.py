@@ -266,9 +266,21 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
             source["solution_code"] = ""
     compiled = None
     fields = []
-    if ("stem" in semantic and before.get("stem") and "reference_answer" not in edited | manual_missing
-            and (impact is None or impact.answer or not before.get("reference_answer") or new_gap)
-            and not source.get("code_output") and (not original_answer or missing or derivation)):
+    # A code or stdin edit invalidates a generated output even when the wording
+    # reviewer considers it equivalent. A supplied answer belongs to the teacher.
+    output_question = source.get("code_output")
+    if output_question:
+        bound = output_question.get("source")
+        changed = bound != (before.get("code_output") or {}).get("source")
+        if changed and not bound and not original_answer and "reference_answer" not in edited:
+            result["reference_answer"] = ""
+            provenance.pop("reference_answer", None)
+        needs_answer = bound and not original_answer and (
+            changed or "stem" in semantic and (impact is None or impact.answer or not before.get("reference_answer")))
+    else:
+        needs_answer = ("stem" in semantic and (not original_answer or missing or derivation)
+                        and (impact is None or impact.answer or not before.get("reference_answer") or new_gap))
+    if needs_answer and before.get("stem") and "reference_answer" not in edited | manual_missing:
         fields.append("reference_answer")
     if (semantic and before.get("stem") and source["stem"] and "criterion" not in edited | manual_missing
             and (impact is None or impact.rubric or not before.get("criterion"))

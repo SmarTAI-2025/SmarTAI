@@ -5,20 +5,19 @@ from contextvars import ContextVar
 from decimal import Decimal
 import re
 
-from backend.config import settings
 from backend.domain.code_output import (
-    CodeOutputQuestion, bind_code_output, blank_count, choice_key, choice_output_items, code_output_data, required_output_line,
-    independent_output_steps, multiple_choice, ordered_blank_steps, selection_awards, stem_digest,
+    blank_count, choice_key, required_output_line,
+    independent_output_steps, multiple_choice, ordered_blank_steps, selection_awards,
 )
-from backend.models import Correction, StepScore, TestCase
+from backend.models import Correction, StepScore
 from backend.services.code_output_answers import (
     CodeOutputUnavailable, submitted_choices, submitted_stdout,
 )
-from backend.services.programming_runs import QUESTION_OUTPUT, _validate_report, digest, runtime_identity
-from backend.tools.code_interpreter import HostCodeExecutionDisabled, compare_stdout, run_sandbox
-from backend.tools.oci_grading_runner import IsolatedRunnerUnavailable
+from backend.services.code_output_execution import bound_descriptor, execute_output, matching_output_choices
+from backend.services.programming_runs import QUESTION_OUTPUT, digest, runtime_identity
+from backend.tools.code_interpreter import compare_stdout
 
-UNAVAILABLE = "code_output_unavailable"
+UNAVAILABLE = CodeOutputUnavailable.code
 _result_step = ContextVar("code_output_result_step", default=None)
 
 
@@ -31,13 +30,8 @@ def _question_key(state, problem, descriptor):
 
 
 async def observed_output(state, problem, reporter):
-    descriptor = CodeOutputQuestion.model_validate(code_output_data(problem))
+    descriptor = bound_descriptor(problem, problem.stem)
     source = descriptor.source
-    if (source is None or descriptor.stem_sha256 != stem_digest(problem.stem)
-            or settings.program_runner_mode != "oci"):
-        raise CodeOutputUnavailable()
-    if bind_code_output(source, stem=problem.stem, document=problem.stem) != descriptor:
-        raise CodeOutputUnavailable()
     key = _question_key(state, problem, descriptor)
     async with state.lock(key):
         saved = state.read(key, QUESTION_OUTPUT)
@@ -49,19 +43,11 @@ async def observed_output(state, problem, reporter):
             from backend.services.math_grading_context import report_math_progress
 
             await report_math_progress(reporter._emit_message, f"{problem.q_id}: verify_code_output")
-        case = TestCase(input=source.stdin, expected_output="")
         try:
-            report = await run_sandbox(source.code, [case], language=source.language)
-            _validate_report(report, [case])
-            row = report.results[0]
-            # The comparison probe gives wrong_answer for normal nonempty
-            # stdout. Only the successful process's stdout is evidence.
-            if (row.isolation_mode != "oci_container" or row.stdout_truncated or row.stderr_truncated
-                    or row.exit_reason not in {"success", "wrong_answer"}):
-                raise CodeOutputUnavailable()
-        except (IsolatedRunnerUnavailable, HostCodeExecutionDisabled, ValueError, TimeoutError):
+            row = await execute_output(source)
+        except CodeOutputUnavailable:
             state.failures[key] = UNAVAILABLE
-            raise CodeOutputUnavailable() from None
+            raise
         state.store(QUESTION_OUTPUT, key, {
             "q_id": problem.q_id, "stdout": row.stdout,
             "execution_id": row.execution_id, "request_digest": row.request_digest,
@@ -161,13 +147,9 @@ def grade_blanks(problem, source, stdout, text, language):
 
 def grade_choices(problem, source, stdout, text, language):
     multiple = multiple_choice(problem.stem)
-    outputs = choice_output_items(problem.stem, stdout) if multiple else [stdout]
     # Option identity comes from printed text. Numeric aliases apply only
     # when interpreting the student's written selection.
-    expected = {choice_key(key) for key, value in source.choices.items()
-                if any(compare_stdout(output, value) for output in outputs)}
-    if not expected or (not multiple and len(expected) != 1):
-        raise CodeOutputUnavailable()
+    expected = {choice_key(key) for key in matching_output_choices(problem.stem, source, stdout)}
     selected = submitted_choices(text, source.choices) if text.strip() else set()
     rules = _frozen_rules(problem)
     try:

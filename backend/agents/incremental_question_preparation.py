@@ -36,6 +36,7 @@ from backend.services.programming_test_contract import (
     ProgrammingCaseError, adapt_programming_cases, literal_programming_case_groups,
 )
 from backend.services.background_errors import classify_background_error
+from backend.services.code_output_answers import CodeOutputUnavailable
 from backend.services.question_preparation_artifacts import (
     QUESTIONS_EXTRACTED_STAGE, read_base_preparation_artifact, save_base_preparation_artifact,
     preparation_snapshot_digest, read_incremental_preparation_units,
@@ -547,14 +548,18 @@ class IncrementalQuestionPreparation:
             row["preparation_issues"] = [normalize_formula_issue(issue) for issue in row["preparation_issues"]]
             source_partial = any(issue["code"] == "recognition_partial" for issue in row["preparation_issues"])
             for field in ("stem", "criterion", "reference_answer"):
-                if source_partial or (field == "reference_answer" and row.get("code_output")):
+                if source_partial:
                     continue
                 if not str(row.get(field) or "").strip() and not any(
                     issue.get("field") == _issue_field(field) and issue.get("code") == "generation_failed"
                     for issue in row["preparation_issues"]
                 ):
-                    row["preparation_issues"].append(_issue(q_id, _issue_field(field), "generation_failed",
-                        "warning" if field == "reference_answer" else "blocking", []))
+                    issue = _issue(q_id, _issue_field(field), "generation_failed",
+                                   "warning" if field == "reference_answer" else "blocking", [])
+                    if generated and field == "reference_answer" and self.repair_feedback.get(
+                            "generation:" + identity, {}).get("q1:reference_answer") == CodeOutputUnavailable.code:
+                        issue["details"] = {"reason": CodeOutputUnavailable.code}
+                    row["preparation_issues"].append(issue)
             generation_failure = self.failures.get("generation:" + identity) if generated else None
             from backend.services.question_preparation_diagnostics import (
                 required_programming_tests_missing, required_programming_tests_issue,
@@ -1448,7 +1453,7 @@ class IncrementalQuestionPreparation:
                             # accepted content AND source classification we saved.
                             data["q1"].update(deepcopy(saved["q1"]))
                             pending.remove(target)
-                        if not pending:
+                        if not pending or all(feedback.get(t["target_id"]) == CodeOutputUnavailable.code for t in pending):
                             break
                     if pending:
                         from backend.services.question_preparation_diagnostics import required_programming_tests_missing

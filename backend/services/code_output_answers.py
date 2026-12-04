@@ -26,7 +26,7 @@ _NUMBER_PREFIX = re.compile(rf"^({_OPTION_NUMBER})(?!\w|\.\d)", re.I)
 
 
 class CodeOutputUnavailable(ValueError):
-    pass
+    code = "code_output_unavailable"
 
 
 def unquote(value):

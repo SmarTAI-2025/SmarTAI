@@ -9,11 +9,12 @@ import pytest
 
 from backend.agents import ingest_agent
 from backend.agents.question_preparation_agent import requested_major_question_materials
+from backend.config import settings
 from backend.db import assignment_repository, grading_repository, workflow_repository
 from backend.db.provider_repository import upsert_provider_config
 from backend.domain.code_output import bind_code_output
 from backend.models import ProviderConfig, TaskGradingSetup
-from backend.services import code_output_grading, grading_runs, task_facade
+from backend.services import grading_runs, task_facade
 from backend.services.programming_runs import QUESTION_OUTPUT
 from backend.services.question_preparation_artifacts import ArtifactProblemV1
 from backend.services.question_structure import annotate_major_question_structures
@@ -83,13 +84,16 @@ def reviewed_problem(problem, form):
     return confirmed_problem(problem, criterion, draft.model_dump(mode="json"))
 
 
-async def generate_problem(monkeypatch, questions, form, *, definition=None):
+async def generate_problem(monkeypatch, questions, form, *, definition=None, stdout="7\n"):
     targets = requested_major_question_materials(questions)
-    target, = targets
-    assert target["target"] == "criterion"
+    reference, target = targets
+    assert [reference["target"], target["target"]] == ["reference_answer", "criterion"]
     question = questions["q1"]
+    execution = stub_oci(monkeypatch, stdout=stdout, program=question["code_output"]["source"]["code"])
     reply = {"candidates": [{**target, "rubric_definition":
                            (definition or rubric_definition(question, form)).model_dump(mode="json", exclude_unset=True)}]}
+    if form == "explanation":
+        reply["candidates"].append({**reference, "text_value": "Multiplying 3 by 2 gives 6, then adding 1 gives 7."})
     call = AsyncMock(return_value=SimpleNamespace(content=json.dumps(reply), duration_ms=1))
     monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
     feedback = {}
@@ -97,15 +101,24 @@ async def generate_problem(monkeypatch, questions, form, *, definition=None):
         questions, targets, 1, SimpleNamespace(provider_id="fixture"),
         generation_language="en", allow_partial=True, repair_feedback=feedback,
     )
-    assert len(drafts) == 1, feedback
+    assert len(drafts) == 2, feedback
     call.assert_awaited_once()
-    draft, = drafts
-    return confirmed_problem(question, draft.text_value, draft.rubric_draft)
+    execution.assert_awaited_once()
+    result = {item.target: item for item in drafts}
+    reference_text = result["reference_answer"].text_value
+    request = json.loads(call.await_args.args[1][-1].content.split("\n", 1)[1])
+    assert ("reference_answer" in {t["target"] for t in request["requested_targets"]}) == (form == "explanation")
+    assert f"```text\n{stdout}```" in reference_text
+    if form == "explanation":
+        assert stdout in request["known_problems"][0]["verified_program_output"]
+        assert reply["candidates"][-1]["text_value"] in reference_text
+    draft = result["criterion"]
+    return confirmed_problem({**question, "reference_answer": reference_text}, draft.text_value, draft.rubric_draft)
 
 
 def stub_oci(monkeypatch, *, stdout="7\n", program=PROGRAM):
-    monkeypatch.setattr(code_output_grading.settings, "program_runner_mode", "oci")
-    monkeypatch.setattr(code_output_grading.settings, "runtime_environment", "production")
+    monkeypatch.setattr(settings, "program_runner_mode", "oci")
+    monkeypatch.setattr(settings, "runtime_environment", "production")
 
     async def execute(code, stdin, **limits):
         assert code == program
@@ -206,6 +219,9 @@ async def test_question_preparation_to_saved_grades(monkeypatch, form, answers, 
     stored, = assignment_repository.list_questions(task, teacher_id=owner)
     assert stored.source["presentation"]["code_output"] == extracted["code_output"]
     assert stored.type == "推理题" and not stored.test_cases
+    assert stored.reference_answer == problem["reference_answer"]
+    if form == "choice":
+        assert stored.reference_answer.startswith("B\n")
     registry = registry_for(SimpleNamespace(provider_id=provider.id, model="fixture"))
     dispatched = stub_oci(monkeypatch)
     scored = stub_process_grading(monkeypatch)
@@ -251,7 +267,7 @@ async def test_unverified_output_has_no_grade_or_model_fallback(monkeypatch, fai
         problem = reviewed_problem(changed["q1"], "choice")
     dispatched = stub_oci(monkeypatch)
     if failure == "runner_disabled":
-        monkeypatch.setattr(code_output_grading.settings, "program_runner_mode", "disabled")
+        monkeypatch.setattr(settings, "program_runner_mode", "disabled")
     elif failure == "runtime":
         dispatched.side_effect = None
         dispatched.return_value = RunResult(Case(), False, "7\n", "", 0, exit_reason="runtime_error",
@@ -319,6 +335,78 @@ async def test_incidental_code_does_not_change_grading(monkeypatch):
     questions = await recognize(monkeypatch, stem, candidate, question_type="概念题")
     assert "code_output" not in questions["q1"]
     assert {item["target"] for item in requested_major_question_materials(questions)} == {"criterion", "reference_answer"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["verified", "ambiguous", "disabled", "teacher"])
+async def test_incremental_output_answer_is_saved_or_flagged(monkeypatch, mode):
+    from backend.agents import incremental_question_preparation as incremental
+    from backend.tests.test_incremental_question_preparation import setup, persisted
+    stem, candidate = source_question("choice")
+    question = (await recognize(monkeypatch, stem, candidate))["q1"]
+    question["criterion"] = "Award full credit for selecting the correct option."
+    if mode == "teacher":
+        question["reference_answer"] = "Teacher's worked answer."
+        question["material_provenance"] = {"reference_answer": {"authority": "uploaded_reference"}}
+        assert all(t["target"] != "reference_answer" for t in requested_major_question_materials({"q1": question}))
+    owner, _, operation, pipeline = await setup(monkeypatch)
+    monkeypatch.setattr(incremental, "_extract_problems_call", AsyncMock(return_value={"q1": question}))
+    runner = stub_oci(monkeypatch, stdout="9\n" if mode == "ambiguous" else "7\n")
+    if mode == "disabled":
+        monkeypatch.setattr(settings, "program_runner_mode", "disabled")
+    model = AsyncMock(side_effect=AssertionError("No model prediction is allowed for this answer"))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", model)
+    await pipeline.run()
+    _, rows = persisted(owner, operation)
+    result = rows["q1"]
+    assert result["criterion"] == question["criterion"]
+    warnings = [i for i in result["preparation_issues"] if i["field"] == "answer"]
+    if mode in {"ambiguous", "disabled"}:
+        assert not result.get("reference_answer") and len(warnings) == 1
+        assert warnings[0]["severity"] == "warning" and warnings[0]["details"]["reason"] == "code_output_unavailable"
+    else:
+        assert not warnings
+        assert result["reference_answer"] == (question["reference_answer"] if mode == "teacher" else "B\n\n```text\n7\n```")
+    if mode in {"disabled", "teacher"}:
+        runner.assert_not_awaited()
+    else:
+        runner.assert_awaited_once()
+    model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_existing_blank_answer_can_be_completed_without_changing_the_grading_rules(monkeypatch):
+    from backend.api import task_preparation as api
+    from backend.services.math_grading_context import problem_from_question
+    from backend.services.rubric_drafts import saved_draft
+    from backend.tests.test_auxiliary_operation_recovery import _claim_auxiliary_operation
+    from backend.tests.test_question_preparation_recovery import _RecoveryRegistry
+    from backend.tests.test_task_background_workflows import _BackgroundTasks
+    stem, candidate = source_question("choice")
+    problem = reviewed_problem((await recognize(monkeypatch, stem, candidate))["q1"], "choice")
+    owner, task = _seed_task()
+    task_facade._replace_draft_questions(task, owner, {"q1": problem}, "synthetic.md")
+    original, = assignment_repository.list_questions(task, teacher_id=owner)
+    prior = saved_draft(problem_from_question(original))
+    registry = _RecoveryRegistry()
+    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
+    workflow_repository.update_workflow(task, owner_id=owner, question_recognition_provider_id="test-provider")
+    receipt = await api.confirm_ai_completion(task_id=task, request=api.ConfirmAICompletionRequest(
+        target_ids=["q1:reference_answer"],
+        expected_workflow_revision=workflow_repository.get_workflow(task, owner_id=owner).workflow_revision),
+        background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
+    runner = stub_oci(monkeypatch)
+    model = AsyncMock(side_effect=AssertionError("Unexpected model call"))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", model)
+    await api.run_durable_ai_completion(_claim_auxiliary_operation(owner, receipt["job_id"]))
+    assert workflow_repository.get_operation(receipt["job_id"], owner_id=owner).status == "done"
+    saved, = assignment_repository.list_questions(task, teacher_id=owner)
+    assert saved.reference_answer.startswith("B\n") and saved.criterion == original.criterion
+    updated = saved_draft(problem_from_question(saved))
+    assert updated.plan.part_rubric == prior.plan.part_rubric
+    assert updated.plan.adopted_material.reference_answer == saved.reference_answer
+    runner.assert_awaited_once()
+    model.assert_not_awaited()
 
 
 async def grade_fixture(monkeypatch, problem, answers, *, stdout, program=PROGRAM):
@@ -421,7 +509,9 @@ async def test_multiple_choice_applies_the_frozen_missing_option_award(monkeypat
     definition["part_rubric"]["parts"][0]["steps"][0]["criterion"] = (
         f"All correct options: full credit; Any wrong option: 0 points; Partial selection: {subset_award}"
     )
-    problem = await generate_problem(monkeypatch, questions, "choice", definition=RubricDefinition.model_validate(definition))
+    problem = await generate_problem(monkeypatch, questions, "choice", definition=RubricDefinition.model_validate(definition),
+                                     stdout="7\n8\n")
+    assert problem["reference_answer"].startswith("B, C\n")
     rows, scored = await grade_fixture(monkeypatch, problem, [
         "BC", "b and c", "b, c", "Ｂ. 七\nｃ. Eight", "B", "C",
         "ABC", "A and B", "B\nA", "B. 8", "",
@@ -600,7 +690,8 @@ async def test_four_blanks_follow_order_and_ignore_answer_line_wrapping(monkeypa
     definition["part_rubric"]["parts"][0]["steps"] = [
         {"id": f"blank{i}", "criterion": f"Blank {i}", "total_pts": i} for i in range(1, 5)
     ]
-    problem = await generate_problem(monkeypatch, questions, "blank", definition=RubricDefinition.model_validate(definition))
+    problem = await generate_problem(monkeypatch, questions, "blank", definition=RubricDefinition.model_validate(definition),
+                                     stdout="1 2\n3 4\n")
     rows, _ = await grade_fixture(monkeypatch, problem, ["1 2 3 4", "1 x\n3 4", "1 3 4"],
                                    stdout="1 2\n3 4\n", program=program)
     assert [row.ai_score for row in rows] == [10, 8, None]

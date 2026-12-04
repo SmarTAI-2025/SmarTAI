@@ -3707,6 +3707,7 @@ async def _generate_ai_completion_candidates(*, problems_data, selected, test_ca
                                              provider, reporter, generation_language):
     """Retry only rejected targets, retaining independently validated siblings."""
     from copy import deepcopy
+    from backend.services.code_output_answers import CodeOutputUnavailable
     from backend.llm.providers import ProviderRequestError
     from backend.tools.structured_llm import (
         PermanentLLMError, TransientLLMError, llm_attempt_budget,
@@ -3744,9 +3745,12 @@ async def _generate_ai_completion_candidates(*, problems_data, selected, test_ca
                 accepted.append(candidate)
                 pending.remove(target)
                 feedback.pop(candidate.target_id, None)
-            if not pending:
+            if not pending or all(feedback.get(t["target_id"]) == CodeOutputUnavailable.code for t in pending):
                 break
     if not accepted:
+        if pending and all(feedback.get(t["target_id"]) == CodeOutputUnavailable.code for t in pending):
+            raise ValidationError("The reference answer could not be verified from the given program.",
+                                  code=CodeOutputUnavailable.code)
         raise ValidationError("No requested materials could be verified.", code="provider_response_invalid")
     return accepted
 
@@ -3888,7 +3892,8 @@ async def _run_ai_completion(
 
 
 async def run_durable_ai_completion(operation) -> None:
-    task = task_facade.get_task(task_id=operation.assignment_id, owner_id=operation.owner_id, full=True)
+    task = task_facade.get_task(task_id=operation.assignment_id, owner_id=operation.owner_id, full=True,
+                                _include_code_output=True)
     requested_ids = list((operation.payload or {}).get("target_ids") or [])
     allowed = {item["target_id"]: item for item in _missing_targets(task)}
     selected = [allowed[item] for item in requested_ids if item in allowed]

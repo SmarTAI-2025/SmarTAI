@@ -13,6 +13,8 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
       return tx(locale, "请先处理本题其他未保存的修改，再保存。", "Resolve other unsaved edits to this question before saving.");
     case "programming_execution_unavailable":
       return tx(locale, "参考代码暂时无法运行，请保留修改并重试。", "The reference code could not run. Keep your edits and retry.");
+    case "code_output_unavailable":
+      return tx(locale, "无法核实当前程序的标答，请核对程序、输入和题目要求后重试。", "The reference answer could not be verified. Check the program, input, and question requirements, then retry.");
     case "programming_cases_unavailable":
     case "programming_case_configuration_invalid":
     case "invalid_programming_test_cases":
