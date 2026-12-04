@@ -48,10 +48,8 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
 
         const model = all.find(item => path.includes(item.provider_id))!;
         if (path.endsWith("verify-image")) {
-          model.image_capability_status = "passed";
-          model.image_checked_at = "2026-11-16T12:00:00Z";
-          model.image_reason = "image_probe_answer_correct";
-          return json(model);
+          return json({ provider_id: model.provider_id, image_capability_status: "passed",
+            image_checked_at: "2026-11-16T12:00:00Z", image_reason: "image_probe_answer_correct" });
         }
         model.verification_status = "verified";
         model.last_checked_at = "2026-11-16T12:00:00Z";
@@ -110,6 +108,8 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await expect(target).toContainText(zh ? "已通过" : "Passed");
     await expect(quota).toContainText("$0.02 / $5.00");
     await expect(quota).toContainText(zh ? "每周一 UTC+8 00:00" : "Monday at 00:00 UTC+8");
+    await page.reload();
+    await expect(target.getByText(zh ? "已通过" : "Passed", { exact: true })).toHaveCount(0);
     await expect(row(models[1]!.model)).toContainText(zh ? "未验证" : "Unverified");
     await row("My personal model").getByRole("button", { name: zh ? "编辑" : "Edit", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeVisible();

@@ -69,7 +69,7 @@ export function removeExpert(providerId: string): Promise<ExpertMutationResponse
 }
 
 export async function verifyExpertImage(providerId: string): Promise<Pick<ExpertConfig, "image_capability_status" | "image_checked_at" | "image_reason">> {
-  // Allow the default 60s server probe deadline to return its persisted result.
+  // Allow the default 60s server probe deadline to return its result.
   return postJSON(`/experts/${encodeURIComponent(providerId)}/verify-image`, {}, { timeout: 75_000 });
 }
 

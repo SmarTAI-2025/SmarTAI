@@ -176,7 +176,6 @@ def update_connection(previous: ByokConnectionRecord, *, api_key: str | None, ma
                                 .values(adaptive_limits=None, updated_at=now))
                 values.update(
                     verification_status="unverified", last_checked_at=None, verification_error_code=None,
-                    image_capability_status="unverified", image_checked_at=None, image_reason=None,
                 )
             session.execute(update(ProviderConfigRecord).where(
                 _route_filter(record),

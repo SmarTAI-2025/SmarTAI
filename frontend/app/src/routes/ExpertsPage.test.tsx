@@ -19,6 +19,7 @@ const deleteBaiduOCRCredentials = vi.fn();
 const hookState = vi.hoisted(() => ({
   textPending: false,
   imagePending: false,
+  imageProbe: null as null | { provider: string; result: Record<string, unknown> },
   catalog: [] as Array<Record<string, unknown>>,
   experts: [] as Array<Record<string, unknown>>,
   baiduOCR: {
@@ -32,7 +33,7 @@ const hookState = vi.hoisted(() => ({
 }));
 
 vi.mock("@/api/hooks", () => ({
-  useVerifyExpertImage: () => ({ isPending: hookState.imagePending, mutateAsync: verifyImage }),
+  useVerifyExpertImage: () => ({ reset: vi.fn(), isPending: hookState.imagePending, mutateAsync: verifyImage, variables: hookState.imageProbe?.provider, data: hookState.imageProbe?.result }),
   useExperts: () => ({ data: hookState.experts, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() }),
   useProviderCatalog: () => ({ data: hookState.catalog, isLoading: false, isError: false, refetch: vi.fn() }),
   useUpdateExpert: () => ({ isPending: false, mutateAsync: updateExpert }),
@@ -145,6 +146,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     };
     addExpert.mockResolvedValue({ id: "connection-a", catalog_status: "ready" });
     updateExpert.mockResolvedValue({ status: "success", provider_id: "pc-test" });
+    hookState.imageProbe = null;
     verifyImage.mockResolvedValue({ image_capability_status: "passed" });
     saveBaiduOCRCredentials.mockResolvedValue({ status: "success" });
     verifyBaiduOCRCredentials.mockResolvedValue({ status: "credentials_verified" });
@@ -236,7 +238,8 @@ describe("ExpertsPage editable vendor Base URL", () => {
   it.each([
     ["passed", "已通过"], ["unsupported", "明确不支持"], ["inconclusive", "本次未能确认"],
   ])("displays the evidence state %s with its time and reason", (status, label) => {
-    hookState.experts = [{ provider_id: "pc-image", provider_type: "moonshot", model: "arbitrary", enabled: true, rpm: 0, max_concurrent: 1, image_capability_status: status, image_checked_at: "2026-10-03T13:50:00Z", image_reason: "image_probe_answer_incorrect" }];
+    hookState.experts = [{ provider_id: "pc-image", provider_type: "moonshot", model: "arbitrary", enabled: true, rpm: 0, max_concurrent: 1, image_capability_status: "unsupported" }];
+    hookState.imageProbe = { provider: "pc-image", result: { image_capability_status: status, image_checked_at: "2026-10-03T13:50:00Z", image_reason: "image_probe_answer_incorrect" } };
     renderPage();
     expect(document.querySelector('[data-image-provider="pc-image"]')).toHaveTextContent(label);
     expect(document.querySelector('[data-image-provider="pc-image"]')).toHaveTextContent("10/03");
@@ -544,8 +547,9 @@ describe("ExpertsPage editable vendor Base URL", () => {
     hookState.experts = [{
       provider_id: "deepseek-test", provider_type: "deepseek", model: "test-model",
       enabled: true, verification_status: "failed", max_concurrent: 1, rpm: 0,
-      verification_error_code: code, image_capability_status: "inconclusive", image_reason: code,
+      verification_error_code: code,
     }];
+    hookState.imageProbe = { provider: "deepseek-test", result: { image_capability_status: "inconclusive", image_reason: code } };
     const user = userEvent.setup();
     renderPage();
     const summaries = screen.getAllByText(summary);
@@ -575,8 +579,8 @@ describe("ExpertsPage editable vendor Base URL", () => {
     hookState.experts = [{
       provider_id: "image-test", provider_type: "deepseek", model: "test-model",
       enabled: true, max_concurrent: 1, rpm: 0,
-      image_capability_status: "inconclusive", image_reason: reason,
     }];
+    hookState.imageProbe = { provider: "image-test", result: { image_capability_status: "inconclusive", image_reason: reason } };
     renderPage();
     expect(screen.getAllByText(message).length).toBeGreaterThan(0);
     expect(screen.queryByText(reason)).not.toBeInTheDocument();

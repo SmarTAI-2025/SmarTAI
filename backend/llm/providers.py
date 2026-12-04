@@ -22,7 +22,7 @@ import time
 from abc import ABC, abstractmethod
 from collections import deque
 from contextlib import asynccontextmanager, nullcontext
-from typing import List, Optional, Dict, Any, Deque, Callable
+from typing import List, Optional, Dict, Any, Deque
 from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -433,36 +433,18 @@ class BaseProvider(ABC):
     """Abstract provider with async ainvoke interface."""
 
     provider_type: str = ""
-    _image_rejection_recorder: Callable[[], object] | None = None
-    @property
-    def supports_vision(self) -> bool | None:
-        # Capability evidence, never inferred from brand, protocol or model ID.
-        state = self.config.image_capability_status
-        return True if state == "passed" else False if state == "unsupported" else None
+    # An adapter can lack an image encoder. Upstream support is tested by sending.
+    supports_vision: bool | None = None
 
     @property
     def can_attempt_vision(self) -> bool:
-        return self.config.image_capability_status != "unsupported"
+        return self.supports_vision is not False
 
-    _accepted_image_input = False
-
-    def _classify_image_rejection(self, images):
-        # Crops and rechecks are request-specific. A previously accepted image
-        # or a successful probe also contradicts a route-wide ban.
-        if self._accepted_image_input or self.config.image_capability_status == "passed" or all(image.supplemental for image in images):
+    @staticmethod
+    def _classify_image_rejection(images):
+        if all(image.supplemental for image in images):
             return "provider_request_rejected"
-        self._record_image_rejection()
         return "provider_vision_not_supported"
-
-    def _record_image_rejection(self):
-        self.config.image_capability_status = "unsupported"
-        recorder = getattr(self, "_image_rejection_recorder", None)
-        if recorder is not None:
-            try:
-                recorder()
-            except Exception:
-                logger.warning("Unable to persist image rejection evidence")
-
 
     def __init__(self, config: ProviderConfig):
         self.config = config
@@ -785,9 +767,7 @@ class BaseProvider(ABC):
         _validate_output_limit(max_output_tokens)
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         try:
-            response = await self.ainvoke(_build_vision_messages(prompt, images), **options)
-            self._accepted_image_input = True
-            return response
+            return await self.ainvoke(_build_vision_messages(prompt, images), **options)
         except Exception as exc:
             if is_explicit_image_rejection(exc):
                 code = self._classify_image_rejection(images)

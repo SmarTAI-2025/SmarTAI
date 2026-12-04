@@ -192,9 +192,7 @@ class _GuardedSharedProvider:
                 raise ValueError("ainvoke_vision requires at least one image.")
             _validate_output_limit(max_output_tokens)
             try:
-                response = await self.ainvoke(_build_vision_messages(prompt, images), max_output_tokens=max_output_tokens)
-                self._provider._accepted_image_input = True
-                return response
+                return await self.ainvoke(_build_vision_messages(prompt, images), max_output_tokens=max_output_tokens)
             except Exception as exc:
                 if is_explicit_image_rejection(exc):
                     code = self._provider._classify_image_rejection(images)
@@ -264,14 +262,8 @@ class ExpertRegistry:
             return
         provider_id = self.register(config, shared_pool=True, managed=bool(config.shared_model_id))
         if self._shared_owner_id and self._shared_owner_id != "anonymous":
-            from backend.db.shared_image_repository import shared_image_evidence, record_shared_image_rejection
-            snapshot = shared_image_evidence(self._shared_owner_id, config)
-            provider = self._providers[provider_id]
-            provider.config.image_capability_status = snapshot.status
-            provider.config.image_checked_at = snapshot.checked_at
-            provider.config.image_reason = snapshot.reason
-            provider._image_rejection_recorder = partial(record_shared_image_rejection, self._shared_owner_id, snapshot)
-            text = shared_image_evidence(self._shared_owner_id, config, text_probe=True)
+            from backend.db.shared_image_repository import shared_text_evidence
+            text = shared_text_evidence(self._shared_owner_id, config)
             self._verification[provider_id] = {
                 "verification_status": text.status,
                 "last_checked_at": text.checked_at,
@@ -517,10 +509,7 @@ class ExpertRegistry:
             for pid, c in self._configs.items():
                 shared = pid in self._shared_ids
                 verification = self._verification.get(pid, {})
-                # Live image evidence belongs to this owner's adapter. Keep
-                # the original config for frozen workflow serialization.
                 provider = self._providers.get(pid)
-                image_config = provider.config if provider is not None else c
                 # Fixed platform names stay short even beside a same-model
                 # BYOK; only owner configurations need route/ID disambiguation.
                 resolved_display_name = base_labels[pid] if shared and not c.shared_model_id else candidate_labels[pid]
@@ -553,9 +542,9 @@ class ExpertRegistry:
                     "is_shared": shared,
                     "editable": not shared and c.byok_connection_id is None,
                     "supports_vision": getattr(provider, "supports_vision", None),
-                    "image_capability_status": image_config.image_capability_status,
-                    "image_checked_at": _iso_utc_timestamp(image_config.image_checked_at),
-                    "image_reason": image_config.image_reason,
+                    "image_capability_status": "unverified",
+                    "image_checked_at": None,
+                    "image_reason": None,
                     "verification_status": verification.get("verification_status", "unverified"),
                     "last_checked_at": _iso_utc_timestamp(
                         verification.get("last_checked_at")
@@ -850,13 +839,6 @@ def _build_scoped_registry(current) -> ExpertRegistry:
                 last_checked_at=stored.last_checked_at,
                 verification_error_code=stored.verification_error_code,
             )
-            provider = registry.get(stored.id)
-            if provider is not None:
-                from backend.db.provider_repository import record_image_rejection
-                provider._image_rejection_recorder = partial(
-                    record_image_rejection, current.id, stored.id,
-                    expected_updated_at=stored.updated_at,
-                )
     except ValueError as exc:
         logger.error("Unable to load encrypted provider configurations for user %s", current.id)
         raise HTTPException(503, detail="Saved provider credentials cannot be loaded.") from exc

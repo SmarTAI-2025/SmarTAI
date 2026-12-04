@@ -586,6 +586,7 @@ describe("background task failure guidance", () => {
     });
 
     expect(info.title).toBe("图片读取未完成");
+    expect(info.description).toContain("用当前模型直接重试");
     expect(info.description).toContain("原文件和已完成步骤均已保留");
     expect(info.actionKind).toBe("retry");
     expect(info.actionHref).toBeUndefined();

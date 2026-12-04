@@ -521,13 +521,13 @@ describe("image failure recovery uses explicit drafts", () => {
     expect(screen.queryByText("BYOK configuration")).not.toBeInTheDocument();
     spy.mockRestore();
   });
-  it("passed model with poor recognition suggests clearer file without calling it unsupported", async () => {
-    providerState.imageState = "passed";
+  it.each(["passed", "unsupported"])("uses the current recognition error despite a previous %s result", async (previous) => {
+    providerState.imageState = previous;
     const user = userEvent.setup(); renderPage(); await uploadProblemFile(user);
     preflightMutateAsync.mockRejectedValueOnce(new APIError(422, "image_recognition_unconfirmed", { detail: { code: "image_recognition_unconfirmed" } }));
     await user.click(screen.getByRole("button", { name: /^(直接)?开始准备题目$/ }));
-    expect(await screen.findByText(/所选模型已通过图片能力验证/)).toHaveTextContent("请换清晰文件或换模型");
-    expect(screen.queryByRole("button", { name: "暂存并去验证" })).not.toBeInTheDocument();
+    expect(await screen.findByText(/本次未能读清图片内容/)).toHaveTextContent("请换清晰文件或换模型");
+    expect(screen.getByRole("button", { name: "暂存并去验证" })).toBeInTheDocument();
     expect(screen.queryByText(/当前配置不支持图片输入/)).not.toBeInTheDocument();
   });
 });

@@ -207,9 +207,6 @@ def _to_config(record: ProviderConfigRecord, master_key: str, connection: ByokCo
         endpoint_identity=record.endpoint_identity,
         wire_protocol=record.wire_protocol,
         enabled=record.enabled,
-        image_capability_status=record.image_capability_status,
-        image_checked_at=record.image_checked_at,
-        image_reason=record.image_reason,
         display_name=record.display_name,
         byok_connection_id=connection.id if connection else record.byok_connection_id,
         byok_saved_preset=record.byok_saved_preset,
@@ -267,9 +264,6 @@ def upsert_provider_config(
         record.enabled = config.enabled
         record.max_concurrent = max(1, config.max_concurrent)
         record.rpm = max(0, config.rpm)
-        record.image_capability_status = "unverified"
-        record.image_checked_at = None
-        record.image_reason = None
         record.verification_status = "unverified"
         record.last_checked_at = None
         record.verification_error_code = None
@@ -385,9 +379,6 @@ def update_provider_config(
         record.enabled = config.enabled
         record.max_concurrent = max(1, config.max_concurrent)
         record.rpm = max(0, config.rpm)
-        record.image_capability_status = "unverified"
-        record.image_checked_at = None
-        record.image_reason = None
         record.verification_status = "unverified"
         record.last_checked_at = None
         record.verification_error_code = None
@@ -395,7 +386,7 @@ def update_provider_config(
         session.flush()
         return StoredProviderConfig(
             id=record.id,
-            config=config.model_copy(deep=True, update={"image_capability_status": "unverified", "image_checked_at": None, "image_reason": None}),
+            config=config.model_copy(deep=True),
             verification_status=record.verification_status,
             last_checked_at=record.last_checked_at,
             verification_error_code=record.verification_error_code,
@@ -425,21 +416,13 @@ def set_provider_verification(
         return result.rowcount == 1
 
 
-def set_image_capability(owner_id: str, provider_id: str, *, status: str,
-                         checked_at: float, reason: str | None,
-                         expected_updated_at: float | None) -> bool:
-    if status not in {"passed", "unsupported", "inconclusive"}:
-        raise ValueError("invalid_image_capability_status")
-    if expected_updated_at is None:
-        return False
+def provider_revision_matches(owner_id: str, provider_id: str, expected_updated_at: float) -> bool:
     with session_scope() as session:
-        result = session.execute(update(ProviderConfigRecord).where(
+        return session.scalar(select(ProviderConfigRecord.id).where(
             ProviderConfigRecord.id == provider_id,
             ProviderConfigRecord.owner_id == owner_id,
             ProviderConfigRecord.updated_at == expected_updated_at,
-        ).values(image_capability_status=status, image_checked_at=checked_at,
-                 image_reason=reason, updated_at=ProviderConfigRecord.updated_at))
-        return result.rowcount == 1
+        )) is not None
 
 
 def set_provider_enabled(owner_id: str, provider_id: str, enabled: bool) -> bool:
@@ -486,11 +469,6 @@ def delete_provider_config(owner_id: str, provider_id: str) -> bool:
         else:
             session.delete(record)
         return True
-
-
-def record_image_rejection(owner_id: str, provider_id: str, *, expected_updated_at: float | None) -> bool:
-    return set_image_capability(owner_id, provider_id, status="unsupported", checked_at=time.time(),
-                                reason="provider_vision_not_supported", expected_updated_at=expected_updated_at)
 
 
 def record_adaptive_limits(owner_id: str, provider_id: str, profile: dict, *,

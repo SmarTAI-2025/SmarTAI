@@ -316,7 +316,7 @@ export function UploadDialog({ courses, groups, onClose, onUploaded }: UploadDia
             hint="" locale={locale} value={recognitionRouteId} onChange={setRecognitionRouteId}
             disabled={upload.isPending}
             placeholder={tx(locale, "当前默认模型", "Current default model")}
-            experts={(providers.data ?? []).filter((provider) => provider.enabled && provider.supports_vision !== false)}
+            experts={(providers.data ?? []).filter((provider) => provider.enabled)}
           />
           {providers.isError ? <p role="status" className="text-xs text-muted-foreground">{tx(locale, "模型列表暂不可用，可重开窗口后再试。", "Model list unavailable. Reopen the dialog to retry.")}</p> : null}
         </> : null}

@@ -145,7 +145,12 @@ export function ExpertsPage() {
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 
-  const allExperts = sortByProvider(expertsQuery.data ?? []);
+  // Only the image test requested on this page has a result to display.
+  const allExperts = sortByProvider(expertsQuery.data ?? []).map(expert => {
+    const result = verifyImage.variables === expert.provider_id ? verifyImage.data : undefined;
+    return { ...expert, image_capability_status: result?.image_capability_status,
+      image_checked_at: result?.image_checked_at, image_reason: result?.image_reason };
+  });
   const experts = allExperts.filter(e => !e.byok_connection_id || e.byok_saved_preset !== false);
   const sharedModels = experts.filter(e => isSharedModel(e) && e.enabled);
   const standalonePersonalModels = experts.filter(e => !isSharedModel(e) && !e.byok_connection_id);
@@ -200,6 +205,7 @@ export function ExpertsPage() {
           description: value.displayName || value.model,
         });
       }
+      verifyImage.reset();
       setEditor(null);
     } catch (error) {
       const message = getAPIErrorCode(error)?.startsWith("byok_") ? byokError(error, locale) : safeExpertError(error, locale);
