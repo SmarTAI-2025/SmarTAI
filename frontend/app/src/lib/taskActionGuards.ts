@@ -856,8 +856,8 @@ export function classifyRecoverableError(
       title: tx(locale, "图片读取未完成", "Image reading did not finish"),
       description: tx(
         locale,
-        "此次图片读取被中止。原文件和已完成步骤均已保留。可在模型设置中验证当前配置，或改选模型后继续。",
-        "Image processing stopped. The original and completed steps are retained. Verify the current configuration in model settings or choose another model to continue.",
+        "当前模型配置未能接受这次图片输入。原文件和已完成步骤均已保留。可以用当前模型直接重试，也可以更换模型。",
+        "The selected model configuration could not accept this image input. The original and completed steps are retained. Retry with the current model or choose another model.",
       ),
       actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"),
       actionKind: "retry",

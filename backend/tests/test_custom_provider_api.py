@@ -233,7 +233,7 @@ def test_verification_persists_timeout_even_with_ssl_read_context(monkeypatch, o
     else:
         assert response.status_code == 200
         assert response.json()["image_capability_status"] == "inconclusive"
-        assert after.config.image_reason == "expert_verification_timeout"
+        assert response.json()["image_reason"] == "expert_verification_timeout"
     call.assert_awaited_once()
     assert deadlines == [60]
 

@@ -11,9 +11,10 @@ from langchain_core.messages import HumanMessage
 from PIL import Image
 
 from backend.config import settings
+from backend.db.models import SharedProviderImageRecord
 from backend.db.model_quota_models import SharedModelChargeRecord
 from backend.db.session import session_scope
-from backend.db.shared_image_repository import shared_image_evidence
+from backend.db.shared_image_repository import shared_image_fingerprint, shared_text_evidence
 from backend.llm.managed_shared import ManagedSharedProvider, normalized_usage
 from backend.llm.providers import VisionImage
 from backend.llm.registry import ExpertRegistry, SharedPoolLimitError
@@ -220,7 +221,7 @@ def test_exact_key_offers_and_privacy(admin):
     other, (third,) = add(admin, label="elsewhere")
     c = publish(admin, other, third)
     reg = registry()
-    assert len({shared_image_evidence("teacher", reg.get(i).config, text_probe=True).provider_type for i in (a,b,c)}) == 3
+    assert len({shared_text_evidence("teacher", reg.get(i).config).provider_type for i in (a,b,c)}) == 3
     write("set_offer", id=first, model_id=a, enabled=False)
     write("set_enabled", id=third, enabled=False)
     assert [r["provider_id"] for r in options()] == [b]
@@ -409,7 +410,8 @@ async def test_dated_gpt_receipt_settles_through_the_shared_byok_transport(admin
 
 
 @pytest.mark.asyncio
-async def test_shared_submission_ocr_uses_model_admission_and_settles_once(admin, scheduler, monkeypatch):
+@pytest.mark.parametrize("purpose,scope", [("problems", "assignment_source"), ("submissions", "submission_source")])
+async def test_shared_ocr_sends_despite_legacy_image_rejection_and_settles_once(admin, scheduler, monkeypatch, purpose, scope):
     from sqlalchemy import select
     from backend.recognition.budget import RecognitionBudget
     from backend.recognition.runtime import RecognitionCapacity, run_initial_read
@@ -419,15 +421,21 @@ async def test_shared_submission_ocr_uses_model_admission_and_settles_once(admin
 
     connection, (key,) = add(admin)
     identity = publish(admin, connection, key)
+    # A published model may still have an old rejection on a pre-migration database.
+    fingerprint = shared_image_fingerprint(registry().get(identity).config)
+    with session_scope() as session:
+        session.add(SharedProviderImageRecord(owner_id="teacher", provider_type=identity, fingerprint=fingerprint,
+                                              status="unsupported", updated_at=1))
     engine = LLMRecognitionEngine(registry().get(identity), route_id=identity, fingerprint="frozen")
-    source = read_request().source.model_copy(update={"scope": "submission_source", "owner_id": "teacher"})
-    request = new_policy(read_request(source=source, purpose="submissions"), engine)
+    source = read_request().source.model_copy(update={"scope": scope, "owner_id": "teacher"})
+    request = new_policy(read_request(source=source, purpose=purpose), engine)
     budget = RecognitionBudget(source, request.policy, engine.capabilities)
     capacity = RecognitionCapacity()
 
     def upstream(req):
         if req.url.path.endswith("/input_tokens"):
             return httpx.Response(200, json={"input_tokens": 10})
+        assert "data:image/png;base64," in req.content.decode()
         assert scheduler.active == 1
         return httpx.Response(200, json={
             "model": "gpt-5.2", "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
@@ -700,6 +708,9 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
         verify = experts.verify_provider_image if probe == "image" else experts.verify_provider
         result = await verify(model_id, owner, registry())
         assert result["provider_id"] == model_id
+        if probe == "image":
+            with session_scope() as session:
+                assert session.get(SharedProviderImageRecord, (owner.id, model_id)) is None
         assert len(paths) == (1 if count_status is None else 2)
         with session_scope() as session:
             balance = weekly_usage(session, "teacher")

@@ -605,10 +605,6 @@ class ProviderConfig(BaseModel):
     byok_saved_preset: bool = Field(default=True, exclude=True)
     concurrency_limit: int = Field(default=0, ge=0, le=50, exclude=True)
     reasoning_effort: Optional[ReasoningEffort] = None
-    # Evidence is not part of workflow input/fingerprints or credential exports.
-    image_capability_status: Literal["unverified", "passed", "unsupported", "inconclusive"] = Field(default="unverified", exclude=True)
-    image_checked_at: Optional[float] = Field(default=None, exclude=True)
-    image_reason: Optional[str] = Field(default=None, exclude=True)
     display_name: Optional[str] = Field(
         default=None,
         description="User-supplied label shown in dropdowns. Falls back to f'{provider_type}:{model}'.",

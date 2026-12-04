@@ -13,7 +13,9 @@ from PIL import Image
 
 from backend.api import experts
 from backend.config import settings
-from backend.db.provider_repository import get_provider_config, set_image_capability, update_provider_config, upsert_provider_config
+from backend.db.provider_repository import get_provider_config, provider_revision_matches, update_provider_config, upsert_provider_config
+from backend.db.models import ProviderConfigRecord
+from backend.db.session import session_scope
 from backend.llm.image_capability import IMAGE_CHALLENGE_PROMPT, explicitly_rejects_images, make_image_challenge
 from backend.llm.providers import ProviderRequestError, VisionImage, build_provider
 from backend.llm.registry import _build_scoped_registry
@@ -27,7 +29,7 @@ from backend.tests.test_custom_provider_api import _teacher
 async def test_brand_and_model_names_never_establish_capability(vendor, model, monkeypatch):
     monkeypatch.setattr(settings, "http_proxy", "")
     monkeypatch.setattr(settings, "https_proxy", "")
-    provider = build_provider(ProviderConfig(provider_type=vendor, model=model, api_key="fake"))
+    provider = build_provider(ProviderConfig(provider_type=vendor, model=model, api_key="fake", image_capability_status="unsupported"))
     assert provider.supports_vision is None
     assert provider.can_attempt_vision
     client = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="read")))
@@ -36,10 +38,6 @@ async def test_brand_and_model_names_never_establish_capability(vendor, model, m
     blocks = client.ainvoke.call_args.args[0][0].content
     assert blocks[1]["image_url"]["url"] == "data:image/png;base64,cGl4ZWxz"
     assert provider.supports_vision is None  # Ordinary success is not a passed test.
-    provider.config.image_capability_status = "unsupported"
-    with pytest.raises(ProviderRequestError, match="provider_vision_not_supported"):
-        await provider.ainvoke_vision("read", [VisionImage(data=b"pixels", media_type="image/png")])
-    # A reliable text task still works on explicitly unsupported configurations.
     await provider.ainvoke([AIMessage(content="text")])
     assert client.ainvoke.await_count == 2
 
@@ -62,8 +60,9 @@ async def test_relay_always_serializes_real_images_with_selected_protocol(protoc
     assert base64.b64encode(b"pixels").decode() in str(request)
     assert provider.supports_vision is None
     client.post.return_value = httpx.Response(400, json={"error": {"message": "This model does not support image input"}})
-    with pytest.raises(ProviderRequestError, match="provider_request_rejected"):
+    with pytest.raises(ProviderRequestError, match="provider_vision_not_supported"):
         await provider.ainvoke_vision("read", [VisionImage(data=b"pixels", media_type="image/png")])
+    assert client.post.await_count == 2
     assert provider.can_attempt_vision and provider.supports_vision is None
 
 
@@ -141,7 +140,9 @@ async def test_opt_in_probe_is_single_and_checks_answer(outcome, state, reason, 
     prompt, images = call.call_args.args
     assert images[0].data == pixels and images[0].filename is None and answer not in prompt
     stored = get_provider_config(user.id, provider_id, master_key=settings.provider_encryption_key)
-    assert stored.config.image_capability_status == state
+    with session_scope() as session:
+        row = session.get(ProviderConfigRecord, provider_id)
+        assert (row.image_capability_status, row.image_reason, row.image_checked_at) == ("unverified", None, None)
     assert stored.verification_status == "unverified"
 
 
@@ -160,23 +161,11 @@ async def test_probe_cannot_overwrite_edited_configuration_or_cross_owner(monkey
         await experts.verify_provider_image(provider_id, current=user, registry=registry)
     assert rejected.value.status_code == 409
     current = get_provider_config(user.id, provider_id, master_key=settings.provider_encryption_key)
-    assert current.config.image_capability_status == "unverified"
-    assert not set_image_capability("other-user", provider_id, status="passed", checked_at=10, reason="test", expected_updated_at=current.updated_at)
+    assert not provider_revision_matches("other-user", provider_id, current.updated_at)
     with pytest.raises(HTTPException) as rejected:
         await experts.verify_provider_image(provider_id, current=User(id="other-user", username="other-user"), registry=registry)
     assert rejected.value.status_code == 404
 
-
-@pytest.mark.parametrize("changed", [{"model": "new"}, {"api_key": "new"}, {"base_url": "https://new.example/v1", "endpoint_identity": None}, {"wire_protocol": "anthropic_messages", "base_url": "https://new.example/v1", "endpoint_identity": None}])
-def test_edit_invalidates_image_evidence(changed):
-    provider_id, user = saved("image-edit-user")
-    current = get_provider_config(user.id, provider_id, master_key=settings.provider_encryption_key)
-    assert set_image_capability(user.id, provider_id, status="passed", checked_at=10, reason="correct", expected_updated_at=current.updated_at)
-    updated = update_provider_config(user.id, provider_id, current.config.model_copy(update=changed), master_key=settings.provider_encryption_key)
-    loaded = get_provider_config(user.id, provider_id, master_key=settings.provider_encryption_key)
-    assert loaded.config.image_capability_status == "unverified"
-    assert loaded.config.image_checked_at is None
-    assert not set_image_capability(user.id, provider_id, status="passed", checked_at=20, reason="stale", expected_updated_at=current.updated_at)
 
 @pytest.mark.asyncio
 async def test_probe_builds_from_latest_stored_snapshot_even_if_registry_is_old(monkeypatch):
@@ -197,28 +186,39 @@ async def test_probe_builds_from_latest_stored_snapshot_even_if_registry_is_old(
 
 
 @pytest.mark.asyncio
-async def test_official_explicit_rejection_is_recorded_but_auth_and_format_are_not():
+async def test_byok_retries_send_despite_legacy_rejection_and_current_rejection():
     provider_id, user = saved("image-normal-rejection")
+    with session_scope() as session:
+        row = session.get(ProviderConfigRecord, provider_id)
+        row.image_capability_status = "unsupported"
+        row.image_checked_at = 10
+        row.image_reason = "old_rejection"
     registry = _build_scoped_registry(user)
     provider = registry.get(provider_id)
     class SDKError(Exception):
         status_code = 400
         body = {"error": {"message": "model does not support image input"}}
-    provider._get_client = AsyncMock(return_value=SimpleNamespace(ainvoke=AsyncMock(side_effect=SDKError())))
+    send = AsyncMock(side_effect=[SDKError(), AIMessage(content="read")])
+    provider._get_client = AsyncMock(return_value=SimpleNamespace(ainvoke=send))
     with pytest.raises(ProviderRequestError, match="provider_vision_not_supported"):
         await provider.ainvoke_vision("read", [VisionImage(data=b"pixels", media_type="image/png")])
-    stored = get_provider_config(user.id, provider_id, master_key=settings.provider_encryption_key)
-    assert stored.config.image_capability_status == "unsupported"
-    assert stored.config.image_checked_at is not None
+    result = await provider.ainvoke_vision("read again", [VisionImage(data=b"pixels", media_type="image/png")])
+    assert result.content == "read"
+    assert send.await_count == 2
+    for call in send.await_args_list:
+        assert call.args[0][0].content[1]["image_url"]["url"] == "data:image/png;base64,cGl4ZWxz"
+    with session_scope() as session:
+        row = session.get(ProviderConfigRecord, provider_id)
+        assert (row.image_reason, row.image_checked_at) == ("old_rejection", 10)
 
 
 def test_capability_evidence_is_not_part_of_operation_identity():
     config = ProviderConfig(provider_type="qwen", model="arbitrary", api_key="fake")
     original = config.model_dump(mode="json")
-    config.image_capability_status = "passed"
-    config.image_reason = "image_probe_answer_correct"
-    config.image_checked_at = 100
-    assert config.model_dump(mode="json") == original
+    legacy = ProviderConfig.model_validate({**original, "image_capability_status": "passed",
+                                           "image_reason": "image_probe_answer_correct", "image_checked_at": 100})
+    assert legacy == config
+    assert legacy.model_dump(mode="json") == original
 
 
 def test_migration_preserves_existing_provider_and_defaults_to_unknown(tmp_path, monkeypatch):
@@ -232,9 +232,15 @@ def test_migration_preserves_existing_provider_and_defaults_to_unknown(tmp_path,
     with engine.begin() as c:
         c.execute(text("INSERT INTO users(id,username,role,password_hash,is_active,created_at,updated_at) VALUES('old','old','teacher','hash',true,1,1)"))
         c.execute(text("INSERT INTO provider_configs(id,owner_id,provider_type,model,endpoint_identity,wire_protocol,encrypted_api_key,nonce,key_version,enabled,max_concurrent,rpm,verification_status,created_at,updated_at) VALUES('old-provider','old','qwen','whatever','https://example.com/v1','openai_chat_completions','encrypted','nonce',1,true,1,0,'verified',1,1)"))
+    command.upgrade(cfg, "0043_grading_active_seconds")
+    with engine.begin() as c:
+        c.execute(text("UPDATE provider_configs SET image_capability_status='unsupported', image_reason='old', image_checked_at=10"))
+        c.execute(text("INSERT INTO shared_provider_image_evidence(owner_id,provider_type,fingerprint,status,updated_at) "
+                       "VALUES ('old','sm_1','fingerprint','unsupported',1), ('old','text:sm_1','fingerprint','verified',2)"))
     command.upgrade(cfg, "head")
     with engine.connect() as c:
         assert c.execute(text("SELECT model,verification_status,image_capability_status,image_checked_at,image_reason FROM provider_configs")).one() == ("whatever", "verified", "unverified", None, None)
+        assert c.execute(text("SELECT provider_type,status,updated_at FROM shared_provider_image_evidence")).all() == [("text:sm_1", "verified", 2)]
     command.downgrade(cfg, "0024_model_daily_usage")
     assert "image_capability_status" not in {col["name"] for col in inspect(engine).get_columns("provider_configs")}
     command.upgrade(cfg, "head")

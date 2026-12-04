@@ -35,7 +35,7 @@ from backend.db.provider_repository import (
     set_default_provider_id,
     set_provider_enabled,
     set_provider_verification,
-    set_image_capability,
+    provider_revision_matches,
     update_provider_config,
     upsert_provider_config,
 )
@@ -650,14 +650,12 @@ def update_provider(
     }
 
 
-def _shared_probe_still_current(current, provider_id, config, snapshot):
+def _shared_probe_still_current(current, provider_id, config):
     from backend.db.session import session_scope
     from backend.db.shared_key_models import SharedKeyPool
     from backend.db.shared_image_repository import shared_image_fingerprint
     from backend.services.shared_keys import POOL_ID
 
-    if snapshot is None:
-        return False
     # A paid probe can exhaust the user's or key's balance and disappear
     # from the picker. Its result still belongs to the configuration it tested.
     with session_scope() as db:
@@ -666,7 +664,7 @@ def _shared_probe_still_current(current, provider_id, config, snapshot):
             return True
     latest = _build_scoped_registry(current).get(provider_id)
     return bool(latest and getattr(latest, "is_shared_pool", False)
-                and shared_image_fingerprint(latest.config) == snapshot.fingerprint)
+                and shared_image_fingerprint(latest.config) == shared_image_fingerprint(config))
 
 
 @router.post("/{provider_id}/verify")
@@ -694,8 +692,8 @@ async def verify_provider(
     shared_snapshot = None
     if shared:
         _check_custom_probe_limit(current.id, "verify_text")
-        from backend.db.shared_image_repository import shared_image_evidence
-        shared_snapshot = shared_image_evidence(current.id, provider.config, create=True, text_probe=True, start_probe=True)
+        from backend.db.shared_image_repository import shared_text_evidence
+        shared_snapshot = shared_text_evidence(current.id, provider.config, start_probe=True)
         if shared_snapshot.updated_at is None:
             raise HTTPException(409, detail={"code": "expert_verification_stale"})
     config = provider.config if shared else stored.config
@@ -714,11 +712,11 @@ async def verify_provider(
 
     def persist_verification(state: str, checked_at: float, error_code: str | None = None) -> bool:
         if shared:
-            from backend.db.shared_image_repository import set_shared_image_evidence
-            if not _shared_probe_still_current(current, provider_id, config, shared_snapshot):
+            from backend.db.shared_image_repository import set_shared_text_evidence
+            if not _shared_probe_still_current(current, provider_id, config):
                 return False
-            if not set_shared_image_evidence(current.id, shared_snapshot, status=state,
-                    checked_at=checked_at, reason=error_code, text_probe=True):
+            if not set_shared_text_evidence(current.id, shared_snapshot, status=state,
+                    checked_at=checked_at, reason=error_code):
                 raise HTTPException(409, detail={"code": "expert_verification_superseded"})
             return True
         return set_provider_verification(current.id, provider_id, verification_status=state,
@@ -792,23 +790,18 @@ async def verify_provider_image(
     if stored and stored.selection_error:
         raise HTTPException(422, detail={"code": stored.selection_error})
     shared = bool(getattr(registry.get(provider_id), "is_shared_pool", False))
-    shared_snapshot = None
     if shared:
         # Rebuild from current platform settings, retaining the owner-bound
         # quota guard. Users cannot supply/override shared endpoints or keys.
-        from backend.db.shared_image_repository import shared_image_evidence
         registry = _build_scoped_registry(current)
         provider = registry.get(provider_id)
         if provider is None or not getattr(provider, "is_shared_pool", False):
             raise HTTPException(404, detail="Provider not found")
-        shared_snapshot = shared_image_evidence(current.id, provider.config, create=True)
-        provider.config.image_capability_status = "unverified"
     else:
         if stored is None or registry.get(provider_id) is None:
             raise HTTPException(404, detail="Provider not found")
-        # Build from the SAME stored snapshot used by the eventual CAS.
         provider = build_configured_provider(stored.config.model_copy(update={
-            "image_capability_status": "unverified", "scheduling_owner": current.id,
+            "scheduling_owner": current.id,
         }), stored=stored)
     if is_user_defined_provider_endpoint(provider.config.provider_type, provider.config.base_url, provider.config.wire_protocol):
         if not settings.custom_provider_endpoints_available:
@@ -816,8 +809,6 @@ async def verify_provider_image(
     _check_custom_probe_limit(current.id, "verify_image")
     # A user may explicitly recheck previously rejected input. No automatic
     # retries or alternative model/endpoint; use the existing image serializer.
-    # Build and compare-and-set from the SAME saved snapshot. The dependency
-    # registry may predate a concurrent configuration edit.
     pixels, answer = make_image_challenge()
     state, reason = "inconclusive", "image_probe_answer_incorrect"
     try:
@@ -839,14 +830,10 @@ async def verify_provider_image(
             reason = _verification_error_code(exc)
     checked_at = time.time()
     if shared:
-        from backend.db.shared_image_repository import set_shared_image_evidence
-        saved = bool(_shared_probe_still_current(current, provider_id, provider.config, shared_snapshot)
-            and set_shared_image_evidence(current.id, shared_snapshot,
-                                         status=state, checked_at=checked_at, reason=reason))
+        current_config = _shared_probe_still_current(current, provider_id, provider.config)
     else:
-        saved = bool(stored and set_image_capability(current.id, provider_id, status=state, checked_at=checked_at,
-                                                    reason=reason, expected_updated_at=stored.updated_at))
-    if not saved:
+        current_config = provider_revision_matches(current.id, provider_id, stored.updated_at)
+    if not current_config:
         raise HTTPException(409, detail={"code": "expert_verification_stale"})
     return {"provider_id": provider_id, "image_capability_status": state,
             "image_checked_at": datetime.fromtimestamp(checked_at, tz=timezone.utc).isoformat(),

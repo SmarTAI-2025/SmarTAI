@@ -80,11 +80,11 @@ def test_simultaneous_starts_have_unique_versions_with_a_stalled_clock(presets, 
     monkeypatch.setattr(evidence, "time", SimpleNamespace(time=lambda:123.0))
     config = _build_scoped_registry(OWNER).get(presets).config
     def start(_):
-        return evidence.shared_image_evidence(OWNER.id, config, create=True, text_probe=True, start_probe=True)
+        return evidence.shared_text_evidence(OWNER.id, config, start_probe=True)
     with ThreadPoolExecutor(max_workers=8) as pool:
         snapshots = list(pool.map(start, range(8)))
     assert len({snapshot.updated_at for snapshot in snapshots}) == 8
     latest = max(snapshots, key=lambda s:s.updated_at)
     for snapshot in snapshots:
-        assert evidence.set_shared_image_evidence(OWNER.id, snapshot, status="verified", checked_at=124,
-            reason=None, text_probe=True) is (snapshot is latest)
+        assert evidence.set_shared_text_evidence(OWNER.id, snapshot, status="verified", checked_at=124,
+            reason=None) is (snapshot is latest)
