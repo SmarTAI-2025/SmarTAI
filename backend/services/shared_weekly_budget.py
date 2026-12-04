@@ -1,6 +1,5 @@
 """Reserve recurring USD balances and settle from protocol usage and frozen tariffs."""
 from datetime import datetime, timedelta, timezone
-from fractions import Fraction
 from math import ceil
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -11,11 +10,12 @@ from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.models import UserRecord
 from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyPool
 from backend.db.session import get_session
-from backend.services.shared_keys import (
-    POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, minimum_reservation, reserve_key, settle_key,
-)
+from backend.services.shared_keys import POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, reserve_key, settle_key
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
+from backend.services.shared_tariffs import (
+    CACHE_WRITE_LIFETIMES, exact_rate, maximum_request_fee, rates_for, reservation_price,
+)
 
 NANO_USD = 1_000_000_000
 SGT = ZoneInfo("Asia/Singapore")
@@ -58,10 +58,25 @@ def _historical_settlement_rates(model, input_tokens):
     return tuple(p * 2 for p in price[:3]) + (price[3] * 3 // 2,) if input_tokens > 272000 else price
 
 
-def _charge_rates(model, inputs, tariff):
-    if tariff is None:
-        return _historical_settlement_rates(model, inputs)
-    return tuple(Fraction(str(tariff[k])) for k in ("input_rate", "cached_rate", "write_rate", "output_rate"))
+def _cache_write_cost(details, written, prices, *, historical):
+    default_price = exact_rate(prices["write_rate"])
+    prices_by_lifetime = prices.get("cache_write_rates", {})
+    split = details.get("cache_write_tokens_details")
+    if split is None:
+        if written and any(exact_rate(price) != default_price for price in prices_by_lifetime.values()):
+            raise ModelQuotaError("shared_pool_usage_unavailable")
+        return written * default_price, {}
+
+    fields = {f"ttl_{lifetime}_tokens": lifetime for lifetime in CACHE_WRITE_LIFETIMES}
+    if not isinstance(split, dict) or split.keys() - fields.keys():
+        raise ModelQuotaError("shared_pool_usage_unavailable")
+    counts = {key: _number(value) for key, value in split.items()}
+    if sum(counts.values()) != written or (historical and any(
+            count for key, count in counts.items() if key != "ttl_30m_tokens")):
+        raise ModelQuotaError("shared_pool_usage_unavailable")
+    cost = sum(count * exact_rate(prices_by_lifetime.get(fields[key], default_price))
+               for key, count in counts.items())
+    return cost, counts
 
 
 def actual_charge(model, usage, tariff=None):
@@ -73,19 +88,28 @@ def actual_charge(model, usage, tariff=None):
     cached, written = (_number(details.get(k)) for k in ("cached_tokens", "cache_write_tokens"))
     if total != inputs + outputs or cached + written > inputs:
         raise ModelQuotaError("shared_pool_usage_unavailable")
-    split = details.get("cache_write_tokens_details")
-    if split is not None and (not isinstance(split, dict) or
-            _number(split.get("ttl_30m_tokens")) != written or _number(split.get("ttl_12h_tokens")) != 0):
-        raise ModelQuotaError("shared_pool_usage_unavailable")
     output_details = usage.get("output_tokens_details")
     reasoning = _number(output_details.get("reasoning_tokens")) if isinstance(output_details, dict) else None
     if reasoning is not None and reasoning > outputs:
         raise ModelQuotaError("shared_pool_usage_unavailable")
-    ordinary_rate, cached_rate, write_rate, output_rate = _charge_rates(model, inputs, tariff)
-    cost = (inputs - cached - written) * ordinary_rate + cached * cached_rate + written * write_rate + outputs * output_rate
+    if tariff is None:
+        historical = _historical_settlement_rates(model, inputs)
+        prices = dict(zip(("input_rate", "cached_rate", "write_rate", "output_rate"), historical))
+    else:
+        prices = rates_for(tariff, inputs, outputs)
+    write_cost, write_counts = _cache_write_cost(details, written, prices, historical=tariff is None)
+    cost = (
+        (inputs - cached - written) * exact_rate(prices["input_rate"])
+        + cached * exact_rate(prices["cached_rate"])
+        + write_cost
+        + outputs * exact_rate(prices["output_rate"])
+        + prices.get("request_fee_nano_usd", 0)
+    )
     # Persist counters only, never arbitrary upstream metadata or content.
     facts = {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": total,
              "cached_tokens": cached, "cache_write_tokens": written, "reasoning_tokens": reasoning}
+    if write_counts:
+        facts["cache_write_tokens_details"] = write_counts
     # Round the total once to the smallest unit the ledger can store.
     return ceil(cost), facts
 
@@ -136,9 +160,8 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
     tariff = key_route.tariff
     if not maximum:
         raise ModelQuotaError("shared_pool_request_too_large")
-    rate = _charge_rates(model, inputs, tariff)
-    input_hold = None if inputs is None else inputs * max(rate[:3])
-    minimum = minimum_reservation(input_hold, rate[3], maximum)
+    price = reservation_price(tariff, inputs, maximum)
+    minimum = price.minimum
     with get_session() as session:
         try:
             _lock_owner(session, owner)
@@ -158,7 +181,7 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
                     can_wait = limit - spent - unknown_amount >= minimum
                     raise ModelQuotaError("shared_pool_budget_pending" if can_wait else "shared_pool_usage_unavailable")
                 raise ModelQuotaError("shared_pool_weekly_limit_reached")
-            maximum, hold = reserve_key(session, key_route, input_hold, rate[3], maximum, remaining)
+            maximum, hold = reserve_key(session, key_route, price, minimum, remaining)
             charge_id = uuid4().hex
             session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model, shared_key_id=key_route.id,
                 state="reserved", reserved_nano_usd=hold,
@@ -252,8 +275,15 @@ def check_owner_dispatch(owner, charge_id, *, now=None):
             # before making a fresh reservation in the current period.
             raise RouteChanged()
         key = session.get(SharedKey, charge.shared_key_id)
-        if key is None or (key.limit_cents is not None and key.spent_nano_usd >= key.limit_cents * (NANO_USD // 100)):
+        if key is None:
             raise RouteChanged()
+        if key.limit_cents is not None:
+            key_limit = key.limit_cents * (NANO_USD // 100)
+            if key.spent_nano_usd >= key_limit or (
+                key.spent_nano_usd + key.held_nano_usd > key_limit and maximum_request_fee(charge.tariff or {})
+            ):
+                # Another owner's settlement may invalidate this Key's holds.
+                raise RouteChanged()
         limit = _limit(config, moment)
         spent, held, *_ = _totals(session, owner, window)
         if limit <= 0 or spent >= limit or spent + held > limit:

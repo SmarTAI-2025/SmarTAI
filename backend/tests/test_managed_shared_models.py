@@ -105,6 +105,105 @@ def test_four_decimal_tariff_is_saved_reserved_and_settled(admin, keys):
         assert session.get(SharedKey, key).held_nano_usd == 0
 
 
+def test_tiered_tariff_is_saved_and_constrains_output_using_the_frozen_price(admin, keys):
+    from backend.db.shared_key_models import SharedKey
+    from backend.services.shared_keys import NANO_PER_CENT, select_route
+    from backend.services.shared_weekly_budget import finish, reserve
+    from backend.tests.test_shared_weekly_budget import usage
+
+    view, write = admin
+    connection, (key,) = add(admin)
+    low = {**PRICE, "write_rate": 112.5, "output_rate": 10, "max_input_tokens": 20, "max_output_tokens": 16,
+           "cache_write_rates": {"30m": 112.5, "12h": 225}, "request_fee_nano_usd": 7}
+    fee = {**PRICE, "output_rate": 1000, "context_tiers": [low]}
+    command = dict(action="publish", connection_id=connection, key_id=key, model="gpt-5.2", public_name="Shared model")
+    for unmatched in (PRICE, low):
+        bad = change(keys, {**command, "tariff": {**fee, "context_tiers": [low, unmatched]}}, view()["version"])
+        assert bad.status_code == 422
+    published = write(**command, tariff=fee)["connections"][0]["models"][0]
+    assert published["tariff"] == {**fee, "served_model": None}
+    route = select_route(config=registry().get(published["id"]).config)
+    with session_scope() as session:
+        row = session.get(SharedKey, key)
+        row.limit_cents = 1
+        row.spent_nano_usd = NANO_PER_CENT - 10_000
+
+    charge, max_output = reserve("teacher", "gpt-5.2", 2, key_route=route, max_output_tokens=20)
+    assert max_output == 16
+    with session_scope() as session:
+        assert session.get(SharedModelChargeRecord, charge).reserved_nano_usd == 617
+    write(**command, tariff={**fee, "context_tiers": [{**low, "request_fee_nano_usd": 9999}]})
+    measured = usage(inputs=2, outputs=16, cached=0, written=2)
+    measured["input_tokens_details"]["cache_write_tokens_details"] = {"ttl_30m_tokens": 1, "ttl_12h_tokens": 1}
+    finish("teacher", charge, usage=measured)
+    with session_scope() as session:
+        row = session.get(SharedModelChargeRecord, charge)
+        assert row.cost_nano_usd == 505
+        assert session.get(SharedKey, key).held_nano_usd == 0
+
+
+@pytest.mark.parametrize(("input_count", "expected"), [(272_000, 24_481_170), (272_001, 48_961_620)])
+def test_relay_gpt_cache_lifetimes_and_long_context(input_count, expected):
+    model = "gpt-6-luna"
+    short = dict(input_rate=90, cached_rate=9, write_rate=112.5, output_rate=450,
+                 max_input_tokens=272_000, cache_write_rates={"30m": 112.5, "12h": 225})
+    tariff = dict(input_rate=180, cached_rate=18, write_rate=225, output_rate=675,
+                  context_tiers=[short], cache_write_rates={"30m": 225, "12h": 450})
+    details = {"cached_tokens": 10, "cache_write_tokens": 3,
+               "cache_write_tokens_details": {"ttl_30m_tokens": 2, "ttl_12h_tokens": 1}}
+    body = {"model": model + "-2026-11-16", "usage": {"prompt_tokens": input_count,
+            "completion_tokens": 4, "total_tokens": input_count + 4, "prompt_tokens_details": details}}
+    measured = normalized_usage("openai_chat_completions", body, model, tariff)
+    cost, facts = actual_charge(model, measured, tariff)
+    assert cost == expected
+    assert facts["cache_write_tokens_details"] == {"ttl_30m_tokens": 2, "ttl_12h_tokens": 1}
+
+    del details["cache_write_tokens_details"]
+    with pytest.raises(ModelQuotaError, match="shared_pool_usage_unavailable"):
+        actual_charge(model, normalized_usage("openai_chat_completions", body, model, tariff), tariff)
+
+
+@pytest.mark.parametrize(("protocol", "usage_fields"), [
+    ("anthropic_messages", {
+        "input_tokens": 6, "output_tokens": 5, "cache_read_input_tokens": 4,
+        "cache_creation_input_tokens": 3, "cache_creation": {"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2},
+    }),
+    ("openai_chat_completions", {
+        "prompt_tokens": 13, "completion_tokens": 5, "total_tokens": 18,
+        "prompt_tokens_details": {"cached_tokens": 4, "cache_creation_input_tokens": 3, "cache_write_tokens": 3,
+                                  "cache_creation": {"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2}},
+    }),
+])
+def test_ephemeral_writes_on_native_and_compatible_messages(protocol, usage_fields):
+    tariff = {**PRICE, "cache_write_rates": {"5m": 125, "1h": 200}}
+    measured = normalized_usage(protocol, {"model": "m", "usage": usage_fields}, "m", tariff)
+    cost, facts = actual_charge("m", measured, tariff)
+    assert cost == 3705
+    assert facts["cache_write_tokens"] == 3 and facts["input_tokens"] == 13
+    assert facts["cache_write_tokens_details"] == {"ttl_5m_tokens": 1, "ttl_1h_tokens": 2}
+
+
+def test_disagreeing_cache_write_counts_cannot_be_settled():
+    details = {"cached_tokens": 4, "cache_creation_input_tokens": 2, "cache_write_tokens": 3,
+               "cache_creation": {"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2}}
+    body = {"model": "m", "usage": {"prompt_tokens": 13, "completion_tokens": 5, "total_tokens": 18,
+            "prompt_tokens_details": details}}
+    with pytest.raises(ModelQuotaError, match="shared_pool_usage_unavailable"):
+        normalized_usage("openai_chat_completions", body, "m", PRICE)
+
+
+def test_gemini_tier_includes_cached_prompt_and_reasoning_in_the_thresholds():
+    tier = {**PRICE, "max_input_tokens": 32, "max_output_tokens": 16}
+    tariff = {**PRICE, "input_rate": 1000, "context_tiers": [tier]}
+    body = {"modelVersion": "m", "usageMetadata": {"promptTokenCount": 32, "cachedContentTokenCount": 2,
+            "candidatesTokenCount": 12, "thoughtsTokenCount": 4, "totalTokenCount": 48}}
+    measured = normalized_usage("gemini_generate_content", body, "m", tariff)
+    assert actual_charge("m", measured, tariff)[0] == 11040
+    body["usageMetadata"].update(thoughtsTokenCount=5, totalTokenCount=49)
+    measured = normalized_usage("gemini_generate_content", body, "m", tariff)
+    assert actual_charge("m", measured, tariff)[0] == 38540
+
+
 def test_exact_key_offers_and_privacy(admin):
     view, write = admin
     conn, (first, second) = add(admin, count=2)
@@ -573,15 +672,19 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
             await wrapper.ainvoke([HumanMessage(content="next")])
         assert paths == prior
 
-def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdraws(admin, client):
+@pytest.mark.parametrize(("key_limit_cents", "fixed_fee"), [(1, 0), (11, 50_000_000)])
+def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdraws(
+        admin, key_limit_cents, fixed_fee):
     from backend.services.shared_keys import RouteChanged, select_route
     from backend.services.shared_weekly_budget import reserve, finish, check_owner_dispatch
     from backend.tests.test_shared_weekly_budget import usage
 
     _, write = admin
     conn, (key,) = add(admin)
-    write("edit", id=key, label="shared", limit_cents=1)
-    identity = publish(admin, conn, key)
+    write("edit", id=key, label="shared", limit_cents=key_limit_cents)
+    published = write("publish", connection_id=conn, key_id=key, model="gpt-5.2",
+                      public_name="Shared model", tariff={**PRICE, "request_fee_nano_usd": fixed_fee})
+    identity = published["connections"][0]["models"][0]["id"]
     route = select_route(config=registry().get(identity).config)
     first, _ = reserve("teacher", "gpt-5.2", None, max_output_tokens=32, key_route=route)
     second, _ = reserve("other", "gpt-5.2", None, max_output_tokens=32, key_route=route)
@@ -592,7 +695,66 @@ def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdra
     with pytest.raises(RouteChanged):
         check_owner_dispatch("other", second)
     finish("other", second, rejected=True)
-    assert options() == []
+    if not fixed_fee:
+        assert options() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("owner_cents", "key_cents", "tiered", "error"), [
+    (1, 5, False, "shared_pool_weekly_limit_reached"),
+    (5, 1, True, "shared_pool_billing_unavailable"),
+    (5, 5, True, None),
+])
+async def test_uncounted_call_requires_funds_for_fixed_fee(
+        admin, client, scheduler, monkeypatch, owner_cents, key_cents, tiered, error):
+    from sqlalchemy import select
+    from backend.db.shared_key_models import SharedKey
+
+    model = "deepseek-flash"
+    _, write = admin
+    conn, (key,) = add(admin, provider="deepseek")
+    write("edit", id=key, label="fixture", limit_cents=key_cents)
+    free = dict(input_rate=0, cached_rate=0, write_rate=0, output_rate=0)
+    fixed_fee = 50_000_000
+    if tiered:
+        tariff = {**free, "context_tiers": [{**free, "max_input_tokens": 2, "request_fee_nano_usd": fixed_fee}]}
+    else:
+        tariff = {**free, "request_fee_nano_usd": fixed_fee}
+    state = write("publish", connection_id=conn, key_id=key, model=model, public_name="Shared model", tariff=tariff)
+    identity = state["connections"][0]["models"][0]["id"]
+    assert save(client, {"shared_pool_weekly_limit_cents": owner_cents}).status_code == 200
+    wrapper = registry().get(identity)
+    holds_at_send = []
+
+    async def upstream(request):
+        assert request.url.path.endswith("/chat/completions")
+        with session_scope() as session:
+            holds_at_send.append(session.scalars(select(SharedModelChargeRecord)).one().reserved_nano_usd)
+        return httpx.Response(200, json={"model": model,
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        if error:
+            with pytest.raises(SharedPoolLimitError, match=error):
+                await wrapper.ainvoke([HumanMessage(content="Q")])
+        else:
+            assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"
+
+    with session_scope() as session:
+        charges = list(session.scalars(select(SharedModelChargeRecord)))
+        ledger = session.get(SharedKey, key)
+        assert ledger.held_nano_usd == 0
+        if error:
+            assert charges == holds_at_send == []
+            assert ledger.spent_nano_usd == 0
+        else:
+            assert holds_at_send == [fixed_fee]
+            assert [charge.cost_nano_usd for charge in charges] == [fixed_fee]
+            assert ledger.spent_nano_usd == fixed_fee
 
 
 @pytest.mark.asyncio

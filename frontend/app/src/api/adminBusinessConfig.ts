@@ -1,4 +1,5 @@
 import type { SharedQuotaPeriod } from "@/lib/sharedQuota";
+import type { CacheLifetime } from "./adminSharedKeys";
 import { apiClient } from "./client";
 
 export type BusinessConfigKey = "shared_pool_quota_period" | "shared_pool_valid_through" | "shared_pool_weekly_limit_cents" | "allowed_email_domains" | "email_verification_resend_seconds" | "email_verification_hourly_email_limit" | "email_verification_hourly_ip_limit" | "unfinished_source_quota_bytes" | "knowledge_storage_quota_bytes" | "history_query_llm_daily_limit";
@@ -51,6 +52,10 @@ export interface SharedUsageReport {
   unknown_usd: string;
   input_tokens: number;
   output_tokens: number;
+  cached_tokens?: number;
+  cache_write_tokens?: number;
+  cache_write_by_lifetime?: Partial<Record<CacheLifetime, number>>;
+  reasoning_tokens?: number;
   legacy_utc_days: { start: string; end: string; requests: number; estimated_input_tokens: number };
 }
 

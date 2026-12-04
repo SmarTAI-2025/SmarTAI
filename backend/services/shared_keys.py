@@ -1,7 +1,6 @@
 """Selection across API processes. The pool row serializes selection and reservations."""
 from dataclasses import dataclass, field
 from hashlib import sha256
-from math import ceil
 
 from sqlalchemy import func, select, text
 
@@ -121,22 +120,11 @@ def mark_upstream_exhausted(route):
             pool.version += 1
 
 
-def bounded_output(maximum, remaining, output_rate):
-    if remaining < 0:
-        return 0
-    return min(maximum, remaining // output_rate) if output_rate else maximum
-
-
-def minimum_reservation(input_hold, output_rate, maximum):
-    return 1 if input_hold is None else max(1, ceil(input_hold + min(16, maximum) * output_rate))
-
-
-def reserve_key(session, route, input_hold, output_rate, maximum, owner_remaining):
+def reserve_key(session, route, price, minimum, owner_remaining):
     pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     if route is None or pool is None or pool.version != route.version:
         raise RouteChanged()
     from backend.services.shared_connections import active_offers
-    minimum = minimum_reservation(input_hold, output_rate, maximum)
     if not any(k.id == route.id and m.id == route.model_id and m.tariff == route.tariff
                for k, m, _ in active_offers(session, minimum=minimum)):
         raise RouteChanged(minimum)
@@ -145,18 +133,11 @@ def reserve_key(session, route, input_hold, output_rate, maximum, owner_remainin
         raise RouteChanged()
     balance = available(row)
     available_funds = owner_remaining if balance is None else min(owner_remaining, balance)
-    if input_hold is None:
-        # Without a free count, admit on a positive balance. Reserve the
-        # affordable output provision; the actual bill can exceed this hold.
-        if available_funds <= 0:
-            raise RouteChanged()
-        hold = min(available_funds, max(1, ceil(maximum * output_rate)))
-    else:
-        minimum_output = min(16, maximum)
-        maximum = bounded_output(maximum, available_funds - input_hold, output_rate)
-        if maximum < minimum_output:
-            raise RouteChanged(minimum)
-        hold = ceil(input_hold + maximum * output_rate)
+    if available_funds < minimum:
+        raise RouteChanged(minimum)
+    maximum, hold = price.affordable(available_funds)
+    if maximum < price.minimum_output:
+        raise RouteChanged(minimum)
     row.held_nano_usd += hold
     return maximum, hold
 

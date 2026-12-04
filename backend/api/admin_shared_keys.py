@@ -16,7 +16,8 @@ from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyP
 from backend.db.byok_repository import current_catalog, model_selection_error
 from backend.llm.model_discovery import valid_model_id
 from backend.llm.official_reasoning import manual_model_efforts
-from backend.services.shared_connections import ModelTariff, catalog_for
+from backend.services.shared_connections import catalog_for
+from backend.services.shared_tariffs import ModelTariff
 from backend.models import ProviderType, ReasoningEffort, User, WireProtocol
 from backend.security import encrypt_secret
 from backend.services.model_quota import ModelQuotaError
@@ -216,6 +217,9 @@ def _apply(session, pool, rows, command, prepared):
         else:
             if not valid_model_id(command.model) or model_selection_error(catalog_for(key, connection), command.model, command.reasoning_effort):
                 raise HTTPException(422, "模型或思考强度不适用于此连接。")
+            if connection.wire_protocol == "gemini_generate_content" and any(
+                    price.cache_write_rates for price in (command.tariff, *command.tariff.context_tiers)):
+                raise HTTPException(422, "Gemini 接口不提供按有效期区分的缓存写入用量。")
             model = session.scalar(select(SharedModel).where(SharedModel.connection_id == connection.id,
                 SharedModel.model == command.model, SharedModel.reasoning_effort == command.reasoning_effort))
             if model is None:

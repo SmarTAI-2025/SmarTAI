@@ -14,9 +14,19 @@ export interface SharedKey {
   held_usd: number;
 }
 export type WireProtocol = "openai_chat_completions" | "anthropic_messages" | "gemini_generate_content";
-export interface Tariff {
+export type CacheLifetime = "5m" | "30m" | "1h" | "12h";
+export interface TariffRates {
   input_rate: number; cached_rate: number; write_rate: number; output_rate: number;
+  cache_write_rates?: Partial<Record<CacheLifetime, number>>;
+  request_fee_nano_usd?: number;
+}
+export interface TariffTier extends TariffRates {
+  max_input_tokens?: number;
+  max_output_tokens?: number;
+}
+export interface Tariff extends TariffRates {
   served_model?: string | null;
+  context_tiers?: TariffTier[];
 }
 export interface PlatformModel {
   id: string; model: string; public_name: string; reasoning_effort: string | null; tariff: Tariff;

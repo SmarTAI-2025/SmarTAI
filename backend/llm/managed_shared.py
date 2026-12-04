@@ -9,6 +9,7 @@ from backend.llm.providers import (
 )
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_keys import check_dispatch_route
+from backend.services.shared_tariffs import CACHE_WRITE_LIFETIMES, rates_for
 from backend.services.shared_weekly_budget import check_owner_dispatch, finish
 
 
@@ -23,6 +24,33 @@ def _details(usage, key):
     if not isinstance(value, dict):
         raise ModelQuotaError("shared_pool_usage_unavailable")
     return value
+
+
+_EPHEMERAL_WRITE_FIELDS = {
+    f"ephemeral_{lifetime}_input_tokens": f"ttl_{lifetime}_tokens" for lifetime in ("5m", "1h")
+}
+_TTL_WRITE_FIELDS = {f"ttl_{lifetime}_tokens": f"ttl_{lifetime}_tokens" for lifetime in CACHE_WRITE_LIFETIMES}
+
+
+def _cache_writes(details, total_fields):
+    split = None
+    for field, names in (("cache_write_tokens_details", _TTL_WRITE_FIELDS), ("cache_creation", _EPHEMERAL_WRITE_FIELDS)):
+        if details.get(field) is None:
+            continue
+        raw = _details(details, field)
+        if raw.keys() - names.keys():
+            raise ModelQuotaError("shared_pool_usage_unavailable")
+        counts = {names[key]: _integer(value) for key, value in raw.items()}
+        counts = {key: value for key, value in counts.items() if value}
+        if split is not None and split != counts:
+            raise ModelQuotaError("shared_pool_usage_unavailable")
+        split = counts
+    totals = {_integer(details[key]) for key in total_fields if details.get(key) is not None}
+    if split is not None:
+        totals.add(sum(split.values()))
+    if len(totals) > 1:
+        raise ModelQuotaError("shared_pool_usage_unavailable")
+    return next(iter(totals), 0), split
 
 
 def _snapshot_date(value):
@@ -60,14 +88,11 @@ def normalized_usage(protocol, body, model, tariff):
     if not isinstance(usage, dict):
         raise ModelQuotaError("shared_pool_usage_unavailable")
     written = thoughts = 0
+    write_split = None
     if protocol == "anthropic_messages":
         cached = _integer(usage.get("cache_read_input_tokens", 0))
-        written = _integer(usage.get("cache_creation_input_tokens", 0))
+        written, write_split = _cache_writes(usage, ("cache_creation_input_tokens",))
         inputs = _integer(usage.get("input_tokens")) + cached + written
-        if "cache_creation" in usage:
-            split = _details(usage, "cache_creation")
-            if sum(_integer(split.get(k, 0)) for k in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")) != written:
-                raise ModelQuotaError("shared_pool_usage_unavailable")
         outputs = _integer(usage.get("output_tokens"))
         total = _integer(usage.get("total_tokens", inputs + outputs))
     elif protocol == "gemini_generate_content":
@@ -81,17 +106,22 @@ def normalized_usage(protocol, body, model, tariff):
         outputs = _integer(usage.get("completion_tokens"))
         total = _integer(usage.get("total_tokens"))
         detail = _details(usage, "prompt_tokens_details")
-        if tariff["cached_rate"] != tariff["input_rate"] and not (
+        rates = rates_for(tariff, inputs, outputs)
+        if rates["cached_rate"] != rates["input_rate"] and not (
                 "cached_tokens" in detail or "prompt_cache_hit_tokens" in usage):
             raise ModelQuotaError("shared_pool_usage_unavailable")
         cached = _integer(detail.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0)))
         if ("prompt_cache_hit_tokens" in usage and _integer(usage["prompt_cache_hit_tokens"]) != cached
                 or "prompt_cache_miss_tokens" in usage and _integer(usage["prompt_cache_miss_tokens"]) + cached != inputs):
             raise ModelQuotaError("shared_pool_usage_unavailable")
-        written = _integer(detail.get("cache_write_tokens", 0))
+        # Some Chat-compatible providers expose both aliases for one count.
+        written, write_split = _cache_writes(detail, ("cache_write_tokens", "cache_creation_input_tokens"))
         thoughts = _integer(_details(usage, "completion_tokens_details").get("reasoning_tokens", 0))
+    input_details = {"cached_tokens": cached, "cache_write_tokens": written}
+    if write_split is not None:
+        input_details["cache_write_tokens_details"] = write_split
     return {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": total,
-            "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
+            "input_tokens_details": input_details,
             "output_tokens_details": {"reasoning_tokens": thoughts}}
 
 
