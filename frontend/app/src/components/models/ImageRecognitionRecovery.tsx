@@ -60,10 +60,10 @@ export function ImageRecognitionRecovery({ error, expert, returnTo, controller, 
     <p>{passed
       ? (zh ? "当前文件需要图片识别，所选模型已通过图片能力验证。识别效果差可能来自文件模糊或模型识别效果，请换清晰文件或换模型后继续。离开前会暂存文件和填写内容，返回后无需重新上传。" : "This file needs image recognition. The model passed image verification. Poor results may come from a blurry file or model accuracy. Try a clearer file or another model; files and fields will be saved before leaving.")
       : unsupported
-        ? (zh ? "当前文件需要图片识别，但所选模型的当前配置不支持图片输入。请更换模型后继续。离开前会暂存文件和填写内容，返回后无需重新上传。" : "This file needs image recognition, but the current configuration explicitly rejects images. Change models to continue; files and fields will be saved before leaving.")
+        ? (zh ? "当前配置的图片读取已中止。可以重新验证图片能力，或更换模型后继续。离开前会暂存文件和填写内容，返回后无需重新上传。" : "Image reading stopped with the current configuration. Verify image support again or choose another model; files and fields will be saved before leaving.")
         : (zh ? "当前文件需要图片识别，暂时无法确认所选模型能否处理图片。你可以验证图片能力，或更换模型后继续。离开前会暂存文件和填写内容，返回后无需重新上传。" : "This file needs image recognition; image support is uncertain. Verify or change models. Files and fields will be saved before leaving.")}</p>
     <div className="mt-3 flex flex-wrap gap-2">
-      {!unsupported && !passed ? <button type="button" disabled={saving || leave.saving} onClick={() => void saveAndGo("verify")} className="rounded border px-3 py-2">{zh ? "暂存并去验证" : "Save and verify"}</button> : null}
+      {!passed ? <button type="button" disabled={saving || leave.saving} onClick={() => void saveAndGo("verify")} className="rounded border px-3 py-2">{zh ? "暂存并去验证" : "Save and verify"}</button> : null}
       <button type="button" disabled={saving || leave.saving} onClick={() => void saveAndGo("change")} className="rounded border px-3 py-2">{zh ? "暂存并更换模型" : "Save and change model"}</button>
       <button type="button" disabled={saving} onClick={() => setDismissed(true)} className="rounded border px-3 py-2">{zh ? "留在当前页" : "Stay here"}</button>
     </div>

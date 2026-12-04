@@ -812,15 +812,54 @@ export function classifyRecoverableError(
     };
   }
 
+  if (["provider_vision_not_supported", "recognition_timeout", "recognition_result_save_timeout", "recognition_result_save_unavailable"].includes(code ?? "")) {
+    const failed = context.submissionSources?.filter(source => source.status === "failed" && (!context.jobId || source.job_id === context.jobId)) ?? [];
+    const vision = failed.filter(source => source.reason_code === "provider_vision_not_supported").length;
+    const timeouts = failed.filter(source => source.reason_code === "recognition_timeout").length;
+    if (vision && timeouts && vision + timeouts === failed.length) {
+      return {
+        title: tx(locale, "部分作答识别未完成", "Some submissions need further processing"),
+        description: tx(locale, `${vision} 份在图片读取步骤中止，${timeouts} 份识别处理超时。原文件和已完成的识别结果已保留，可查看每份文件的详情。`,
+          `Image reading stopped for ${vision} files and recognition processing timed out for ${timeouts}. Originals and completed results are retained. See each file for details.`),
+        actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
+      };
+    }
+    if (new Set(failed.map(source => source.reason_code)).size > 1) {
+      return {
+        title: tx(locale, "部分作答未完成", "Some submissions are incomplete"),
+        description: tx(locale, "请查看每份文件的详情。", "See each file’s details."),
+        actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
+      };
+    }
+  }
+
+  if (code === "recognition_timeout" && (context.submissionSources?.length || context.phase === "submission_recognition")) {
+    return {
+      title: tx(locale, "部分作答识别处理超时", "Submission recognition timed out"),
+      description: tx(locale, "已保存的作答和页面可继续使用，请查看未完成项。", "Saved answers and pages remain available. Check the unfinished items."),
+      actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
+    };
+  }
+
+  if (code === "recognition_result_save_timeout" || code === "recognition_result_save_unavailable") {
+    return {
+      title: code === "recognition_result_save_timeout"
+        ? tx(locale, "识别结果保存超时", "Saving recognition results timed out")
+        : tx(locale, "识别结果暂时无法保存", "Recognition results could not be saved"),
+      description: tx(locale, "系统会先从已保存的页面和回执恢复。请查看剩余未完成项。", "Recovery uses saved pages and receipts first. Check any remaining items."),
+      actionLabel: tx(locale, "继续恢复", "Resume recovery"), actionKind: "retry", tone: "warning", technicalDetails,
+    };
+  }
+
   if (code === "provider_vision_not_supported") {
     return {
-      title: tx(locale, "当前识别模型不能读取图片/扫描件", "The current recognition model cannot read images or scans"),
+      title: tx(locale, "图片读取未完成", "Image reading did not finish"),
       description: tx(
         locale,
-        "当前阶段选择的模型拒绝了图片输入。原文件和已完成步骤均已保留；请改选识别模型后重试。",
-        "The model selected for this stage rejected image input. The original file and completed steps are preserved; switch the recognition model and retry.",
+        "此次图片读取被中止。原文件和已完成步骤均已保留。可在模型设置中验证当前配置，或改选模型后继续。",
+        "Image processing stopped. The original and completed steps are retained. Verify the current configuration in model settings or choose another model to continue.",
       ),
-      actionLabel: tx(locale, "更换识别模型后重试", "Switch recognition model and retry"),
+      actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"),
       actionKind: "retry",
       tone: "warning",
       technicalDetails,

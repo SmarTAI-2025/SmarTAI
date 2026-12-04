@@ -417,10 +417,25 @@ const REASON_COPY: Record<string, ReasonFactory> = {
     ),
     nextStep: tx(locale, "添加或启用支持图片输入的视觉模型后重试，或上传可复制文字版 PDF/TXT。", "Add or enable a vision-capable model and retry, or upload a text-based PDF/TXT file."),
   }),
-  provider_vision_not_supported: (locale) => ({
-    title: tx(locale, "所选模型不支持图片输入", "The selected model does not support image input"),
-    description: tx(locale, "这份文件需要图片识别，原文件已保存。", "This file needs image recognition. The original is saved."),
-    nextStep: tx(locale, "在作答上传页改选支持视觉的模型，直接复用原文件重试。", "Choose a vision-capable model on the submission upload page and retry using the preserved original."),
+  provider_vision_not_supported: (locale, source) => {
+    const pages = source?.page_diagnostics;
+    const covered = !!pages && pages.total_pages > 0 && new Set(pages.processed_pages).size === pages.total_pages
+      && !pages.failed_pages.length && !pages.unprocessed_pages.length;
+    return {
+      title: tx(locale, "图片读取未完成", "Image reading did not finish"),
+      description: covered
+        ? tx(locale, "文件的每一页均有识别结果，后续图片读取中止。已保存的作答可供核对。", "Every page has a recognition result. A subsequent image read stopped. Saved answers are available for review.")
+        : tx(locale, "图片读取中止，原文件和已完成的结果已保留。", "Image reading stopped. The original and completed results are retained."),
+      nextStep: tx(locale, "可在模型设置中验证图片能力，或改选模型继续。", "Verify image support in model settings or select another model to continue."),
+    };
+  },
+  recognition_result_save_unavailable: (locale) => ({
+    title: tx(locale, "识别结果暂时无法保存", "Recognition results could not be saved"),
+    description: tx(locale, "恢复时优先使用已保存的页面和回执。", "Recovery uses saved pages and receipts first."),
+  }),
+  recognition_result_save_timeout: (locale) => ({
+    title: tx(locale, "识别结果保存超时", "Saving recognition results timed out"),
+    description: tx(locale, "恢复时优先使用已保存的页面和回执。", "Recovery uses saved pages and receipts first."),
   }),
   image_recognition_unconfirmed: (locale) => ({
     title: tx(locale, "图片识别尚未得到可靠内容", "Image recognition did not yield reliable content"),

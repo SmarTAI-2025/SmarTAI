@@ -52,6 +52,25 @@ def _is_formula_panel(unit, decisions):
                 or "scan_formula_crosscheck" in decision.reason_codes and unit.region in decision.regions))
 
 
+def only_optional_formula_regions_pending(assembly):
+    """Classify historical and new pre-send stops without rewriting their evidence."""
+    batch, doc = assembly.raw.read_batch, assembly.document
+    if (not batch or not doc or assembly.safe_error_code or assembly.raw.locator_halted
+            or (assembly.repair_execution and assembly.repair_execution.stop_codes)
+            or not doc.coverage.complete or not doc.final_markdown.strip() or not batch.unprocessed_regions
+            or batch.failed_pages or batch.unprocessed_pages or any(_failed(unit) for unit in batch.units)
+            or any(record.storage_error for record in [*assembly.raw.locator_provenance, *batch.provenance])):
+        return False
+    stops = set(assembly.raw.stop_codes + batch.stop_codes)
+    if stops != {"provider_vision_not_supported"}:
+        return False
+    decisions = {item.page_number: item for item in batch.plan.decisions}
+    readable = {u.page_numbers[0] for u in batch.units if len(u.page_numbers) == 1
+                and u.region == NormalizedRegionV1() and u.candidate.text.strip() and not u.submission_may_exist}
+    return all(region.page_number in readable and region.page_number in decisions
+               and region.region in decisions[region.page_number].math_regions for region in batch.unprocessed_regions)
+
+
 def retained_formula_panel_failures(assembly):
     """Return failed optional calls only when every source page is accounted for."""
     doc, batch = assembly.document, assembly.raw.read_batch

@@ -341,9 +341,9 @@ describe("submission source reason copy", () => {
       failure_phase: "ocr",
     }), "zh-CN");
 
-    expect(copy.title).toContain("所选模型不支持图片输入");
-    expect(copy.description).toContain("原文件已保存");
-    expect(copy.nextStep).toContain("复用原文件重试");
+    expect(copy.title).toContain("图片读取未完成");
+    expect(copy.description).toContain("已保留");
+    expect(copy.nextStep).toContain("验证图片能力");
   });
 
   it("identifies a provider timeout in the OCR phase as an OCR model failure", () => {

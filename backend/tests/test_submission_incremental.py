@@ -19,6 +19,28 @@ from backend.services.workflow_worker import LeasedOperation
 from backend.tests.test_task_background_workflows import _BackgroundTasks, _Registry, _seed_task
 
 
+@pytest.mark.parametrize("gap", [None, "page", "answer", "coverage", "other_error", "boundary"])
+def test_saved_verified_answers_survive_page_final_save_failure(gap):
+    from backend.agents.ingest_agent import SubmissionSourceParseResult
+    code = "recognition_result_save_timeout"
+    recognition = {"status": "failed", "error_code": code,
+        "complete_question_ids": [] if gap == "coverage" else ["q1"],
+        "coverage": {"total_pages": 2, "processed_pages": [1] if gap == "page" else [1, 2]},
+        "page_diagnostics": {"page_errors": [{"error_code": "provider_submit_uncertain"}] if gap == "other_error" else []}}
+    flags = {"answer": ["recognition_incomplete"], "boundary": [task_facade.BOUNDARY_REVIEW_FLAG]}.get(gap, [])
+    answer = {"q_id": "q1", "content": "Verified x squared", "flag": flags}
+    result = SubmissionSourceParseResult("src", "file", "work.pdf", "parse_failed",
+        {"stu_ans": [answer], "recognition": recognition}, "sample", 1, (), code, "recognition", True)
+    restored = task_facade._restore_saved_submission_answers(result, {"q1"})
+    if gap:
+        assert restored is result
+    else:
+        assert restored.student["stu_ans"] == [answer]
+        assert restored.student["recognition"]["recovered_page_save_error"] == code
+        assert not task_facade._submission_result_incomplete(restored)
+        assert result.student["recognition"]["error_code"] == code
+
+
 @pytest.mark.parametrize(("text", "reasons", "confidence", "blocked"), [
     ("[unclear] [unclear] in handwritten equations", ["low_confidence_content"], None, True),
     ("[unclear] in handwriting without a legible heading", ["low_confidence_content"], 1, True),

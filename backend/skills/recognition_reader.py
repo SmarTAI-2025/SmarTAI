@@ -228,7 +228,8 @@ class LLMRecognitionEngine:
         prompt = (CROP_PROMPT if request.math_read == "crop" else
                   faithful_reader_prompt(request.purpose) + self._submission_code_context(request.purpose))
         return await self._call_vision(
-            prompt, [VisionImage(data=request.payload, media_type=request.content_type, filename="source-image")],
+            prompt, [VisionImage(data=request.payload, media_type=request.content_type, filename="source-image",
+                                 supplemental=request.math_read == "crop")],
             request.max_output_tokens,
         )
 
@@ -251,7 +252,7 @@ class LLMRecognitionEngine:
         return await self._call_vision(
             faithful_repair_prompt(request) + ("" if request.repair_context.formula_view in {"handwritten","math_region"}
                                               else self._submission_code_context(request.purpose)),
-            [VisionImage(data=request.payload, media_type=request.content_type, filename="source-recheck")],
+            [VisionImage(data=request.payload, media_type=request.content_type, filename="source-recheck", supplemental=True)],
             request.max_output_tokens,
         )
 

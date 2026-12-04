@@ -131,6 +131,7 @@ class VisionImage:
     data: bytes
     media_type: str
     filename: Optional[str] = None
+    supplemental: bool = False
 
 
 class ProviderRequestError(RuntimeError):
@@ -442,6 +443,16 @@ class BaseProvider(ABC):
     @property
     def can_attempt_vision(self) -> bool:
         return self.config.image_capability_status != "unsupported"
+
+    _accepted_image_input = False
+
+    def _classify_image_rejection(self, images):
+        # Crops and rechecks are request-specific. A previously accepted image
+        # or a successful probe also contradicts a route-wide ban.
+        if self._accepted_image_input or self.config.image_capability_status == "passed" or all(image.supplemental for image in images):
+            return "provider_request_rejected"
+        self._record_image_rejection()
+        return "provider_vision_not_supported"
 
     def _record_image_rejection(self):
         self.config.image_capability_status = "unsupported"
@@ -774,11 +785,13 @@ class BaseProvider(ABC):
         _validate_output_limit(max_output_tokens)
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         try:
-            return await self.ainvoke(_build_vision_messages(prompt, images), **options)
+            response = await self.ainvoke(_build_vision_messages(prompt, images), **options)
+            self._accepted_image_input = True
+            return response
         except Exception as exc:
             if is_explicit_image_rejection(exc):
-                self._record_image_rejection()
-                raise ProviderRequestError("provider_vision_not_supported", status_code=400) from exc
+                code = self._classify_image_rejection(images)
+                raise ProviderRequestError(code, status_code=getattr(exc, "status_code", None) or 400) from exc
             raise
 
 

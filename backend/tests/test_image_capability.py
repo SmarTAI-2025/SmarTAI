@@ -62,14 +62,19 @@ async def test_relay_always_serializes_real_images_with_selected_protocol(protoc
     assert base64.b64encode(b"pixels").decode() in str(request)
     assert provider.supports_vision is None
     client.post.return_value = httpx.Response(400, json={"error": {"message": "This model does not support image input"}})
-    with pytest.raises(ProviderRequestError, match="provider_vision_not_supported"):
+    with pytest.raises(ProviderRequestError, match="provider_request_rejected"):
         await provider.ainvoke_vision("read", [VisionImage(data=b"pixels", media_type="image/png")])
-    assert provider.supports_vision is False
+    assert provider.can_attempt_vision and provider.supports_vision is None
 
 
 @pytest.mark.parametrize("status,message,expected", [
     (400, "This model does not support image input", True),
     (422, "image_url is not supported", True),
+    (400, "This configuration does not support image inputs.", True),
+    (400, "This model only supports text, not images", True),
+    (400, "This model does not support image compression", False),
+    (400, "Unsupported image aspect ratio", False),
+    (400, "Unsupported value for detail in image_url", False),
     (400, "Invalid image format", False),
     (400, "Unsupported image format", False),
     (400, "Image size not supported", False),

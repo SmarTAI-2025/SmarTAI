@@ -55,6 +55,38 @@ beforeEach(() => {
 });
 
 describe("submission recognition completion", () => {
+  it.each([
+    ["provider_vision_not_supported", "recognition_result_save_unavailable"],
+    ["recognition_result_save_unavailable", "recognition_result_save_unavailable"],
+    ["recognition_result_save_timeout", "recognition_result_save_timeout"],
+  ])("directs teachers to file details for mixed image and save failures (%s, %s)", (stageError, saveError) => {
+    snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: stageError,
+      submission_sources: [
+        { ...source("failed"), source_id: "scan", reason_code: "provider_vision_not_supported" },
+        { ...source("failed"), source_id: "saved", reason_code: saveError },
+      ],
+      submission_source_summary: { uploaded: 2, parsed: 0, failed: 2, pending: 0, identity_needs_review: 0 } };
+    show();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("部分作答未完成");
+    expect(alert).toHaveTextContent("请查看每份文件的详情");
+    expect(alert).not.toHaveTextContent(/改选模型|更换模型/);
+    expect(screen.getByText("图片读取未完成")).toBeVisible();
+    expect(screen.getByText(saveError === "recognition_result_save_timeout" ? "识别结果保存超时" : "识别结果暂时无法保存")).toBeVisible();
+  });
+
+  it("shows both causes when a saved batch has image and timeout failures", () => {
+    const files = Array.from({ length: 31 }, (_, i) => ({
+      ...source(i < 19 ? "parsed" : "failed"), source_id: "source-" + i, file_id: "file-" + i,
+      reason_code: i < 19 ? null : i < 27 ? "provider_vision_not_supported" : "recognition_timeout",
+    }));
+    snapshot = { ...detail, status: "error", error: "provider_vision_not_supported", last_failed_job_id: "new-job",
+      submission_sources: files, submission_source_summary: { uploaded: 31, parsed: 19, failed: 12, pending: 0, identity_needs_review: 0 } };
+    show();
+    expect(screen.getByText("部分作答识别未完成")).toBeVisible();
+    expect(screen.getByText(/8 份在图片读取步骤中止，4 份识别处理超时/)).toBeVisible();
+  });
+
   it.each(["submission_time_limit_reached", "submission_wall_time_limit_reached"])("offers retry and manual review with retained results after %s", async code => {
     const wallTime = code === "submission_wall_time_limit_reached";
     snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: code,
