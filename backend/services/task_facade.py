@@ -5871,8 +5871,12 @@ def start_task_grading(
         # Validate completed scores against their original rubric before carrying
         # them forward. Pending answers still grade against the current question.
         plans = saved_math_plans(latest.id, questions=questions) if math_qids else {}
+        previous_math_inputs = old.get("math_rubric_input_fingerprints") or {}
+        current_math_inputs = input_manifest.get("math_rubric_input_fingerprints", {})
         verified_inherited = {
             (item["submission_revision_id"], item["q_id"]) for item in old.get("reused_results", [])
+            if item["q_id"] in current_math_inputs
+            and previous_math_inputs.get(item["q_id"]) == current_math_inputs[item["q_id"]]
         } if old.get("reused_results_validated") else set()
         compatible_programming = old.get("programming_grading_version") == programming_version
         if sandbox_qids and compatible_programming and not fresh_retry:
@@ -5891,11 +5895,19 @@ def start_task_grading(
         for result in grading_repository.list_results_for_run(latest.id):
             previous_results_by_pair[(result.submission_revision_id, result.q_id)] = result
         previous_results = list(previous_results_by_pair.values())
+        teacher_reviews = teacher_review_snapshots(
+            old, previous_results, questions=questions, revision_ids=frozen_revision_ids,
+        )
+        confirmed_reviews = {
+            (item["submission_revision_id"], item["question_id"]) for item in teacher_reviews
+            if item["teacher_review"].get("confirmed")
+        }
         reusable = [result.model_dump(mode="json") for result in previous_results
                     if result.effective_score is not None and math.isfinite(result.effective_score)
                     and (result.teacher_review or result.result_status != education.GradeResultStatus.FAILED.value)
                     and (result.q_id not in math_qids or result.q_id in plans
-                         or (result.teacher_review and result.ai_score is None)
+                         or (result.ai_score is None
+                             and (result.submission_revision_id, result.question_id) in confirmed_reviews)
                          or (result.submission_revision_id, result.q_id) in verified_inherited)
                     and (result.q_id not in sandbox_qids or compatible_programming or result.teacher_review)
                     and (result.teacher_review or not {"grading_paused", "grading_incomplete"}.intersection(result.initial_review_reasons))]
@@ -5912,8 +5924,7 @@ def start_task_grading(
                               fresh_failed_retry=fresh_retry)
         if retry_provider_id is not None:
             input_manifest["retry_base_setup_fingerprint"] = saved_setup_fingerprint
-        input_manifest["teacher_review_overrides"] = teacher_review_snapshots(
-            old, previous_results, questions=questions, revision_ids=frozen_revision_ids)
+        input_manifest["teacher_review_overrides"] = teacher_reviews
         if math_qids:
             input_manifest["math_rubric_plans"] = {
                 qid: plan.model_dump(mode="json") for qid, plan in plans.items()
