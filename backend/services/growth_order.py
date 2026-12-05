@@ -199,11 +199,15 @@ def edited_order_materials(source, prior, language):
         return None
     groups = ordered_growth_classes(source["stem"])
     terms = [term for group in groups for term in group]
-    # Unbraced multi-token scripts are ambiguous in TeX. Keep the existing
-    # model-assisted interpretation for these and for repeated source terms.
-    if (not groups or len(set(terms)) != len(terms)
-            or any(re.search(r"[_^]\d(?:\d|\.)|\d\s*\\(?:quad\b|[,;!])\s*\d", term) for term in terms)):
+    if not groups or len(set(terms)) != len(terms):
         return None
+    # The ordering hint normalizes conventional shorthand. Publishing an answer
+    # requires unambiguous scripts and complete TeX command names.
+    commands = {"left", "right", "quad", "frac", "dfrac", "log", "sqrt", "cdot"}
+    for term in terms:
+        if (not set(re.findall(r"\\([a-zA-Z]+)", term)) <= commands
+                or re.search(r"[_^]\s*(?:\d[\d.]|\.|\\)|\d\s*\\(?:quad\b|[,;!])\s*\d", term)):
+            return None
     relations = [r" \asymp " if i else r" \prec " for group in groups for i in range(len(group))][1:]
 
     def chain(start, end):

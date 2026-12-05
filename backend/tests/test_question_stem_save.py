@@ -431,7 +431,10 @@ def test_ranking_materials_defer_teacher_policy_and_unsupported_inputs():
                    {"alternative_rules": {"p1": {}}}, {"teacher_subpart_points": {"a": 2.5}},
                    {"question_structure": {"subparts": [{"label": "a"}]}},
                    {"stem": stem.replace("n^2", "f(n)")}, {"stem": stem.replace("Rank", "Prove and rank")},
-                   {"stem": stem.replace("n^2", "n^23")}, {"stem": stem.replace("n^2", r"n^{2\,3}")}, {"type": "计算题"}):
+                   {"stem": stem.replace("n^2", "n^23")}, {"stem": stem.replace("n^2", r"n^{2\,3}")},
+                   {"stem": stem.replace("n^2", r"n^\log_2 n")}, {"stem": stem.replace("n^2", "n^.5")},
+                   {"stem": stem.replace("n^2", r"\sqrtn")}, {"stem": stem.replace("n^2", r"\leftn")},
+                   {"type": "计算题"}):
         assert edited_order_materials({**row, **change}, prior, "en") is None
 
     tied, _, tiny = edited_order_materials({**row, "stem": stem.replace("n, n^2, 2^n", "3, 2, n"),
