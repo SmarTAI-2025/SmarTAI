@@ -9,7 +9,7 @@ from typing import Iterator
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.config import settings
@@ -129,6 +129,26 @@ def bound_database_wait(session: Session, remaining_seconds: float) -> None:
             "least(coalesce(nullif(setting::integer, 0), :ms), :ms)::text, true) "
             "FROM pg_settings WHERE name = 'statement_timeout'"
         ), {"ms": milliseconds})
+
+
+class DeadlineLockBusy(Exception):
+    """Another transaction holds a row needed to finish this deadline."""
+
+
+@contextmanager
+def deadline_sweep_session() -> Iterator[Session]:
+    """Defer only a contended candidate. Its terminal update must roll back in full."""
+    try:
+        with session_scope() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                # Also covers dependent rows locked after the initial candidate scan.
+                # PostgreSQL's smallest lock timeout is 1 ms; zero disables it.
+                session.execute(text("SET LOCAL lock_timeout = '1ms'"))
+            yield session
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "55P03":
+            raise
+        raise DeadlineLockBusy from exc
 
 
 @contextmanager

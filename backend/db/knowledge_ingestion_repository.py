@@ -16,7 +16,7 @@ from backend.db.knowledge_storage_repository import lock_knowledge_owner_in_sess
 from backend.db.models import (KnowledgeChunkRecord, KnowledgeDocumentRecord, KnowledgeEvidenceRecord,
                                KnowledgeIngestionRecord, KnowledgePageRecord, KnowledgeStorageRecord,
                                StoredFileRecord)
-from backend.db.session import session_scope
+from backend.db.session import DeadlineLockBusy, deadline_sweep_session, session_scope
 from backend.domain.errors import LeaseLost, NotFound, RecognitionError, InvalidTransition
 from backend.rag.chunker import chunk_spans
 
@@ -390,17 +390,17 @@ def expire_overdue_ingestions():
         candidates = session.execute(select(jobs.id, jobs.owner_id).where(
             jobs.status.in_(("processing", "queued")),
             jobs.configuration[CHECKPOINT_KEY]["deadline_at"].as_float() <= time.time(),
-        ).order_by(jobs.updated_at).limit(20)).all()
+        ).order_by(jobs.updated_at).limit(20).with_for_update(of=jobs, skip_locked=True)).all()
     for job_id, owner_id in candidates:
-        with session_scope() as session:
-            try:
+        try:
+            with deadline_sweep_session() as session:
                 row = _job(session, job_id, owner_id)
-            except NotFound:
-                continue
-            clock = row.configuration.get(CHECKPOINT_KEY)
-            if row.status not in {"processing", "queued"} or not clock or clock["deadline_at"] > time.time():
-                continue
-            _stop_ingestion(session, row, "paused", "knowledge_wall_time_limit_reached")
+                clock = row.configuration.get(CHECKPOINT_KEY)
+                if row.status not in {"processing", "queued"} or not clock or clock["deadline_at"] > time.time():
+                    continue
+                _stop_ingestion(session, row, "paused", "knowledge_wall_time_limit_reached")
+        except (NotFound, DeadlineLockBusy):
+            continue
 
 
 def _stop_ingestion(session, row, status, error):

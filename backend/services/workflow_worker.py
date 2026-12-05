@@ -21,6 +21,8 @@ import time
 from types import MappingProxyType
 from typing import Awaitable, Callable, Mapping
 
+from starlette.concurrency import run_in_threadpool
+
 from backend.config import settings
 from backend.db import workflow_repository
 from backend.domain.errors import (
@@ -172,7 +174,7 @@ class LeasedOperation:
     async def heartbeat(self) -> None:
         self._check_lease()
         try:
-            workflow_repository.heartbeat_operation(
+            await run_in_threadpool(workflow_repository.heartbeat_operation,
                 self._operation.id,
                 owner_id=self._operation.owner_id,
                 worker_id=self._worker_id,
@@ -287,12 +289,15 @@ OperationHandler = Callable[[LeasedOperation], Awaitable[None]]
 
 async def _recover_missing_responses(operation_types, limit):
     """Publish a new fenced attempt from the frozen input, also after restart."""
+    pending = await run_in_threadpool(workflow_repository.pending_provider_recoveries, operation_types, limit)
+    if not pending:
+        return
     from backend.api import task_preparation, tasks
     from backend.llm.registry import get_scoped_expert_registry
     from backend.state import get_user_store
 
-    for op in workflow_repository.pending_provider_recoveries(operation_types, limit):
-        if not workflow_repository.admit_provider_recovery(op.id, op.owner_id, op.attempt):
+    for op in pending:
+        if not await run_in_threadpool(workflow_repository.admit_provider_recovery, op.id, op.owner_id, op.attempt):
             continue
         try:
             user = get_user_store().get(op.owner_id)
@@ -313,7 +318,7 @@ async def _recover_missing_responses(operation_types, limit):
             logger.warning("Could not publish automatic recovery; operation=%s type=%s",
                            op.id, type(exc).__name__)
             continue
-        workflow_repository.finish_provider_recovery(op.id, op.owner_id, op.attempt, state)
+        await run_in_threadpool(workflow_repository.finish_provider_recovery, op.id, op.owner_id, op.attempt, state)
 
 
 class WorkflowWorker:
@@ -440,7 +445,7 @@ class WorkflowWorker:
         """
         if self._stopping:
             return 0
-        workflow_repository.expire_overdue_operations(self._handlers)
+        await run_in_threadpool(workflow_repository.expire_overdue_operations, self._handlers)
         capacity = max(0, self._max_in_flight - len(self._in_flight))
         if capacity <= 0:
             return 0
@@ -451,7 +456,7 @@ class WorkflowWorker:
                 await _recover_missing_responses(recoverable, limit)
             except Exception:
                 logger.exception("Could not reconcile unfinished provider requests")
-        rows = workflow_repository.list_claimable_operations(
+        rows = await run_in_threadpool(workflow_repository.list_claimable_operations,
             tuple(self._handlers), limit=limit
         )
         dispatched = 0
@@ -459,7 +464,7 @@ class WorkflowWorker:
             if self._stopping or len(self._in_flight) >= self._max_in_flight:
                 break
             try:
-                claimed = workflow_repository.claim_operation(
+                claimed = await run_in_threadpool(workflow_repository.claim_operation,
                     row.id,
                     owner_id=row.owner_id,
                     worker_id=self._worker_id,
@@ -468,6 +473,8 @@ class WorkflowWorker:
             except (LeaseLost, NotFound):
                 # Another worker won the row, or it was removed, since listing.
                 continue
+            if self._stopping:
+                break  # Shutdown leaves an acquired lease to expire, as on cancellation.
             task = asyncio.create_task(self._run_claim(claimed))
             self._in_flight.add(task)
             task.add_done_callback(self._in_flight.discard)
@@ -587,7 +594,7 @@ class WorkflowWorker:
         from backend.services.workflow_deadlines import BUDGET_TYPES
         if ctx.operation_type in BUDGET_TYPES:
             try:
-                workflow_repository.fail_timed_out_operation(ctx.operation_id, owner_id=ctx.owner_id,
+                await run_in_threadpool(workflow_repository.fail_timed_out_operation, ctx.operation_id, owner_id=ctx.owner_id,
                     expected_attempt=ctx.attempt, expected_lease_token=ctx.lease_token, code=code,
                     pending_recognition_submit=(getattr(exc, "details", None) or {}).get("pending_recognition_submit") is True)
             except (LeaseLost, VersionConflict, InvalidTransition, NotFound):

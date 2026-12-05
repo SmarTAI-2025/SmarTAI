@@ -1,5 +1,6 @@
 """Workflow deadlines include all work in an attempt and preserve saved units."""
 import asyncio
+import threading
 import time
 
 import pytest
@@ -501,3 +502,33 @@ def test_abandoned_source_preflight_expires_and_rejects_late_publication(kind):
     fresh, _ = flows.create_operation(assignment_id=task, owner_id=owner, operation_type=kind,
         input_hash="source-preflight", initial_status="preparing", expires_at=time.time() + 1800)
     assert fresh.attempt > op.attempt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["question_preparation", "grading"])
+async def test_slow_deadline_sweep_leaves_event_loop_available(monkeypatch, kind):
+    loop = asyncio.get_running_loop()
+    callback_ran = threading.Event()
+    observed = loop.create_future()
+
+    def wait_for_unrelated_callback(*args):
+        loop.call_soon_threadsafe(callback_ran.set)
+        responsive = callback_ran.wait(3)
+        loop.call_soon_threadsafe(observed.set_result, responsive)
+
+    if kind == "grading":
+        monkeypatch.setattr(grades, "expire_overdue_runs", wait_for_unrelated_callback)
+        monkeypatch.setattr(grading_runs, "poll_queued_runs", lambda: [])
+        work = grading_runs.worker_loop(worker_id="slow-sweep", poll_seconds=60)
+    else:
+        monkeypatch.setattr(flows, "expire_overdue_operations", wait_for_unrelated_callback)
+        worker = _make_worker({kind: lambda _: pytest.fail("unexpected dispatch")})
+        work = worker.poll_once()
+    task = asyncio.create_task(work)
+    try:
+        assert await asyncio.wait_for(observed, 10)
+        if kind != "grading":
+            assert await task == 0
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

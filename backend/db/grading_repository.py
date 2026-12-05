@@ -36,7 +36,7 @@ from backend.db.models import (
     SubmissionRevisionRecord,
     TeacherReviewRecord,
 )
-from backend.db.session import session_scope
+from backend.db.session import DeadlineLockBusy, deadline_sweep_session, session_scope
 from backend.domain import education
 from backend.domain.grading_review import result_score_review_reason, teacher_resolved_review
 from backend.domain.errors import (
@@ -810,7 +810,7 @@ def _terminal_update(run_id: str, *, worker_id: str, status: str,
     now = time.time()
     fence = ([GradingRunRecord.started_at <= now - policy("grading")[0]] if overdue_only
              else [GradingRunRecord.lease_owner == worker_id, GradingRunRecord.lease_expiry >= now])
-    with session_scope() as session:
+    with (deadline_sweep_session() if overdue_only else session_scope()) as session:
         if status in {"completed", "partial_failed"}:
             _guard_grading_publication(session, run_id)
         result = session.execute(
@@ -940,13 +940,14 @@ def expire_overdue_runs():
             GradingRunRecord.status == "running",
             GradingRunRecord.started_at <= time.time() - policy("grading")[0],
             AssignmentRecord.deletion_requested_at.is_(None),
-        ).order_by(GradingRunRecord.started_at).limit(20)))
+        ).order_by(GradingRunRecord.started_at).limit(20)
+            .with_for_update(of=GradingRunRecord, skip_locked=True)))
     for run_id in ids:
         try:
             _terminal_update(run_id, worker_id="", status="failed", completed=0, failed=0,
                              error_message="grading_wall_time_limit_reached", overdue_only=True)
-        except LeaseLost:
-            continue  # Another finalizer won. Existing rows and receipts remain immutable.
+        except (LeaseLost, DeadlineLockBusy):
+            continue  # Another finalizer won or still holds a required row.
 
 
 def mark_completed(run_id: str, *, worker_id: str, completed: int, failed: int) -> education.GradingRunDTO:

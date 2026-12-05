@@ -52,7 +52,7 @@ from backend.db.models import (  # noqa: F401
     SubmissionRecord,
     SubmissionRevisionRecord,
 )
-from backend.db.session import session_scope
+from backend.db.session import DeadlineLockBusy, deadline_sweep_session, session_scope
 from backend.domain import education
 from backend.domain.errors import (
     SUBMISSION_RESULT_SAVE_ERRORS,
@@ -922,13 +922,13 @@ def supersede_workflow_operation(
 
 def expire_overdue_operations(operation_types):
     """Expire claimed work, queued continuations and abandoned source preflights."""
-    from backend.services.workflow_deadlines import BUDGET_TYPES, CHECKPOINT_KEY, policy
+    from backend.db.execution_admission import workflow_past_deadline
+    from backend.services.workflow_deadlines import BUDGET_TYPES, policy
     op = WorkflowOperationRecord
     now = time.time()
     expired = ((op.operation_type.in_(BUDGET_TYPES.intersection(operation_types)))
                & (op.status.in_(("running", "pending")))
-               & (op.checkpoint[CHECKPOINT_KEY]["attempt"].as_integer() == op.attempt)
-               & (op.checkpoint[CHECKPOINT_KEY]["deadline_at"].as_float() <= now))
+               & workflow_past_deadline(op, now))
     if "question_preparation" in operation_types:
         expired = or_(expired, (op.operation_type.in_(("problem_source", "material_source")))
                       & (op.status == "preparing") & (op.expires_at <= now))
@@ -936,13 +936,16 @@ def expire_overdue_operations(operation_types):
         rows = session.execute(select(op.id, op.owner_id, op.attempt, op.operation_type, op.status).join(
             AssignmentRecord, AssignmentRecord.id == op.assignment_id).where(
                 expired, AssignmentRecord.deletion_requested_at.is_(None),
-            ).order_by(op.created_at).limit(20)).all()
+            ).order_by(op.created_at).limit(20).with_for_update(of=op, skip_locked=True)).all()
     for row in rows:
         preflight = row.status == "preparing"
         kind = "question_preparation" if preflight else row.operation_type
-        fail_timed_out_operation(row.id, owner_id=row.owner_id, expected_attempt=row.attempt,
-            expected_lease_token=None, overdue_only=not preflight, expired_preflight=preflight,
-            code=policy(kind)[1] + "_wall_time_limit_reached")
+        try:
+            fail_timed_out_operation(row.id, owner_id=row.owner_id, expected_attempt=row.attempt,
+                expected_lease_token=None, overdue_only=not preflight, expired_preflight=preflight,
+                code=policy(kind)[1] + "_wall_time_limit_reached")
+        except (DeadlineLockBusy, NotFound):
+            continue  # Retry a busy row next poll; deletion can also win the race.
 
 
 def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attempt: int,
@@ -967,7 +970,7 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
     if expired_preflight:
         fence.append(WorkflowOperationRecord.expires_at <= now)
     kinds = {"problem_source", "material_source"} if preparing else BUDGET_TYPES
-    with session_scope() as session:
+    with (deadline_sweep_session() if overdue_only or expired_preflight else session_scope()) as session:
         stopped = session.execute(update(WorkflowOperationRecord).where(
             WorkflowOperationRecord.id == operation_id,
             WorkflowOperationRecord.owner_id == owner_id,
@@ -2055,11 +2058,14 @@ def list_claimable_operations(
         )
     now = time.time()
     with session_scope() as session:
-        from backend.db.execution_admission import WORKLOAD_TYPES, owner_running_predicate
+        from backend.db.execution_admission import WORKLOAD_TYPES, owner_running_predicate, workflow_past_deadline
         rows = session.scalars(
             select(WorkflowOperationRecord)
             .where(
                 WorkflowOperationRecord.operation_type.in_(types),
+                # Already-expired generations belong to the sweep, including
+                # rows it deferred because another transaction is ending them.
+                workflow_past_deadline(WorkflowOperationRecord, now).is_not(True),
                 # Filter before the batch limit so a deleted task cannot
                 # crowd out the cleanup that would retire its expired work.
                 or_(

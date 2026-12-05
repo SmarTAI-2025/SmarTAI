@@ -1357,6 +1357,7 @@ def test_task_tombstone_fences_direct_grading_mutations(setup_assignment):
 def test_heartbeat_tombstone_cancels_inflight_provider_work(
     setup_assignment, monkeypatch,
 ):
+    from threading import Event
     import time as _time
 
     from backend.db.models import AssignmentRecord, GradingRunRecord
@@ -1368,6 +1369,7 @@ def test_heartbeat_tombstone_cancels_inflight_provider_work(
         assignment_id=setup_assignment["assignment_id"],
     )
     provider_cancelled = {"value": False}
+    provider_started = Event()
 
     class _Registry:
         @staticmethod
@@ -1375,6 +1377,7 @@ def test_heartbeat_tombstone_cancels_inflight_provider_work(
             return 1
 
     async def blocked_provider(**_kwargs):
+        provider_started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -1382,6 +1385,8 @@ def test_heartbeat_tombstone_cancels_inflight_provider_work(
             raise
 
     def tombstoned_heartbeat(*_args, **_kwargs):
+        if not provider_started.is_set():
+            return
         with session_scope() as session:
             assignment = session.get(
                 AssignmentRecord, setup_assignment["assignment_id"]

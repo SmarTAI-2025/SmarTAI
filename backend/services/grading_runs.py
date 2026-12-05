@@ -21,6 +21,7 @@ from typing import Optional
 
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 from backend.config import settings
 from backend.db import (
@@ -125,7 +126,8 @@ def poll_queued_runs() -> list[str]:
     after a process crash; the claim predicate remains the concurrency gate.
     """
     with session_scope() as session:
-        from backend.db.execution_admission import owner_running_predicate
+        from backend.db.execution_admission import grading_past_deadline, owner_running_predicate
+        now = time.time()
         rows = session.scalars(
             select(GradingRunRecord.id)
             .join(
@@ -139,7 +141,8 @@ def poll_queued_runs() -> list[str]:
                 (GradingRunRecord.status == education.GradingRunStatus.QUEUED.value)
                 | (
                     (GradingRunRecord.status == education.GradingRunStatus.RUNNING.value)
-                    & (GradingRunRecord.lease_expiry < time.time())
+                    & (GradingRunRecord.lease_expiry < now)
+                    & grading_past_deadline(GradingRunRecord, now).is_not(True)
                 )
             )
             .order_by(GradingRunRecord.created_at)
@@ -174,8 +177,8 @@ async def worker_loop(*, worker_id: str, poll_seconds: int | None = None,
         while True:
             running = {key: task for key, task in running.items() if not task.done()}
             try:
-                grading_repository.expire_overdue_runs()
-                for run_id in poll_queued_runs():
+                await run_in_threadpool(grading_repository.expire_overdue_runs)
+                for run_id in await run_in_threadpool(poll_queued_runs):
                     if len(running) >= limit:
                         break
                     if run_id not in running:
@@ -279,7 +282,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         ) == "manual_retry"
     )
     try:
-        grading_repository.claim_lease(
+        await run_in_threadpool(grading_repository.claim_lease,
             run_id=run_id, worker_id=worker_id, lease_seconds=settings.grading_lease_seconds,
             allow_owned=False, queued_only=manual_recovery,
         )
@@ -289,7 +292,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             try:
                 # This second claim can only reclaim expired work. It never
                 # calls a provider: an interrupted paid call is not reversible.
-                reclaimed = grading_repository.claim_lease(
+                reclaimed = await run_in_threadpool(grading_repository.claim_lease,
                     run_id=run_id, worker_id=worker_id,
                     lease_seconds=settings.grading_lease_seconds, allow_owned=False,
                 )
@@ -297,8 +300,8 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                 reason = grading_repository.GRADING_INTERRUPTED
                 if reclaimed.started_at is not None and time.time() >= reclaimed.started_at + policy("grading")[0]:
                     reason = "grading_wall_time_limit_reached"
-                grading_repository.mark_failed(run_id=run_id, worker_id=worker_id, error_message=reason)
-                grading_repository.record_event(
+                await run_in_threadpool(grading_repository.mark_failed, run_id=run_id, worker_id=worker_id, error_message=reason)
+                await run_in_threadpool(grading_repository.record_event,
                     run_id=run_id, level="error", message="run_interrupted",
                     payload={"code": reason},
                 )
@@ -315,7 +318,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
     async def _heartbeat():
         while True:
             await asyncio.sleep(settings.grading_heartbeat_seconds)
-            grading_repository.heartbeat(
+            await run_in_threadpool(grading_repository.heartbeat,
                 run_id=run_id, worker_id=worker_id,
                 lease_seconds=settings.grading_lease_seconds,
                 **({"active_seconds": budget.elapsed} if budget else {}),
@@ -390,7 +393,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             revision = submission_repository.get_revision(revision_id=fr.id, actor_id=run.teacher_id)
             if revision is not None:
                 frozen_revisions.append((revision, fr.student_id))
-        grading_repository.record_event(
+        await run_in_threadpool(grading_repository.record_event,
             run_id=run_id, level="info", message="grading_started",
             payload={"students": len(frozen_revisions), "questions": len(questions)},
         )
@@ -420,7 +423,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             preserved = education.GradeResultDTO.model_validate(snapshot)
             preserved.grading_run_id = run_id
             if (preserved.submission_revision_id, preserved.q_id) not in reused_pairs:
-                grading_repository.upsert_result(run_id=run_id, worker_id=worker_id,
+                await run_in_threadpool(grading_repository.upsert_result, run_id=run_id, worker_id=worker_id,
                     grade_result=preserved, inherited_review=preserved.teacher_review)
             reused_pairs.add((preserved.submission_revision_id, preserved.q_id))
         for _ in reused_pairs:
@@ -453,6 +456,8 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                     reporter=reporter,
                     grading_setup=grading_setup,
                 )), response_timeout_seconds=settings.llm_timeout, operation_type="grading"))
+        if heartbeat_task.done():
+            await heartbeat_task  # Setup can yield while a different worker fences this run.
         grading_task = asyncio.create_task(grade_with_budget())
         done, _pending = await asyncio.wait(
             (grading_task, heartbeat_task),
@@ -479,7 +484,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         for outcome in outcomes:
             for res in outcome.results:
                 try:
-                    grading_repository.upsert_result(
+                    await run_in_threadpool(grading_repository.upsert_result,
                         run_id=run_id, worker_id=worker_id, grade_result=res,
                         inherited_review=checkpoints.teacher_review_for(res),
                     )
@@ -491,10 +496,10 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         from backend.services.workflow_deadlines import policy
         if budget.elapsed + asyncio.get_running_loop().time() - budget.finished_at >= policy("grading")[0]:
             raise DomainError("grading_wall_time_limit_reached", code="grading_wall_time_limit_reached")
-        grading_repository.mark_completed(
+        await run_in_threadpool(grading_repository.mark_completed,
             run_id=run_id, worker_id=worker_id, completed=completed, failed=failed
         )
-        grading_repository.record_event(
+        await run_in_threadpool(grading_repository.record_event,
             run_id=run_id, level="info", message="run_completed",
             payload={"completed": completed, "failed": failed},
         )
@@ -503,6 +508,10 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         # not a grading failure to persist onto a run we no longer own.
         raise
     except Exception as exc:
+        if heartbeat_task is not None and heartbeat_task.done() and not heartbeat_task.cancelled():
+            lost = heartbeat_task.exception()
+            if isinstance(lost, LeaseLost):
+                raise lost from exc
         error_code = classify_background_error(
             exc,
             "grading_failed",
@@ -515,12 +524,12 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             type(exc).__name__,
         )
         try:
-            grading_repository.mark_failed(
+            await run_in_threadpool(grading_repository.mark_failed,
                 run_id=run_id,
                 worker_id=worker_id,
                 error_message=error_code,
             )
-            grading_repository.record_event(
+            await run_in_threadpool(grading_repository.record_event,
                 run_id=run_id, level="error", message="run_failed",
                 payload={"code": error_code},
             )
