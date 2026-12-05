@@ -1331,8 +1331,10 @@ def normalize_submission_source_identities(results):
                 f"{result.student_candidate}\0{result.source_id}\0{positions[index]}".encode()
             ).hexdigest()[:24]
             student.update(stu_id=f"duplicate_{digest}", identity_status="needs_review")
-            normalized.append(replace(result, status="identity_conflict", student=student,
-                stable_error_code="duplicate_student_identity", failure_phase="identity"))
+            if result.status in {"parsed", "identity_conflict"}:
+                result = replace(result, status="identity_conflict",
+                    stable_error_code="duplicate_student_identity", failure_phase="identity")
+            normalized.append(replace(result, student=student))
         elif result.status == "identity_conflict" and not result.student_candidate:
             student.update(stu_id=f"unresolved-{result.source_id[-8:]}", identity_status="needs_review")
             normalized.append(replace(result, student=student))

@@ -9,13 +9,13 @@ from fastapi.concurrency import run_in_threadpool
 
 from backend.agents.ingest_agent import recover_native_submission_result, _ocr_identity_candidate
 from backend.models import is_programming_question_type
-from backend.services.programming_submission_mapping import is_source_file, may_contain_source
+from backend.services.programming_submission_mapping import filename_question_id, is_source_file, may_contain_source
 from backend.db import assignment_repository, source_outcome_repository, workflow_repository
 from backend.domain.errors import InvalidTransition, NotFound, ValidationError, VersionConflict
 from backend.domain.source_outcomes import safe_source_diagnostic
 from backend.services import task_facade
 from backend.services.submission_archive_ownership import (
-    MULTIPLE_SOURCE_FILES, PROJECT_MESSAGE, archive_code_paths, archive_layout, apply_member_identity,
+    MULTIPLE_SOURCE_FILES, PROJECT_MESSAGE, archive_code_paths, archive_layout, apply_member_identity, join_question_attachments,
 )
 from backend.services.submission_source_pipeline import (
     PreparedSubmissionSource, failed_pdf_without_identity, prepare_submission_sources,
@@ -115,7 +115,7 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                 and (programming or any(is_source_file(s.filename) for s in sources))):
             codes = await archive_code_paths(sources, problems)
             owners, uncertain, blocked = archive_layout([s.filename for s in sources if not s.pre_error_code], codes,
-                upload.get("roster_entries") if mode == "roster" else [], programming=programming)
+                upload.get("roster_entries") if mode == "roster" else [], programming=programming, problems=problems)
             if all(s.filename in blocked for s in sources):
                 raise InvalidTransition(PROJECT_MESSAGE, code=MULTIPLE_SOURCE_FILES)
         originals = {source.id: source for source in source_outcome_repository.list_sources(
@@ -135,10 +135,10 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                 expected_attempt=row.attempt, expected_lease_token=row.lease_token,
                 status="parse_failed", stable_error_code=reason, failure_phase=phase, matched_answer_count=0)
             sources = sources * (student_count or 0)
-        students, used_ids = [], set()
+        students, saved_identity_sources = [], set()
         # Unrecognized filename candidates must not displace saved identities.
         saved_ids = {result.student["stu_id"] for result in reusable.values()}
-        recorded_sources = {source.source_id} if unknown_count else set()
+        pending_outcomes = {}
         for student_index, source in enumerate(sources):
             if source.filename in blocked:
                 source_outcome_repository.record_outcome(source_id=source.source_id, owner_id=owner_id,
@@ -183,23 +183,45 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                     failure_phase=phase, matched_answer_count=0)
             if not unknown_count and student.get("identity_status") != "matched":
                 apply_filename_fallbacks(student, source.filename)
-            if student["stu_id"] in used_ids or (not had_saved_identity and student["stu_id"] in saved_ids):
-                suffix = f"-{source.source_id[-8:]}"
-                candidate_id = student["stu_id"][:160 - len(suffix)]
-                student["stu_id"] = candidate_id + suffix
-                student["identity_status"] = "needs_review"
-            used_ids.add(student["stu_id"])
+            if had_saved_identity:
+                saved_identity_sources.add(source.source_id)
+            if saved and saved.student and filename_question_id(source.filename, problems):
+                outcome["matched_answer_count"] = 1
             fill_manual_answers(student, questions,
                 paused=origin.error_code == "operation_cancelled" or (origin.payload or {}).get("manual_pause"),
                 uncertain="provider_submit_uncertain" in {origin.error_code, outcome.get("stable_error_code")})
             student.update(source_id=None if unknown_count else source.source_id, stored_file_id=source.stored_file_id,
                 source_filename=source.filename)
             students.append(student)
-            if source.source_id not in recorded_sources:
-                source_outcome_repository.record_outcome(source_id=source.source_id, owner_id=owner_id,
-                    student_candidate=student["stu_id"], unknown_question_ids=[], retryable=False,
-                    expected_attempt=row.attempt, expected_lease_token=row.lease_token, **outcome)
-                recorded_sources.add(source.source_id)
+            if not unknown_count:
+                pending_outcomes[source.source_id] = (student, outcome)
+        if codes and owners:
+            published, bindings = join_question_attachments(students, owners, codes, problems)
+            students = list(published.values())
+            if bindings:
+                current = workflow_repository.get_operation(row.id, owner_id=owner_id)
+                workflow_repository.save_operation_checkpoint(row.id, owner_id=owner_id,
+                    expected_attempt=row.attempt, expected_checkpoint_revision=current.checkpoint_revision,
+                    expected_lease_token=row.lease_token, stage="manual_sources",
+                    checkpoint={**current.checkpoint, "question_attachment_sources": bindings},
+                    artifact_refs=current.artifact_refs)
+                for anchor, by_question in bindings.items():
+                    if saved_identity_sources.intersection(by_question.values()):
+                        saved_identity_sources.add(anchor)
+                    for source_id in {anchor, *by_question.values()}:
+                        pending_outcomes[source_id] = (published[anchor], pending_outcomes[source_id][1])
+        used_ids = set()
+        for student in students:
+            sid = student["stu_id"]
+            if sid in used_ids or (student["source_id"] not in saved_identity_sources and sid in saved_ids):
+                suffix = "-" + student["source_id"][-8:]
+                student["stu_id"] = sid[:160 - len(suffix)] + suffix
+                student["identity_status"] = "needs_review"
+            used_ids.add(student["stu_id"])
+        for source_id, (student, outcome) in pending_outcomes.items():
+            source_outcome_repository.record_outcome(source_id=source_id, owner_id=owner_id,
+                student_candidate=student["stu_id"], unknown_question_ids=[], retryable=False,
+                expected_attempt=row.attempt, expected_lease_token=row.lease_token, **outcome)
         assignment = assignment_repository.get_assignment(task_id, actor_id=owner_id)
         task_facade._commit_imported_submissions(
             task_id=task_id, owner_id=owner_id, course_id=assignment.course_id, students=students,

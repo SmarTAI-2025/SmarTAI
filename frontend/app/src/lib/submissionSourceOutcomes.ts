@@ -9,8 +9,8 @@ export function submissionRequiresReupload(sources: SubmissionSourceOutcome[] | 
 }
 
 export function programmingArchiveGuidance(locale: Locale): string {
-  return tx(locale, "请按每名学生一份完整源码重新打包，用学号和姓名标记文件或学生目录。多文件工程请先整理成独立单文件。",
-    "Repack one self-contained source file per student. Label each file or student folder with the student ID and name. Combine multi-file projects before uploading.");
+  return tx(locale, "用学号和姓名标记学生目录，每题一份独立源码，并在文件名中标明题号，例如 Q4.py、Q5.py。同一题的多文件工程请先整理成一个可独立运行的文件。",
+    "Label each student folder with the student ID and name. Submit one self-contained source file per question, with the question number in its name (e.g. Q4.py and Q5.py). Combine files that form a single project before uploading.");
 }
 
 export interface SubmissionSourceReasonCopy {

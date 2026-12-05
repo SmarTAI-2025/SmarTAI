@@ -76,8 +76,8 @@ describe("submission source reason copy", () => {
 
   it.each(["failed", "manual_review"] as const)("explains how to repackage a multi-source submission (%s)", status => {
     const issue = source({status, reason_code: "submission_programming_multiple_files", requires_reupload: true});
-    expect(getSubmissionSourceReasonCopy(issue, "zh-CN").description).toContain("每名学生一份完整源码");
-    expect(getSubmissionSourceReasonCopy(issue, "en-US").description).toContain("one self-contained source file per student");
+    expect(getSubmissionSourceReasonCopy(issue, "zh-CN").description).toContain("每题一份独立源码");
+    expect(getSubmissionSourceReasonCopy(issue, "en-US").description).toContain("one self-contained source file per question");
   });
 
   describe.each([

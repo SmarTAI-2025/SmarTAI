@@ -99,10 +99,10 @@ from backend.llm.registry import (
 )
 from backend.progress.tracker import get_or_create_reporter, get_reporter, remove_reporter
 from backend.services import grading_runs
-from backend.services.programming_submission_mapping import SOURCE_LANGUAGE_FLAGS, NATIVE_SOURCE_MAPPING_VERSION, is_source_file, may_contain_source
+from backend.services.programming_submission_mapping import SOURCE_LANGUAGE_FLAGS, NATIVE_SOURCE_MAPPING_VERSION, filename_question_id, is_source_file, may_contain_source
 from backend.services.question_sources import read_question_source
 from backend.services.recognition_timeouts import SOURCE_TIMEOUT_PROFILE
-from backend.services.submission_archive_ownership import MULTIPLE_SOURCE_FILES, reconcile_archive_results
+from backend.services.submission_archive_ownership import MULTIPLE_SOURCE_FILES, document_question_scopes, reconcile_archive_results
 from backend.services.submission_work_budget import submission_work_budget, current_budget
 from backend.services.background_errors import (
     SAFE_BACKGROUND_ERROR_CODES,
@@ -598,6 +598,10 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
     manual_review = operation.operation_type == "submission_manual_review"
     from backend.services.submission_source_state import load_source_states
     source_states = load_source_states(operation)
+    question_sources = (operation.checkpoint or {}).get("question_attachment_sources", {})
+    attachment_owners = {member: anchor for anchor, bindings in question_sources.items() for member in bindings.values()}
+    inactive_sources.update(member for member, anchor in attachment_owners.items() if anchor in inactive_sources)
+    resolved_identity_sources.update(member for member, anchor in attachment_owners.items() if anchor in resolved_identity_sources)
     manual_container = (operation.checkpoint or {}).get("manual_student_container_source_id") if manual_review else None
     def current_source_id(presentation):
         return presentation.source_id or (manual_container if presentation.identity_match_method == "manual_review" else None)
@@ -631,6 +635,13 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
                 source_id = current_source_id(presentation)
                 if presentation.is_active and source_id in diagnostic_sources and student is not None:
                     answers_by_source[source_id].extend(student["stu_ans"])
+        for anchor, bindings in question_sources.items():
+            if anchor in answers_by_source:
+                answers = answers_by_source.pop(anchor)
+                for member in {anchor, *bindings.values()}:
+                    answers_by_source[member] = []
+                for answer in answers:
+                    answers_by_source[bindings.get(answer["q_id"], anchor)].append(answer)
         current_diagnostics = {source_id: public_answer_diagnostics(answers, limit=None)
                                for source_id, answers in answers_by_source.items()}
     manually_resolved_sources = set()
@@ -641,7 +652,7 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
                 identities_by_source[current_source_id(presentation)].append(presentation.identity_status == "matched")
         manually_resolved_sources = {
             source_id for source_id, diagnostics in current_diagnostics.items()
-            if all(identities_by_source.get(source_id, [False]))
+            if all(identities_by_source.get(attachment_owners.get(source_id, source_id), [False]))
             and not public_answer_diagnostics(diagnostics, limit=None, required_only=True)
         }
     rows: list[dict] = []
@@ -3411,7 +3422,7 @@ def _submission_result_incomplete(result):
     recognition = student.get("recognition") or {}
     coverage = recognition.get("coverage") or {}
     # Fully read native sources can still await the teacher's question association.
-    native = recognition.get("native_source_mapping_version") in (1, 2, NATIVE_SOURCE_MAPPING_VERSION)
+    native = recognition.get("native_source_mapping_version") in (1, 2, 4, NATIVE_SOURCE_MAPPING_VERSION)
     ignored = {"recognition_manual_pending"} if native else set()
     review_ids = recognition.get("model_review_question_ids")
     return bool(any(coverage.get(key) for key in ("failed_pages", "unprocessed_pages", "missing_targets"))
@@ -3574,10 +3585,12 @@ async def run_task_submission_parsing(
         problem_data = {q.q_id: _serialize_problem(q) for q in questions}
         programming = any(is_programming_question_type(q.type) for q in questions)
 
+        question_sources = {}
         def finalize_identities(values, *, restored=False):
             if filename.lower().endswith(ARCHIVE_EXTENSIONS) and (programming or any(is_source_file(r.filename) for r in values)):
-                values = reconcile_archive_results(values, identity_mode, roster_entries if identity_mode == "roster" else [],
-                                                   programming=programming)
+                values, bindings = reconcile_archive_results(values, identity_mode, roster_entries if identity_mode == "roster" else [],
+                                                              programming=programming, problems=problem_data)
+                question_sources.update(bindings)
             elif restored:
                 return values
             return normalize_submission_source_identities(values)
@@ -3593,13 +3606,13 @@ async def run_task_submission_parsing(
             if parsed_artifact is not None:
                 results = [await _restore_legacy_native_result(r, problem_data, task_id, owner_id)
                            for r in _load_submission_results(parsed_artifact)]
-                results = finalize_identities(results, restored=True)
                 # Recovery must not publish an old partial parse or dispatch
                 # another paid read. Leave it failed for the explicit retry.
                 results = [replace(result, status="parse_failed",
                     stable_error_code=(result.student.get("recognition") or {}).get("error_code") or "submission_parse_failed",
                     failure_phase="recognition", retryable=False)
                     if _submission_result_incomplete(result) else result for result in results]
+                results = finalize_identities(results, restored=True)
         if results is None:
             route = resolve_stage_provider_route(
                 owner_id=owner_id,
@@ -3706,31 +3719,36 @@ async def run_task_submission_parsing(
                 page_runs=prior_page_runs, archive_members=prior_archive_members)
             retry_results = {key: await _restore_legacy_native_result(result, problem_data, task_id, owner_id)
                              for key, result in retry_results.items()}
-            reusable = {key: result for key, result in retry_results.items()
-                        if result.status in {"parsed", "identity_conflict"} and result.student
-                        and {a["q_id"] for a in result.student["stu_ans"]} == set(problem_data)
-                        and not _submission_result_incomplete(result)}
+            document_scopes = {}
+            async def plan_archive_questions(members):
+                if programming:
+                    document_scopes.update(await document_question_scopes(
+                        members, problem_data, roster_entries if identity_mode == "roster" else []))
             reused, partials, source_question_ids, source_contexts = {}, {}, {}, {}
 
             def reuse_source(raw, source_id, stored_file_id):
                 source_contexts[(stored_file_id, raw.filename)] = source_id
-                result = reusable.get((raw.filename, hashlib.sha256(raw.content).hexdigest()))
-                if result is None:
-                    saved = retry_results.get((raw.filename, hashlib.sha256(raw.content).hexdigest()))
+                expected = document_scopes.get(raw.filename, problem_data.keys())
+                if raw.filename in document_scopes:
+                    source_question_ids[source_id] = expected
+                saved = retry_results.get((raw.filename, hashlib.sha256(raw.content).hexdigest()))
+                if not (saved and saved.student and saved.status in {"parsed", "identity_conflict"}
+                        and expected <= {a["q_id"] for a in saved.student["stu_ans"]}
+                        and not _submission_result_incomplete(saved)):
                     if saved is not None and saved.student is not None:
                         good_ids = {answer["q_id"] for answer in saved.student.get("stu_ans", [])
                                     if "content" in answer and not _submission_answer_retry_failures(
                                         answer, (saved.student.get("recognition") or {}).get("model_review_question_ids"))
                                     and BOUNDARY_REVIEW_FLAG not in (answer.get("flag") or [])}
-                        targets = [q.q_id for q in questions if q.q_id not in good_ids]
+                        targets = [q.q_id for q in questions if q.q_id in expected and q.q_id not in good_ids]
                         # Global missing-page evidence cannot prove which answer
                         # is complete when there are no per-question boundaries.
                         if targets:
                             partials[source_id] = saved
                             source_question_ids[source_id] = targets
                     return False
-                reused[source_id] = replace(result, source_id=source_id, stored_file_id=stored_file_id,
-                    student={**result.student, "source_id": source_id, "stored_file_id": stored_file_id})
+                reused[source_id] = replace(saved, source_id=source_id, stored_file_id=stored_file_id,
+                    student={**saved.student, "source_id": source_id, "stored_file_id": stored_file_id})
                 return True
 
             from backend.services.submission_incremental import (
@@ -3753,6 +3771,7 @@ async def run_task_submission_parsing(
                 if source_complete:
                     completed_sources.add(result.source_id)
                     if student is not None:
+                        file_question = filename_question_id(result.filename, problem_data)
                         diagnostics = public_answer_diagnostics([
                             {**answer, "flag": _public_answer_flags(answer.get("flag"), content=answer.get("content"),
                                 answer_type=answer.get("type"), q_id=answer["q_id"],
@@ -3760,6 +3779,7 @@ async def run_task_submission_parsing(
                             if _answer_matching_review_is_advisory(answer.get("flag"), answer.get("content"),
                                                                    answer_type=answer.get("type")) else answer
                             for answer in student.get("stu_ans", [])
+                            if not file_question or answer["q_id"] == file_question
                         ], limit=None)
                         await save_source_state(result.source_id, result.stored_file_id,
                             answer_diagnostics=diagnostics[:20], answer_diagnostic_count=len(diagnostics),
@@ -4047,7 +4067,9 @@ async def run_task_submission_parsing(
                     restore_output_lines(result.student, source_output_lines[source.source_id], output_targets)
                 if complete and verified_program_pages.get(source.source_id):
                     restore_program_literals(result.student, verified_program_pages[source.source_id], literal_targets)
-                result = _merge_submission_retry_answers(result, partials.get(source.source_id), targets, questions)
+                expected = document_scopes.get(source.filename, problem_data.keys())
+                result = _merge_submission_retry_answers(result, partials.get(source.source_id), targets,
+                    [q for q in questions if q.q_id in expected])
                 invalid = boundary_invalidations.get(source.source_id, set())
                 result = invalidate_answer_units(result, invalid)
                 previous = partials.get(source.source_id)
@@ -4079,6 +4101,7 @@ async def run_task_submission_parsing(
                     owner_id=owner_id, task_id=task_id, job_id=job_id, job_attempt=job_attempt,
                     operation_lease_token=leased_operation.lease_token if leased_operation is not None else None,
                     ocr_skill=None, recognition_reader=read_submission_source, reuse_source=reuse_source,
+                    on_archive_members=plan_archive_questions,
                     prior_archive_members=prior_archive_members,
                     recovered_ocr_text_by_source=recovered_ocr_text, blocked_ocr_source_ids=blocked_source_ids,
                     vision_unavailable_code=None if route.is_baidu_ocr or vision is not None else "provider_vision_not_supported",
@@ -4095,11 +4118,15 @@ async def run_task_submission_parsing(
                         task.cancel()
                 await gather_work(*pending_tasks, return_exceptions=True)
             by_source = {**reused, **{result.source_id: result for result in values}}
-            results = finalize_identities([by_source[source.source_id] for source in all_sources])
+            individual_results = [by_source[source.source_id] for source in all_sources]
+            results = finalize_identities(individual_results)
             await reporter.set_current_step("consolidating_submission_results", message="Saving submission results.")
             if leased_operation is not None:
                 current_failure_phase = "outcome_persistence"
-                aggregate = _serialize_submission_results(results)
+                # A restart or failed-item retry needs the original contribution
+                # of each member, before combining attachments into student rows.
+                has_attachments = any(filename_question_id(r.filename, problem_data) for r in individual_results)
+                aggregate = _serialize_submission_results(individual_results if has_attachments else results)
                 # The aggregate is a read optimization; independently saved
                 # units remain authoritative. Never create an aggregate that
                 # the bounded recovery reader would subsequently reject.
@@ -4114,6 +4141,7 @@ async def run_task_submission_parsing(
                 await leased_operation.checkpoint(
                     stage="submissions_parsed",
                     checkpoint={**leased_operation.checkpoint_data,
+                        "question_attachment_sources": question_sources,
                         "parsed_artifact_id": parsed_artifact.id if parsed_artifact else None},
                     artifact_refs=list(dict.fromkeys([
                         *leased_operation.artifact_refs,
