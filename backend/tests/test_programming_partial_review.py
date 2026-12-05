@@ -212,6 +212,7 @@ async def test_stop_between_verification_and_question_write_restores_exact_resul
         q = session.scalar(select(AssignmentQuestionRecord).where(
             AssignmentQuestionRecord.assignment_id == case[0], AssignmentQuestionRecord.q_id == "q1"))
         q.type = "programming"
+        q.test_cases = [{"input": "1", "expected_output": "1"}]
     run_id = start(case, "stop-after-one-partial-review")["job_id"]
     cp, _, revisions, setup = prepare(case, run_id)
     model_id = setup.setup["selected_provider_ids"][0]

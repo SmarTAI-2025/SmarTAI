@@ -23,6 +23,146 @@ def test_teacher_edit_is_used_by_every_expert_and_execution_is_durable(monkeypat
     exercise_saved_grading_flow(monkeypatch, io_mode=io_mode)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("basis", ["prepared", "legacy", "edited"])
+async def test_failed_student_retries_with_class_tests_and_fresh_execution(monkeypatch, basis):
+    from backend.db.models import AssignmentQuestionRecord
+    from backend.db.session import session_scope
+    from backend.domain.errors import VersionConflict
+    from backend.models import TestCase
+    from backend.tools.code_interpreter import ExecutionReport, TestResult
+    from backend.tools.oci_grading_runner import IsolatedRunnerUnavailable
+
+    legacy_suite = basis == "legacy"
+    owner, task = _seed_task()
+    positive = TestCase(io_mode="function", function_name="add", function_args=[2, 3], expected_return="5",
+                        source="llm_generated")
+    negative = positive.model_copy(update={"function_args": [-2, 3], "expected_return": "1"})
+    stem = "Implement the Python function:\ndef add(a, b):\na and b are integers."
+    rubric = "Award correctness according to the teacher's rule."
+    reference = "Return a + b."
+    task_facade._replace_draft_questions(task, owner, {"q1": {
+        "q_id": "q1", "number": "1", "stem": stem, "type": "编程题", "criterion": rubric,
+        "reference_answer": reference, "max_score": 10, "test_cases": [positive.model_dump(mode="json")],
+    }}, "prepared.json")
+    same_code = "def add(a,b): return abs(a) + b"
+
+    def revision():
+        return workflow_repository.get_live_workflow(task, owner_id=owner).workflow_revision
+
+    task_facade._commit_imported_submissions(task_id=task, owner_id=owner,
+        course_id=assignment_repository.get_assignment(task, actor_id=owner).course_id,
+        students=[{"stu_id": name, "stu_name": name, "source_id": "", "identity_status": "matched",
+                   "identity_match_method": "filename", "stu_ans": [{"q_id": "q1", "number": "1",
+                       "type": "编程题", "content": same_code, "flag": []}]} for name in ("A", "B")],
+        expected_workflow_revision=revision(), submission_file_name="constructed.txt")
+    provider = upsert_provider_config(owner, ProviderConfig(provider_type="openai", model="fixture",
+        api_key="test-no-network"), master_key=os.environ["SMARTAI_PROVIDER_ENCRYPTION_KEY"])
+    replacement = upsert_provider_config(owner, ProviderConfig(provider_type="openai", model="replacement",
+        api_key="test-no-network"), master_key=os.environ["SMARTAI_PROVIDER_ENCRYPTION_KEY"])
+    models = {row.id: SimpleNamespace(provider_id=row.id, model=row.model) for row in (provider, replacement)}
+    def select(ids, **_):
+        selected, = [models[key] for key in ids]
+        return SimpleNamespace(count=lambda: 1, list_available=lambda: [selected],
+                               get=models.get, pick_default=lambda: selected)
+
+    registry = SimpleNamespace(select=select, is_shared=lambda _: False)
+    setup = TaskGradingSetup(selected_provider_ids=[provider.id], primary_provider_id=provider.id, knowledge_scope="none")
+    workflow_repository.update_workflow(task, owner_id=owner, grading_setup=setup.model_dump(mode="json"))
+    monkeypatch.setattr(grading_runs, "_registry_for", lambda _: registry)
+    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
+    monkeypatch.setattr(grading_runs.settings, "e2e_fake_provider", False)
+    monkeypatch.setattr(programming.kb_tool, "retrieve_for_grading", AsyncMock(return_value=[]))
+    generated = AsyncMock(side_effect=[([positive], None), ([negative], None)])
+    monkeypatch.setattr(programming, "_generate_test_cases", generated)
+    observed = []
+
+    async def execute(code, cases, **limits):
+        assert code == same_code
+        observed.append(tuple((case.function_args, case.expected_return) for case in cases))
+        if len(observed) == 2:
+            raise IsolatedRunnerUnavailable("synthetic runner outage")
+        rows = []
+        for case in cases:
+            a, b = case.function_args
+            output = str(abs(a) + b)
+            rows.append(TestResult(test=case, passed=output == case.expected_return, actual_output=output,
+                                   error="", duration_ms=1))
+        total_passed = sum(row.passed for row in rows)
+        return ExecutionReport(passed_count=total_passed, total_count=len(rows),
+            pass_rate=total_passed / len(rows), results=rows, summary="fixture")
+
+    async def score(_provider, *, user_prompt, output_model, validate_output, **kwargs):
+        import json
+        assert rubric in user_prompt and reference in user_prompt
+        execution = json.loads(user_prompt)["execution"]["generated_tests"]
+        points = 10 if execution["total"] and execution["passed"] == execution["total"] else 0
+        result = output_model.model_validate({"score": points, "max_score": 10, "confidence": 1,
+            "comment": "Evaluated using the original question materials.",
+            "steps": [{"step_no": 1, "desc": "sum", "is_correct": bool(points), "score": points}]})
+        validate_output(result)
+        return result, SimpleNamespace(content=result.model_dump_json(), duration_ms=1)
+
+    model_calls = AsyncMock(side_effect=score)
+    monkeypatch.setattr(programming, "run_sandbox", execute)
+    monkeypatch.setattr(programming, "structured_llm_call", model_calls)
+    first = task_facade.start_task_grading(task_id=task, owner_id=owner, expected_workflow_revision=revision(),
+                                           request_id="class-first")["job_id"]
+    if legacy_suite:
+        question, = assignment_repository.get_questions_by_assignment(task)
+        with session_scope() as session:
+            session.get(AssignmentQuestionRecord, question.id).test_cases = []
+            stored = session.get(workflow_repository.GradingRunSetupRecord, first)
+            original = dict(stored.input_manifest)
+            original.pop("question_basis_frozen", None)
+            original["questions"] = [{**original["questions"][0], "test_cases": []}]
+            stored.input_manifest = original
+    with monkeypatch.context() as historical:
+        if legacy_suite:
+            from backend.services.grading_checkpoints import GradingCheckpoints
+            original_init = GradingCheckpoints.__init__
+
+            def legacy_checkpoint(self, **kwargs):
+                original_init(self, **{**kwargs, "prepared_questions_only": False})
+
+            historical.setattr(GradingCheckpoints, "__init__", legacy_checkpoint)
+        await grading_runs.process_run(run_id=first, worker_id="class-first-worker")
+    first_results = grading_repository.list_results_for_run(first)
+    success, = [row for row in first_results if row.ai_score is not None]
+    failed, = [row for row in first_results if row.ai_score is None]
+
+    if basis == "edited":
+        question, = assignment_repository.get_questions_by_assignment(task)
+        with session_scope() as session:
+            row = session.get(AssignmentQuestionRecord, question.id)
+            row.test_cases = [negative.model_dump(mode="json")]
+            row.version += 1
+        with pytest.raises(VersionConflict, match="Grading inputs changed"):
+            task_facade.start_task_grading(task_id=task, owner_id=owner, expected_workflow_revision=revision(),
+                request_id="class-edited-basis", retry_scope="failed_only")
+        assert grading_repository.get_run(first).status == "partial_failed"
+        assert model_calls.await_count == 1 and len(observed) == 2
+        return
+
+    retry = task_facade.start_task_grading(task_id=task, owner_id=owner, expected_workflow_revision=revision(),
+        request_id="class-failed-student", retry_scope="failed_only", retry_provider_id=replacement.id)["job_id"]
+    manifest = workflow_repository.get_run_setup(retry).input_manifest
+    assert {artifact["kind"] for artifact in manifest["programming_artifacts"].values()} == {programming_runs.PREPARED}
+    assert manifest["reused_experts"] == []
+    await grading_runs.process_run(run_id=retry, worker_id="class-retry-worker")
+    final = {row.student_id: row for row in grading_repository.list_results_for_run(retry)}
+    assert final[success.student_id].ai_score == final[failed.student_id].ai_score == 10
+    assert observed == [(([2, 3], "5"),)] * 3
+    assert generated.await_count == int(legacy_suite)
+    assert model_calls.await_count == 2
+    assert [call.args[0].provider_id for call in model_calls.await_args_list] == [provider.id, replacement.id]
+    historical = next(row for row in grading_repository.list_results_for_run(first) if row.student_id == failed.student_id)
+    assert historical.ai_score is None and historical.ai_expert_results == failed.ai_expert_results
+    executions = grading_repository.list_events(retry, actor_id=owner, messages=(programming_runs.COMPLETED,))
+    new, = executions
+    assert new["payload"]["value"]["identity"]["student"] == failed.student_id
+
+
 def exercise_saved_grading_flow(monkeypatch, *, io_mode, native_filename=None):
     """Save a teacher edit, grade it and return the row read back from SQLite."""
     owner, task = _seed_task(with_question=True)

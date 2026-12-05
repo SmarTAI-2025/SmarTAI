@@ -209,8 +209,7 @@ def test_synthesis_storage_failure_reaches_actual_run_boundary(case, monkeypatch
                for event in grades.list_events(run))
 
 
-@pytest.mark.parametrize("interpreter_changed", [False, True])
-def test_teacher_override_survives_failure_before_any_retry_result(case, monkeypatch, interpreter_changed):
+def test_teacher_override_survives_failure_before_any_retry_result(case, monkeypatch):
     _manual_before_plan(case)
     second = retry(case, "retry-before-failure")
     prepare(case, second)
@@ -218,11 +217,6 @@ def test_teacher_override_survives_failure_before_any_retry_result(case, monkeyp
     saved, = grades.list_results_for_run(second)
     assert saved.q_id == "q1" and saved.ai_score is None
     assert saved.effective_score == 9 and saved.teacher_review["confirmed"]
-    if interpreter_changed:
-        from backend.services import math_rubric_plan
-        monkeypatch.setattr(math_rubric_plan, "INTERPRETATION_VERSION", "test-new-interpreter")
-    if interpreter_changed:
-        refresh_reviewed_questions(case)
     third = retry(case, "retry-after-failure")
     calls = finish(case, third, monkeypatch, failed=())
     assert all(selected == {"q2"} for selected in calls["question_ids_by_student"].values())
@@ -283,14 +277,10 @@ def test_changed_work_or_explicit_full_batch_does_not_inherit_confirmation(case,
             source="online", answers=[{**a.model_dump(), "content": "Changed answer"} for a in revision.answers])
     if change in {"stem", "structure", "provenance"}:
         refresh_reviewed_questions(case)
-    if change in {"stem", "answer"}:
+    if change != "full_batch":
         with pytest.raises(VersionConflict, match="Grading inputs changed"):
             retry(case, "invalid-old-confirmation")
-        resumed = start(case, "changed-new-batch")["job_id"]
-    elif change == "full_batch":
-        resumed = start(case, "fresh-whole-batch")["job_id"]
-    else:
-        resumed = retry(case, "changed-source")
+    resumed = start(case, "fresh-whole-batch")["job_id"]
     finish(case, resumed, monkeypatch, failed=())
     result = next(row for row in grades.list_results_for_run(resumed) if row.q_id == "q1")
     assert result.ai_score == result.effective_score == 8 and result.teacher_review is None

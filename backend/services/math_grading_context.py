@@ -234,6 +234,14 @@ async def prepare_math_plans(problem_store, registry, *, grading_setup=None, rep
                     plan = bind_draft(draft, problem, grading_setup=grading_setup)
                     if checkpoints is not None:
                         checkpoints.save_math_plan(problem, plan)
+            if plan is None and getattr(checkpoints, "prepared_questions_only", False):
+                if requires_part_rubric(problem):
+                    from backend.domain.errors import ValidationError as RuleValidationError
+                    raise RuleValidationError("Confirm the structured rubric in question preparation.", code="invalid_structured_rubric")
+                # Older text-only rubrics remain gradeable from their original
+                # wording. A grading model must not reinterpret their weights.
+                plan = fallback_math_rubric_plan(problem, grading_setup=grading_setup)
+                checkpoints.save_math_plan(problem, plan)
             if plan is None:
                 if not provider_selected:
                     getter = getattr(registry, "get", None)

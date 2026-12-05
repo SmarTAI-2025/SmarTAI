@@ -335,7 +335,7 @@ async def test_output_grading_still_rejects_unread_blank_with_confidence_metadat
 
 
 @pytest.mark.asyncio
-async def test_failed_explanation_retry_runs_program_and_model_again(monkeypatch):
+async def test_failed_explanation_retry_keeps_verified_program_output_and_calls_model_again(monkeypatch):
     import httpx
     from backend.llm.providers import SafeRelayProvider
 
@@ -372,8 +372,11 @@ async def test_failed_explanation_retry_runs_program_and_model_again(monkeypatch
         await grading_runs.process_run(run_id=retry, worker_id="synthetic-stdout-retry", registry=registry)
         assert received[2:] == [answers[1]]
     assert sorted(row.ai_score for row in grading_repository.list_results_for_run(retry)) == [6, 10]
-    assert dispatched.await_count == 2
-    assert len(grading_repository.list_events(retry, actor_id=owner, messages=(QUESTION_OUTPUT,))) == 1
+    dispatched.assert_awaited_once()
+    assert not grading_repository.list_events(retry, actor_id=owner, messages=(QUESTION_OUTPUT,))
+    manifest = workflow_repository.get_run_setup(retry).input_manifest
+    ref, = manifest["programming_artifacts"].values()
+    assert ref["origin_run"] == run_id and ref["kind"] == QUESTION_OUTPUT
 
 
 def test_source_requires_exact_code_and_input_boundaries():
@@ -816,7 +819,7 @@ async def test_teacher_multi_selection_policy_is_one_funded_step(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_objective_retry_runs_program_again_and_preserves_accepted_results(monkeypatch):
+async def test_objective_retry_preserves_verified_output_and_accepted_results(monkeypatch):
     stem, candidate = source_question("choice")
     question = (await recognize(monkeypatch, stem, candidate))["q1"]
     owner, task, provider = task_with_problem(reviewed_problem(question, "choice"), ["B. 7", "B. 6"])
@@ -828,7 +831,7 @@ async def test_objective_retry_runs_program_again_and_preserves_accepted_results
     retry = start(owner, task, request_id="stdout-retry", retry_scope="failed_only")
     await grading_runs.process_run(run_id=retry, worker_id="stdout-retry", registry=registry)
     assert sorted((row.ai_score for row in grading_repository.list_results_for_run(retry)), key=str) == [10, None]
-    assert dispatched.await_count == 2
+    dispatched.assert_awaited_once()
 
 
 def test_annotated_selection_keeps_commas_in_the_selected_literal():

@@ -146,7 +146,7 @@ def teacher_review_snapshots(previous_manifest, results, *, questions, revision_
 
 
 class GradingCheckpoints:
-    def __init__(self, *, run_id, worker_id, questions, frozen_revisions):
+    def __init__(self, *, run_id, worker_id, questions, frozen_revisions, prepared_questions_only=False):
         self.run_id, self.worker_id = run_id, worker_id
         self.questions = {q.q_id: q for q in questions}
         self.revisions = {student: revision.id for revision, student in frozen_revisions}
@@ -154,6 +154,7 @@ class GradingCheckpoints:
         setup = workflow_repository.get_run_setup(run_id)
         self.grading_setup = setup.setup if setup else None
         self.manifest = (setup.input_manifest if setup else {}) or {}
+        self.prepared_questions_only = prepared_questions_only or bool(self.manifest.get("question_basis_frozen"))
         self.math_plan_locks = {}
         self.math_plans = saved_math_plans(run_id, questions=questions)
         math_qids = {q.q_id for q in questions if uses_math_grading(q.type)}

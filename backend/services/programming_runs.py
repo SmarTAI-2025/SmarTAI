@@ -1,8 +1,8 @@
 """Question-scoped test preparation and submission-scoped execution for programming.
 
 The leased grading run owns these records. Only a successful preparation or a
-validated execution can be restored. Failed-only retry explicitly inherits
-them. A new full batch starts with an empty manifest.
+validated execution can be restored. A failed-only retry can inherit the
+shared test basis without inheriting the failed student's execution.
 """
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ STARTED = grading_repository.PROGRAMMING_PREPARATION_STARTED
 PARTIAL = grading_repository.PROGRAMMING_EXECUTION_PARTIAL
 COMPLETED = grading_repository.PROGRAMMING_EXECUTION_COMPLETED
 _REUSABLE = (PREPARED, PARTIAL, COMPLETED, AUXILIARY, QUESTION_OUTPUT)
+_QUESTION_BASIS = (PREPARED, QUESTION_OUTPUT)
 _current = ContextVar("programming_run", default=None)
 
 
@@ -66,7 +67,7 @@ def source_hash(code):
 
 @dataclass
 class ProgrammingEvidence:
-    status: Literal["executed", "unavailable", "unsupported", "no_submission"]
+    status: Literal["executed", "unavailable", "unsupported", "no_submission", "code_only"]
     code: str
     cases: list[TestCase]
     report: ExecutionReport | None = None
@@ -125,12 +126,14 @@ def _reusable_on_retry(row):
     return row["kind"] in _REUSABLE and (row["kind"] != AUXILIARY or row["value"].get("status") == "done")
 
 
-def artifacts_for_retry(run_id, manifest, owner):
+def artifacts_for_retry(run_id, manifest, owner, *, shared_only=False):
     # An interrupted preparation has unknown submission status and is never
     # inherited as a success. Only an explicit retry may start it again.
-    return {k: {field: row[field] for field in ("origin_run", "kind", "digest")}
-            for k, row in _saved(run_id, manifest, owner).items()
-            if _reusable_on_retry(row)}
+    kinds = _QUESTION_BASIS if shared_only else None
+    return {k: {**{field: row[field] for field in ("origin_run", "kind", "digest")},
+                **({"q_id": row["value"]["q_id"]} if row["kind"] == PREPARED else {})}
+            for k, row in _saved(run_id, manifest, owner, kinds=kinds).items()
+            if (kinds is None or row["kind"] in kinds) and _reusable_on_retry(row)}
 
 
 def runtime_identity():
@@ -142,6 +145,7 @@ class ProgrammingRun:
     def __init__(self, provider=None):
         self.provider = provider
         self.checkpoints = current_checkpoints()
+        self.question_basis_frozen = getattr(self.checkpoints, "prepared_questions_only", False)
         self.records = {}
         self.owner = None
         self.assignment = None
@@ -589,6 +593,13 @@ async def _prepare(state, problem, provider, generate, execute, reporter):
                     or not 1 <= len(saved["cases"]) <= 50):
                 raise CheckpointWriteError("programming_suite_identity_invalid")
             return key, [TestCase.model_validate(row) for row in saved["cases"]], ""
+        if state.question_basis_frozen and not problem.test_cases:
+            # A grading worker has no authority to construct a replacement suite.
+            from backend.services.rubric_drafts import saved_draft
+            draft = saved_draft(problem)
+            if draft and draft.programming_scoring and draft.programming_scoring.test_points == 0:
+                return key, [], "programming_code_only"
+            return key, [], "programming_no_cases"
         # A language fix invalidates successful evidence, not an uncertain paid submission.
         legacy_key = (_question_key(state, problem, runtime={k: v for k, v in runtime.items()
                       if k != "reference_language_selection_version"})
@@ -626,14 +637,19 @@ async def _prepare(state, problem, provider, generate, execute, reporter):
                 raise ValueError("programming_cases_unavailable")
             from backend.services.programming_rubric import distinct_scoring_cases
             originals, cases, positions = distinct_scoring_cases(problem, originals, cases)
-            try:
-                cases, positions = await _checked_case_inputs(state, key, problem, originals, cases, positions,
-                                                             state.provider or provider, reporter)
-            except (PermanentLLMError, TransientLLMError, StructuredOutputInvalidError, StructuredOutputBoundsError) as exc:
-                # Preparation runs before per-student fan-out. Reuse the
-                # programming failure policy, including critical write errors.
-                state.failures[key] = _error_kind(exc)
-                return key, [], state.failures[key]
+            if state.question_basis_frozen:
+                from backend.services.programming_input_domain import input_domain
+                if any(case.source == "llm_generated" and input_domain(problem, case) == "outside" for case in cases):
+                    # Report inconsistent prepared material as a question
+                    # problem instead of silently changing the suite.
+                    raise ValueError("programming_input_domain_unverified")
+            else:
+                try:
+                    cases, positions = await _checked_case_inputs(state, key, problem, originals, cases, positions,
+                                                                 state.provider or provider, reporter)
+                except (PermanentLLMError, TransientLLMError, StructuredOutputInvalidError, StructuredOutputBoundsError) as exc:
+                    state.failures[key] = _error_kind(exc)
+                    return key, [], state.failures[key]
             data = [c.model_dump(mode="json") for c in cases]
             if len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode()) > 256 * 1024:
                 raise ValueError("programming_cases_unavailable")
@@ -839,6 +855,8 @@ async def evidence_for_answer(*, problem: ProblemInfo, answer: StudentAnswerInfo
         return ProgrammingEvidence("unavailable", code, [])
     plan_key, cases, reason = await _prepare(state, problem, provider, generate, execute, reporter)
     domain_review = _domain_review(state, plan_key)
+    if reason == "programming_code_only":
+        return ProgrammingEvidence("code_only", code, [], reason=reason)
     if reason:
         return ProgrammingEvidence("unsupported" if reason == "programming_mode_unsupported" else "unavailable",
                                    code, [], reason=reason, domain_review=domain_review)

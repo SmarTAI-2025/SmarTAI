@@ -579,7 +579,8 @@ def requested_major_question_materials(
         if is_programming_question_type(problem.get("type")):
             if not str(problem.get("solution_code") or "").strip() and not supplied_code:
                 requested.append(_target(q_id, "solution_code"))
-            if not list(problem.get("test_cases") or []):
+            from backend.services.question_preparation_diagnostics import prepared_programming_tests_missing
+            if prepared_programming_tests_missing(problem):
                 requested.append(_target(q_id, "test_cases"))
     return requested
 

@@ -1,4 +1,4 @@
-"""One verified program execution per question and grading attempt."""
+"""Verify the question's program output once and share it across failed-item retries."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar

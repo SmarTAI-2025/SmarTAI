@@ -39,7 +39,7 @@ UNGRADED_REASONS = {
     "programming_case_configuration_invalid": ("测试样例与题目要求不匹配，请核对输入、预期结果和函数要求。", "Check the test inputs and expected results against the question and its function requirements."),
     "programming_cases_unavailable": ("这组样例无法运行，请核对样例内容、数量及大小。", "These tests could not be run. Check their content, number and size."),
     "programming_input_domain_unverified": ("无法确认生成的输入符合本题要求。请在题目资料中修改或补充合法的测试输入和预期结果后重试。", "The generated inputs could not be verified against the question’s input requirements. Edit or add valid test inputs and expected results in the question materials, then retry."),
-    "programming_no_cases": ("未能生成可靠的测试样例，请补充输入和预期结果后重试。", "No reliable tests were generated. Add inputs and expected results, then retry."),
+    "programming_no_cases": ("本题缺少已准备的测试用例。请在题目复核中补齐输入和预期结果。", "This question is missing prepared tests. Add the inputs and expected results in question review."),
     "programming_preparation_interrupted": ("测试样例准备中断，请重试失败项。", "Test preparation was interrupted. Retry the failed items."),
     "programming_mapping_invalid": ("无法确定要测试的作答或函数，请核对本题与学生源码的对应关系。", "The submission or function to test is unclear. Check which code belongs to this question."),
     "programming_source_encoding_unavailable": ("无法按源码声明的字符编码运行，请核对原文件的编码。", "The source could not be run using its declared text encoding. Check the original file."),
@@ -156,6 +156,13 @@ def describe_run(run, language, problem: ProblemInfo):
         return ProgrammingEvidence(
             evidence_id=run.evidence_id, score_status="final", execution_status="not_requested",
             primary_reason="no_submission", safe_summary=summary, requires_human_review=False,
+        ), []
+    if run.status == "code_only":
+        return ProgrammingEvidence(
+            score_status="final", execution_status="not_requested", mapping_status="valid",
+            primary_reason=run.reason, requires_human_review=False,
+            safe_summary=("按已保存的评分标准进行源码评分，测试配分为 0。" if language == "zh"
+                          else "Scored against the saved code rubric. Tests are worth zero points."),
         ), []
     if run.status == "unsupported" and run.reason in {
         "programming_language_unsupported", "language_unsupported", "programming_mode_unsupported",

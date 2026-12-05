@@ -469,6 +469,7 @@ def test_stopping_restores_later_disputed_programming_sample_before_publication(
         question = session.scalar(select(AssignmentQuestionRecord).where(
             AssignmentQuestionRecord.assignment_id == case[0], AssignmentQuestionRecord.q_id == "q1"))
         question.type = "programming"
+        question.test_cases = [{"input": "1", "expected_output": "1"}]
     flow = workflows.get_live_workflow(case[0], owner_id=case[1])
     workflows.update_workflow(case[0], owner_id=case[1], grading_setup={
         **flow.grading_setup, "multi_sample_n": 2, "aggregation_method": "weighted_average"})

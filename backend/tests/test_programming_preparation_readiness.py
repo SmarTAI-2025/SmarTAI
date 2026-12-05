@@ -104,6 +104,16 @@ def test_replacing_test_allocation_clears_its_obsolete_blocker(confirm_on_save):
     assert result["problem"]["review_status"] == "confirmed"
 
 
+def test_missing_suite_blocks_grading_even_without_an_old_test_allocation():
+    owner, task = _seed_task()
+    row = inc._rows([source(reference_answer="Return the square.")])["q1"]
+    row.update(criterion="Award 10 points for the correct program.", test_cases=[])
+    task_facade._replace_draft_questions(task, owner, {"q1": row}, "prepared.json")
+    question, = assignment_repository.list_questions(task, teacher_id=owner)
+    assert task_facade._question_review_blockers([question]) == []
+    assert task_facade._question_review_blockers([question], require_prepared_tests=True) == ["question_review_blocked"]
+
+
 def test_replacing_test_allocation_does_not_clear_an_unrelated_blocker():
     row = inc._rows([source(reference_answer="Return the square.")])["q1"]
     row = frozen_problem(row, [])._math_rubric_source["presentation"]

@@ -260,7 +260,7 @@ def test_explicit_stdin_protocol(stem, raw, status):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["teacher_and_generated", "only_generated", "fresh_unknown"])
-async def test_persisted_and_released_results_exclude_out_of_scope_observations(monkeypatch, mode):
+async def test_grading_requires_a_prepared_suite_with_no_out_of_scope_inputs(monkeypatch, mode):
     from uuid import uuid4
     from backend.config import settings
     from backend.db import assignment_repository, course_repository, grading_repository, submission_repository
@@ -336,18 +336,12 @@ async def test_persisted_and_released_results_exclude_out_of_scope_observations(
     assert frozen.test_cases == test_cases
     evidence = saved.ai_expert_results[0]["programming_evidence"]
     assert not evidence.get("boundary_note") and evidence["generated_tests"]["total"] == 0
-    if mode == "teacher_and_generated":
-        assert saved.ai_score == 10 and evidence["teacher_tests"] == {"passed": 1, "total": 1}
+    expected_reason = "programming_no_cases" if mode == "fresh_unknown" else "programming_input_domain_unverified"
+    assert saved.ai_score is None and evidence["primary_reason"] == expected_reason
+    with pytest.raises(ResultNotReleasable):
         grading_runs.release(teacher_id=teacher, run_id=run.id)
-        (released,) = grading_runs.student_results(student_id=student, assignment_id=tid)
-        assert released.effective_score == 10 and "additional input" not in released.effective_comment
-    else:
-        assert saved.ai_score is None and evidence["primary_reason"] == "programming_input_domain_unverified"
-        with pytest.raises(ResultNotReleasable):
-            grading_runs.release(teacher_id=teacher, run_id=run.id)
-        assert not grading_runs.student_results(student_id=student, assignment_id=tid)
-        if mode == "only_generated":
-            route.ainvoke.assert_not_awaited()
+    assert not grading_runs.student_results(student_id=student, assignment_id=tid)
+    route.ainvoke.assert_not_awaited()
 
 
 @pytest.mark.asyncio

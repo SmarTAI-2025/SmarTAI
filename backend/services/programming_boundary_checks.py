@@ -124,6 +124,10 @@ async def verified_boundary(problem, run, public, proposal, execute, reporter):
             if observed:
                 return observed
     state = runs.current_programming_run()
+    if state is not None and state.question_basis_frozen:
+        # Observations from the prepared suite above can inform feedback. A
+        # student's grade must never dispatch an extra, student-specific test.
+        return None
     if state is None and proposal is None:
         return None
     state = state or runs.ProgrammingRun()

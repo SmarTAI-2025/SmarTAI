@@ -20,6 +20,14 @@ def required_programming_tests_missing(problem):
                ) if isinstance(parts, list) else False
 
 
+def prepared_programming_tests_missing(problem):
+    if normalize_question_type(problem.get("type")) != "编程题" or problem.get("test_cases"):
+        return False
+    draft = problem.get("rubric_draft")
+    policy = draft.get("programming_scoring") if isinstance(draft, dict) else None
+    return not (isinstance(policy, dict) and policy.get("test_points") == 0)
+
+
 def required_programming_tests_issue(q_id):
     return {"issue_id": f"required-tests:{q_id}", "q_id": q_id, "field": "programming_tests",
             "code": "generation_failed", "status": "open", "severity": "blocking",

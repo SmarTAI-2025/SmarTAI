@@ -589,6 +589,7 @@ def test_failed_only_old_engine_recomputes_math_but_keeps_nonmath_success(case, 
             AssignmentQuestionRecord.assignment_id == case[0], AssignmentQuestionRecord.q_id == "q2",
         ))
         q2.type = "编程题"
+        q2.test_cases = [{"input": "1", "expected_output": "1"}]
     first = start(case, "old-engine")["job_id"]
     finish(case, first, monkeypatch, ("q1",))
     old_run(first)
@@ -625,7 +626,8 @@ def test_stopping_queued_retry_preserves_accepted_math_result(case, monkeypatch,
 
     queued = retry(case, "math-retry-stopped-before-work")
     manifest = workflows.get_run_setup(queued).input_manifest
-    assert manifest["fresh_failed_retry"] and manifest["math_rubric_plans"] == {}
+    assert manifest["fresh_failed_retry"]
+    assert set(manifest["math_rubric_plans"]) == (set() if teacher_only else {"q1", "q2"})
     assert [row["q_id"] for row in manifest["reused_results"]] == ["q1"]
     assert not grades.list_results_for_run(queued)
     stop(case, queued)

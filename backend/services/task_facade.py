@@ -1138,7 +1138,7 @@ def _serialize_problem(question, *, math_plan=None, feedback_language="zh") -> d
         if (issue.get("details") or {}).get("reason") != "alternative_cap_review"
         or issue.get("issue_id") in current_cap_ids]
     effective_issues = current_programming_test_issues(
-        effective_issues, {**presentation, "type": question.type, "test_cases": question.test_cases}, question.q_id,
+        effective_issues, {"rubric_draft": rubric_draft, "type": question.type, "test_cases": question.test_cases}, question.q_id,
     )
     if math_plan and math_plan.part_rubric:
         alternatives = [{"id": part.id, "label": part.label,
@@ -5394,6 +5394,7 @@ def grading_readiness(
     *,
     task_id: str,
     owner_id: str,
+    legacy_programming_bases=(),
 ) -> dict[str, list[str] | bool]:
     """Separate unusable inputs from review advice for preflight and grading."""
     workflow = workflow_repository.get_live_workflow(
@@ -5408,7 +5409,8 @@ def grading_readiness(
     warnings: list[str] = []
     if not questions:
         issues.append("questions_required")
-    issues.extend(_question_review_blockers(questions))
+    issues.extend(_question_review_blockers(questions, require_prepared_tests=True,
+                                          legacy_programming_bases=legacy_programming_bases))
     if not submissions:
         issues.append("submissions_required")
     if workflow.active_operation and workflow.active_operation != "grading":
@@ -5588,23 +5590,33 @@ def _public_answer_flags(flags, *, content=None, answer_type=None, review_status
     return result
 
 
-def _question_review_blockers(questions) -> list[str]:
+def _question_review_blockers(questions, *, require_prepared_tests=False, legacy_programming_bases=()) -> list[str]:
+    from backend.services.question_preparation_diagnostics import prepared_programming_tests_missing
+
     issues = []
     for question in questions:
         presentation = (question.source or {}).get("presentation") or {}
         problem = _serialize_problem(question)
-        review_issues = problem["preparation_issues"]
+        review_issues = [issue for issue in problem["preparation_issues"]
+                         if not (question.q_id in legacy_programming_bases and
+                                 (issue.get("details") or {}).get("reason") == "required_programming_tests_missing")]
+        tests_missing = (require_prepared_tests and question.q_id not in legacy_programming_bases
+                         and prepared_programming_tests_missing({
+                             "type": question.type, "test_cases": question.test_cases,
+                             "rubric_draft": {"programming_scoring": problem.get("programming_scoring")},
+                         }))
         if (any(issue.get("code") == "manual_completion_required" and (issue.get("details") or {}).get("required_fields") for issue in review_issues)
                 and _manual_question_fields_missing(question, presentation)):
             issues.append("question_manual_completion_required")
         if (not str(question.number or "").strip() or not normalize_question_type(question.type)
                 or not str(question.stem or "").strip() or not str(question.criterion or "").strip()
                 or not problem["rubric_point_summary"]["is_valid"]
+                or tests_missing
                 or (is_programming_question_type(question.type) and any(
                     issue.get("status") == "open" and issue.get("severity") == "blocking"
                     and (issue.get("details") or {}).get("reason") in {
                         "programming_test_award_unset", "required_programming_tests_missing",
-                    } for issue in problem["preparation_issues"]))
+                    } for issue in review_issues))
                 or problem["rubric_confirmation_required"]
                 or any(question_issue_blocks_progress(issue, presentation)
                        for issue in review_issues if issue.get("code") != "manual_completion_required")):
@@ -5629,6 +5641,27 @@ def _manual_question_fields_missing(question, presentation, patch=None):
         if not value or (isinstance(value, str) and not value.strip()):
             return True
     return False
+
+
+def _grading_question_basis(items, *, include_draft):
+    from backend.domain.code_output import code_output_data
+
+    fields = ("id", "q_id", "number", "type", "stem", "criterion", "max_score", "reference_answer", "test_cases")
+    source_fields = ("solution_code", "programming_reference_binding", "programming_scoring_required",
+                     "question_structure", "teacher_subpart_points", "alternative_rules",
+                     "rubric_schema_version", "rubric_generation_preferences")
+    if include_draft:
+        source_fields += ("rubric_draft",)
+    result = []
+    for item in items:
+        presentation = (item.get("source") or {}).get("presentation") or {}
+        result.append({
+            **{key: item.get(key) for key in fields},
+            **{key: presentation.get(key) for key in source_fields},
+            "generated_fields": sorted(presentation.get("ai_completion_provenance") or {}),
+            "code_output": code_output_data(item),
+        })
+    return result
 
 
 def start_task_grading(
@@ -5693,7 +5726,25 @@ def start_task_grading(
         raise InvalidTransition("The task is busy.", code="workflow_busy")
     if workflow.workflow_revision != expected_workflow_revision:
         raise VersionConflict("workflow_revision_conflict")
-    readiness = grading_readiness(task_id=task_id, owner_id=owner_id)
+    from backend.services.programming_runs import VERSION as programming_version, artifacts_for_retry, runtime_identity
+    latest = runs[-1] if runs else None
+    previous = workflow_repository.get_run_setup(latest.id) if latest and retry_scope == "failed_only" else None
+    if retry_scope == "failed_only" and (previous is None or latest.status not in {"partial_failed", "failed", "completed", "cancelled"}):
+        raise ValidationError("No failed grading run to retry.", code="grading_retry_unavailable")
+    old = (previous.input_manifest or {}) if previous else {}
+    fresh_retry = previous is not None and latest.status != "cancelled"
+    compatible_programming = old.get("programming_grading_version") == programming_version
+    program_artifacts = {}
+    if compatible_programming:
+        from backend.services.grading_checkpoints import CheckpointWriteError
+        try:
+            program_artifacts = artifacts_for_retry(latest.id, old, owner_id, shared_only=fresh_retry)
+        except CheckpointWriteError as exc:
+            raise VersionConflict("The original test basis could not be verified. Review the question before starting a full grading run.",
+                                  code="grading_inputs_changed") from exc
+    legacy_programming_bases = {ref["q_id"] for ref in program_artifacts.values() if ref.get("q_id")}
+    readiness = grading_readiness(task_id=task_id, owner_id=owner_id,
+        **({"legacy_programming_bases": legacy_programming_bases} if legacy_programming_bases else {}))
     blocking_issues = list(readiness["blocking_issues"])
     if blocking_issues:
         issue = blocking_issues[0]
@@ -5758,6 +5809,7 @@ def start_task_grading(
     knowledge_versions = freeze_documents(owner_id, knowledge_ids)
     input_manifest = {
         "questions": [question.model_dump(mode="json") for question in questions],
+        "question_basis_frozen": True,
         "submission_revision_ids": list(frozen_revision_ids),
         "source_file_ids": list(source_file_ids),
         "knowledge_document_ids": knowledge_ids,
@@ -5817,24 +5869,16 @@ def start_task_grading(
             for question in questions if question.q_id in math_qids
         }
     from backend.models import is_programming_question_type
-    from backend.services.programming_runs import VERSION as programming_version, artifacts_for_retry, runtime_identity
     sandbox_qids = output_qids | {q.q_id for q in questions if is_programming_question_type(q.type)}
     if sandbox_qids:
         input_manifest["programming_grading_version"] = programming_version
         input_manifest["programming_runtime"] = runtime_identity()
     fingerprint_manifest = deepcopy(input_manifest)
-    for row in fingerprint_manifest["questions"]:
-        # Semantic input already has its own fingerprint. Persisting an internal
-        # cache must not make unchanged completed grading look like new work.
-        presentation = (row.get("source") or {}).get("presentation") or {}
-        presentation.pop("rubric_draft", None)
-        if not presentation and isinstance(row.get("source"), dict):
-            row["source"].pop("presentation", None)
+    fingerprint_manifest["questions"] = _grading_question_basis(input_manifest["questions"], include_draft=True)
     run_fingerprint = _hash_json({
         "grading_setup": run_setup,
         "input_manifest": fingerprint_manifest,
     })
-    latest = runs[-1] if runs else None
     if latest and latest.status == "completed" and not (explicit_request and retry_scope == "full_batch"):
         frozen = workflow_repository.get_run_setup(latest.id)
         if (frozen is not None and frozen.fingerprint == run_fingerprint
@@ -5848,25 +5892,22 @@ def start_task_grading(
                 return _grading_request_response(task_id, cached)
             return {"status": "already_done", "task_id": task_id, "job_id": latest.id}
     if retry_scope == "failed_only":
-        previous = workflow_repository.get_run_setup(latest.id) if latest else None
-        if previous is None or latest.status not in {"partial_failed", "failed", "completed", "cancelled"}:
-            raise ValidationError("No failed grading run to retry.", code="grading_retry_unavailable")
-        old = previous.input_manifest or {}
-        fresh_retry = latest.status != "cancelled"
-        # Review metadata can change without changing the grading inputs.
-        def content_questions(items):
-            keys = ("id", "q_id", "number", "type", "stem", "criterion", "max_score", "reference_answer", "test_cases")
-            return [{**{key: q.get(key) for key in keys},
-                     "solution_code": (q.get("source") or {}).get("presentation", {}).get("solution_code"),
-                     **({"code_output": descriptor} if (descriptor := code_output_data(q)) else {})}
-                    for q in items]
+        old_questions = old.get("questions", [])
+        # Older workers could publish a rubric draft during grading. The
+        # original verified plan below remains authoritative for those runs.
+        compare_drafts = bool(old.get("question_basis_frozen"))
         stable_keys = ("submission_revision_ids", "knowledge_document_ids", "knowledge_content_versions")
         saved_setup_fingerprint = _hash_json(workflow.grading_setup)
         previous_setup_fingerprint = old.get("retry_base_setup_fingerprint") or _hash_json(previous.setup)
         if (previous_setup_fingerprint != saved_setup_fingerprint
                 or any(old.get(key) != input_manifest.get(key) for key in stable_keys)
-                or content_questions(old.get("questions", [])) != content_questions(input_manifest["questions"])):
+                or _grading_question_basis(old_questions, include_draft=compare_drafts)
+                    != _grading_question_basis(input_manifest["questions"], include_draft=compare_drafts)):
             raise VersionConflict("Grading inputs changed; review the setup before starting a new run.", code="grading_inputs_changed")
+        # Review-only changes may bump the live row version. The original
+        # snapshot also binds a legacy suite to the same question version.
+        if all("assignment_id" in question for question in old_questions):
+            input_manifest["questions"] = old_questions
         from backend.services.grading_checkpoints import saved_experts, saved_math_plans, teacher_review_snapshots
         # Validate completed scores against their original rubric before carrying
         # them forward. Pending answers still grade against the current question.
@@ -5878,15 +5919,14 @@ def start_task_grading(
             if item["q_id"] in current_math_inputs
             and previous_math_inputs.get(item["q_id"]) == current_math_inputs[item["q_id"]]
         } if old.get("reused_results_validated") else set()
-        compatible_programming = old.get("programming_grading_version") == programming_version
-        if sandbox_qids and compatible_programming and not fresh_retry:
+        if sandbox_qids and compatible_programming:
             if old.get("programming_runtime") != input_manifest["programming_runtime"]:
                 raise VersionConflict("Programming runtime changed; start a new run.", code="grading_inputs_changed")
             # Retain the class's accepted test basis even when a provider
             # credential was rotated between the failed item and its retry.
             input_manifest["programming_preparation_config"] = old.get(
                 "programming_preparation_config", old.get("provider_configuration_fingerprint"))
-            input_manifest["programming_artifacts"] = artifacts_for_retry(latest.id, old, owner_id)
+            input_manifest["programming_artifacts"] = program_artifacts
         # A run can stop before its worker writes all inherited results.
         previous_results_by_pair = {}
         for snapshot in old.get("reused_results", []):
@@ -5928,7 +5968,7 @@ def start_task_grading(
         if math_qids:
             input_manifest["math_rubric_plans"] = {
                 qid: plan.model_dump(mode="json") for qid, plan in plans.items()
-            } if not fresh_retry else {}
+            }
         # An explicit retry of a failed run grades unfinished pairs afresh.
         # A teacher continuing a paused run can still resume completed votes.
         input_manifest["reused_experts"] = (saved_experts(latest.id)
@@ -6470,9 +6510,12 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             ]
         # A saved or echoed diagnostic cannot decide confirmation after the
         # rubric or its evidence changes. Match the review page's current view.
+        candidate_draft = ({"programming_scoring": programming_policy.model_dump()}
+                           if programming_policy is not None else presentation.get("rubric_draft"))
         presentation["preparation_issues"] = current_programming_test_issues(
             presentation.get("preparation_issues", []),
-            {**presentation, "type": candidate_type, "test_cases": patch.get("test_cases", question.test_cases)},
+            {"rubric_draft": candidate_draft, "type": candidate_type,
+             "test_cases": patch.get("test_cases", question.test_cases)},
             question.q_id,
         )
         if patch.get("review_status") == "confirmed":
