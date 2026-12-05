@@ -450,7 +450,7 @@ async def test_original_numbers_survive_quarantine_of_saved_ai_case_in_front_of_
         provider="probe", score=5, max_score=10, confidence=0.9, comment="x", programming_evidence=fact
     )
     item = SimpleNamespace(step_no=1, max_points=10, score=5, desc="Teacher case 1 failed.", deduction_basis=None)
-    record_deduction_basis(vote, [item], run, p)
+    record_deduction_basis(vote, [item], run, p, run.code)
     assert not vote.programming_evidence.partial_check
 
 

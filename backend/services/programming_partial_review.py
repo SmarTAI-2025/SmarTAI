@@ -75,7 +75,7 @@ def _explicit_failure(description):
     return [int(match[1] or match[2])] if match else []
 
 
-def record_deduction_basis(vote, awards, run, problem):
+def record_deduction_basis(vote, awards, run, problem, submitted_answer):
     evidence = vote.programming_evidence
     if (vote.error_kind or not 0 < vote.score < vote.max_score or evidence is None
             or evidence.execution_status != "executed" or evidence.mapping_status != "valid"
@@ -118,7 +118,7 @@ def record_deduction_basis(vote, awards, run, problem):
                     cited[n].append((step, basis.rubric_quote))
         for kind, quote, material in (
             ("rubric_quote_missing", basis.rubric_quote, rule + "\n" + (problem.stem or "")),
-            ("source_quote_missing", basis.source_quote, run.code),
+            ("source_quote_missing", basis.source_quote, submitted_answer),
         ):
             if quote.strip() and not _located(quote, material):
                 issues.append({**detail, "kind": kind, "quote": quote})
@@ -266,7 +266,7 @@ async def review_partial_score(correction, *, state, problem, answer, student_id
                     continue
                 if (original.score == vote.score and [(s.step_no, s.desc, s.score) for s in original.steps]
                         == [(s.step_no, s.desc, s.score) for s in vote.steps]):
-                    record_deduction_basis(vote, original.steps, run, problem)
+                    record_deduction_basis(vote, original.steps, run, problem, answer.content)
     inputs = review_inputs(correction, student_id)
     if not inputs:
         return
