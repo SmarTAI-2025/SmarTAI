@@ -10,22 +10,16 @@ vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) })
 vi.mock("@/api/client", async (importOriginal) => ({ ...await importOriginal<typeof import("@/api/client")>(), ...api }));
 beforeEach(() => { api.getJSON.mockReset(); api.postJSON.mockReset(); api.postMultipart.mockReset(); models.listStageProviders.mockReset().mockResolvedValue([]); });
 
-it("requires opt-in to resubmit unknown requests and resets it after retry", async () => {
+it("retries missing pages in one click, including requests with no confirmed result", async () => {
   const summary = { id: "run", status: "partial", total_pages: 1, processed_pages: 1, failed_pages: 1 };
-  api.getJSON.mockResolvedValue({ summary, pages: [], next_offset: null });
+  api.getJSON.mockResolvedValue({ summary, pages: [{ page_number: 1, state: "failed", error_code: "provider_submit_uncertain" }], next_offset: null });
   render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
   await userEvent.click(screen.getByText("部分可检索 · 1/1"));
-  const checkbox = screen.getByRole("checkbox");
-  expect(checkbox).not.toBeChecked();
+  expect(await screen.findByText("未收到结果的请求会重新发出，可能重复计费。")).toBeInTheDocument();
   await waitFor(() => expect(screen.getByRole("button", { name: "重试缺页" })).not.toBeDisabled());
   await userEvent.click(screen.getByRole("button", { name: "重试缺页" }));
-  expect(api.postMultipart).toHaveBeenLastCalledWith("/knowledge/documents/book/retry-failed", null,
-    { fields: { accept_uncertain_resubmission: false } });
-  await userEvent.click(checkbox);
-  await userEvent.click(screen.getByRole("button", { name: "重试缺页" }));
-  expect(api.postMultipart).toHaveBeenLastCalledWith("/knowledge/documents/book/retry-failed", null,
-    { fields: { accept_uncertain_resubmission: true } });
-  await waitFor(() => expect(checkbox).not.toBeChecked());
+  expect(api.postMultipart).toHaveBeenCalledExactlyOnceWith("/knowledge/documents/book/retry-failed", null,
+    { fields: { expected_ingestion_id: "run" } });
 });
 
 it("does not label a partial book as fully parsed, and loads coverage only on demand", async () => {
@@ -92,7 +86,7 @@ it.each([true, false])("only lists gaps in a long book and sends the selected re
   expect(api.postMultipart).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: zh ? "重试缺页" : "Retry gaps" }));
   expect(api.postMultipart).toHaveBeenCalledWith("/knowledge/documents/book/retry-failed", null,
-    { fields: { recognition_route_id: "replacement", accept_uncertain_resubmission: false } });
+    { fields: { expected_ingestion_id: "run", recognition_route_id: "replacement" } });
 });
 
 it.each(["complete", "complete_with_warning"])("does not expand a successfully processed document (%s)", async (status) => {

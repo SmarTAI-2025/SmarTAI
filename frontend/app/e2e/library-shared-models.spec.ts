@@ -103,6 +103,7 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
       expect(retries).toHaveLength(0);
       await retry.click();
       await expect.poll(() => retries.length).toBe(1);
+      expect(retries[0]).toContain('name="expected_ingestion_id"\r\n\r\n' + partial.id);
       expect(retries[0]).not.toContain("recognition_route_id");
     }
     expect(errors).toEqual([]);

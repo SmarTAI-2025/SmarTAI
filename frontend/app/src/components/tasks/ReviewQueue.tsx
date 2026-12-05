@@ -19,7 +19,7 @@ function ReviewReason({ text }: { text: string }) {
     : part);
 }
 
-/** A queue item is one question (or student identity), never one source/page/error. */
+/** Each item links to a question or to the student detail. */
 export function ReviewQueue({ items, locale, confirmation }: { items: ReviewQueueEntry[]; locale: string; confirmation: ReactNode }) {
   const id = useId();
   const [selection, setSelection] = useState<"blocking" | "advisory" | null>(null);

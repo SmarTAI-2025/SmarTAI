@@ -1,5 +1,5 @@
 import { confidenceNeedsAttention, confidenceValue } from "./confidencePolicy";
-import type { ProblemInfo, StudentAnswerInfo, StudentSubmission } from "@/types";
+import type { ProblemInfo, StudentAnswerInfo, StudentSubmission, SubmissionSourceOutcome } from "@/types";
 import { answerReviewNotes, answerReviewBlocked, answerReviewNextBlocked, studentIdentityReviewBlocked, type ReviewAttention } from "./reviewConfirmation";
 import { genericAnswerReviewLabel, isUnclearAnswerFlag } from "./reviewLabels";
 import type { Locale } from "@/i18n/messages";
@@ -75,6 +75,18 @@ export function getAnswerState(answer?: StudentAnswerInfo): SubmissionAnswerStat
   if (answer.review_status === "confirmed") return "reviewed";
   if (!answer.content?.trim()) return "empty";
   return "recognized";
+}
+
+/** A successfully processed submission with no recognized response merits one suggestion. */
+export function submissionSourceHasNoMatchedResponses(
+  student: StudentSubmission,
+  source: SubmissionSourceOutcome | undefined,
+): boolean {
+  return Boolean(source
+    && source.source_id === student.source_id
+    && (source.status === "parsed" || source.status === "identity_needs_review")
+    && student.stu_ans.every(answer => !answer.content?.trim() && !answerReviewNextBlocked(answer))
+    && student.stu_ans.some(answer => answer.review_status !== "confirmed"));
 }
 
 /** Only concrete missing content blocks; usable uncertainty is advisory. */

@@ -9,7 +9,7 @@ import { useTask, useUpdateStudentAnswer, useManuallyCompleteSubmissionRecogniti
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
 import { getAPIErrorCode } from "@/api/client";
 import { confirmSubmissionBatch } from "@/lib/submissionReviewBatch";
-import { answerNeedsConfirmation, answerReviewAttention, answerReviewQueueReason } from "@/lib/submissionReview";
+import { answerNeedsConfirmation, answerReviewAttention, answerReviewQueueReason, submissionSourceHasNoMatchedResponses } from "@/lib/submissionReview";
 import { isWorkflowRevisionConflictCode } from "@/lib/taskActionGuards";
 import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
 import { useTaskFilterIntent } from "@/hooks/useTaskFilterIntent";
@@ -148,7 +148,8 @@ export function SubmissionReviewOverviewPage() {
   const firstStudent = selection.students[0];
   const detailHref = taskId && firstStudent ? studentReviewPath(taskId, firstStudent.stu_id, null, returnSearch) : undefined;
   const queueItems = taskId
-    ? buildSubmissionQueueItems(selection.students, selection.questions, taskId, returnSearch, locale, taskQuery.data?.submission_sources)
+    ? buildSubmissionQueueItems(selection.students, selection.questions, taskId, returnSearch, locale,
+      taskQuery.data?.submission_sources, questions[0]?.id)
     : [];
   const pendingReviews = advisoryCandidates.filter(({ student, answer }) => queueItems.some(item => item.key === `${student.stu_id}:${answer.answer_id ?? answer.q_id}` && item.severity === "advisory"));
 
@@ -659,8 +660,10 @@ function buildSubmissionQueueItems(
   returnSearch: string,
   locale: "zh-CN" | "en-US",
   sources: SubmissionSourceOutcome[] = [],
+  firstQuestionId?: string,
 ): SubmissionQueueItem[] {
   const items: SubmissionQueueItem[] = [];
+  const sourcesById = new Map(sources.map(source => [source.source_id, source]));
   const reasonKeys: Record<Exclude<SubmissionAnswerState, "recognized" | "reviewed">, MessageKey> = {
     flagged: "submissionReviewCellFlagged",
     empty: "submissionReviewCellEmpty",
@@ -668,6 +671,18 @@ function buildSubmissionQueueItems(
   };
 
   for (const student of students) {
+    const source = student.source_id ? sourcesById.get(student.source_id) : undefined;
+    if (firstQuestionId && source && submissionSourceHasNoMatchedResponses(student, source)) {
+      items.push({
+        key: `${student.stu_id}:unmatched-source:${source.source_id}`,
+        href: studentReviewPath(taskId, student.stu_id, firstQuestionId, returnSearch),
+        studentId: student.stu_id,
+        studentName: student.stu_name || student.stu_id,
+        questionLabel: source.file_name,
+        reasonKey: "submissionReviewSourceNoMatchedResponses",
+        severity: "advisory",
+      });
+    }
     if (studentIdentityReviewBlocked(student, sources)) {
       items.push({
         key: `${student.stu_id}:identity`,

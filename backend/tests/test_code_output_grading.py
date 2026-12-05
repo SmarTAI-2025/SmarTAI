@@ -134,16 +134,12 @@ def stub_oci(monkeypatch, *, stdout="7\n", program=PROGRAM):
     return dispatched
 
 
-def stub_process_grading(monkeypatch, fail_answers=()):
-    async def grade(_provider, *, user_prompt, output_model, validate_output, **kwargs):
-        answer = json.loads(user_prompt.split("\nINPUT DATA:\n")[1])["student_answer"]
-        if answer in fail_answers:
-            raise RuntimeError("synthetic provider failure")
-        reasoning = "Multiplication gives 6." in answer
-        proof_line = next((f"student:{i}" for i, line in enumerate(answer.splitlines(), 1)
-                           if "Multiplication gives 6." in line), "student:1")
-        # Both verdicts are deliberately wrong. The runner owns this row.
-        result = output_model.model_validate({
+def explanation_response(answer):
+    reasoning = "Multiplication gives 6." in answer
+    proof_line = next((f"student:{i}" for i, line in enumerate(answer.splitlines(), 1)
+                       if "Multiplication gives 6." in line), "student:1")
+    # Both verdicts are deliberately wrong. The runner owns this row.
+    return {
             "confidence": 1, "comment": "Evaluate the multiplication trace.",
             "part_decisions": [{
                 "part_id": "p1", "target_quote": "part:p1",
@@ -158,7 +154,15 @@ def stub_process_grading(monkeypatch, fail_answers=()):
                      "reasoning": "Conflicting model verdict", "result": "gap" if "Output: 7" in answer else "written"},
                 ],
             }],
-        })
+    }
+
+
+def stub_process_grading(monkeypatch, fail_answers=()):
+    async def grade(_provider, *, user_prompt, output_model, validate_output, **kwargs):
+        answer = json.loads(user_prompt.split("\nINPUT DATA:\n")[1])["student_answer"]
+        if answer in fail_answers:
+            raise RuntimeError("synthetic provider failure")
+        result = output_model.model_validate(explanation_response(answer))
         validate_output(result)
         return result, SimpleNamespace(content=result.model_dump_json(), duration_ms=1)
 
@@ -175,7 +179,7 @@ def registry_for(provider):
     return registry
 
 
-def task_with_problem(problem, responses):
+def task_with_problem(problem, responses, *, answer_flags=()):
     owner, task = _seed_task()
     task_facade._replace_draft_questions(task, owner, {"q1": problem}, "synthetic.md")
     provider = upsert_provider_config(owner, ProviderConfig(provider_type="openai", model="fixture",
@@ -188,7 +192,7 @@ def task_with_problem(problem, responses):
         course_id=assignment_repository.get_assignment(task, actor_id=owner).course_id,
         students=[{"stu_id": str(i), "stu_name": f"Student {i}", "source_id": "",
                    "identity_status": "matched", "identity_match_method": "filename",
-                   "stu_ans": [{"q_id": "q1", "number": "1", "type": "推理题", "content": answer, "flag": []}]}
+                   "stu_ans": [{"q_id": "q1", "number": "1", "type": "推理题", "content": answer, "flag": list(answer_flags)}]}
                   for i, answer in enumerate(responses, 1)],
         expected_workflow_revision=workflow_repository.get_live_workflow(task, owner_id=owner).workflow_revision,
         submission_file_name="synthetic.txt")
@@ -298,23 +302,78 @@ async def test_unverified_output_has_no_grade_or_model_fallback(monkeypatch, fai
 
 
 @pytest.mark.asyncio
-async def test_failed_explanation_retry_reuses_actual_output(monkeypatch):
+@pytest.mark.parametrize("form", ["choice", "blank", "explanation"])
+async def test_recognized_blank_grades_as_zero_with_confidence_metadata(monkeypatch, form):
+    stem, candidate = source_question(form)
+    problem = reviewed_problem((await recognize(monkeypatch, stem, candidate))["q1"], form)
+    owner, task, provider = task_with_problem(problem, [""], answer_flags=["answer_recognition_confidence:1.0"])
+    dispatched = stub_oci(monkeypatch)
+    scored = stub_process_grading(monkeypatch)
+    run_id = start(owner, task)
+    await grading_runs.process_run(run_id=run_id, worker_id="synthetic-blank",
+        registry=registry_for(SimpleNamespace(provider_id=provider.id, model="fixture")))
+    result, = grading_repository.list_results_for_run(run_id)
+    assert result.ai_score == 0 and result.result_status == "graded"
+    assert result.ai_comment == "No response was submitted."
+    assert not result.review_reasons
+    dispatched.assert_not_awaited()
+    scored.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_output_grading_still_rejects_unread_blank_with_confidence_metadata():
+    from backend.agents.multi_expert import _grade_code_output
+    from backend.models import ProblemInfo, StudentAnswerInfo
+
+    problem = ProblemInfo(q_id="q1", number="1", type="推理题",
+                          stem="Program output", criterion="", max_score=10)
+    answer = StudentAnswerInfo(q_id="q1", number="1", type="推理题", content="",
+                               flag=["answer_recognition_confidence:1.0", "recognition_failed"])
+    result = await _grade_code_output(problem=problem, answer=answer)
+    assert result.synthesis_method == "code_output_unavailable"
+    assert result.requires_human_review
+
+
+@pytest.mark.asyncio
+async def test_failed_explanation_retry_runs_program_and_model_again(monkeypatch):
+    import httpx
+    from backend.llm.providers import SafeRelayProvider
+
     stem, candidate = source_question("explanation")
     problem = reviewed_problem((await recognize(monkeypatch, stem, candidate))["q1"], "explanation")
     answers = ["Output: 7\nMultiplication gives 6.", "Output: 6\nMultiplication gives 6."]
     owner, task, provider = task_with_problem(problem, answers)
-    registry = registry_for(SimpleNamespace(provider_id=provider.id, model="fixture"))
+    relay = SafeRelayProvider(ProviderConfig(provider_type="openai", model="fixture",
+        api_key="fixture-no-network", wire_protocol="openai_chat_completions"))
+    registry = registry_for(relay)
     dispatched = stub_oci(monkeypatch)
-    stub_process_grading(monkeypatch, fail_answers=[answers[1]])
-    run_id = start(owner, task)
-    await grading_runs.process_run(run_id=run_id, worker_id="synthetic-stdout", registry=registry)
-    assert sorted((row.ai_score for row in grading_repository.list_results_for_run(run_id)), key=str) == [10, None]
-    stub_process_grading(monkeypatch)
-    retry = start(owner, task, request_id="stdout-failed-only", retry_scope="failed_only")
-    await grading_runs.process_run(run_id=retry, worker_id="synthetic-stdout-retry", registry=registry)
+    monkeypatch.setattr(math_grading.kb_tool, "retrieve_for_grading", AsyncMock(return_value=[]))
+    received = []
+
+    async def upstream(request):
+        body = json.loads(request.content)
+        assert body["model"] == "fixture"
+        prompt = body["messages"][-1]["content"]
+        assert "previous_attempt_failure" not in prompt
+        answer = json.loads(prompt.split("\nINPUT DATA:\n")[1])["student_answer"]
+        received.append(answer)
+        if answer == answers[1] and received.count(answer) == 1:
+            return httpx.Response(400, json={"error": {"message": "previous_attempt_failure"}})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+            "message": {"content": json.dumps(explanation_response(answer))}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        monkeypatch.setattr(relay, "_relay_client", AsyncMock(return_value=client))
+        run_id = start(owner, task)
+        await grading_runs.process_run(run_id=run_id, worker_id="synthetic-stdout", registry=registry)
+        assert sorted((row.ai_score for row in grading_repository.list_results_for_run(run_id)), key=str) == [10, None]
+        assert sorted(received) == sorted(answers)
+        retry = start(owner, task, request_id="stdout-failed-only", retry_scope="failed_only")
+        await grading_runs.process_run(run_id=retry, worker_id="synthetic-stdout-retry", registry=registry)
+        assert received[2:] == [answers[1]]
     assert sorted(row.ai_score for row in grading_repository.list_results_for_run(retry)) == [6, 10]
-    dispatched.assert_awaited_once()
-    assert not grading_repository.list_events(retry, actor_id=owner, messages=(QUESTION_OUTPUT,))
+    assert dispatched.await_count == 2
+    assert len(grading_repository.list_events(retry, actor_id=owner, messages=(QUESTION_OUTPUT,))) == 1
 
 
 def test_source_requires_exact_code_and_input_boundaries():
@@ -757,7 +816,7 @@ async def test_teacher_multi_selection_policy_is_one_funded_step(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_objective_retry_reuses_recorded_stdout_and_preserves_accepted_results(monkeypatch):
+async def test_objective_retry_runs_program_again_and_preserves_accepted_results(monkeypatch):
     stem, candidate = source_question("choice")
     question = (await recognize(monkeypatch, stem, candidate))["q1"]
     owner, task, provider = task_with_problem(reviewed_problem(question, "choice"), ["B. 7", "B. 6"])
@@ -769,7 +828,7 @@ async def test_objective_retry_reuses_recorded_stdout_and_preserves_accepted_res
     retry = start(owner, task, request_id="stdout-retry", retry_scope="failed_only")
     await grading_runs.process_run(run_id=retry, worker_id="stdout-retry", registry=registry)
     assert sorted((row.ai_score for row in grading_repository.list_results_for_run(retry)), key=str) == [10, None]
-    dispatched.assert_awaited_once()
+    assert dispatched.await_count == 2
 
 
 def test_annotated_selection_keeps_commas_in_the_selected_literal():

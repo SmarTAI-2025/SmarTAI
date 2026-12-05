@@ -402,7 +402,8 @@ async def test_gap_retry_keeps_successful_pages_from_queue_through_worker(monkey
             repo.prepare_page(job, page.id, batch_extra_remaining=0)
             repo.finish_page(job, page.id, text="" if page.page_number == 1 else f"Original page {page.page_number}",
                 state=state, evidence={"warning_codes": ["knowledge_native_math_unverified"],
-                    "artifact_ids": [f"evidence-{page.page_number}"], "usage": {"initial_calls": 1}})
+                    "artifact_ids": [f"evidence-{page.page_number}"], "usage": {"initial_calls": 1},
+                    **({"error_code": "provider_submit_uncertain"} if page.page_number == 99 else {})})
     old_pages = repo.manifest(doc_id, who)["pages"]
     old_chunks = {c.chunk_metadata["page_number"]: c.content for c in list_chunks([doc_id])}
     calls = []
@@ -423,7 +424,7 @@ async def test_gap_retry_keeps_successful_pages_from_queue_through_worker(monkey
     monkeypatch.setattr(ingestion, "recognition_engine", engine)
     monkeypatch.setattr(ingestion, "_page_result", lambda run: run.result)
     response = await retry_document(doc_id, recognition_route_id=route_id,
-        accept_uncertain_resubmission=False, current=SimpleNamespace(id=who))
+                                    expected_ingestion_id=job_id, current=SimpleNamespace(id=who))
     retry = response["id"]
     initial = repo.manifest(doc_id, who)
     assert initial["summary"]["status"] == "queued"
@@ -441,13 +442,21 @@ async def test_gap_retry_keeps_successful_pages_from_queue_through_worker(monkey
     assert filtered["next_offset"] is None
     # A duplicate click while queued must not start another retry.
     assert (await retry_document(doc_id, recognition_route_id=route_id,
-        accept_uncertain_resubmission=False, current=SimpleNamespace(id=who)))["id"] == retry
+                                 expected_ingestion_id=job_id, current=SimpleNamespace(id=who)))["id"] == retry
     await KnowledgeIngestionWorker(registry_factory=lambda _: Registry(), page_reader=read).run_once(retry)
     assert calls == [[99]]
     final = repo.manifest(doc_id, who)
     assert final["summary"]["coverage_complete"]
     assert final["summary"]["usage"]["initial_calls"] == 1
     assert repo.manifest(doc_id, who, issues_only=True)["pages"] == []
+    replay = await retry_document(doc_id, recognition_route_id=route_id,
+                                  expected_ingestion_id=job_id, current=SimpleNamespace(id=who))
+    assert replay["id"] == retry
+    assert repo.manifest(doc_id, who)["summary"]["status"] in {"complete", "complete_with_warning"}
+    stale = await retry_document(doc_id, recognition_route_id=route_id,
+                                 expected_ingestion_id="stale", current=SimpleNamespace(id=who))
+    assert stale.status_code == 409
+    assert repo.manifest(doc_id, who)["summary"]["id"] == retry
     for chunk in list_chunks([doc_id]):
         number = chunk.chunk_metadata["page_number"]
         assert chunk.content == ("Recovered page 99" if number == 99 else old_chunks[number])

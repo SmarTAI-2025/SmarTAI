@@ -59,6 +59,7 @@ import {
   buildStudentAnswerQuestions,
   getAnswerState,
   answerReviewQueueReason,
+  submissionSourceHasNoMatchedResponses,
   type SubmissionAnswerState,
   type SubmissionQuestion,
 } from "@/lib/submissionReview";
@@ -145,6 +146,8 @@ function StudentAnswerReviewForm() {
   );
   const questions = useMemo(() => buildStudentAnswerQuestions(questionOptions, student), [questionOptions, student]);
   const answers = useMemo(() => student ? answerMap(student) : new Map(), [student]);
+  const warnAboutSource = student && submissionSourceHasNoMatchedResponses(student,
+    taskQuery.data?.submission_sources?.find(source => source.source_id === student.source_id));
   const smartFilter = useTaskFilterIntent({
     taskId, surface: "student_answer_review", queryParam: "questionFilter", contextKey: studentId,
     resolveLocal: (value) => resolveSubmissionQuery(students, questions, value, student),
@@ -851,6 +854,7 @@ function StudentAnswerReviewForm() {
                       })}
                       onSave={value => saveAssignment(question, value)} /> : null}
                     question={question}
+                    showUnmatchedSourceAdvice={Boolean(warnAboutSource)}
                     answer={answers.get(question.id)}
                     draft={drafts[question.id] ?? { content: "" }}
                     sourceFilename={student.source_filename}
@@ -1052,8 +1056,9 @@ function AnswerAssignmentField({ scope, value, options, locale, readOnly, saving
   </section>;
 }
 
-function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, next, dirty, saving, savingContent, confirming, assignmentDirty, locked, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl }: {
+function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, next, dirty, saving, savingContent, confirming, assignmentDirty, locked, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl, showUnmatchedSourceAdvice }: {
   assignmentControl?: ReactNode;
+  showUnmatchedSourceAdvice: boolean;
   question: SubmissionQuestion;
   answer?: StudentAnswerInfo;
   draft: AnswerDraft;
@@ -1086,6 +1091,11 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[20px] font-bold text-foreground">{tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)}</h2>
             <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground dark:bg-slate-800">{questionTypeLabel(question.type, locale)}</span>
+            {showUnmatchedSourceAdvice ? (
+              <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+                {t("studentSubmissionSourceNoMatchedResponse")}
+              </span>
+            ) : null}
             {!answer ? <AnswerStateBadge state={state} answer={answer} locale={locale} t={t} /> : null}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">

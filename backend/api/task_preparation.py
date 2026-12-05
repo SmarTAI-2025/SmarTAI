@@ -1765,6 +1765,7 @@ async def _start_question_preparation(
             or previous_input.get("provider_configuration_fingerprint") != provider_configuration_fingerprint
         ):
             model_retry_origin = retry_origin_id
+        manual_retry_origin = retry_origin_id if not automatic_recovery_attempt else None
         operation_hash = _question_preparation_input_hash(
             ordered_source_inputs=ordered_source_inputs,
             logical_input_revision=logical_input_revision,
@@ -1778,6 +1779,7 @@ async def _start_question_preparation(
             ),
             acknowledged_restart_from=restart_origin,
             model_retry_origin=model_retry_origin,
+            manual_retry_origin=manual_retry_origin,
         )
         replay = task_facade.find_task_operation(
             task_id=task_id, owner_id=current.id,
@@ -1831,6 +1833,7 @@ async def _start_question_preparation(
             **({"retry_origin_id": inherited_from} if inherited_from else {}),
             **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
             **({"model_retry_origin": model_retry_origin} if model_retry_origin else {}),
+            **({"manual_retry_origin": manual_retry_origin} if manual_retry_origin else {}),
             **({"acknowledged_restart_from": restart_origin} if restart_origin else {}),
             "contract_version": 1,
             "owner_id": current.id,
@@ -2438,8 +2441,11 @@ def _rehydrate_question_preparation_inputs(operation):
         provider_configuration_fingerprint=frozen_provider_fingerprint,
         acknowledged_restart_from=payload.get("acknowledged_restart_from"),
         model_retry_origin=payload.get("model_retry_origin"),
+        manual_retry_origin=payload.get("manual_retry_origin"),
     )
-    if expected_input_hash != operation.input_hash:
+    manual_origin = payload.get("manual_retry_origin")
+    if expected_input_hash != operation.input_hash or (
+            manual_origin is not None and manual_origin != payload.get("retry_origin_id")):
         raise _question_preparation_recovery_error(
             "The frozen question-preparation input hash is invalid."
         )
@@ -2508,6 +2514,8 @@ async def _recognize_saved_question_sources(sources, *, operation, route, regist
             filename, content_type = original.original_name, original.content_type
         # Only legacy, wrongly named clones need their owner/hash-bound library
         # original. New sources use frozen metadata, not a live library lookup.
+        prior_page_runs = (getattr(operation, "checkpoint_data", {}).get("incremental_page_runs") or {}).get(
+            draft.source_token, ())
         result = await read_question_source(
             owner_id=operation.owner_id, task_id=operation.assignment_id,
             content=body, filename=filename, content_type=content_type,
@@ -2517,6 +2525,8 @@ async def _recognize_saved_question_sources(sources, *, operation, route, regist
             allow_vision=draft.role not in {"rubric", "programming_tests"} or payload.get("enable_material_ocr") is True,
             retry_key=retry_key,
             acknowledge_pending_retry=bool((operation.payload or {}).get("acknowledged_restart_from")),
+            **({"prior_page_runs": [(op_id, file_id) for op_id in prior_page_runs]} if prior_page_runs else {}),
+            **({"fresh_failed_retry": True} if (operation.payload or {}).get("manual_retry_origin") else {}),
             timeout_profile=(operation.payload or {}).get("recognition_timeout_profile"),
             execution_scope=(operation.payload or {}).get("recognition_execution_scope"),
             allow_partial=allow_partial,
@@ -2577,7 +2587,6 @@ async def run_durable_question_preparation(operation) -> None:
             score_policy=inputs["score_policy"], read_source=read_source,
             generation_language=inputs["generation_language"], ocr_only=route.is_baidu_ocr,
         )
-        await pipeline.copy_retry_units()
         packages = await pipeline.run()
         packages = await pipeline.freeze_supplied_rules(packages)
         # Final publication remains one fenced transaction. Incremental drafts

@@ -17,7 +17,7 @@ from backend.db.models import (KnowledgeChunkRecord, KnowledgeDocumentRecord, Kn
                                KnowledgeIngestionRecord, KnowledgePageRecord, KnowledgeStorageRecord,
                                StoredFileRecord)
 from backend.db.session import DeadlineLockBusy, deadline_sweep_session, session_scope
-from backend.domain.errors import LeaseLost, NotFound, RecognitionError, InvalidTransition
+from backend.domain.errors import LeaseLost, NotFound, RecognitionError, InvalidTransition, VersionConflict
 from backend.rag.chunker import chunk_spans
 
 TERMINAL_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed", "failed"}
@@ -69,18 +69,24 @@ def _job(session, job_id, owner_id, token=None):
 
 
 def queue_document(document_id, owner_id, configuration, *, new_version=False, resubmit_uncertain=False,
-                   retry_failed_only=False):
+                   retry_failed_only=False, expected_ingestion_id=None):
     with session_scope() as session:
         doc = live_document(session, document_id, owner_id, lock=True)
         existing = session.scalar(select(KnowledgeIngestionRecord).where(
             KnowledgeIngestionRecord.document_id == document_id).order_by(KnowledgeIngestionRecord.created_at.desc()))
-        if existing and new_version and existing.error_code in {"source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}:
+        if expected_ingestion_id is not None and (existing is None or existing.id != expected_ingestion_id):
+            if existing and existing.configuration.get("retry_from_ingestion_id") == expected_ingestion_id:
+                return existing.id
+            raise VersionConflict("The document ingestion changed before retry.", code="stale_revision")
+        if existing and new_version and not retry_failed_only and existing.error_code in {"source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}:
             raise RecognitionError(existing.error_code)
         if existing and (not new_version or existing.status in {"queued", "processing"}):
             return existing.id
         job_id = create_ingestion_in_session(session, doc, dict(configuration,
             resubmit_uncertain=bool(new_version and resubmit_uncertain),
-            retry_failed_only=retry_failed_only))
+            retry_failed_only=retry_failed_only,
+            **({"retry_from_ingestion_id": expected_ingestion_id} if expected_ingestion_id else {}),
+            manual_gap_retry=bool(new_version and retry_failed_only and resubmit_uncertain)))
         if retry_failed_only and existing and existing.total_pages:
             _seed_gap_retry(session, session.get(KnowledgeIngestionRecord, job_id), existing)
         return job_id

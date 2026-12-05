@@ -320,6 +320,12 @@ def ensure_run_math_version(*, run_id, worker_id, questions, frozen_setup):
     ]
     inherited = [row for row in manifest.get("reused_results", []) if row.get("q_id") in math_qids]
     if version == MATH_GRADING_ENGINE_VERSION:
+        if manifest.get("reused_results_validated"):
+            # The retry creator validated these finalized scores against their
+            # original plans. Only newly graded rows need a plan in this run.
+            preserved = {(row["submission_revision_id"], row["q_id"]) for row in inherited}
+            completed = [row for row in completed if (row.submission_revision_id, row.q_id) not in preserved]
+            inherited = []
         if any(row.q_id not in plans for row in completed) or any(row["q_id"] not in plans for row in inherited):
             raise VersionConflict("Frozen grading plan is missing; start a new run.", code="grading_inputs_changed")
         return

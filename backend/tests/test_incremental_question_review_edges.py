@@ -75,8 +75,10 @@ async def test_unnumbered_question_does_not_hide_unassigned_teacher_material(mon
 @pytest.mark.parametrize("incomplete_unit", [False, True])
 async def test_changed_model_copy_preserves_source_boundary_evidence(monkeypatch, incomplete_unit):
     owner, task, operation, pipeline = await setup(monkeypatch)
-    source = pipeline.sources[0][0].source_token
-    key = "extract:" + source + ":0:unit"
+    draft = pipeline.sources[0][0]
+    source = draft.source_token
+    text = "Question 1: Explain item 1."
+    key = pipeline._chunk_key(draft, text, 0, "")
     await pipeline.finish(key, inc._rows([row(1, criterion="Teacher rubric.", reference_answer="Teacher answer.")]),
         error=ValidationError("Partial response", code="recognition_response_invalid") if incomplete_unit else None)
     plan = {source: dict(keys=[key], source_complete=True, invalid_numbers=["1"])}
@@ -107,3 +109,8 @@ async def test_changed_model_copy_preserves_source_boundary_evidence(monkeypatch
     recovered, _ = recover_manual_question_packages(copied_operation)
     assert recovered["q1"]["stem"] == "Explain item 1."
     assert any(issue["code"] == "recognition_partial" for issue in recovered["q1"]["preparation_issues"])
+    extract = AsyncMock(return_value=inc._rows([row(1, stem="Freshly verified question text.")]))
+    monkeypatch.setattr(inc, "_extract_problems_call", extract)
+    await next_pipeline._chunk(draft, text, 0, 1)
+    extract.assert_awaited_once()
+    assert next_pipeline.units[key]["q1"]["stem"] == "Freshly verified question text."

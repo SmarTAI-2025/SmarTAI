@@ -136,7 +136,9 @@ async def test_retry_preserves_different_questions_with_the_same_chapter_local_n
         background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=_RecoveryRegistry())
     assert isinstance(retry, dict), getattr(retry, "body", retry)
     await api.run_durable_question_preparation(_claim(owner, retry["job_id"], "repeated-number-retry"))
-    assert workflow_repository.get_operation(job, owner_id=owner).status == "done"
+    assert retry["job_id"] != job
+    assert workflow_repository.get_operation(job, owner_id=owner).status == "error"
+    assert workflow_repository.get_operation(retry["job_id"], owner_id=owner).status == "done"
     published = task_facade.get_task(task_id=task, owner_id=owner)["problem_data"]
     assert [item["number"] for item in published.values()] == ["1", "1"]
     assert [item["stem"] for item in published.values()] == [item["stem"] for item in rows.values()]
@@ -184,7 +186,9 @@ async def test_retry_still_reads_and_repairs_unfinished_question_sources(monkeyp
     assert isinstance(retry, dict), getattr(retry, "body", retry)
     await api.run_durable_question_preparation(_claim(owner, retry["job_id"], "unfinished-retry"))
     assert len(reads) == 2
-    saved = workflow_repository.get_operation(job, owner_id=owner)
+    assert retry["job_id"] != job
+    assert workflow_repository.get_operation(job, owner_id=owner).status == "error"
+    saved = workflow_repository.get_operation(retry["job_id"], owner_id=owner)
     assert saved.status == "done", saved.error_code
     rows = task_facade.get_task(task_id=task, owner_id=owner)["problem_data"]
     assert len(rows) == 7 and all(item["stem"] for item in rows.values())

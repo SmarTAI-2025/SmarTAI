@@ -212,9 +212,14 @@ class GradingCheckpoints:
         # Completed results keep their original experts when a retry switches models.
         observer.configure([(provider, index) for provider in providers.values()
                             for index in range(sample_count)], completed_pairs=len(completed_results))
+        inherited = {
+            (row["submission_revision_id"], row["q_id"]) for row in self.manifest.get("reused_results", [])
+        } if self.manifest.get("fresh_failed_retry") else set()
         completed_pairs = set()
         for result in completed_results:
             completed_pairs.add((result.student_id, result.q_id))
+            if inherited and (result.submission_revision_id, result.q_id) in inherited:
+                continue  # Historical model outcomes are not new request activity.
             for expert in result.ai_expert_results:
                 provider = providers.get(expert.get("provider_id"))
                 if provider is not None:

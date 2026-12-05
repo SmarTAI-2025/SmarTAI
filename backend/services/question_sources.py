@@ -168,7 +168,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                                allow_vision=None, binding=None, retry_key=None, acknowledge_pending_retry=False,
                                timeout_profile=None, execution_scope=None, allow_partial=False, on_pages=None,
                                media_slot_timeout_seconds: float | None = 10, programming_questions=None, output_targets=None,
-                               include_program_native=False, prior_page_runs=()):
+                               include_program_native=False, prior_page_runs=(), fresh_failed_retry=False):
     from backend.services.source_files import persist_problem_source
 
     scope = question_recognition_options(options, extraction_hint=extraction_hint)
@@ -248,6 +248,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                 retry_key=retry_key, acknowledge_pending_retry=acknowledge_pending_retry,
                 timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages, output_targets=output_targets,
                 include_program_native=include_program_native,
+                **({"fresh_failed_retry": True} if fresh_failed_retry else {}),
             )
             return QuestionSourceRead(text, summary, stored_file_id)
 
@@ -263,6 +264,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                     timeout_profile=timeout_profile, allow_partial=allow_partial, on_pages=on_pages, output_targets=output_targets,
                     include_program_native=include_program_native,
                     **({"prior_page_runs": prior_page_runs} if prior_page_runs else {}),
+                    **({"fresh_failed_retry": True} if fresh_failed_retry else {}),
                 )
             except RecognitionError as exc:
                 if not allow_vision and exc.code in {"visual_capability_unavailable", "ocr_empty_result"}:
@@ -279,6 +281,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
         run = await read_with_truncation_recovery(
             service, timed_request, content, engine=engine, prompt_version=PROMPT_VERSION, authorized_owner_id=owner_id, binding=binding,
             retry_key=retry_key, acknowledge_pending_retry=acknowledge_pending_retry,
+            **({"fresh_failed_retry": True} if fresh_failed_retry else {}),
         )
         if media_type == "application/pdf" and allow_vision and engine is not None and run.safe_error_code == "provider_vision_not_supported":
             if total_pages is not None:
@@ -287,6 +290,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                 request, content, engine=None, prompt_version=PROMPT_VERSION,
                 authorized_owner_id=owner_id, binding=binding, retry_key=retry_key,
                 acknowledge_pending_retry=acknowledge_pending_retry,
+                **({"fresh_failed_retry": True} if fresh_failed_retry else {}),
             )
     if run.status == "already_running":
         raise RecognitionError("recognition_already_running")

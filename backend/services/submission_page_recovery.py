@@ -1,9 +1,9 @@
-"""Read completed pages only from the submitted file's explicit failed-item retry lineage."""
+"""Restore completed OCR pages from an original's failed-item retry lineage."""
 from starlette.concurrency import run_in_threadpool
 
 from backend.db import file_repository, workflow_repository
 from backend.domain.errors import NotFound, RecognitionError, SUBMISSION_RESULT_SAVE_ERRORS
-from backend.services.recognition_artifacts import ARTIFACT_KIND, load_prior_submission_assembly
+from backend.services.recognition_artifacts import ARTIFACT_KIND, load_prior_assignment_assembly
 from backend.recognition.cache_identity import canonical_digest
 from backend.recognition.fusion import only_optional_formula_regions_pending, retained_formula_panel_failures
 from backend.recognition.durable_records import RecognitionRunCheckpointV1, operation_usage
@@ -41,7 +41,7 @@ def _completed_pages(storage, request, prior_runs, wanted):
                 artifact_id = orphan.id
             else:
                 continue
-            assembly = load_prior_submission_assembly(storage, artifact_id, source=original, identity_key=checkpoint.identity_key)
+            assembly = load_prior_assignment_assembly(storage, artifact_id, source=original, identity_key=checkpoint.identity_key)
             if assembly is None:
                 continue
             if save_incomplete:
@@ -66,7 +66,7 @@ def _completed_pages(storage, request, prior_runs, wanted):
                     continue
             old = assembly.raw.request
             doc = assembly.document
-            if (old.source != original or old.purpose != "submissions"
+            if (old.source != original or old.purpose != request.purpose
                     or old.policy.execution_scope != request.policy.execution_scope
                     or old.scope != "pages" or len(old.pages) != 1 or doc is None
                     or doc.coverage.failed_pages or doc.coverage.unprocessed_pages
@@ -85,5 +85,5 @@ def _completed_pages(storage, request, prior_runs, wanted):
     return restored
 
 
-async def completed_submission_pages(storage, request, prior_runs, wanted):
+async def completed_recognition_pages(storage, request, prior_runs, wanted):
     return await run_in_threadpool(_completed_pages, storage, request, prior_runs, set(wanted))

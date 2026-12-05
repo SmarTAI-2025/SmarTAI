@@ -114,13 +114,14 @@ describe("ProblemRecognitionProgressPage generation failure", () => {
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
   });
 
-  it("explains possible extra model usage when retrying a truncated page search", () => {
+  it("offers a fresh retry or a corrected page range after a truncated page search", () => {
     failureCode = "scan_response_truncated";
     generationProgress = {};
     render(<MemoryRouter initialEntries={["/tasks/task-1/problems/progress"]}>
       <Routes><Route path="/tasks/:taskId/problems/progress" element={<ProblemRecognitionProgressPage />} /></Routes>
     </MemoryRouter>);
-    expect(screen.getByText(/用同一模型重试时/)).toHaveTextContent("增加等待时间和模型用量");
+    expect(screen.getByText(/填写页码范围/)).toHaveTextContent("也可更换识别模型后重试");
+    expect(screen.getByRole("button", { name: "重试失败项" })).toBeInTheDocument();
   });
 
   it.each([

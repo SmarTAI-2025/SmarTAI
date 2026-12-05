@@ -142,18 +142,17 @@ async def test_question_retry_inherits_timeout_profile_and_preserves_uncertainty
     assert isinstance(retried, dict), getattr(retried, "body", retried)
     resumed = workflow_repository.get_operation(retried["job_id"], owner_id=owner)
     _assert_frozen_profile(resumed, profile)
-    if retry_kind == "same_operation":
-        assert resumed.id == failed.id
-        assert resumed.input_hash == failed.input_hash
-        assert resumed.attempt == failed.attempt + 1
-    else:
-        assert resumed.id != failed.id
-        assert resumed.payload["retry_origin_id"] == failed.id
-        original = workflow_repository.get_operation(failed.id, owner_id=owner)
-        assert original.input_hash == failed.input_hash
-        assert original.payload == failed.payload
-        assert original.checkpoint == failed.checkpoint
-        assert original.error_code == failed.error_code
+    assert resumed.id != failed.id
+    assert resumed.input_hash != failed.input_hash
+    assert resumed.attempt == 1
+    assert resumed.payload["retry_origin_id"] == failed.id
+    assert resumed.payload["manual_retry_origin"] == failed.id
+    original = workflow_repository.get_operation(failed.id, owner_id=owner)
+    assert original.input_hash == failed.input_hash
+    assert original.payload == failed.payload
+    assert original.checkpoint == failed.checkpoint
+    assert original.error_code == failed.error_code
+
 
 
 @pytest.mark.asyncio

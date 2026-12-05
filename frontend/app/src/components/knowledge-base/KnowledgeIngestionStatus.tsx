@@ -33,7 +33,6 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const [coverage, setCoverage] = useState<Coverage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const [resubmitUncertain, setResubmitUncertain] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [experts, setExperts] = useState<ExpertConfig[]>([]);
   const [modelError, setModelError] = useState(false);
@@ -43,12 +42,11 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const identity = useRef(documentId);
   identity.current = documentId;
   useEffect(() => { setCoverage(null); setError(false); }, [documentId, ingestion?.id, ingestion?.processed_pages, ingestion?.status]);
-  useEffect(() => { setResubmitUncertain(false); }, [documentId, ingestion?.id]);
   useEffect(() => { setRouteId(""); }, [documentId]);
   const summary = coverage?.summary ?? ingestion;
   const active = ["queued", "processing"].includes(summary?.status ?? "");
   const paused = ["paused", "cancelled"].includes(summary?.status ?? "");
-  const canRetry = !active && (!!summary?.failed_pages || paused);
+  const canRetry = !active && (!!summary?.failed_pages || paused || summary?.status === "failed");
   useEffect(() => {
     if (frontier || !expanded || !canRetry) return;
     let cancelled = false;
@@ -90,14 +88,16 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
     finally { if (identity.current === documentId) setBusy(false); }
   }
   async function command(action: "resume" | "cancel" | "retry-failed") {
-    if (!documentId || (action === "retry-failed" && applyingModel)) return;
+    const ingestionId = summary?.id;
+    if (!documentId || !ingestionId || (action === "retry-failed" && applyingModel)) return;
     setBusy(true); setError(false);
     try {
       const path = `/knowledge/documents/${documentId}/${action}`;
       if (action === "retry-failed") {
-        await postMultipart(path, null, { fields: { accept_uncertain_resubmission: resubmitUncertain,
-          ...(routeId ? { recognition_route_id: routeId } : {}) } });
-        setResubmitUncertain(false);
+        await postMultipart(path, null, { fields: {
+          expected_ingestion_id: ingestionId,
+          ...(routeId ? { recognition_route_id: routeId } : {}),
+        } });
       } else await postJSON(path, {});
       await load(); onChange?.();
     }
@@ -126,10 +126,10 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
           experts={experts} value={routeId} disabled={busy} onChange={setRouteId} onApplyingChange={setApplyingModel} />
         {modelError ? <span role="alert">{zh ? "模型列表暂不可用，请重新展开。" : "Model list unavailable. Reopen to refresh."}</span> : null}
       </div> : null}
-      {!active && !!summary.failed_pages ? <label className="flex items-start gap-2">
-        <input type="checkbox" checked={resubmitUncertain} disabled={busy} onChange={(event) => setResubmitUncertain(event.target.checked)} />
-        <span>{zh ? "同时重试请求状态不明的页面（可能重复计费）" : "Also retry pages with unknown request status (may incur duplicate charges)"}</span>
-      </label> : null}
+      {canRetry && (summary.error_code === "provider_submit_uncertain"
+        || coverage?.pages.some(page => page.error_code === "provider_submit_uncertain")) ? (
+        <p>{zh ? "未收到结果的请求会重新发出，可能重复计费。" : "Requests with no confirmed result will be sent again and may incur duplicate charges."}</p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void load()} title={zh ? "刷新状态" : "Refresh status"} aria-label={zh ? "刷新状态" : "Refresh status"}><RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "刷新状态" : "Refresh status"}</span></button>
         {active || paused ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void command(paused ? "resume" : "cancel")} title={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")} aria-label={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}>{paused ? <Play aria-hidden="true" className="h-4 w-4 shrink-0" /> : <Pause aria-hidden="true" className="h-4 w-4 shrink-0" />}<span>{paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}</span></button> : null}

@@ -240,6 +240,12 @@ function isAllowedVisibleText(relativePath, line, rule) {
     return true;
   }
 
+  if (rule.id === "visible-assignment-publishing" && relativePath === "src/i18n/messages.ts"
+      && /^\s*submissionReviewSourceNoMatchedResponses:/.test(line)
+      && !rule.pattern.test(line.replace(/\bassignment questions\b/, ""))) {
+    return true; // A teacher reviews the uploaded file against the assignment questions.
+  }
+
   if (rule.allowFutureCapabilityDisclaimer && futureCapabilityDisclaimerPattern.test(line)) {
     return true;
   }

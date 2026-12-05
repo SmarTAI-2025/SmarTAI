@@ -264,11 +264,11 @@ def _read_bound_artifact(storage, file_id, binding, owner_id):
     return artifact, envelope
 
 
-def load_prior_submission_assembly(storage, file_id, *, source, identity_key):
+def load_prior_assignment_assembly(storage, file_id, *, source, identity_key):
     """Return the verified receipt for this exact original within its live assignment."""
     binding = RecognitionArtifactBindingV1(link="assignment", business_id=source.business_id)
     _, envelope = _read_bound_artifact(storage, file_id, binding, source.owner_id)
-    if (source.scope == "submission_source" and envelope.payload_kind == "assembly_v2"
+    if (source.scope in {"assignment_source", "submission_source"} and envelope.payload_kind == "assembly_v2"
             and envelope.source == source and envelope.identity.key == identity_key
             and _active_source(source, envelope.identity, binding, source.owner_id)):
         return envelope.payload
