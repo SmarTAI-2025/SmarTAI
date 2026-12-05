@@ -13,7 +13,7 @@ import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { formatCooldown, rateLimitDelay, useRetryCooldown } from "@/hooks/useRetryCooldown";
-import { localizedRegistrationRequestError } from "@/lib/authErrors";
+import { localizedRegistrationRequestError, REGISTRATION_SUPPORT_EMAIL } from "@/lib/authErrors";
 import { createPendingRegistrationFlow, getPendingRegistrationFlowRequestId, savePendingRegistrationFlow } from "@/lib/registrationFlow";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -178,20 +178,28 @@ export function RegisterPage() {
                     : usernameCheck === "failed" ? (zh ? "暂时无法检查用户名，可继续填写并提交重试。" : "Unable to check now. Continue and retry on submission.") : null}
             </p>
           </Field>
-          <Field label={zh ? "学校邮箱" : "School email"}>
-            <Input
-              aria-label={zh ? "学校邮箱" : "School email"}
-              className="h-11 w-full"
-              autoComplete="email"
-              disabled={requestRegistration.isPending}
-              maxLength={254}
-              placeholder={zh ? "输入学校邮箱" : "Enter school email"}
-              required
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-            />
-          </Field>
+          <div className="space-y-1.5">
+            <Field label={zh ? "学校邮箱" : "School email"}>
+              <Input
+                aria-label={zh ? "学校邮箱" : "School email"}
+                aria-describedby="registration-email-help"
+                className="h-11 w-full"
+                autoComplete="email"
+                disabled={requestRegistration.isPending}
+                maxLength={254}
+                placeholder={zh ? "输入学校邮箱" : "Enter school email"}
+                required
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </Field>
+            <p id="registration-email-help" className="text-xs leading-5 text-muted-foreground">
+              {zh ? "学校邮箱暂未开放？请用该邮箱" : "School email not supported? "}
+              <a className="text-primary underline underline-offset-2" href={`mailto:${REGISTRATION_SUPPORT_EMAIL}`}>{zh ? "申请开通" : "Email us"}</a>
+              {zh ? "。" : " from that address."}
+            </p>
+          </div>
           <Field label={zh ? "邀请码" : "Invitation code"}>
             <Input
               aria-label={zh ? "邀请码" : "Invitation code"}

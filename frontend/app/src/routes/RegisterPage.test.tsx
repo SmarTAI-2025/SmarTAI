@@ -63,6 +63,17 @@ describe("RegisterPage", () => {
 
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
+  it.each([
+    ["zh-CN", "学校邮箱", "申请开通", /学校邮箱暂未开放？请用该邮箱\s*申请开通\s*。/],
+    ["en-US", "School email", "Email us", /School email not supported\? Email us from that address\./],
+  ])("shows a school email access link before submitting (%s)", (locale, field, link, text) => {
+    window.localStorage.setItem("smartai_locale", locale);
+    renderPage();
+    expect(screen.getByRole("textbox", { name: field })).toHaveAccessibleDescription(text);
+    expect(screen.getByRole("link", { name: link })).toHaveAttribute("href", "mailto:smartai.univ@gmail.com");
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
   it("submits only the frozen fields, clears secret mutation state, and navigates with safe metadata", async () => {
     mutateAsync.mockResolvedValue({
       status: "verification_required",
@@ -99,8 +110,8 @@ describe("RegisterPage", () => {
     renderPage();
     fillRegistration();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "发送验证链接" })));
-    expect(screen.getByRole("dialog")).toHaveTextContent("该邮箱域名暂未开放注册，敬请期待");
-    expect(screen.getByRole("link", { name: "smartai-univ@gmail.com" })).toHaveAttribute("href", "mailto:smartai-univ@gmail.com");
+    expect(screen.getByRole("dialog")).toHaveTextContent("请用学校邮箱发信至 smartai.univ@gmail.com 申请开通。");
+    expect(screen.getByRole("link", { name: "smartai.univ@gmail.com" })).toHaveAttribute("href", "mailto:smartai.univ@gmail.com");
     fireEvent.click(screen.getByRole("button", { name: "返回修改" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByLabelText("设置密码")).toHaveValue("");
