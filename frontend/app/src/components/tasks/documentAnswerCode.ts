@@ -6,7 +6,7 @@ type CodeRange = { from: number; to: number; language: CodeLanguage };
 type Statement = NonNullable<ReturnType<typeof python.parse>["topNode"]["firstChild"]>;
 
 const pythonStart = /^[ \t]*(?:#\s*Q\d+\b|(?:async\s+)?(?:def|for|with)\s+|(?:if|class|while|import|from|return)\b|(?:print|input)\s*\(|\w+\s*=(?!=))/m;
-const nativeStart = /^[ \t]*(?:#\s*(?:include|define)\b|using\s+namespace\b|std::|(?:int|void|char|long|float|double|bool|auto|const|struct|unsigned)\s+\w+)/m;
+const nativeStart = /^[ \t]*(?:#\s*(?:include|define)\b|using\s+namespace\b|std::|\/\/|\/\*|(?:printf|scanf|puts|fgets|for|if|while|switch)\s*\(|(?:int|void|char|long|float|double|bool|auto|const|struct|unsigned)\s+\w+)/m;
 
 function pythonEvidence(node: Statement, source: string): "strong" | "supporting" | undefined {
   if (node.name === "Comment") return /^#\s*Q\d+\b/.test(source) ? "supporting" : undefined;
@@ -26,6 +26,14 @@ function pythonEvidence(node: Statement, source: string): "strong" | "supporting
   return /(?:Statement|Definition)$/.test(node.name) ? "strong" : undefined;
 }
 
+function nativeEvidence(node: Statement, source: string): "strong" | "supporting" | undefined {
+  if (/^(?:Declaration|FunctionDefinition|PreprocDirective|UsingDeclaration|NamespaceDefinition|TypeDefinition|ForStatement|IfStatement|WhileStatement|SwitchStatement)$/.test(node.name)) return "strong";
+  if (node.name === "ExpressionStatement") {
+    return /^(?:std::|(?:printf|scanf|puts|fgets)\s*\()/.test(source) ? "strong" : "supporting";
+  }
+  return ["LineComment", "BlockComment"].includes(node.name) ? "supporting" : undefined;
+}
+
 function statementRanges(text: string, base: number, native: boolean): CodeRange[] {
   const start = text.search(native ? nativeStart : pythonStart);
   if (start < 0) return [];
@@ -42,10 +50,7 @@ function statementRanges(text: string, base: number, native: boolean): CodeRange
 
   for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
     const statement = source.slice(node.from, node.to).trimEnd();
-    const evidence = native
-      ? (/^(?:Declaration|FunctionDefinition|PreprocDirective|UsingDeclaration|NamespaceDefinition|TypeDefinition)$/.test(node.name)
-        ? "strong" : ["ExpressionStatement", "LineComment", "BlockComment"].includes(node.name) ? "supporting" : undefined)
-      : pythonEvidence(node, statement);
+    const evidence = native ? nativeEvidence(node, statement) : pythonEvidence(node, statement);
     if (!evidence || !statement) continue;
     let valid = true;
     node.cursor().iterate(child => { if (child.type.isError) valid = false; return valid; });

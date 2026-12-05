@@ -55,6 +55,8 @@ describe("StudentAnswerContent", () => {
   it.each([
     ["python", "count = 0\nfor i in range(n):\n    count += i\nprint(count)"],
     ["c", "#include <stdio.h>\nint main(void) {\n    return 0;\n}"],
+    ["cpp", "std::cout << n;"],
+    ["c", 'printf("%d", n);'],
     ["cpp", "#include <iostream>\nint main() {\n    std::cout << 1;\n}"],
   ])("highlights just the unfenced %s excerpt between an explanation and its conclusion", async (language, code) => {
     const content = [explanation, code, "总空间为 $O(1)$。"].join("\n");
