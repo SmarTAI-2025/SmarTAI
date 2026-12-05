@@ -16,6 +16,7 @@ from backend.db.business_config_models import BusinessConfigRecord, UserStorageC
 
 DEFAULTS: dict[str, str | int] = {
     "allowed_email_domains": "",
+    "email_verification_expiry_seconds": 1800,
     "email_verification_resend_seconds": 60,
     "email_verification_hourly_email_limit": 5,
     "email_verification_hourly_ip_limit": 20,
@@ -33,6 +34,7 @@ USER_CONFIG_KEYS = STORAGE_KEYS | MODEL_KEYS | {"shared_pool_valid_through", "sh
 BOUNDS = {
     "shared_pool_weekly_limit_cents": (0, 1000000),
     "history_query_llm_daily_limit": (-1, 1000000),
+    "email_verification_expiry_seconds": (1, 1800),
     "email_verification_resend_seconds": (1, 3600),
     "email_verification_hourly_email_limit": (1, 100),
     "email_verification_hourly_ip_limit": (1, 1000),
@@ -81,7 +83,7 @@ def validate_domains(value: Any) -> str:
     for part in parts:
         try:
             domain = _normalize_domain(part)
-            if "." not in domain:
+            if "." not in domain and domain != "edu":
                 raise ValueError("A public root domain is required")
             try:
                 ipaddress.ip_address(domain)
@@ -90,7 +92,7 @@ def validate_domains(value: Any) -> str:
             else:
                 raise ValueError("IP addresses are not email domains")
         except ValueError as exc:
-            raise ValueError("Invalid registration domain; enter domains without URL, @, port or wildcard") from exc
+            raise ValueError("Invalid registration domain; use a root domain or edu, without URL, @, port or wildcard") from exc
         if domain not in domains:
             domains.append(domain)
     return ",".join(domains)

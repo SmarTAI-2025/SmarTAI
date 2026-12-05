@@ -44,7 +44,7 @@ export function PasswordResetCheckEmailPage() {
         <div className="mt-5 rounded-[10px] border bg-muted/30 p-4">
           <ol className="grid gap-3 text-sm leading-6">
             {[
-              zh ? "链接约 30 分钟有效。" : "The link is valid for about 30 minutes.",
+              zh ? "请在链接到期前完成重置。" : "Reset your password before the link expires.",
               zh ? "只使用最新一封邮件中的链接。" : "Use only the link in the newest email.",
               zh ? "没有看到时，请检查垃圾邮件和推广分类。" : "Check spam and promotions if it is missing.",
             ].map((item) => (

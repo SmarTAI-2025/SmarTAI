@@ -2,7 +2,7 @@ import type { SharedQuotaPeriod } from "@/lib/sharedQuota";
 import type { CacheLifetime } from "./adminSharedKeys";
 import { apiClient } from "./client";
 
-export type BusinessConfigKey = "shared_pool_quota_period" | "shared_pool_valid_through" | "shared_pool_weekly_limit_cents" | "allowed_email_domains" | "email_verification_resend_seconds" | "email_verification_hourly_email_limit" | "email_verification_hourly_ip_limit" | "unfinished_source_quota_bytes" | "knowledge_storage_quota_bytes" | "history_query_llm_daily_limit";
+export type BusinessConfigKey = "shared_pool_quota_period" | "shared_pool_valid_through" | "shared_pool_weekly_limit_cents" | "allowed_email_domains" | "email_verification_expiry_seconds" | "email_verification_resend_seconds" | "email_verification_hourly_email_limit" | "email_verification_hourly_ip_limit" | "unfinished_source_quota_bytes" | "knowledge_storage_quota_bytes" | "history_query_llm_daily_limit";
 export interface BusinessConfigField {
   effective: string | number;
   source: "user_override" | "global_override" | "settings" | "default";
@@ -36,6 +36,10 @@ export interface BusinessConfigUpdate {
 function path(ownerId?: string) {
   return `/admin/business-config${ownerId ? `/users/${encodeURIComponent(ownerId)}` : ""}`;
 }
+export function businessConfigQueryKey(ownerId?: string) {
+  return ownerId === undefined ? ["admin-business-config"] : ["admin-business-config", ownerId];
+}
+
 export async function getBusinessConfig(ownerId?: string, signal?: AbortSignal) {
   const { data } = await apiClient.get<BusinessConfiguration>(path(ownerId), { signal });
   return data;

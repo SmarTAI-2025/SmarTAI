@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { apiClient } from "@/api/client";
-import { formatSharedUsd, getBusinessConfig, getSharedUsage } from "@/api/adminBusinessConfig";
+import { businessConfigQueryKey, formatSharedUsd, getBusinessConfig, getSharedUsage } from "@/api/adminBusinessConfig";
 import type { AdminUser } from "@/types/education";
 import { Button } from "@/components/ui/Button";
 import { Card, SectionHeader } from "@/components/ui/Card";
@@ -79,7 +79,7 @@ export function AdminUserSharedUsagePage() {
     queryFn: async ({ signal }) => (await apiClient.get<AdminUser>(`/admin/users/${encodeURIComponent(userId)}`, { signal })).data,
   });
   const config = useQuery({
-    queryKey: ["admin-business-config", userId, "shared"],
+    queryKey: businessConfigQueryKey(userId),
     queryFn: ({ signal }) => getBusinessConfig(userId, signal), retry: false, gcTime: 0,
   });
   return <div className="max-w-4xl space-y-5">
@@ -88,10 +88,10 @@ export function AdminUserSharedUsagePage() {
       <SectionHeader title={`${user.data.username} 的共享用量与限额`} description={user.data.email || "未设置邮箱"} />
       {user.data.account_type === "demo" ? <Card><p>此 Demo 临时账号使用全平台共用的 Demo 日额度。系统仅记录汇总请求次数和估算输入量，没有该账号的费用明细或个人共享额度。</p></Card> : <>
       <UsageReport key={userId} ownerId={userId} />
-      {user.data.closure ? <p>该账号正在销户，无法修改限额。</p> : config.isPending ? <p role="status">正在载入用户限额…</p> : config.isError ? <Card role="alert">限额读取失败。<Button onClick={() => void config.refetch()}>重试</Button></Card> : <ConfigEditor key={userId} initial={config.data} sharedOnly reload={async () => {
+      {user.data.closure ? <p>该账号正在销户，无法修改限额。</p> : config.data ? <ConfigEditor key={userId} initial={config.data} sharedOnly reload={async () => {
         const result = await config.refetch({ throwOnError: true });
         return result.data!;
-      }} />}
+      }} /> : config.isPending ? <p role="status">正在载入用户限额…</p> : <Card role="alert">限额读取失败。<Button onClick={() => void config.refetch()}>重试</Button></Card>}
       </>}
     </>}
   </div>;

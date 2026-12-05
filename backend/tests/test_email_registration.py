@@ -1159,7 +1159,7 @@ def test_resend_cooldown_retry_after_rounds_up(monkeypatch):
                 normalized_email="ceil-cooldown@ustc.edu.cn",
                 password_hash="$2b$12$hashed-password",
                 token_digest=digest_token("ceil-cooldown-token"),
-                created_at=fixed_now - 10,
+                created_at=fixed_now - 58.99,
                 expires_at=fixed_now + 1800,
                 resend_available_at=fixed_now + 1.01,
                 delivery_status="sent",

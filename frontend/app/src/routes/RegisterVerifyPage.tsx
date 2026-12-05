@@ -118,7 +118,6 @@ function RegisterVerifySession() {
         icon={Clock3}
         tone="warning"
         eyebrow={zh ? "链接已过期" : "Link expired"}
-        helper={zh ? "30 分钟有效期已结束" : "The 30-minute validity period ended"}
         title={zh ? "需要新的验证链接" : "Request a new verification link"}
         description={zh ? "请返回注册页获取新的验证链接。" : "Return to registration to request a new verification link."}
         steps={steps}
@@ -218,7 +217,7 @@ function RegistrationResult({
   icon: LucideIcon;
   tone: "success" | "warning" | "danger";
   eyebrow: string;
-  helper: string;
+  helper?: string;
   title: string;
   description: string;
   steps: readonly string[];
