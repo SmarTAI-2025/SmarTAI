@@ -2657,9 +2657,23 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 1rem;
   min-height: 130px;
+  padding-block: 1.25rem;
   color: #6d7680;
   font-size: 0.68rem;
+}
+
+.frontier-footer-details {
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  text-align: right;
+}
+
+.frontier-footer-details a {
+  color: var(--frontier-graphite);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
 }
 
 .frontier-footer .frontier-wordmark {
@@ -3248,7 +3262,10 @@
     align-items: flex-start;
     flex-direction: column;
     justify-content: center;
-    gap: 1rem;
+  }
+
+  .frontier-footer-details {
+    text-align: left;
   }
 
   .frontier-final-brand {

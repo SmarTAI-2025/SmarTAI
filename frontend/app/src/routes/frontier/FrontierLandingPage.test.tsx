@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/i18n/I18nProvider";
@@ -31,6 +31,18 @@ describe("FrontierLandingPage", () => {
       for (const link of screen.getAllByRole('link', { name: label })) {
         expect(link).toHaveAttribute('href', `/guide/?lang=${language}`);
       }
+    },
+  );
+
+  it.each([["zh-CN", "联系我们"], ["en-US", "Contact us"]])(
+    "shows copyright and the public contact email in the %s footer", (locale, label) => {
+      window.localStorage.setItem("smartai_locale", locale);
+      render(<I18nProvider><MemoryRouter><FrontierLandingPage /></MemoryRouter></I18nProvider>);
+      const footer = within(screen.getByRole("contentinfo"));
+      expect(footer.getByText(/^© \d{4} SmarTAI$/)).toBeInTheDocument();
+      expect(footer.getByText(label)).toBeInTheDocument();
+      expect(footer.getByRole("link", { name: "smartai.univ@gmail.com" }))
+        .toHaveAttribute("href", "mailto:smartai.univ@gmail.com");
     },
   );
 

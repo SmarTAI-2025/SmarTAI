@@ -16,6 +16,7 @@ import {
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { HANDWRITTEN_FIXTURE } from "@/lib/frontierFixtures";
+import { SUPPORT_EMAIL } from "@/lib/supportContact";
 import { SmarTAIAppMark, SmarTAIWordmark } from "@/components/brand/SmarTAIBrand";
 import { SmarTAIMascot } from "@/components/brand/SmarTAIMascot";
 import { UserGuideLink } from "@/components/layout/UserGuideLink";
@@ -504,6 +505,13 @@ export function FrontierLandingPage() {
       <footer className="frontier-footer">
         <Link className="frontier-wordmark" to="/frontier" aria-label="SmarTAI Frontier home"><SmarTAIWordmark alt="" className="frontier-wordmark-image" /></Link>
         <p>{tx(locale, "互动展示 · 演示样例", "Interactive showcase · demo samples")}</p>
+        <div className="frontier-footer-details">
+          <p>© {new Date().getFullYear()} SmarTAI</p>
+          <p>
+            {tx(locale, "联系我们", "Contact us")}{" "}
+            <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+          </p>
+        </div>
       </footer>
     </div>
   );
