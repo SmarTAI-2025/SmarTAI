@@ -53,6 +53,16 @@ describe("source preview API", () => {
     expect(clientMocks.getBlob).toHaveBeenCalledWith("/tasks/task%2F1/source-files/file%2F1/content");
   });
 
+  it("loads the UTF-8 representation of a student source and requires a plain-text response", async () => {
+    const source: SourceFileDescriptor = { ...descriptor, display_name: "Q2.c", mime_type: "text/plain", preview_kind: "text" };
+    const utf8 = new Blob(["/* 学生 */"], { type: "text/plain;charset=utf-8" });
+    clientMocks.getBlob.mockResolvedValueOnce(utf8);
+    await expect(loadSourcePreviewFile("task/1", source)).resolves.toBe(utf8);
+    expect(clientMocks.getBlob).toHaveBeenCalledWith("/tasks/task%2F1/source-files/file%2F1/content?as_text=true");
+    clientMocks.getBlob.mockResolvedValueOnce(new Blob(["document"], { type: "text/html" }));
+    await expect(loadSourcePreviewFile("task/1", source)).rejects.toMatchObject({ code: "source_preview_unsupported_type" });
+  });
+
   it("rejects active or mismatched response MIME types", async () => {
     clientMocks.getBlob.mockResolvedValue(new Blob(["<html>"], { type: "text/html" }));
 

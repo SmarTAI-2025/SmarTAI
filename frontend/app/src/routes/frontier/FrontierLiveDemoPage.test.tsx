@@ -291,6 +291,24 @@ describe("FrontierLiveDemoPage", () => {
     }
   });
 
+  it("highlights recognized Python, C and C++ answers on the simple Demo page", async () => {
+    const students = recognizedStudents();
+    const samples = { python: "def add(x):\n    return x + 1", c: "int f(void) { return 2; }", cpp: 'std::string s = "<example>";' } as const;
+    Object.entries(samples).forEach(([language, content], i) => {
+      const answer = students["demo-1"].stu_ans[i];
+      Object.assign(answer, { content, source_language: language });
+    });
+    vi.mocked(getTaskState).mockResolvedValue(taskState("submissions_ready"));
+    vi.mocked(getTask).mockResolvedValue({ ...taskWithQuestions("submissions_ready"), student_data: students });
+    renderLive("asg_demo123");
+    const review = await screen.findByRole("region", { name: "Recognized submissions" });
+    for (const [language, content] of Object.entries(samples)) {
+      const code = review.querySelector(`code[data-language="${language}"]`);
+      await waitFor(() => expect(code?.querySelector("span")).toBeVisible());
+      expect(code?.textContent).toBe(content);
+    }
+  });
+
   it.each(["zh-CN", "en-US"])("hides ordinary confidence flags in the simple Demo (%s)", async (locale) => {
     window.localStorage.setItem("smartai_locale", locale);
     const students = recognizedStudents();

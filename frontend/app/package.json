@@ -17,6 +17,9 @@
     "typecheck:e2e": "tsc -p tsconfig.e2e.json"
   },
   "dependencies": {
+    "@lezer/cpp": "1.1.6",
+    "@lezer/highlight": "1.2.5",
+    "@lezer/python": "1.1.21",
     "@tailwindcss/vite": "^4.2.4",
     "@tanstack/react-query": "^5.90.12",
     "axios": "^1.13.2",

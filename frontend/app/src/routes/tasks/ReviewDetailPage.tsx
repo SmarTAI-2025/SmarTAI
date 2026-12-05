@@ -42,6 +42,7 @@ import {
   type StudentSummary,
 } from "@/components/tasks/resultsModel";
 import { collectResultReviewItems, correctionReviewNotes, pausedGradingMessage } from "@/components/tasks/resultsReviewModel";
+import { StudentAnswerContent } from "@/components/tasks/StudentAnswerContent";
 import { MarkdownMath } from "@/components/ui/MarkdownMath";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { Locale } from "@/i18n/messages";
@@ -725,7 +726,7 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
             {question.stem ? <MarkdownMath className="text-[13px] leading-6 text-foreground">{question.stem}</MarkdownMath> : <EmptyText locale={locale} text="未提供题干。" en="No question stem was provided." />}
           </ContentBlock>
           <ContentBlock title={tx(locale, "学生作答", "Student Response")} meta={`${student.id} · ${question.label}`}>
-            {answer?.content ? <MarkdownMath className="text-[13px] leading-6 text-foreground">{answer.content}</MarkdownMath> : <EmptyText locale={locale} text="未识别到这道题的作答。" en="No response was recognized for this question." />}
+            {answer?.content ? <StudentAnswerContent answer={answer} question={question} className="text-[13px] leading-6 text-foreground" /> : <EmptyText locale={locale} text="未识别到这道题的作答。" en="No response was recognized for this question." />}
           </ContentBlock>
         </div>
 
