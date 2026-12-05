@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, model_validator
 from backend.services.submission_work_budget import local_slot, gather_work
 from backend.config import settings
 from backend.services.submission_identity import FILENAME_STUDENT_ID, apply_filename_fallbacks, identity_filename
-from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_rubric_context, explicitly_typed_output, recognized_question_section, stem_digest
+from backend.domain.code_output import CodeOutputSource, RUBRIC_INSTRUCTION, bind_recognized_code_output, code_output_data, code_output_rubric_context, explicitly_typed_output, recognized_question_section, stem_digest
 from backend.models import (
     StudentSubmission,
     ProblemInfo,
@@ -2469,6 +2469,59 @@ def _withdrawn_derivation(answer, problem):
         r"(?:reconsider|recheck|recalculate|re-?derive|start (?:over|again)|try again)", answer or "", re.I)
 
 
+def _seal_material_candidate(candidate, siblings, problems_data):
+    """Bind the rubric to the fields that will actually be published together."""
+    problem = problems_data[candidate.q_id]
+    if candidate.rubric_definition is None:
+        prior = saved_draft(problem) if candidate.target == "reference_answer" else None
+        if not prior or not prior.plan.part_rubric:
+            candidate.rubric_draft = None
+            return
+        candidate.rubric_draft = prior.model_dump(mode="json")
+    if not candidate.rubric_draft:
+        return
+    from backend.services.true_false_answers import DecisionReferenceConflict
+    completed = {**problem, "q_id": candidate.q_id}
+    generated = dict(problem.get("ai_completion_provenance") or {})
+    for sibling in siblings:
+        if sibling.q_id == candidate.q_id:
+            if sibling.target != "test_cases":
+                completed[sibling.target] = sibling.text_value
+            if not problem.get(sibling.target):
+                generated[sibling.target] = {"source_kind": "ai_generated"}
+    completed["ai_completion_provenance"] = generated
+    try:
+        candidate.rubric_draft = retarget_draft(
+            RubricDraft.model_validate(candidate.rubric_draft), completed,
+        ).model_dump(mode="json")
+    except (DecisionReferenceConflict, RubricAllocationError):
+        if candidate.target != "reference_answer":
+            raise
+        # The new reference invalidates the incompatible draft.
+        candidate.rubric_draft = None
+
+
+def _is_execution_reference(problem, target):
+    return target["target"] == "reference_answer" and bool(code_output_data(problem))
+
+
+def material_generation_batches(problems_data, pending):
+    """Yield execution results first so callers can persist them before any model work.
+
+    Callers remove accepted targets from pending between batches. Only model
+    targets participate in the existing three-attempt repair loop.
+    """
+    execution = [t for t in pending if _is_execution_reference(problems_data[t["q_id"]], t)]
+    if execution:
+        yield True, execution
+    execution_ids = {t["target_id"] for t in execution}
+    for _ in range(3):
+        remaining = [t for t in pending if t["target_id"] not in execution_ids]
+        if not remaining:
+            return
+        yield False, remaining
+
+
 async def generate_missing_question_materials(
     problems_data: Dict[str, Dict[str, Any]],
     requested_targets: List[Dict[str, str]],
@@ -2519,7 +2572,44 @@ async def generate_missing_question_materials(
             message="Generating the teacher-confirmed missing material scope",
         )
 
-    if len({target["q_id"] for target in target_rows}) == 1 and generation_language in (None, "zh", "en"):
+    # Executing the source verifies stdout. It cannot certify a model's written trace.
+    from backend.services.code_output_answers import CodeOutputUnavailable
+    from backend.services.code_output_execution import reference_output
+    observed_answers = []
+    execution_owned = {
+        f"{q_id}:reference_answer" for q_id in {t["q_id"] for t in target_rows}
+        if code_output_data(problems_data[q_id])
+    }
+    model_targets = []
+    for target in target_rows:
+        q_id = target["q_id"]
+        problem = problems_data[q_id]
+        if not _is_execution_reference(problem, target):
+            model_targets.append(target)
+            continue
+        if reporter:
+            await reporter._emit_message(f"{q_id}: verify_code_output")
+        try:
+            answer = await reference_output(problem, generation_language or "zh")
+        except CodeOutputUnavailable as exc:
+            if not allow_partial:
+                from backend.domain.errors import ValidationError
+                raise ValidationError("The reference answer could not be verified from the given program.", code=exc.code) from exc
+            if repair_feedback is not None:
+                repair_feedback[target["target_id"]] = exc.code
+            continue
+        if repair_feedback is not None and repair_feedback.get(target["target_id"]) == CodeOutputUnavailable.code:
+            repair_feedback.pop(target["target_id"])
+        observed_answers.append(AICompletionCandidateOutput(**target, text_value=answer))
+    target_rows = model_targets
+    if not target_rows:
+        for candidate in observed_answers:
+            _seal_material_candidate(candidate, observed_answers, problems_data)
+        if validate_candidates is not None:
+            validate_candidates(observed_answers)
+        return observed_answers
+
+    if not observed_answers and len({target["q_id"] for target in target_rows}) == 1 and generation_language in (None, "zh", "en"):
         from backend.services.true_false_answers import decision_budgets, decision_definition, generate_decisions, reference_decisions
         source = {**problems_data[target_rows[0]["q_id"]], "q_id": target_rows[0]["q_id"]}
         names = {row["target"] for row in target_rows}
@@ -2886,7 +2976,11 @@ async def generate_missing_question_materials(
         @classmethod
         def bind_candidates(cls, raw):
             if isinstance(raw, dict) and isinstance(raw.get("candidates"), list):
-                return {**raw, "candidates": [source_bound_candidate(item) for item in raw["candidates"]]}
+                return {**raw, "candidates": [
+                    source_bound_candidate(item) for item in raw["candidates"]
+                    if not (isinstance(item, dict) and isinstance(item.get("target_id"), str)
+                            and item["target_id"] in execution_owned)
+                ]}
             return raw
 
     class BoundIndependentCompletionOutput(_IndependentCompletionOutput):
@@ -3051,7 +3145,7 @@ async def generate_missing_question_materials(
             raise invalid_target(f"Return the missing requested targets: {missing}.")
         if (validate_candidates is not None and not has_pending_policy
                 and not any(row["target"] == "test_cases" for row in target_rows)):
-            validate_candidates(parsed.candidates)
+            validate_candidates([*observed_answers, *parsed.candidates])
 
     async def repair_invoke(provider, messages):
         if reporter:
@@ -3242,40 +3336,17 @@ async def generate_missing_question_materials(
             if repair_feedback is not None:
                 repair_feedback[candidate.target_id] = "Return the runnable reference together with valid test inputs so execution can validate both before saving."
 
-    # Seal against all accepted sibling fields, including a reference answer
-    # returned in the same response. Model-supplied draft metadata is never used.
+    parsed.candidates = [*observed_answers, *parsed.candidates]
     for candidate in list(parsed.candidates):
-        if candidate.rubric_definition is None:
-            prior = saved_draft(problems_data[candidate.q_id])
-            if not prior or not prior.plan.part_rubric or candidate.target != "reference_answer":
-                candidate.rubric_draft = None
-                continue
-            candidate.rubric_draft = prior.model_dump(mode="json")
-        completed = {**problems_data[candidate.q_id], "q_id": candidate.q_id}
-        for sibling in parsed.candidates:
-            if sibling.q_id == candidate.q_id and sibling.target != "test_cases":
-                completed[sibling.target] = sibling.text_value
-        completed["ai_completion_provenance"] = {
-            **(completed.get("ai_completion_provenance") or {}),
-            **{s.target: {"source_kind": "ai_generated"} for s in parsed.candidates if s.q_id == candidate.q_id and not problems_data[s.q_id].get(s.target)},
-        }
-        if candidate.rubric_draft:
-            try:
-                candidate.rubric_draft = retarget_draft(
-                    RubricDraft.model_validate(candidate.rubric_draft), completed,
-                ).model_dump(mode="json")
-            except (DecisionReferenceConflict, RubricAllocationError) as exc:
-                if candidate.target == "reference_answer":
-                    # Preserve the new reference. Its changed fingerprint invalidates
-                    # the incompatible rubric and triggers the normal interpretation step.
-                    candidate.rubric_draft = None
-                elif allow_partial:
-                    parsed.candidates.remove(candidate)
-                    retain_review(candidate)
-                    if repair_feedback is not None:
-                        repair_feedback[candidate.target_id] = str(exc)
-                else:
-                    raise
+        try:
+            _seal_material_candidate(candidate, parsed.candidates, problems_data)
+        except (DecisionReferenceConflict, RubricAllocationError) as exc:
+            if not allow_partial:
+                raise
+            parsed.candidates.remove(candidate)
+            retain_review(candidate)
+            if repair_feedback is not None:
+                repair_feedback[candidate.target_id] = str(exc)
 
     if validate_candidates is not None and any(row["target"] == "test_cases" for row in target_rows):
         validate_candidates(parsed.candidates)

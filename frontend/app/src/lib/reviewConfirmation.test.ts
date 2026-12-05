@@ -42,6 +42,12 @@ describe("review hard failures", () => {
       ]);
     }
   });
+  it("explains unverified program output in both languages", () => {
+    const missing = issue({ field: "answer", code: "generation_failed", severity: "warning",
+      details: { reason: "code_output_unavailable" } });
+    expect(recognitionIssueLabel(missing, "zh-CN")).toContain("无法根据题面程序和输入核实标答");
+    expect(recognitionIssueLabel(missing, "en-US")).toContain("could not be verified from the given program and input");
+  });
   it("uses the same missing-test advisory for the matrix, queue and detail without blocking", () => {
     const row = question({ type: "编程题", test_cases: [] });
     const issues = questionReviewIssues(row);

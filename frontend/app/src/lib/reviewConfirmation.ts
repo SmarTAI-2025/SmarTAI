@@ -91,6 +91,9 @@ export function recognitionIssueLabel(issue: PreparationIssue, locale: string, v
   if (issue.details?.review_display_reason === "missing_tests") return locale === "zh-CN"
     ? "测试样例尚未提供，请核对或补充。" : "Test cases have not been provided. Review or add them.";
   if (issue.code === "generation_failed") {
+    if (issue.field === "answer" && issue.details?.reason === "code_output_unavailable") return locale === "zh-CN"
+      ? "无法根据题面程序和输入核实标答，请核对原题后重试或手动填写。"
+      : "The reference answer could not be verified from the given program and input. Check the question, then retry or enter the answer.";
     const labels: Record<string, [string, string]> = {
       stem: ["题干缺失，请对照原件补齐。", "Question text is missing. Complete it against the source."],
       answer: ["标答未生成，可重试或人工补充（可选）。", "The reference answer was not generated; retry or add it manually (optional)."],

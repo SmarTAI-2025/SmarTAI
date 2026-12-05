@@ -345,6 +345,39 @@ def test_ordinary_given_program_and_input_are_rebound_to_edited_text():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("edit_kind", ["new_program", "ambiguous_input", "teacher_answer"])
+async def test_output_edit_publishes_only_current_or_teacher_answer(edit, monkeypatch, edit_kind):
+    from backend.domain.code_output import bind_code_output
+    from backend.tests.test_code_output_grading import source_question, stub_oci, PROGRAM
+    owner, task, _, _ = edit
+    stem, source = source_question("blank")
+    descriptor = bind_code_output(source, stem=stem, document=stem)
+    provenance = {"criterion": {"source_kind": "ai_generated"}}
+    if edit_kind != "teacher_answer":
+        provenance["reference_answer"] = {"source_kind": "ai_generated"}
+    assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,
+        type="推理题", stem=stem, reference_answer="7", criterion="Identify the printed value.",
+        source={"presentation": {"code_output": descriptor.model_dump(), "ai_completion_provenance": provenance}})
+    changed = PROGRAM.replace("2 + 1", "3 + 1")
+    new_stem = stem + "\nInput: 4" if edit_kind == "ambiguous_input" else stem.replace(PROGRAM, changed)
+    runner = stub_oci(monkeypatch, program=changed, stdout="10\n")
+    provider = Provider([criterion_reply("Identify the printed value.")])
+    submit(edit, stem=new_stem)
+    await run_once(worker(monkeypatch, provider))
+    assert status(edit)["status"] == "done", status(edit)
+    result = current(edit)
+    assert result.reference_answer == {"new_program": "```text\n10\n```", "ambiguous_input": "",
+                                       "teacher_answer": "7"}[edit_kind]
+    if edit_kind == "new_program":
+        presentation = result.source["presentation"]
+        assert presentation["ai_completion_provenance"]["reference_answer"]["source_kind"] == "ai_generated"
+        assert presentation["rubric_draft"]["plan"]["adopted_material"]["reference_answer"] == result.reference_answer
+        runner.assert_awaited_once()
+    else:
+        runner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_teacher_result_receives_only_the_requested_missing_derivation(edit, monkeypatch):
     owner, task, _, _ = edit
     assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,

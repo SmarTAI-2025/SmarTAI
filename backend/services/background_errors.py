@@ -95,6 +95,7 @@ SAFE_BACKGROUND_ERROR_CODES = frozenset({
     "grading_failed",
     "grading_provider_transient",
     "programming_execution_unavailable",
+    "code_output_unavailable",
     "programming_reference_conflict",
     "invalid_programming_test_cases",
     "programming_cases_unavailable",

@@ -36,6 +36,7 @@ from backend.agents.ingest_agent import (
     AICompletionCandidateOutput,
     MaterialImportCandidateOutput,
     generate_missing_question_materials,
+    material_generation_batches,
     parse_material_import_to_candidates,
 )
 from backend.agents.question_preparation_agent import (
@@ -3704,9 +3705,10 @@ async def confirm_ai_completion(
 
 
 async def _generate_ai_completion_candidates(*, problems_data, selected, test_case_count,
-                                             provider, reporter, generation_language):
+                                             provider, reporter, generation_language, operation=None):
     """Retry only rejected targets, retaining independently validated siblings."""
     from copy import deepcopy
+    from backend.services.code_output_answers import CodeOutputUnavailable
     from backend.llm.providers import ProviderRequestError
     from backend.tools.structured_llm import (
         PermanentLLMError, TransientLLMError, llm_attempt_budget,
@@ -3716,21 +3718,33 @@ async def _generate_ai_completion_candidates(*, problems_data, selected, test_ca
     # Share the existing three-attempt generation/format/transport allowance.
     # Required proof audits keep their existing independent bounded allowance.
     with llm_attempt_budget():
-        for attempt in range(3):
+        for attempt, (execution, batch) in enumerate(material_generation_batches(data, pending)):
             if attempt:
-                await reporter._emit_message(f"Retrying {len(pending)} missing material targets; accepted fields are kept.")
+                await reporter._emit_message(f"Preparing {len(batch)} remaining material targets; accepted fields are kept.")
+            # Mixed completion jobs publish atomically. Keep verified output across
+            # worker restarts while the remaining model targets are still pending.
+            receipt = None
+            candidates = []
+            if execution and operation and len(batch) < len(selected):
+                receipt = dict(operation=operation, kind="ai_completion_result", stage="verified-output")
+                previous = _find_auxiliary_result_artifact(**receipt)
+                if previous:
+                    candidates = _read_auxiliary_candidates(previous, AICompletionCandidateOutput)
+            restored_ids = {item.target_id for item in candidates}
+            missing = [t for t in batch if t["target_id"] not in restored_ids]
             try:
-                candidates = await generate_missing_question_materials(
-                    problems_data=data, requested_targets=pending, test_case_count=test_case_count,
-                    provider=provider, reporter=reporter, generation_language=generation_language,
-                    manage_progress_lifecycle=attempt == 0, allow_partial=True, repair_feedback=feedback,
-                )
+                if missing:
+                    candidates.extend(await generate_missing_question_materials(
+                        problems_data=data, requested_targets=missing, test_case_count=test_case_count,
+                        provider=provider, reporter=reporter, generation_language=generation_language,
+                        manage_progress_lifecycle=attempt == 0, allow_partial=True, repair_feedback=feedback,
+                    ))
             except (ValueError, OSError, ProviderRequestError, PermanentLLMError, TransientLLMError):
                 if not accepted:
                     raise
                 break  # A later failed request must not discard accepted independent fields.
             for candidate in candidates:
-                target = next((t for t in pending if t["target_id"] == candidate.target_id), None)
+                target = next((t for t in batch if t["target_id"] == candidate.target_id), None)
                 if target is None or (target["q_id"], target["target"]) != (candidate.q_id, candidate.target):
                     raise ValidationError("The AI returned an unknown completion target.",
                                           code="unknown_ai_completion_target")
@@ -3744,9 +3758,12 @@ async def _generate_ai_completion_candidates(*, problems_data, selected, test_ca
                 accepted.append(candidate)
                 pending.remove(target)
                 feedback.pop(candidate.target_id, None)
-            if not pending:
-                break
+            if receipt and len(candidates) > len(restored_ids):
+                _save_auxiliary_result_artifact(**receipt, payload=[c.model_dump(mode="json") for c in candidates])
     if not accepted:
+        if pending and all(feedback.get(t["target_id"]) == CodeOutputUnavailable.code for t in pending):
+            raise ValidationError("The reference answer could not be verified from the given program.",
+                                  code=CodeOutputUnavailable.code)
         raise ValidationError("No requested materials could be verified.", code="provider_response_invalid")
     return accepted
 
@@ -3774,8 +3791,7 @@ async def _run_ai_completion(
             candidates = await _generate_ai_completion_candidates(
                 problems_data=problems_data, selected=selected,
                 test_case_count=test_case_count, provider=provider,
-                reporter=reporter,
-                generation_language=generation_language,
+                reporter=reporter, generation_language=generation_language, operation=durable_operation,
             )
             result_provider_id = provider.provider_id
             if durable_operation is not None:
@@ -3888,7 +3904,8 @@ async def _run_ai_completion(
 
 
 async def run_durable_ai_completion(operation) -> None:
-    task = task_facade.get_task(task_id=operation.assignment_id, owner_id=operation.owner_id, full=True)
+    task = task_facade.get_task(task_id=operation.assignment_id, owner_id=operation.owner_id, full=True,
+                                _include_code_output=True)
     requested_ids = list((operation.payload or {}).get("target_ids") or [])
     allowed = {item["target_id"]: item for item in _missing_targets(task)}
     selected = [allowed[item] for item in requested_ids if item in allowed]

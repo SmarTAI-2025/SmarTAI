@@ -447,7 +447,8 @@ def list_tasks(*, owner_id: str) -> dict[str, dict]:
     return output
 
 
-def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_rows: bool = False) -> dict:
+def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_rows: bool = False,
+             _include_code_output: bool = False) -> dict:
     assignment = assignment_repository.get_assignment(task_id, actor_id=owner_id)
     try:
         workflow = workflow_repository.get_live_workflow(
@@ -550,6 +551,14 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
                 feedback_language=(workflow.grading_setup or {}).get("feedback_language", "zh"),
             ) for question in questions
         }
+        if _include_code_output:
+            from backend.domain.code_output import code_output_data
+            for question in questions:
+                if descriptor := code_output_data(question):
+                    row = payload["problem_data"][question.q_id]
+                    row["code_output"] = descriptor
+                    if draft := question.source["presentation"].get("rubric_draft"):
+                        row["rubric_draft"] = draft
         payload["student_data"] = {} if incomplete_submissions else student_data
     if full or _include_source_rows:
         payload["submission_sources"] = source_rows
