@@ -756,7 +756,8 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
             "failure_phase": safe_phase,
             "requires_reupload": (
                 outcome is not None and (external_status == "failed" or
-                    (external_status == "manual_review" and outcome.stable_error_code == MULTIPLE_SOURCE_FILES))
+                    (external_status == "manual_review" and outcome.stable_error_code in {
+                        MULTIPLE_SOURCE_FILES, "submission_source_empty"}))
                 and source_requires_reupload(outcome.stable_error_code, outcome.retryable)
             ),
             "retryable": (
@@ -3422,7 +3423,7 @@ def _submission_result_incomplete(result):
     recognition = student.get("recognition") or {}
     coverage = recognition.get("coverage") or {}
     # Fully read native sources can still await the teacher's question association.
-    native = recognition.get("native_source_mapping_version") in (1, 2, 4, NATIVE_SOURCE_MAPPING_VERSION)
+    native = recognition.get("native_source_mapping_version") in (1, 2, 4, 5, NATIVE_SOURCE_MAPPING_VERSION)
     ignored = {"recognition_manual_pending"} if native else set()
     review_ids = recognition.get("model_review_question_ids")
     return bool(any(coverage.get(key) for key in ("failed_pages", "unprocessed_pages", "missing_targets"))
@@ -5460,7 +5461,8 @@ def grading_readiness(
 
 
 _ASSIGNMENT_REVIEW_FLAGS = QUESTION_IDENTIFIER_CONFLICT_FLAGS | {"recognition_matching_advisory", "recognition_matching_review"}
-_FAILED_ANSWER_REVIEW_FLAGS = frozenset({"recognition_failed", "parse_failed", "no_matching_answer", "recognition_manual_pending"})
+_FAILED_ANSWER_REVIEW_FLAGS = frozenset({"recognition_failed", "parse_failed", "no_matching_answer",
+                                       "recognition_manual_pending", "submission_source_empty"})
 
 
 def _answer_recognition_failures(flags):

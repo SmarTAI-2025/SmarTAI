@@ -25,6 +25,10 @@ class MemberOwner:
     student_id: str
     name: str
 
+    @property
+    def identity_key(self):
+        return self.student_id.casefold(), self.name.casefold()
+
 
 async def archive_code_paths(sources, problems):
     """Use the normal native-source boundary for code supplied as TXT/Markdown."""
@@ -103,12 +107,14 @@ def archive_layout(paths, code_paths, roster, *, programming, problems=None):
         if filename in code_paths and filename in owners:
             by_student[owners[filename].student_id.casefold()].append(filename)
 
-    attachment_owners = {owners[name] for names in by_student.values() for name in names
+    attachment_owners = {owners[name].identity_key for names in by_student.values() for name in names
                          if filename_question_id(name, problems or {})}
     for filename in standalone_documents:
         hints = identities(PurePosixPath(filename).stem)
-        if len(hints) == 1 and hints <= attachment_owners:
-            owners[filename] = next(iter(hints))
+        if len(hints) == 1:
+            owner, = hints
+            if owner.identity_key in attachment_owners:
+                owners[filename] = owner
 
     blocked = set()
     for names in by_student.values():
@@ -191,7 +197,7 @@ async def document_question_scopes(members, problems, roster):
     owners, _, blocked = archive_layout(paths, codes, roster, programming=True, problems=problems)
     groups = defaultdict(list)
     for path, owner in owners.items():
-        groups[owner].append(path)
+        groups[owner.identity_key].append(path)
     scopes = {}
     for files in groups.values():
         documents = [path for path in files if path not in codes]

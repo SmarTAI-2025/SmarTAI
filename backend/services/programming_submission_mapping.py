@@ -16,8 +16,9 @@ from backend.models import is_programming_question_type
 from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES
 from backend.services.programming_test_contract import required_function_names
 from backend.services.question_matching import question_number_candidates
+from backend.services.submission_identity import FILENAME_STUDENT_ID
 
-NATIVE_SOURCE_MAPPING_VERSION = 5
+NATIVE_SOURCE_MAPPING_VERSION = 6
 PYTHON_FLAG = "programming_source_language:python"
 C_FAMILY_FLAG = "programming_source_language:c_family"
 NATIVE_LANGUAGES = {"programming_source_language:c": "c", "programming_source_language:cpp": "cpp"}
@@ -48,6 +49,12 @@ def filename_question_id(filename, problems):
         return None
     stem = PurePath(filename).stem
     labels = list(_FILE_QUESTION.finditer(stem))
+    # Q2_Alice_Q3 has an ID/name prefix. Adjacent labels (Q2_Q3)
+    # still give two possible question numbers.
+    if (len(labels) == 2 and labels[0].start() == 0
+            and FILENAME_STUDENT_ID.fullmatch(labels[0].group())
+            and stem[labels[0].end():labels[1].start()].strip("_ -")):
+        labels = labels[1:]
     if len(labels) == 1 and labels[0].end() == len(stem):
         candidates = question_number_candidates(labels[0][1] or labels[0][2], problems)
         if len(candidates) == 1 and is_programming_question_type(problems[candidates[0]].get("type")):

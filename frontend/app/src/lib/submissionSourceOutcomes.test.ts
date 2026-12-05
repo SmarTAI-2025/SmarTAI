@@ -25,6 +25,12 @@ function source(overrides: Partial<SubmissionSourceOutcome>): SubmissionSourceOu
 }
 
 describe("submission source reason copy", () => {
+  it("keeps the empty-file reason visible during manual review", () => {
+    const empty = source({ status: "manual_review", reason_code: "submission_source_empty", size_bytes: 0 });
+    expect(getSubmissionSourceReasonCopy(empty, "zh-CN").title).toBe("文件为空，待补交");
+    expect(getSubmissionSourceReasonCopy(empty, "en-US").title).toContain("replacement");
+  });
+
   it.each(["zh-CN", "en-US"] as const)("shows how to retry a pixel-limit failure without splitting the submission (%s)", locale => {
     const copy = getSubmissionSourceReasonCopy(source({ reason_code: "image_pixel_limit_exceeded", retryable: false }), locale);
     expect(copy.title).toBe(locale === "zh-CN" ? "图片尺寸超过上限" : "Image dimensions exceed the limit");

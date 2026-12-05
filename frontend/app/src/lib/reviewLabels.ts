@@ -67,6 +67,7 @@ export function formatSubmissionFlag(flag: string, locale: string): string {
     ocr_only_structure_requires_teacher_review: ["题号匹配需教师核对", "Question matching needs teacher review"],
     recognition_failed: ["识别失败，请修正", "Recognition failed; correct"],
     recognition_manual_pending: ["等待人工补齐", "Awaiting manual completion"],
+    submission_source_empty: ["源码文件为空，待补交。", "The source file is empty. A replacement is needed."],
     recognition_metadata_review: ["识别元信息待核对确认", "Confirm the recognition metadata"],
     recognition_paused: ["作答识别已暂停，可继续识别或人工补齐。", "Answer recognition is paused. Resume recognition or complete it manually."],
     recognition_incomplete: ["作答识别不完整，请对照原文件补齐。", "The answer transcription is incomplete. Check the original and complete it."],

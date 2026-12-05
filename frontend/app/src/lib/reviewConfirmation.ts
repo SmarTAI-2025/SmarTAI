@@ -399,9 +399,9 @@ export function answerReviewNotes(answer: StudentAnswerInfo | undefined, locale:
     && !flag.startsWith("recognition_confidence:") && !flag.startsWith("answer_recognition_confidence:")
     && !flag.startsWith("recognition_failed_pages:") && !flag.startsWith("recognition_unprocessed_pages:")
     && !((metadataOnly || matchingOnly) && ["recognition_failed", "recognition_manual_pending"].includes(flag)));
-  const required = new Set(["answer_assignment_conflict", "recognition_matching_review", "recognition_failed", "parse_failed", "no_matching_answer", "recognition_manual_pending", "recognition_paused", "recognition_incomplete"]);
+  const required = new Set(["answer_assignment_conflict", "recognition_matching_review", "recognition_failed", "parse_failed", "no_matching_answer", "recognition_manual_pending", "recognition_paused", "recognition_incomplete", "submission_source_empty"]);
   const specificFailure = flags.some(flag => flag.startsWith("recognition_invalid_fields:")
-    || ["no_matching_answer", "parse_failed", "recognition_matching_review", "answer_assignment_conflict", "recognition_paused", "recognition_incomplete"].includes(flag));
+    || ["no_matching_answer", "parse_failed", "recognition_matching_review", "answer_assignment_conflict", "recognition_paused", "recognition_incomplete", "submission_source_empty"].includes(flag));
   const blankRecognitionFailure = !answer.content?.trim() && !specificFailure
     && flags.some(flag => ["recognition_failed", "recognition_manual_pending"].includes(flag));
   const pageFailure = answerReviewNextBlocked(answer) && (blankRecognitionFailure || flags.includes("recognition_incomplete"));
@@ -423,7 +423,7 @@ export function answerReviewNotes(answer: StudentAnswerInfo | undefined, locale:
     label: flag === "recognition_incomplete" ? incompleteSubmissionLabel(answer, locale, compact) : formatSubmissionFlag(flag, locale),
     severity: required.has(flag) || flag.startsWith("recognition_invalid_fields:") ? "blocking" as const : "advisory" as const,
   }));
-  if (pageFailure) notes.unshift({ severity: "blocking", label: incompleteSubmissionLabel(answer, locale, compact) });
+  if (pageFailure && !flags.includes("submission_source_empty")) notes.unshift({ severity: "blocking", label: incompleteSubmissionLabel(answer, locale, compact) });
   if (unclear || lowConfidence) {
     notes.unshift({ severity: "advisory", label: unclear ? unclearAnswerLabel(locale, lowConfidence ? confidence : undefined)
       : locale === "zh-CN" ? `作答识别置信度较低（${confidence}），建议对照原文件核对。`
