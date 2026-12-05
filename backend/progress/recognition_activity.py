@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from weakref import WeakKeyDictionary
 
@@ -236,10 +236,27 @@ async def capture(reporter, event):
         await observer.capture(reporter, event)
 
 
+_provider_listener = ContextVar("provider_state_listener", default=None)
+
+
+@contextmanager
+def observe_provider_states(listener):
+    token = _provider_listener.set(listener)
+    try:
+        yield
+    finally:
+        _provider_listener.reset(token)
+
+
 async def report_provider_state(provider, state, **details):
     """Share existing observation points without changing the call/retry path."""
     from backend.progress.grading_activity import report_provider_state as grading_state
     await grading_state(provider, state, **details)
+    if listener := _provider_listener.get():
+        try:
+            await listener(state)
+        except Exception:
+            logger.warning("Provider progress could not be saved", exc_info=False)
     if (observer := _current.get()) is not None:
         try:
             await observer.transition(state, **details)

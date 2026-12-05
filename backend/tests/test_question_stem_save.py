@@ -95,6 +95,8 @@ async def test_saves_all_fields_once_after_duplicate_and_reloaded_status(edit, m
 
     class SlowProvider(Provider):
         async def ainvoke(self, messages):
+            from backend.progress.recognition_activity import report_provider_state
+            await report_provider_state(self, "queued")
             began.set()
             await release.wait()
             return await super().ainvoke(messages)
@@ -107,6 +109,9 @@ async def test_saves_all_fields_once_after_duplicate_and_reloaded_status(edit, m
     assert submit(edit)["id"] == receipt["id"]
     assert await running.poll_once() == 1
     await asyncio.wait_for(began.wait(), 5)
+    pending = status(edit)
+    assert (pending["model_state"], pending["model_calls"]) == ("queued", 1)
+    assert pending["elapsed_seconds"] >= 0
     assert status(edit)["status"] == "running"
     assert current(edit) == original
     assert submit(edit)["id"] == receipt["id"]
@@ -380,3 +385,56 @@ async def test_worker_reclaims_interrupted_edit_once_without_manual_retry(edit, 
     assert status(edit)["id"] == receipt["id"]
     assert await second.poll_once() == 0
     assert status(edit)["status"] == "done" and len(provider.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_existing_generated_ranking_edit_publishes_without_a_model(edit, monkeypatch):
+    from backend.tests.rubric_fixtures import _reviewed_source
+
+    owner, task, _, _ = edit
+    old = r"按增长率由小至大的顺序排列下列各函数：$$n,\quad n^{3/2},$$ $$n/\log_2 n,\quad n\log_2 n.$$"
+    new = old.replace(r"n/\log_2 n", r"n/\log_n 2")
+    provenance = current(edit).source["presentation"]["ai_completion_provenance"]
+    source = _reviewed_source(stem=old, criterion="Correct method and result", question_type="推理题",
+                              reference_answer="old ordering", ai_completion_provenance=provenance)
+    source["presentation"]["ai_completion_provenance"] = provenance
+    assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,
+        type="推理题", stem=old, reference_answer="old ordering", criterion="Correct method and result", source=source)
+    provider = Provider([])
+    submit(edit, stem=new)
+    await run_once(worker(monkeypatch, provider))
+    assert status(edit)["status"] == "done" and not provider.calls
+    row = current(edit)
+    plan = saved_draft(problem_from_question(row)).plan
+    tie = r"n/\log_n 2 \asymp n\log_2 n"
+    assert row.stem == new and tie in row.reference_answer
+    assert row.criterion == plan.effective_criterion and tie in row.criterion
+    assert plan.adopted_material.reference_answer == row.reference_answer
+    assert plan.adopted_material.stem == new and row.source["presentation"]["review_status"] == "edited"
+    assert sum(step.total_pts for step in plan.part_rubric.parts[0].steps) == row.max_score
+
+
+def test_ranking_materials_defer_teacher_policy_and_unsupported_inputs():
+    from backend.services.growth_order import edited_order_materials
+    from backend.services.rubric_drafts import RubricDraft
+    from backend.tests.rubric_fixtures import _reviewed_source
+
+    stem = r"Rank the following functions by increasing asymptotic growth: $n, n^2, 2^n$."
+    source = _reviewed_source(stem=stem, question_type="推理题",
+                              ai_completion_provenance={"criterion": {"source_kind": "ai_generated"}})
+    prior = RubricDraft.model_validate(source["presentation"]["rubric_draft"])
+    row = dict(stem=stem, q_id="q1", number="1", type="推理题", max_score=2.5, question_structure={})
+    answer, criterion, draft = edited_order_materials(row, prior, "en")
+    assert "slower growth" in answer and "Correctly compare" in criterion
+    assert sum(s.total_pts for s in draft.plan.part_rubric.parts[0].steps) == 2.5
+    for change in ({"criterion": "Only award credit for a proof"}, {"reference_answer": "Teacher solution"},
+                   {"alternative_rules": {"p1": {}}}, {"teacher_subpart_points": {"a": 2.5}},
+                   {"question_structure": {"subparts": [{"label": "a"}]}},
+                   {"stem": stem.replace("n^2", "f(n)")}, {"stem": stem.replace("Rank", "Prove and rank")},
+                   {"stem": stem.replace("n^2", "n^23")}, {"stem": stem.replace("n^2", r"n^{2\,3}")}, {"type": "计算题"}):
+        assert edited_order_materials({**row, **change}, prior, "en") is None
+
+    tied, _, tiny = edited_order_materials({**row, "stem": stem.replace("n, n^2, 2^n", "3, 2, n"),
+                                            "max_score": 0.01}, prior, "en")
+    assert r"3 \asymp 2 \prec n" in tied
+    assert [s.total_pts for s in tiny.plan.part_rubric.parts[0].steps] == [0.01]

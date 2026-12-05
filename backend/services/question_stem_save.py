@@ -3,10 +3,12 @@ from functools import cache
 from hashlib import sha256
 import json
 import logging
+import time
 
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
+from backend.agents.ingest_agent import AICompletionCandidateOutput
 from backend.agents.question_preparation_agent import generate_major_question_materials
 from backend.db import assignment_repository, workflow_repository
 from backend.db.execution_admission import QUESTION_STEM_SAVE_OPERATION
@@ -15,9 +17,11 @@ from backend.domain.code_output import code_output_data
 from backend.domain.errors import DomainError, InvalidTransition, NotFound, ValidationError
 from backend.domain.question_types import require_question_type
 from backend.models import is_programming_question_type
+from backend.progress.recognition_activity import observe_provider_states
 from backend.progress.tracker import ProgressReporter
 from backend.services import task_facade
 from backend.services.background_errors import classify_background_error
+from backend.services.growth_order import edited_order_materials
 from backend.services.math_grading_context import problem_from_question, uses_math_grading
 from backend.services.part_rubric import render_parts
 from backend.services.proof_rubric import ProofRubricUnverified
@@ -29,7 +33,7 @@ from backend.services.question_structure import build_major_question_structure
 from backend.services.rubric_drafts import RubricDraft, edit_alternatives, retarget_draft, saved_draft
 from backend.services.stage_provider_routing import baidu_ocr_credential_id, resolve_stage_provider_route
 from backend.services.workflow_worker import LeasedOperation
-from backend.tools.structured_llm import llm_attempt_budget
+from backend.tools.structured_llm import capture_structured_rejections, llm_attempt_budget
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +46,12 @@ def _result(row) -> dict:
         "workflow_revision": (row.terminal_summary or {}).get("workflow_revision"),
         "error_code": row.error_code,
     }
+    if row.status in {"pending", "running"}:
+        result["elapsed_seconds"] = max(0, int(time.time() - row.created_at))
+        result["model_calls"] = (row.checkpoint or {}).get("edit_model_calls", 0)
+        progress = row.progress or {}
+        if progress.get("call") == result["model_calls"]:
+            result["model_state"] = progress.get("state")
     if row.status != "done":
         result[field] = row.payload[field]
         result["expected_workflow_revision"] = row.payload["expected_workflow_revision"]
@@ -169,12 +179,22 @@ class _LeasedEditProvider:
 
     async def ainvoke(self, messages, **kwargs):
         operation = self.operation
-        if not operation.checkpoint_data.get("edit_model_started"):
-            await operation.checkpoint(
-                stage="generating_question_edit",
-                checkpoint={**operation.checkpoint_data, "edit_model_started": True},
-            )
-        return await self.provider.ainvoke(messages, **kwargs)
+        checkpoint = operation.checkpoint_data
+        call = checkpoint.get("edit_model_calls", 0) + 1
+        await operation.checkpoint(stage="generating_question_edit", checkpoint={
+            **checkpoint, "edit_model_started": True, "edit_model_calls": call,
+        })
+
+        async def report_state(state):
+            if call != operation.checkpoint_data.get("edit_model_calls"):
+                return  # An older concurrent request cannot replace the current status.
+            progress = {"state": state, "call": call}
+            if state in {"queued", "responding", "processing", "retrying"} and operation.progress != progress:
+                await operation.update_progress(progress)
+                logger.info("Question edit %s call %s: %s", operation.operation_id, call, state)
+
+        with observe_provider_states(report_state):
+            return await self.provider.ainvoke(messages, **kwargs)
 
 
 def provider_for_edit(workflow, owner_id, operation=None):
@@ -343,13 +363,23 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
         elif check_type and original_answer and "reference_answer" in fields:
             generation_source = {**generation_source, "supplement_for_type": True}
         targets = [{"target_id": f"{q_id}:{field}", "target": field, "q_id": q_id} for field in fields]
+        rejected = []
         try:
-            with llm_attempt_budget():
-                candidates = await generate_major_question_materials(
-                    problems_data={q_id: generation_source}, requested_targets=targets, test_case_count=1,
-                    provider=get_provider(), reporter=reporter, generation_language=language,
-                    repair_reviewed_rubric=True,
-                )
+            verified = None
+            if edited == {"stem"} and fields == ["reference_answer", "criterion"]:
+                verified = edited_order_materials({**generation_source, "q_id": q_id}, prior, language)
+            if verified:
+                answer, criterion, draft = verified
+                candidates = [AICompletionCandidateOutput(**targets[0], text_value=answer),
+                              AICompletionCandidateOutput(**targets[1], text_value=criterion,
+                                                          rubric_draft=draft.model_dump(mode="json"))]
+            else:
+                with llm_attempt_budget(), capture_structured_rejections(rejected):
+                    candidates = await generate_major_question_materials(
+                        problems_data={q_id: generation_source}, requested_targets=targets, test_case_count=1,
+                        provider=get_provider(), reporter=reporter, generation_language=language,
+                        repair_reviewed_rubric=True,
+                    )
             values = {item.target: item for item in candidates}
             result["regenerated_fields"] = [*result.get("regenerated_fields", ()), *values]
             if "reference_answer" in values:
@@ -389,8 +419,12 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
                                   code=classify_background_error(exc, "provider_response_invalid")) from exc
         except Exception as exc:
             code = classify_background_error(exc, "provider_response_invalid")
-            logger.warning("Question edit material validation failed (%s, %s)", type(exc).__name__, code)
+            logger.warning("Question edit %s material validation failed (%s, %s)",
+                           getattr(reporter, "job_id", q_id), type(exc).__name__, code)
             raise ValidationError("The updated question materials could not be validated.", code=code) from exc
+        finally:
+            if rejected:
+                logger.info("Question edit %s rejected structured outputs: %s", getattr(reporter, "job_id", q_id), rejected)
     if fields or provenance != before["ai_completion_provenance"]:
         result["ai_completion_provenance"] = provenance
     if supplements != before.get("teacher_material_supplements", {}):

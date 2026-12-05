@@ -180,3 +180,72 @@ def ordered_growth_classes(stem):
     for key, term in zip(keys, terms):
         groups.setdefault(key, []).append(term)
     return [groups[key] for key in sorted(groups)]
+
+
+def edited_order_materials(source, prior, language):
+    """Derive the answer and disjoint scoring comparisons for a pure ranking edit."""
+    from backend.services.rubric_drafts import RubricDefinition, generated_rubric
+
+    # Only replace an existing generated, single-part ranking. The regular edit
+    # path interprets teacher material, mixed questions and special policies.
+    if (source["type"] != "推理题" or source.get("reference_answer") or source.get("criterion")
+            or source.get("alternative_rules") or source.get("teacher_subpart_points")
+            or source.get("code_output") or source["question_structure"].get("subparts")):
+        return None
+    rules = prior.plan.part_rubric if prior else None
+    if (not rules or rules.rubric_origin != "ai" or rules.teacher_rubric or len(rules.parts) != 1
+            or rules.parts[0].origin_overrides or prior.plan.binary_policy or not prior.plan.allow_partial_credit
+            or not ordered_growth_classes(rules.stem)):
+        return None
+    groups = ordered_growth_classes(source["stem"])
+    terms = [term for group in groups for term in group]
+    # Unbraced multi-token scripts are ambiguous in TeX. Keep the existing
+    # model-assisted interpretation for these and for repeated source terms.
+    if (not groups or len(set(terms)) != len(terms)
+            or any(re.search(r"[_^]\d(?:\d|\.)|\d\s*\\(?:quad\b|[,;!])\s*\d", term) for term in terms)):
+        return None
+    relations = [r" \asymp " if i else r" \prec " for group in groups for i in range(len(group))][1:]
+
+    def chain(start, end):
+        return terms[start] + "".join(relations[i] + terms[i + 1] for i in range(start, end))
+
+    zh = language == "zh"
+    legend = (r"$\prec$ 表示增长更慢，$\asymp$ 表示同阶；同阶项可互换。" if zh else
+              r"$\prec$ means slower growth and $\asymp$ means the same growth rate. Tied terms may be interchanged.")
+    reference = "$$\n" + chain(0, len(relations)) + "\n$$\n\n" + legend
+    if any("log_n" in _normalize(term) for term in terms):
+        identity = r"$n/\log_n a = n\log_a n$"
+        reference += (f" 由换底公式，{identity}。" if zh else f" By change of base, {identity}.")
+
+    maximum = Fraction(str(source["max_score"]))
+    cents = maximum * 100
+    if cents.denominator != 1 or cents < 1:
+        return None
+    # Fund each adjacent comparison once. Prefer equal groups with exact
+    # budgets; for uneven groups round cumulative shares to preserve the sum.
+    edges = len(relations)
+    limit = min(8, edges, max(1, int(maximum)))
+    count = next((n for n in range(limit, 1, -1) if edges % n == 0 and cents % n == 0), limit)
+    steps = []
+    start = paid = 0
+    instruction = "正确判断以下相邻项的增长率关系：" if zh else "Correctly compare these adjacent growth rates: "
+    for i in range(1, count + 1):
+        end = i * edges // count
+        cumulative = round(cents * end / edges)
+        steps.append({"id": f"s{i}", "criterion": f"{instruction}${chain(start, end)}$",
+                      "total_pts": (cumulative - paid) / 100})
+        start, paid = end, cumulative
+    part = rules.parts[0]
+    try:
+        definition = RubricDefinition(part_rubric={
+            "id": source["q_id"], "label": source["number"], "stem": source["stem"],
+            "total_pts": float(maximum), "nonblank_floor": rules.nonblank_floor,
+            "parts": [{"id": part.id, "label": None, "total_pts": float(maximum), "steps": steps,
+                       "alternative": part.alternative}],
+        })
+        criterion, draft = generated_rubric({**source, "reference_answer": reference}, definition, language=language)
+    except ValueError:
+        # Historical scoring policies that cannot bind here still go through
+        # the normal generator and all of its publication checks.
+        return None
+    return reference, criterion, draft

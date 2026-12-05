@@ -8,7 +8,7 @@ import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { questionReviewConfirmed, questionReviewIssues, questionReviewNotes, questionReviewBlocked, questionReviewNextBlocked, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { focusReviewLocation, ReviewConfirmButton, ReviewSaveButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
-import { linkedSaveLocations, questionSaveAnchor, questionSaveLocation, type QuestionSaveField } from "@/lib/questionSaveLocation";
+import { questionSaveProgress, linkedSaveLocations, questionSaveAnchor, questionSaveLocation, type QuestionSaveField } from "@/lib/questionSaveLocation";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { objectDraftCodec, type DraftCodec } from "@/lib/pageDraftStore";
 import { QUESTION_TYPES, hasQuestionType, questionTypeLabel, testCaseLabel } from "@/lib/reviewLabels";
@@ -861,6 +861,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   const leave = useDraftLeave();
   const updatingStem = submittingStem || stemSave?.status === "pending" || stemSave?.status === "running";
   const awaitingRefresh = stemSave?.awaitingRefresh;
+  const progressLabel = questionSaveProgress(stemSave, locale);
   const showingPreview = updatingStem || awaitingRefresh;
   const displayValue = showingPreview
     ? (submittingStem ? submittedStem.current : stemSave?.[stemSave.field ?? "stem"])
@@ -914,13 +915,13 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
           {editing ? tx(locale, "取消", "Cancel") : tx(locale, "修改", "Edit")}
         </button> : null}
       </div>
-      {showingPreview ? <p role="status" className="mt-3 text-sm text-primary">
+      {showingPreview ? <><p role="status" className="mt-3 text-sm text-primary">
         {submittingStem ? tx(locale, "正在提交修改…", "Submitting changes…")
           : awaitingRefresh ? tx(locale, "修改已保存，正在读取新版资料…", "Changes saved. Loading the updated materials…")
           : field === "stem" ? tx(locale, "新题目已提交，正在更新标答和评分标准…", "Revised question submitted. Updating the reference answer and scoring rubric…")
           : field === "type" ? tx(locale, "新题型已提交，正在检查标答和评分标准，按需更新…", "Question type submitted. Checking the reference answer and rubric and updating them where needed…")
           : tx(locale, "修改已提交，正在核对关联材料…", "Changes submitted. Checking related materials…")}
-      </p> : null}
+      </p>{progressLabel && <p className="mt-1 text-xs text-muted-foreground">{progressLabel}</p>}</> : null}
       {failedStem !== undefined && !updatingStem && !editing && !readOnly ? <div role="alert" className="mt-3 text-sm text-danger">
         <p>{tx(locale, "更新失败，当前显示上次保存的版本。", "Update failed. The last saved version is shown.")} {questionSaveErrorCode(stemSave?.error_code, locale)}</p>
         <button type="button" disabled={saving} className="mt-1 rounded text-primary underline disabled:opacity-45" onClick={() => {

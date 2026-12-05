@@ -51,7 +51,8 @@ for (const width of [1280, 390]) {
           ...(submissions ? { retry_of: "first-save" } : {}),
         });
         operation = { id: submissions++ ? "second-save" : "first-save", q_id: "q1", status: "running",
-          workflow_revision: null, error_code: null, stem: newStem };
+          workflow_revision: null, error_code: null, stem: newStem, model_state: "queued",
+          model_calls: 1, elapsed_seconds: 521 };
         // The durable operation already exists when the browser loses the response.
         if (width === 1280 && submissions === 1) return route.abort("connectionreset");
         return json(operation, 202);
@@ -83,6 +84,9 @@ for (const width of [1280, 390]) {
     await expect(updating).toBeVisible();
     await expect(card.getByText("请稍后重试保存。")).toHaveCount(0);
     await page.reload();
+    await expect(card.getByText(/等待模型调用名额 · 第 1 次模型调用 · 已用 8 分 41 秒/)).toBeVisible();
+    operation = { ...operation!, model_calls: 2, model_state: "responding", elapsed_seconds: 530 };
+    await expect(card.getByText(/等待模型返回 · 第 2 次模型调用/)).toBeVisible();
     await expect(updating).toBeVisible();
     await expect(card.getByText(newStem, { exact: true })).toBeVisible();
     await expect(card.getByText(oldStem, { exact: true })).toHaveCount(0);
@@ -99,6 +103,7 @@ for (const width of [1280, 390]) {
     else await next.press("Enter");
     const location = dialog.getByRole("link", { name: /第 1 题 · 题干 · 正在保存并核对标答和评分标准/ });
     await expect(location).toHaveAttribute("href", path + "/questions/q1/content#question-save-q1-stem");
+    await expect(location).toContainText("等待模型返回 · 第 2 次模型调用");
     await page.screenshot({ path: testInfo.outputPath("next-step-during-save.png") });
     if (width === 390) await location.tap();
     else await dialog.getByRole("button", { name: "查看处理位置" }).press("Enter");

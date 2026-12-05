@@ -79,6 +79,9 @@ export interface QuestionStemSave {
   id: string;
   q_id: string;
   status: "pending" | "running" | "done" | "error";
+  elapsed_seconds?: number;
+  model_calls?: number;
+  model_state?: "queued" | "responding" | "processing" | "retrying" | null;
   workflow_revision: number | null;
   error_code: string | null;
   stem?: string;

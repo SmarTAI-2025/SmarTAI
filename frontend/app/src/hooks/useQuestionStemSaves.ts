@@ -68,7 +68,7 @@ export function useQuestionStemSaves(taskId: string, revision: number | undefine
   });
   const pending: PendingQuestionSave[] = (saves.data ?? []).filter(row =>
     inProgress(row) || (row.workflow_revision ?? 0) > (revision ?? 0)
-  ).map(row => ({ qId: row.q_id, field: row.field ?? "stem", readingSaved: row.status === "done" }));
+  ).map(row => ({ qId: row.q_id, field: row.field ?? "stem", readingSaved: row.status === "done", receipt: row }));
   if (submit.isPending && !pending.some(row => row.qId === submit.variables.qId && row.field === submit.variables.field)) {
     pending.push({ qId: submit.variables.qId, field: submit.variables.field });
   }
