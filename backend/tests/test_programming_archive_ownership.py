@@ -233,6 +233,16 @@ def test_same_question_or_unknown_label_does_not_separate_a_project():
         assert blocked == set(paths)
 
 
+def test_question_shaped_student_id_is_not_a_question_label():
+    from backend.services.programming_submission_mapping import filename_question_id
+    from backend.services.submission_archive_ownership import archive_layout
+    problems = {"input": {"type": "programming", "number": "4"}}
+    path = "Q4_Alice.py"
+    owners, _, _ = archive_layout([path], {path}, [], programming=True, problems=problems)
+    assert owners[path].student_id == "Q4"
+    assert filename_question_id(path, problems) is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("folder", "restart"), [(True, False), (False, True)])
 async def test_written_answers_and_numbered_files_share_one_review_row(monkeypatch, folder, restart):

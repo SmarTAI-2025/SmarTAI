@@ -32,14 +32,23 @@ _FILE_QUESTION = re.compile(r"(?:^|[_\s-])(?:q(?:uestion)?\s*(\d+(?:\.\d+)*)|第
 
 
 def without_question_label(stem):
-    return _FILE_QUESTION.sub("", stem).strip("_ -")
+    labels = list(_FILE_QUESTION.finditer(stem))
+    # A leading Q4 in Q4_Alice may be a student ID. Only remove trailing
+    # question labels from the identity (including a bare Q4 filename).
+    end = len(stem)
+    for label in reversed(labels):
+        if label.end() != end:
+            break
+        end = label.start()
+    return stem[:end].strip("_ -")
 
 
 def filename_question_id(filename, problems):
     if not is_source_file(filename):
         return None
-    labels = list(_FILE_QUESTION.finditer(PurePath(filename).stem))
-    if len(labels) == 1:
+    stem = PurePath(filename).stem
+    labels = list(_FILE_QUESTION.finditer(stem))
+    if len(labels) == 1 and labels[0].end() == len(stem):
         candidates = question_number_candidates(labels[0][1] or labels[0][2], problems)
         if len(candidates) == 1 and is_programming_question_type(problems[candidates[0]].get("type")):
             return candidates[0]
