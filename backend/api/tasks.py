@@ -385,6 +385,7 @@ def get_source_file_content(
     task_id: str,
     file_id: str,
     current: User = Depends(require_teacher),
+    as_text: bool = False,
 ):
     try:
         source = source_file_service.read_source_file_content(
@@ -392,13 +393,14 @@ def get_source_file_content(
             file_id=file_id,
             owner_id=current.id,
             storage=get_storage(),
+            as_text=as_text,
         )
     except DomainError as exc:
         return domain_error_response(exc)
     return Response(
         content=source.content,
-        media_type=source.mime_type,
         headers={
+            "Content-Type": source.mime_type,
             "Content-Disposition": (
                 "inline; filename*=UTF-8''"
                 f"{quote(source.display_name, safe='')}"

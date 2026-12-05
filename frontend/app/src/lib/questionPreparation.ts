@@ -177,7 +177,7 @@ function compareRows(
   return NUMBER_COLLATOR.compare(left.label, right.label);
 }
 
-export function isProgrammingProblem(problem: ProblemInfo): boolean {
+export function isProgrammingProblem(problem: Pick<ProblemInfo, "type" | "stem">): boolean {
   const type = problem.type?.trim().toLocaleLowerCase() ?? "";
   if (type) {
     return ["编程题", "程序题", "代码题", "programming", "programming problem", "coding", "coding problem"].includes(type);

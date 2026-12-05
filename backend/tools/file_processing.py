@@ -151,12 +151,9 @@ def _looks_like_text(data: bytes) -> bool:
     if b"\x00" in data:
         return False
     try:
-        text = data.decode("utf-8")
+        text = decode_plain_text(data)
     except UnicodeDecodeError:
-        try:
-            text = data.decode("gbk")
-        except UnicodeDecodeError:
-            return False
+        return False
     return all(character in "\t\n\r" or ord(character) >= 32 for character in text)
 
 
@@ -398,18 +395,18 @@ async def validate_submission_upload(content: bytes, filename: str, content_type
     await validate_upload_content(content, filename, content_type=content_type, purpose="submissions")
 
 
-async def decode_text_bytes(text_bytes: bytes) -> str:
-    """Try UTF-8 then GBK; raise 400 if both fail."""
+def decode_plain_text(text_bytes: bytes) -> str:
     try:
         return text_bytes.decode("utf-8")
     except UnicodeDecodeError:
-        try:
-            return text_bytes.decode("gbk")
-        except UnicodeDecodeError:
-            raise HTTPException(
-                status_code=400,
-                detail={"code": "source_decode_failed"},
-            )
+        return text_bytes.decode("gbk")
+
+
+async def decode_text_bytes(text_bytes: bytes) -> str:
+    try:
+        return decode_plain_text(text_bytes)
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail={"code": "source_decode_failed"})
 
 
 async def _extract_pdf_payload(

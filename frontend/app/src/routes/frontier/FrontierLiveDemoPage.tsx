@@ -44,6 +44,7 @@ import { SmarTAIAppMark, SmarTAIWordmark } from "@/components/brand/SmarTAIBrand
 import { Button } from "@/components/ui/Button";
 import { FrontierExitLink } from "@/components/auth/FrontierExitLink";
 import { InlineNotice } from "@/components/ui/InlineNotice";
+import { StudentAnswerContent } from "@/components/tasks/StudentAnswerContent";
 import { MarkdownMath } from "@/components/ui/MarkdownMath";
 import { SyntaxHighlightedCode } from "@/components/ui/SyntaxHighlightedCode";
 import { PdfDocumentPreview } from "@/components/tasks/PdfDocumentPreview";
@@ -748,7 +749,7 @@ export function FrontierLiveDemoPage() {
   );
 }
 
-function SubmissionRecognitionReview({ task, locale, busy, blocked, canStart, onContinue }: { task: Pick<Task, "task_id" | "student_data">; locale: Locale; busy: boolean; blocked: boolean; canStart: boolean; onContinue: () => void }) {
+function SubmissionRecognitionReview({ task, locale, busy, blocked, canStart, onContinue }: { task: Pick<Task, "task_id" | "student_data" | "problem_data">; locale: Locale; busy: boolean; blocked: boolean; canStart: boolean; onContinue: () => void }) {
   const students = Object.values(task.student_data);
   return (
     <section aria-labelledby="demo-submission-review-title">
@@ -783,7 +784,7 @@ function SubmissionRecognitionReview({ task, locale, busy, blocked, canStart, on
                     <span className="text-[11px] font-bold text-primary">{studentAnswerLabel(answer)}</span>
                     {answerReviewNextBlocked(answer) ? <span className="text-[10px] font-medium text-warning">{answerReviewQueueReason(answer, locale, "blocking")}</span> : null}
                   </div>
-                  <MarkdownMath className="mt-1 max-h-28 overflow-auto text-[11px] leading-5 text-foreground">{answer.content}</MarkdownMath>
+                  <StudentAnswerContent answer={answer} question={task.problem_data[answer.q_id]} className="mt-1 max-h-28 overflow-auto text-[11px] leading-5 text-foreground" />
                 </div>
               ))}
             </div>

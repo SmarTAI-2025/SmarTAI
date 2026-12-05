@@ -91,7 +91,7 @@ describe("OriginalFilePreviewPanel", () => {
     );
 
     expect(screen.getByRole("button", { name: "查看原文件" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "当前只支持 PDF 和常见图片格式。" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "此文件格式暂时无法预览。" })).toBeInTheDocument();
   });
 
   it("keeps automatic cleanup lifecycle states non-actionable", () => {

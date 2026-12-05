@@ -45,6 +45,7 @@ import { OriginalFilePreviewTrigger } from "@/components/tasks/OriginalFilePrevi
 import { SourceComparisonWorkspace } from "@/components/tasks/SourceComparisonWorkspace";
 import { problemLabel } from "@/components/tasks/resultsModel";
 import { Button } from "@/components/ui/Button";
+import { StudentAnswerContent } from "@/components/tasks/StudentAnswerContent";
 import { MarkdownMath } from "@/components/ui/MarkdownMath";
 import { useSourcePreview } from "@/hooks/useSourcePreview";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -165,6 +166,8 @@ function StudentAnswerReviewForm() {
   };
   const [selectedSource, setSelectedSource] = useState<{ student: string; source: string } | null>(null);
   const sourceChoices = student?.source_choices ?? [];
+  const sourceNames = sourceChoices.map(choice => choice.filename.split("/").pop() || choice.filename);
+  const sourceCount = sourceChoices.length || (student?.source_filename ? 1 : 0);
   const sourceScope = `${taskId}:${studentId}`;
   const selectedSourceChoice = sourceChoices.find((choice) => selectedSource?.student === sourceScope
     && selectedSource.source === choice.source_id) ?? sourceChoices[0];
@@ -172,6 +175,7 @@ function StudentAnswerReviewForm() {
     taskId,
     workflowRevision: taskQuery.data?.workflow_revision,
     sourceKind: "submission",
+    hasFileChoices: sourceChoices.length > 1,
     sourceId: selectedSourceChoice?.source_id ?? student?.source_id,
     displayName: selectedSourceChoice?.filename ?? student?.source_filename,
     refreshTask: taskQuery.refetch,
@@ -669,8 +673,8 @@ function StudentAnswerReviewForm() {
             />
             <ReviewMetric
               label={t("studentSubmissionMetricSource")}
-              value={student.source_filename ? "1" : "—"}
-              detail={student.source_filename ? t("studentSubmissionMetricFile") : t("studentSubmissionMetricUnknown")}
+              value={sourceCount ? String(sourceCount) : "—"}
+              detail={sourceCount > 1 ? tx(locale, "份文件", "files") : sourceCount ? t("studentSubmissionMetricFile") : t("studentSubmissionMetricUnknown")}
               tone="neutral"
             />
           </dl>
@@ -690,18 +694,6 @@ function StudentAnswerReviewForm() {
               setIdentityError(null);
             }}
             previewAction={(
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-              {sourceChoices.length > 1 ? (
-                <select
-                  aria-label={t("sourcePreviewTitle")}
-                  title={selectedSourceChoice?.filename}
-                  value={selectedSourceChoice?.source_id}
-                  onChange={(event) => setSelectedSource({ student: sourceScope, source: event.target.value })}
-                  className="h-8 min-w-0 max-w-48 rounded-md border bg-background px-2 text-xs"
-                >
-                  {sourceChoices.map((choice) => <option key={choice.source_id} value={choice.source_id}>{choice.filename}</option>)}
-                </select>
-              ) : null}
               <OriginalFilePreviewTrigger
                 state={sourcePreview.triggerState}
                 unavailableReason={sourcePreview.unavailableReason}
@@ -710,7 +702,6 @@ function StudentAnswerReviewForm() {
                 onClose={sourcePreview.closePreview}
                 t={t}
               />
-              </div>
             )}
             t={t}
           />
@@ -726,6 +717,23 @@ function StudentAnswerReviewForm() {
                 loadState={sourcePreview.loadState}
                 errorCode={sourcePreview.errorCode}
                 previewUrl={sourcePreview.previewUrl}
+                previewText={sourcePreview.previewText}
+                fileSelector={sourceChoices.length > 1 ? (
+                  <select
+                    aria-label={tx(locale, "选择原文件", "Select original file")}
+                    value={selectedSourceChoice?.source_id}
+                    title={selectedSourceChoice?.filename}
+                    onChange={(event) => setSelectedSource({ student: sourceScope, source: event.target.value })}
+                    className="mt-1 h-8 max-w-full rounded-md border bg-background px-2 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {sourceChoices.map((choice, index) => {
+                      const name = sourceNames[index];
+                      return <option key={choice.source_id} value={choice.source_id}>
+                        {sourceNames.indexOf(name) === sourceNames.lastIndexOf(name) ? name : choice.filename}
+                      </option>;
+                    })}
+                  </select>
+                ) : undefined}
                 unavailableReason={sourcePreview.unavailableReason}
                 onClose={sourcePreview.closePreview}
                 onRetry={sourcePreview.retryPreview}
@@ -853,7 +861,7 @@ function StudentAnswerReviewForm() {
                     question={question}
                     answer={answers.get(question.id)}
                     draft={drafts[question.id] ?? { content: "" }}
-                    sourceFilename={student.source_filename}
+                    sourceFilename={(student.source_choices?.length ?? 0) > 1 ? undefined : student.source_filename}
                     previous={filteredQuestions[index - 1] ?? null}
                     next={filteredQuestions[index + 1] ?? null}
                     dirty={dirtyQuestionIds.has(question.id)}
@@ -1117,9 +1125,9 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-foreground">{t("answerReviewRecognizedTextTitle")}</h3>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                {tx(locale, editing ? "正在编辑原始 LaTeX；保存后恢复渲染。" : "浏览状态渲染 LaTeX；需要修正时再编辑原始文本。", editing ? "Editing raw LaTeX; rendering returns after save." : "LaTeX is rendered while browsing; edit the source only when needed.")}
-              </p>
+              {!readOnly && <p className="mt-1 text-[11px] text-muted-foreground">
+                {tx(locale, editing ? "编辑作答原文，保存后可查看排版效果。" : "可编辑原文以修正识别结果。", editing ? "Edit the original answer text and save to view the formatted response." : "Edit the original answer text to correct the transcription.")}
+              </p>}
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               {sourceFilename ? <span className="inline-flex max-w-[300px] items-center gap-1.5 truncate text-[11px] text-muted-foreground" title={sourceFilename}><FileText aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />{sourceFilename}</span> : null}
@@ -1152,7 +1160,7 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
           ) : (
             <div className="mt-3 min-h-[96px] rounded-[8px] bg-slate-50 px-4 py-3 text-sm leading-6 dark:bg-slate-900/45">
               {answer?.content?.trim() ? (
-                <MarkdownMath className="text-foreground">{answer.content}</MarkdownMath>
+                <StudentAnswerContent answer={answer} question={question} className="text-foreground" />
               ) : (
                 <p className="text-muted-foreground">{t(state === "missing" ? "studentSubmissionMissingAnswer" : "studentSubmissionBlankAnswer")}</p>
               )}

@@ -14,7 +14,7 @@ const markdownMathComponents: Components = {
   code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 text-xs">{children}</code>,
 };
 
-export function MarkdownMath({ children, className }: { children?: string | null; className?: string }) {
+export function MarkdownMath({ children, className, codeBlocks }: { children?: string | null; className?: string; codeBlocks?: Pick<Components, "pre" | "code"> }) {
   const content = normalizeMarkdownMathInput(children ?? "").trim();
   if (!content) {
     return null;
@@ -28,7 +28,7 @@ export function MarkdownMath({ children, className }: { children?: string | null
       )}
     >
       <ReactMarkdown
-        components={{ ...markdownMathComponents, li: ({ node, children }) => {
+        components={{ ...markdownMathComponents, ...codeBlocks, li: ({ node, children }) => {
           // Keep source exercise labels, including skipped or repeated numbers.
           const offset = node?.position?.start.offset;
           const marker = offset == null ? null : /^(\d{1,9})[.)][ \t]/.exec(content.slice(offset));

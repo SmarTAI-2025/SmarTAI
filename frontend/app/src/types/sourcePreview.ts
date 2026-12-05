@@ -1,6 +1,6 @@
 export type SourceFileStatus = "available" | "processing" | "cleanup_pending" | "unavailable";
 
-export type SourcePreviewKind = "pdf" | "image" | "unsupported";
+export type SourcePreviewKind = "pdf" | "image" | "text" | "unsupported";
 
 export type SourceUnavailableReason =
   | "unsupported_type"
