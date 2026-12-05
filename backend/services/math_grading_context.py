@@ -234,6 +234,14 @@ async def prepare_math_plans(problem_store, registry, *, grading_setup=None, rep
                     plan = bind_draft(draft, problem, grading_setup=grading_setup)
                     if checkpoints is not None:
                         checkpoints.save_math_plan(problem, plan)
+            if plan is None and getattr(checkpoints, "prepared_questions_only", False):
+                if requires_part_rubric(problem):
+                    from backend.domain.errors import ValidationError as RuleValidationError
+                    raise RuleValidationError("Confirm the structured rubric in question preparation.", code="invalid_structured_rubric")
+                # Older text-only rubrics remain gradeable from their original
+                # wording. A grading model must not reinterpret their weights.
+                plan = fallback_math_rubric_plan(problem, grading_setup=grading_setup)
+                checkpoints.save_math_plan(problem, plan)
             if plan is None:
                 if not provider_selected:
                     getter = getattr(registry, "get", None)
@@ -320,6 +328,12 @@ def ensure_run_math_version(*, run_id, worker_id, questions, frozen_setup):
     ]
     inherited = [row for row in manifest.get("reused_results", []) if row.get("q_id") in math_qids]
     if version == MATH_GRADING_ENGINE_VERSION:
+        if manifest.get("reused_results_validated"):
+            # The retry creator validated these finalized scores against their
+            # original plans. Only newly graded rows need a plan in this run.
+            preserved = {(row["submission_revision_id"], row["q_id"]) for row in inherited}
+            completed = [row for row in completed if (row.submission_revision_id, row.q_id) not in preserved]
+            inherited = []
         if any(row.q_id not in plans for row in completed) or any(row["q_id"] not in plans for row in inherited):
             raise VersionConflict("Frozen grading plan is missing; start a new run.", code="grading_inputs_changed")
         return

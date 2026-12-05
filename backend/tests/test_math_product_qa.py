@@ -104,18 +104,22 @@ def test_manual_override_survives_retry_without_reusing_old_ai(case, monkeypatch
     first = _manual_before_plan(case, confirmed=confirmed)
     resumed = retry(case, "finish-after-manual")
     frozen = workflows.get_run_setup(resumed)
-    assert frozen.input_manifest["reused_results"] == []
+    assert [row["q_id"] for row in frozen.input_manifest["reused_results"]] == (["q1"] if confirmed else [])
     if save_path in {"batch", "batch_failed"}:
-        finish(case, resumed, monkeypatch, failed=("q1",) if save_path == "batch_failed" else (), score=8)
+        calls = finish(case, resumed, monkeypatch, failed=("q1",) if save_path == "batch_failed" else (), score=8)
+        expected = {"q2"} if confirmed else {"q1", "q2"}
+        for student_id in calls["student_store"]:
+            selected = calls.get("question_ids_by_student", {}).get(student_id, set(calls["problem_store"]))
+            assert selected == expected
     elif save_path == "checkpoint":
         checkpoints, _, revisions, _ = prepare(case, resumed)
-        checkpoints.save_correction(revisions[0][1], Correction(q_id="q1", type="concept", score=8,
+        checkpoints.save_correction(revisions[0][1], Correction(q_id="q2" if confirmed else "q1", type="concept", score=8,
             max_score=10, confidence=1, comment="New AI judgment", steps=[], synthesis_method="single"))
         stop(case, resumed)
     else:
         stop(case, resumed)  # Still queued: no worker or math plan has run.
     current = next(row for row in grades.list_results_for_run(resumed) if row.q_id == "q1")
-    assert current.ai_score == (None if save_path in {"pause", "batch_failed"} else 8)
+    assert current.ai_score == (None if confirmed or save_path in {"pause", "batch_failed"} else 8)
     assert current.effective_score == 9
     assert current.teacher_review["confirmed"] is confirmed
     assert current.result_status == "graded"
@@ -205,8 +209,7 @@ def test_synthesis_storage_failure_reaches_actual_run_boundary(case, monkeypatch
                for event in grades.list_events(run))
 
 
-@pytest.mark.parametrize("interpreter_changed", [False, True])
-def test_teacher_override_survives_failure_before_any_retry_result(case, monkeypatch, interpreter_changed):
+def test_teacher_override_survives_failure_before_any_retry_result(case, monkeypatch):
     _manual_before_plan(case)
     second = retry(case, "retry-before-failure")
     prepare(case, second)
@@ -214,31 +217,32 @@ def test_teacher_override_survives_failure_before_any_retry_result(case, monkeyp
     saved, = grades.list_results_for_run(second)
     assert saved.q_id == "q1" and saved.ai_score is None
     assert saved.effective_score == 9 and saved.teacher_review["confirmed"]
-    if interpreter_changed:
-        from backend.services import math_rubric_plan
-        monkeypatch.setattr(math_rubric_plan, "INTERPRETATION_VERSION", "test-new-interpreter")
-    if interpreter_changed:
-        refresh_reviewed_questions(case)
     third = retry(case, "retry-after-failure")
-    finish(case, third, monkeypatch, failed=())
+    calls = finish(case, third, monkeypatch, failed=())
+    assert all(selected == {"q2"} for selected in calls["question_ids_by_student"].values())
     result = next(row for row in grades.list_results_for_run(third) if row.q_id == "q1")
-    assert result.ai_score == 8 and result.effective_score == 9 and result.teacher_review["confirmed"]
+    assert result.ai_score is None and result.effective_score == 9 and result.teacher_review["confirmed"]
 
 
-def test_legacy_ai_version_does_not_discard_current_teacher_override(case, monkeypatch):
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_legacy_ai_version_does_not_discard_current_teacher_override(case, monkeypatch, confirmed):
     from backend.tests.test_math_grading_lifecycle import old_run
-    first = _manual_before_plan(case)
+    first = _manual_before_plan(case, confirmed=confirmed)
     old_run(first)
     resumed = retry(case, "retry-old-engine")
     manifest = workflows.get_run_setup(resumed).input_manifest
-    assert manifest["reused_results"] == [] and manifest["reused_experts"] == []
+    assert [row["q_id"] for row in manifest["reused_results"]] == (["q1"] if confirmed else [])
+    assert manifest["reused_experts"] == []
     finish(case, resumed, monkeypatch, failed=())
     result = next(row for row in grades.list_results_for_run(resumed) if row.q_id == "q1")
-    assert result.ai_score == 8 and result.effective_score == 9
+    assert result.ai_score == (None if confirmed else 8) and result.effective_score == 9
 
 
-@pytest.mark.parametrize("change", ["stem", "answer", "structure", "provenance", "full_batch"])
-def test_changed_work_or_explicit_full_batch_does_not_inherit_confirmation(case, monkeypatch, change):
+@pytest.mark.parametrize(("change", "prior_retry"), [
+    ("stem", False), ("answer", False), ("structure", False), ("provenance", False),
+    ("full_batch", False), ("structure", True), ("provenance", True),
+])
+def test_changed_work_or_explicit_full_batch_does_not_inherit_confirmation(case, monkeypatch, change, prior_retry):
     from copy import deepcopy
     from sqlalchemy import select
     from backend.db import submission_repository as submissions
@@ -247,6 +251,10 @@ def test_changed_work_or_explicit_full_batch_does_not_inherit_confirmation(case,
     from backend.domain.errors import VersionConflict
 
     first = _manual_before_plan(case)
+    if prior_retry:
+        first = retry(case, "retry-before-input-edit")
+        assert [row["q_id"] for row in workflows.get_run_setup(first).input_manifest["reused_results"]] == ["q1"]
+        stop(case, first)
     if change in {"stem", "structure", "provenance"}:
         with session_scope() as session:
             row = session.scalar(select(AssignmentQuestionRecord).where(
@@ -269,14 +277,10 @@ def test_changed_work_or_explicit_full_batch_does_not_inherit_confirmation(case,
             source="online", answers=[{**a.model_dump(), "content": "Changed answer"} for a in revision.answers])
     if change in {"stem", "structure", "provenance"}:
         refresh_reviewed_questions(case)
-    if change in {"stem", "answer"}:
+    if change != "full_batch":
         with pytest.raises(VersionConflict, match="Grading inputs changed"):
             retry(case, "invalid-old-confirmation")
-        resumed = start(case, "changed-new-batch")["job_id"]
-    elif change == "full_batch":
-        resumed = start(case, "fresh-whole-batch")["job_id"]
-    else:
-        resumed = retry(case, "changed-source")
+    resumed = start(case, "fresh-whole-batch")["job_id"]
     finish(case, resumed, monkeypatch, failed=())
     result = next(row for row in grades.list_results_for_run(resumed) if row.q_id == "q1")
     assert result.ai_score == result.effective_score == 8 and result.teacher_review is None

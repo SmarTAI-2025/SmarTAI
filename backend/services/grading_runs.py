@@ -432,7 +432,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         from backend.services.execution_control import run_controlled
         from backend.services.grading_checkpoints import GradingCheckpoints
         checkpoints = GradingCheckpoints(run_id=run_id, worker_id=worker_id,
-            questions=questions, frozen_revisions=frozen_revisions)
+            questions=questions, frozen_revisions=frozen_revisions, prepared_questions_only=True)
 
         def is_cancelled():
             try:

@@ -58,8 +58,7 @@ class AdapterOutcome:
 def build_problem_store(questions: list[education.QuestionDTO]) -> dict[str, dict[str, Any]]:
     """Map normalized questions to the ProblemInfo-compatible dict keyed by q_id.
 
-    test_cases / reference_answer are forwarded unchanged; the algorithm decides
-    whether to generate missing ones. We do not synthesize or alter them here.
+    Forward the prepared test cases and reference answer from the frozen question.
     """
     store: dict[str, dict[str, Any]] = {}
     for q in questions:

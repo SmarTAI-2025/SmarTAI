@@ -14,7 +14,7 @@ from backend.tests.test_recognition_durable_runs import runner
 async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_receipt(tmp_path, monkeypatch):
     from backend.domain.errors import RecognitionError
     from backend.services.question_source_batches import read_with_truncation_recovery
-    from backend.services.submission_page_recovery import completed_submission_pages
+    from backend.services.submission_page_recovery import completed_recognition_pages
 
     monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file", lambda **_: synthetic_source(True))
     service, req, pdf, _ = runner(tmp_path)
@@ -47,15 +47,15 @@ async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_rece
     old.terminal_summary = dict(row.terminal_summary, error_code="provider_vision_not_supported")
     monkeypatch.setattr(service.repository, "get_operation", lambda *a, **kw: old)
     prior = [(row.id, req.source.stored_file_id)]
-    restored = await completed_submission_pages(service.store.storage, req, prior, [1])
+    restored = await completed_recognition_pages(service.store.storage, req, prior, [1])
     assert restored[1].current_usage.total_calls == 0
     old.checkpoint = {**row.checkpoint, "final_artifact_id": None}
     old.terminal_summary = {"error_code": "recognition_timeout"}
     old.artifact_refs = [c["artifact_id"] for c in old.checkpoint["calls"]]
-    restored = await completed_submission_pages(service.store.storage, req, prior, [1])
+    restored = await completed_recognition_pages(service.store.storage, req, prior, [1])
     assert restored[1].assembly.document.final_markdown == ORIGINAL
     old.checkpoint = {**old.checkpoint, "calls": [{**old.checkpoint["calls"][0], "artifact_id": "other-call"}]}
-    assert not await completed_submission_pages(service.store.storage, req, prior, [1])
+    assert not await completed_recognition_pages(service.store.storage, req, prior, [1])
 
 
 @pytest.mark.asyncio

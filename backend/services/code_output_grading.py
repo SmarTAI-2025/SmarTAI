@@ -1,4 +1,4 @@
-"""One question-level execution, reused for every answer and grading retry."""
+"""Verify the question's program output once and share it across failed-item retries."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar

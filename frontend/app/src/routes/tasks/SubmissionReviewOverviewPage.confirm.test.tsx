@@ -2,12 +2,14 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SubmissionSourceOutcome } from "@/types";
 import { SubmissionReviewOverviewPage } from "./SubmissionReviewOverviewPage";
 
 const state = vi.hoisted(() => ({
   data: {
     task_id: "task-1", status: "submissions_ready", workflow_revision: 3,
     parse_job_id: "manual-job-1", manual_student_count_required: false,
+    submission_sources: [] as SubmissionSourceOutcome[],
     problem_data: { Q1: { q_id: "Q1", number: "1", type: "concept", stem: "Question" } },
     student_data: Object.fromEntries(["S001", "S002", "S003"].map((id) => [id, {
       stu_id: id, stu_name: `Student ${id}`, source_id: `source-${id}`, identity_status: "needs_review",
@@ -34,12 +36,15 @@ function renderPage(query = "") {
 }
 beforeEach(() => {
   state.data.status = "submissions_ready";
+  state.data.submission_sources = [];
   state.data.manual_student_count_required = false;
   state.manual.mockReset().mockResolvedValue({ status: "ready_for_review" });
   state.add.mockReset().mockResolvedValue({ status: "ok", student_id: "manual-1", workflow_revision: 4 });
   state.remove.mockReset().mockResolvedValue({ status: "ok", workflow_revision: 4 });
   for (const student of Object.values(state.data.student_data)) {
     student.identity_status = "needs_review";
+    student.stu_ans.splice(1);
+    student.stu_ans[0].content = "Original answer";
     student.stu_ans[0].flag = [];
   }
   state.identity.mockReset().mockImplementation(async ({ expectedWorkflowRevision }) => ({ workflow_revision: expectedWorkflowRevision + 1 }));
@@ -48,6 +53,29 @@ beforeEach(() => {
 });
 
 describe("submission review confirmation", () => {
+  it("adds a single suggested review for an unmatched file and links to its first question", () => {
+    const student = state.data.student_data.S001;
+    const originalProblems = state.data.problem_data;
+    try {
+      for (const item of Object.values(state.data.student_data)) item.identity_status = "matched";
+      state.data.problem_data = { ...originalProblems, ...{ Q2: { ...originalProblems.Q1, q_id: "Q2", number: "2" } } };
+      student.stu_ans[0].content = "";
+      student.stu_ans.push({ ...student.stu_ans[0], q_id: "Q2" });
+      state.data.submission_sources = [{
+        source_id: student.source_id, file_id: "file-1", file_name: "homework.pdf", content_type: "application/pdf",
+        size_bytes: 42, status: "parsed", internal_status: "parsed", retryable: false, matched_answer_count: 2,
+        unknown_question_ids: [], job_id: "recognition-1", attempt: 1, created_at: 1,
+      }];
+      renderPage();
+      expect(screen.getByRole("tab", { name: "需要处理 (0)" })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "建议处理 (1)" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("link", { name: /homework.pdf.*submissionReviewSourceNoMatchedResponses/ }))
+        .toHaveAttribute("href", "/tasks/task-1/students/S001?question=Q1");
+    } finally {
+      state.data.problem_data = originalProblems;
+    }
+  });
+
   it("links identity queue entries directly to the identity editor", () => {
     renderPage();
     const identityLink = screen.getAllByRole("link").find((link) => link.getAttribute("href")?.includes("identity=edit"));

@@ -66,6 +66,7 @@ test("partial failure → explicit same-config retry → live progress → revie
   await expect(page).toHaveURL(/\/results$/, { timeout: 15_000 });
   const calls = JSON.parse(readFileSync(fixture.model_calls_path, "utf8"));
   expect(calls).toHaveLength(2);
-  expect(calls[1].failed_qids).toEqual([]);
+  expect(calls[0].requested_qids).toEqual(["q1", "q2"]);
+  expect(calls[1]).toMatchObject({ requested_qids: ["q2"], failed_qids: [] });
   expect(errors).toEqual([]);
 });

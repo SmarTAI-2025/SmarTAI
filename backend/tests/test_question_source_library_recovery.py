@@ -44,6 +44,7 @@ async def test_uploaded_source_runs_after_optional_library_save(monkeypatch, sav
         registry=registry, allow_prepared_source_reuse=False,
     )
     calls = []
+    job_id = queued["job_id"]
     monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
     _install_incremental_preparer(monkeypatch, calls, question_count=1)
     if retry_existing:
@@ -61,10 +62,15 @@ async def test_uploaded_source_runs_after_optional_library_save(monkeypatch, sav
             ),
             background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner_id), registry=registry,
         )
-        assert retried["job_id"] == queued["job_id"]
-    await task_preparation.run_durable_question_preparation(_claim(owner_id, queued["job_id"], "worker"))
-    operation = workflow_repository.get_operation(queued["job_id"], owner_id=owner_id)
+        job_id = retried["job_id"]
+        assert job_id != claimed.operation_id
+        historical = workflow_repository.get_operation(claimed.operation_id, owner_id=owner_id)
+        assert historical.error_code == "question_preparation_source_unavailable"
+    await task_preparation.run_durable_question_preparation(_claim(owner_id, job_id, "worker"))
+    operation = workflow_repository.get_operation(job_id, owner_id=owner_id)
     assert operation.status == "done", operation.error_code
+    if retry_existing:
+        assert operation.payload["manual_retry_origin"] == queued["job_id"]
     assert calls
 
 

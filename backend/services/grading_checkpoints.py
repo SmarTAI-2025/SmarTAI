@@ -146,7 +146,7 @@ def teacher_review_snapshots(previous_manifest, results, *, questions, revision_
 
 
 class GradingCheckpoints:
-    def __init__(self, *, run_id, worker_id, questions, frozen_revisions):
+    def __init__(self, *, run_id, worker_id, questions, frozen_revisions, prepared_questions_only=False):
         self.run_id, self.worker_id = run_id, worker_id
         self.questions = {q.q_id: q for q in questions}
         self.revisions = {student: revision.id for revision, student in frozen_revisions}
@@ -154,6 +154,7 @@ class GradingCheckpoints:
         setup = workflow_repository.get_run_setup(run_id)
         self.grading_setup = setup.setup if setup else None
         self.manifest = (setup.input_manifest if setup else {}) or {}
+        self.prepared_questions_only = prepared_questions_only or bool(self.manifest.get("question_basis_frozen"))
         self.math_plan_locks = {}
         self.math_plans = saved_math_plans(run_id, questions=questions)
         math_qids = {q.q_id for q in questions if uses_math_grading(q.type)}
@@ -212,9 +213,14 @@ class GradingCheckpoints:
         # Completed results keep their original experts when a retry switches models.
         observer.configure([(provider, index) for provider in providers.values()
                             for index in range(sample_count)], completed_pairs=len(completed_results))
+        inherited = {
+            (row["submission_revision_id"], row["q_id"]) for row in self.manifest.get("reused_results", [])
+        } if self.manifest.get("fresh_failed_retry") else set()
         completed_pairs = set()
         for result in completed_results:
             completed_pairs.add((result.student_id, result.q_id))
+            if inherited and (result.submission_revision_id, result.q_id) in inherited:
+                continue  # Historical model outcomes are not new request activity.
             for expert in result.ai_expert_results:
                 provider = providers.get(expert.get("provider_id"))
                 if provider is not None:
@@ -338,9 +344,11 @@ def persist_paused_results(session, run, *, only_saved=False, deadline_at=None):
     existing = {(row.submission_revision_id, row.question_id) for row in session.scalars(
         select(GradeResultRecord).where(GradeResultRecord.grading_run_id == run.id))}
     # A queued retry can be stopped before the worker imports its completed rows.
+    # Validated results were checked against the prior run before they were frozen.
+    validated_inherited = manifest.get("reused_results_validated", False)
     inherited = {(item["submission_revision_id"], item["question_id"]): item
                  for item in manifest.get("reused_results", [])
-                 if item.get("q_id") not in math_qids or item.get("q_id") in plans}
+                 if validated_inherited or item.get("q_id") not in math_qids or item.get("q_id") in plans}
     if only_saved and not (saved or inherited or manifest.get("teacher_review_overrides")):
         return
     samples = [(provider, index) for provider in config.selected_provider_ids
@@ -382,7 +390,7 @@ def persist_paused_results(session, run, *, only_saved=False, deadline_at=None):
                 comment="尚未完成批改", error_kind="not_completed" if failed else "operation_cancelled"))
         successes = [item for item in experts if _is_successful_expert(item)]
         preserved = inherited.get(pair)
-        if uses_math_grading(question.type) and question.q_id not in question_plans:
+        if not validated_inherited and uses_math_grading(question.type) and question.q_id not in question_plans:
             preserved = None
         review = (preserved or {}).get("teacher_review") or matching_teacher_review(
             manifest, student_id=frozen.student_id, revision_id=frozen.submission_revision_id,

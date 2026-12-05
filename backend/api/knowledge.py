@@ -8,7 +8,7 @@ that selection via the assignment scope. Document CRUD stays owner-scoped.
 from __future__ import annotations
 
 from urllib.parse import quote
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, HTTPException, UploadFile, status
 from fastapi.responses import Response
@@ -223,7 +223,7 @@ def cancel_document(document_id: str, current: User = Depends(get_current_user))
 
 @router.post("/documents/{document_id}/retry-failed")
 async def retry_document(document_id: str, recognition_route_id: str | None = Form(default=None),
-                         accept_uncertain_resubmission: bool = Form(default=False),
+                         expected_ingestion_id: Annotated[str | None, Form(max_length=64)] = None,
                          current: User = Depends(get_current_user)):
     from backend.db.knowledge_ingestion_repository import queue_document, manifest
     from backend.knowledge.ingestion import frozen_configuration
@@ -237,8 +237,8 @@ async def retry_document(document_id: str, recognition_route_id: str | None = Fo
         configuration = frozen_configuration(current.id, registry, recognition_route_id,
             require_visual=bool(document and (document.content_type or "").startswith("image/")))
         job_id = await run_in_threadpool(queue_document, document_id, current.id, configuration,
-                                        new_version=True, resubmit_uncertain=accept_uncertain_resubmission,
-                                        retry_failed_only=True)
+                                        new_version=True, resubmit_uncertain=True,
+                                        retry_failed_only=True, expected_ingestion_id=expected_ingestion_id)
         return {"status": "queued", "id": job_id}
     except DomainError as exc:
         return domain_error_response(exc)

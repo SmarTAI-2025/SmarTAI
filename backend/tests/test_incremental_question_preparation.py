@@ -122,7 +122,7 @@ async def test_incomplete_question_reaches_provider_again_before_generating(monk
     finished, rows = persisted(owner, operation)
     assert finished.status == "done", finished.error_code
     assert len(prompts) == failures + 1
-    assert "previous extraction left a question incomplete" in prompts[-1]
+    assert ("previous extraction left a question incomplete" in prompts[-1]) == (recovery == "auto")
     assert (providers[0] is providers[-1]) is (not recovery.endswith("changed"))
     generate.assert_awaited_once()
     assert list(rows) == ["q1"] and rows["q1"]["stem"] == text

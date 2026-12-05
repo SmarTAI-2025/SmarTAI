@@ -417,6 +417,7 @@ class IncrementalQuestionPreparation:
         if not payload.get("retry_origin_id") or self.operation.checkpoint_data.get("retry_origin_copied"):
             return
         origin_id = payload["retry_origin_id"]
+        manual_retry = bool(payload.get("manual_retry_origin"))
         visited = {self.operation.operation_id}
         while True:
             if origin_id in visited:
@@ -430,7 +431,7 @@ class IncrementalQuestionPreparation:
                         "source_content_hashes", "source_text_hashes", "source_refs", "score_policy",
                         "generation_policy", "generation_language"))):
                 raise ValidationError("Retry inputs changed.", code="question_preparation_artifact_invalid")
-            if checkpoint.get("incremental_inflight_units") and not payload.get("acknowledged_restart_from"):
+            if checkpoint.get("incremental_inflight_units") and not (manual_retry or payload.get("acknowledged_restart_from")):
                 raise RuntimeError("provider_submit_uncertain")
             # Provider loading or cancellation can fail before the new worker
             # copies the previous attempt. Such a run has no new model results.
@@ -440,7 +441,8 @@ class IncrementalQuestionPreparation:
         inherited = await run_in_threadpool(read_incremental_preparation_units,
             checkpoint=checkpoint, artifact_refs=origin.artifact_refs, owner_id=origin.owner_id,
             task_id=origin.assignment_id, operation_id=origin.id, attempt=origin.attempt,
-            input_hash=origin.input_hash, provider_record_id=old["recognition_provider_id"])
+            input_hash=origin.input_hash, provider_record_id=old["recognition_provider_id"],
+            skip_unreadable=manual_retry)
         completed = set(checkpoint.get("incremental_completed_sources") or [])
         if not completed.issubset(self.roles):
             raise ValidationError("Invalid completed source manifest.", code="question_preparation_contract_invalid")
@@ -449,13 +451,35 @@ class IncrementalQuestionPreparation:
         # rows so a stop during the copy cannot turn partial content into a
         # complete question or combine obsolete source partitions.
         self.incomplete_units.update(inherited.incomplete)
-        self.repair_feedback.update(deepcopy(checkpoint.get("material_repair_feedback") or {}))
+        if not manual_retry:
+            self.repair_feedback.update(deepcopy(checkpoint.get("material_repair_feedback") or {}))
+        # Source boundaries protect the review view until the retry reads and
+        # verifies the affected partition again.
         await self._checkpoint(material_repair_feedback=deepcopy(self.repair_feedback),
             incremental_source_invalidations=deepcopy(checkpoint.get("incremental_source_invalidations") or {}),
             incremental_source_plans=deepcopy(checkpoint.get("incremental_source_plans") or {}),
+            incremental_page_runs=deepcopy(checkpoint.get("incremental_page_runs") or {}),
             incremental_incomplete_units=sorted(self.incomplete_units))
         for key in inherited.refs:
-            await self.finish(key, inherited.units[key], needs_retry=key in inherited.incomplete)
+            rows = inherited.units[key]
+            needs_retry = key in inherited.incomplete
+            if manual_retry and key.startswith(("generation:", "rubric:")) and (
+                needs_retry or any(
+                    (issue.get("details") or {}).get("rubric_review_draft")
+                    for row in rows.values() for issue in row.get("preparation_issues", [])
+                )
+            ):
+                self.incomplete_units.discard(key)
+                continue  # The failed provider response is not part of the new attempt.
+            if manual_retry and key.startswith("extract:"):
+                verified = {qid: row for qid, row in rows.items() if not _incomplete_stem(row)}
+                needs_retry |= len(verified) != len(rows)
+                rows = verified
+            if manual_retry and needs_retry and key.startswith("material:"):
+                rows = {qid: row for qid, row in rows.items() if not any(
+                    issue.get("severity") == "blocking" and issue.get("status") != "resolved"
+                    for issue in row.get("preparation_issues", []))}
+            await self.finish(key, rows, needs_retry=needs_retry)
         for key in checkpoint.get("incremental_empty_units") or []:
             self.units.setdefault(key, {})
         await self._checkpoint(retry_origin_copied=origin.id,
@@ -966,6 +990,13 @@ class IncrementalQuestionPreparation:
 
         async def on_pages(ready):
             await self.operation.heartbeat()
+            operation_ids = [page["operation_id"] for page in ready if page.get("operation_id")]
+            if operation_ids:
+                async with self.lock:
+                    by_source = dict(self.operation.checkpoint_data.get("incremental_page_runs") or {})
+                    by_source[draft.source_token] = list(dict.fromkeys(
+                        [*by_source.get(draft.source_token, []), *operation_ids]))
+                    await self._checkpoint(incremental_page_runs=by_source)
             for page in ready:
                 pages[page["page_number"]] = page["text"]
                 conflicts_by_page[page["page_number"]] = {k: page[k] for k in ("formula_conflicts", "formula_disputes") if k in page}
@@ -1113,11 +1144,16 @@ class IncrementalQuestionPreparation:
             expected_numbers = [number for number in expected_numbers if normalize_question_number(number) in wanted]
         key = self._chunk_key(draft, text, index, source_context, complete)
         cached = self.units.get(key)
+        changed_boundaries = ()
+        if (self.operation.payload or {}).get("manual_retry_origin"):
+            invalidations = self.operation.checkpoint_data.get("incremental_source_invalidations") or {}
+            changed_boundaries = invalidations.get(draft.source_token, ())
         # Older checkpoints recorded semantically incomplete rows as successful.
         # A known page gap has its own partition key and is repaired by the reader.
         if cached is not None and key not in self.incomplete_units:
             partial = kind == "extract" and complete is not False and any(_incomplete_stem(row) for row in cached.values())
-            if not partial and (cached or key in self.reusable_empty_chunks):
+            affected = any(normalize_question_number(row.get("number")) in changed_boundaries for row in cached.values())
+            if not (partial or affected) and (cached or key in self.reusable_empty_chunks):
                 if kind == "extract" and formula_conflicts:
                     updated = deepcopy(cached)
                     if _add_formula_issues(updated, formula_conflicts, draft.source_token):
@@ -1141,7 +1177,7 @@ class IncrementalQuestionPreparation:
                         _add_formula_issues(data, formula_conflicts, draft.source_token)
                     else:
                         data = await self._extract_chunk(key, draft, text, complete, source_context,
-                                                         expected_numbers, formula_conflicts)
+                                                         expected_numbers, formula_conflicts, changed_boundaries)
                 else:
                     accepted = {_material_identity(row): row
                                 for row in self.units.get(key, {}).values()}
@@ -1178,14 +1214,28 @@ class IncrementalQuestionPreparation:
                 await self.finish(key, error=exc)
         await self.schedule_ready()
 
-    async def _extract_chunk(self, key, draft, text, complete, source_context, expected_numbers, formula_conflicts):
+    async def _extract_chunk(self, key, draft, text, complete, source_context, expected_numbers,
+                             formula_conflicts, changed_boundaries=()):
         saved = self.units.get(key, {})
-        repair_reason = "Check the questions and required response fields again." if key in self.incomplete_units else ""
+        starting_fresh = bool((self.operation.payload or {}).get("manual_retry_origin") and key not in self.failures)
+        if starting_fresh and changed_boundaries:
+            saved = {qid: row for qid, row in saved.items()
+                     if normalize_question_number(row.get("number")) not in changed_boundaries}
+        repair_reason = "Check the questions and required response fields again." if key in self.incomplete_units and not starting_fresh else ""
         if any(_incomplete_stem(row) for row in saved.values()):
             repair_reason = _INCOMPLETE_STEM_FEEDBACK
         with llm_attempt_budget():
             for attempt in range(3):
                 request_text, feedback, verified = text, repair_reason, set()
+                if attempt == 0 and starting_fresh and saved:
+                    from backend.services.source_question_units import question_headings
+                    labels = Counter(normalize_question_number(row.get("number")) for row in saved.values())
+                    printed = Counter(normalize_question_number(match.group("number"))
+                                      for match in question_headings(text, numbered=True))
+                    verified = {label for label, count in labels.items()
+                                if label and count == 1 and printed[label] <= 1}
+                    if verified:
+                        feedback = "Omit completed question(s): " + ", ".join(sorted(verified))
                 if repair_reason == _INCOMPLETE_STEM_FEEDBACK:
                     request_text, feedback, verified = _stem_repair_request(text, saved)
                 scoped_labels = {normalize_question_number(row.get("number")) for row in saved.values()
@@ -1586,6 +1636,7 @@ class IncrementalQuestionPreparation:
         return self.project()
 
     async def run(self):
+        await self.copy_retry_units()
         await self.restore()
         # Preserve verified question partitions when only their generated
         # materials failed. Unfinished sources still establish a new partition.

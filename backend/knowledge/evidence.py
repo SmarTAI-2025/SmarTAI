@@ -90,9 +90,14 @@ class KnowledgeEvidenceStore:
                     self._context(session, source, identity, binding, authorized_owner_id)
                 except NotFound:
                     return RecognitionCacheLookup("source_unavailable")
-                ids = list(session.scalars(select(KnowledgeEvidenceRecord.id).where(
+                query = select(KnowledgeEvidenceRecord.id).where(
                     KnowledgeEvidenceRecord.document_id == binding.business_id,
-                    KnowledgeEvidenceRecord.identity_key == identity.key).limit(64)))
+                    KnowledgeEvidenceRecord.identity_key == identity.key)
+                if self.repository.job.configuration.get("manual_gap_retry"):
+                    # Completed pages were carried forward when the new job was queued.
+                    # A gap may only reuse evidence created by this new page.
+                    query = query.where(KnowledgeEvidenceRecord.page_id == self.repository.page_id)
+                ids = list(session.scalars(query.limit(64)))
             for file_id in ids:
                 try:
                     envelope = self._load(file_id, source, identity, binding, authorized_owner_id)

@@ -182,16 +182,19 @@ async def _grade_code_output(**kwargs):
     problem, answer = kwargs["problem"], kwargs["answer"]
     language = kwargs.get("language", "en")
     try:
+        if not answer.content.strip():
+            if any(flag != "manual_blank_confirmed" and not flag.startswith(
+                ("recognition_confidence:", "answer_recognition_confidence:")
+            ) for flag in answer.flag):
+                raise CodeOutputUnavailable()
+            reason = "未作答。" if language == "zh" else "No response was submitted."
+            return _output_correction(problem, [(0, False, reason)], language)
         with programming_run(kwargs["registry"], kwargs.get("grading_setup")) as state:
             source, stdout = await observed_output(state, problem, kwargs.get("reporter"))
-        if not answer.content.strip() and answer.flag:
-            raise CodeOutputUnavailable()
         if source.form == "choice":
             return grade_choices(problem, source, stdout, answer.content, language)
         if source.form == "blank":
             return grade_blanks(problem, source, stdout, answer.content, language)
-        if not answer.content.strip():
-            return _output_correction(problem, [(0, False, "")], language)
         value, evidence = explanation_stdout(answer.content, stdout, question_number=problem.number)
         plan = scoring_plan(problem, kwargs.get("grading_setup"))
         with output_step(plan, correct=compare_stdout(stdout, value), evidence=evidence, language=language,

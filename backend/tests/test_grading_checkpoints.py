@@ -245,7 +245,7 @@ def test_restart_recovers_saved_expert_without_replaying_and_retry_reuses_it(cas
     assert retry_id != run_id
     manifest = workflows.get_run_setup(retry_id).input_manifest
     assert manifest["reused_results"] == []
-    assert {item["q_id"] for item in manifest["reused_experts"]} == ({"q1", "q2"} if all_votes_saved else {"q1"})
+    assert manifest["reused_experts"] == []
     calls = []
     class Skill:
         name = "test-skill"
@@ -262,9 +262,9 @@ def test_restart_recovers_saved_expert_without_replaying_and_retry_reuses_it(cas
     monkeypatch.setattr(grading_runs, "_registry_for", lambda _owner: registry)
     monkeypatch.setattr(multi_expert, "get_skill_for_type", lambda _type: Skill)
     asyncio.run(grading_runs.process_run(run_id=retry_id, worker_id="retry-worker"))
-    assert calls == ([] if all_votes_saved else ["q2"])
+    assert sorted(calls) == ["q1", "q2"]
     rows = grades.list_results_for_run(retry_id)
-    assert {row.q_id: row.effective_score for row in rows} == {"q1": 0, "q2": 8}
+    assert {row.q_id: row.effective_score for row in rows} == {"q1": 8, "q2": 8}
     assert all("grading_incomplete" not in row.initial_review_reasons for row in rows)
 
 
@@ -288,7 +288,7 @@ def test_failed_run_exposes_saved_vote_before_teacher_retries(case):
     retry_id = retry(case, "retry-after-deadline")
     manifest = workflows.get_run_setup(retry_id).input_manifest
     assert manifest["reused_results"] == []
-    assert [item["q_id"] for item in manifest["reused_experts"]] == ["q1"]
+    assert manifest["reused_experts"] == []
 
 
 def test_stop_and_switch_grading_model_keeps_finalized_scores(case, monkeypatch):
@@ -469,6 +469,7 @@ def test_stopping_restores_later_disputed_programming_sample_before_publication(
         question = session.scalar(select(AssignmentQuestionRecord).where(
             AssignmentQuestionRecord.assignment_id == case[0], AssignmentQuestionRecord.q_id == "q1"))
         question.type = "programming"
+        question.test_cases = [{"input": "1", "expected_output": "1"}]
     flow = workflows.get_live_workflow(case[0], owner_id=case[1])
     workflows.update_workflow(case[0], owner_id=case[1], grading_setup={
         **flow.grading_setup, "multi_sample_n": 2, "aggregation_method": "weighted_average"})
@@ -739,7 +740,7 @@ def test_one_bad_legacy_receipt_cannot_hide_sibling_or_block_failed_only_retry(c
         assert "q1" not in rows
     child = retry(case, "manual-gaps")
     votes = workflows.get_run_setup(child).input_manifest["reused_experts"]
-    assert {item["q_id"] for item in votes} == ({"q1", "q2"} if damaged == "nul" else {"q2"})
+    assert votes == []
 
 
 def test_overdue_run_with_live_lease_is_terminal_before_capacity_returns(case):
@@ -773,6 +774,6 @@ def test_postgres_rejects_one_result_without_rolling_back_sibling_or_terminal_st
     assert grades.get_run(run_id).status == "failed"
     assert workflows.get_live_workflow(case[0], owner_id=case[1]).active_job_id is None
     assert [row.q_id for row in grades.list_results_for_run(run_id)] == ["q2"]
-    child = retry(case, "reuse-both-receipts")
+    child = retry(case, "retry-after-savepoint-failure")
     manifest = workflows.get_run_setup(child).input_manifest
-    assert {item["q_id"] for item in manifest["reused_experts"]} == {"q1", "q2"}
+    assert manifest["reused_experts"] == []

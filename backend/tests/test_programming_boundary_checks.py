@@ -76,7 +76,7 @@ async def test_unverified_or_duplicate_extra_input_cannot_accuse_the_student(mon
 
 
 @pytest.mark.asyncio
-async def test_advisory_note_reaches_teacher_and_released_student_result(monkeypatch):
+async def test_persisted_grading_does_not_run_an_unprepared_boundary_case(monkeypatch):
     from types import SimpleNamespace
     from uuid import uuid4
 
@@ -106,18 +106,21 @@ async def test_advisory_note_reaches_teacher_and_released_student_result(monkeyp
         answers=[{"question_id":q.id,"q_id":"q1","type":q.type,"content":SOURCE}])
     provider = fixed_provider(response({**award(10), "boundary_case": EXTRA}))
     registry = SimpleNamespace(count=lambda:1, list_available=lambda:[provider], pick_default=lambda:provider)
+    execute = AsyncMock(wraps=programming.run_sandbox)
+    monkeypatch.setattr(programming, "run_sandbox", execute)
     run = grading_runs.create_run(teacher_id=teacher, assignment_id=assignment.id)
     await grading_runs.process_run(run_id=run.id, worker_id="boundary-worker", registry=registry)
     row, = grading_repository.list_results_for_run(run.id)
     fact = row.ai_expert_results[0]["programming_evidence"]
     assert row.ai_score == 10 and fact["score_status"] == "final"
-    assert "programming_extra_boundary" in row.initial_review_reasons
-    assert fact["boundary_note"] in task_facade._serialize_correction(row)["comment"]
+    assert execute.await_count == 2  # Reference and student each use the one prepared case.
+    assert all(call.args[1][0].function_args == [3] for call in execute.await_args_list)
+    assert "programming_extra_boundary" not in row.initial_review_reasons and not fact.get("boundary_note")
     finalization = task_facade.finalization(task_id=assignment.id, owner_id=teacher)
     assert finalization["ready_for_confirmation"] and finalization["required_review_count"] == 0
     grading_runs.release(teacher_id=teacher, run_id=run.id)
     published, = grading_runs.student_results(student_id=student, assignment_id=assignment.id)
-    assert published.effective_score == 10 and fact["boundary_note"] in published.effective_comment
+    assert published.effective_score == 10
 
 
 @pytest.mark.asyncio

@@ -308,12 +308,32 @@ class _RecognitionLeaseHeartbeat:
 
 
 class _GuardedCalls(RecognitionCallService):
-    def __init__(self, context):
+    def __init__(self, context, *, fresh_failed_retry=False, completed_page_reads=(), retry_receipts=()):
         self.context = context
+        self.fresh_failed_retry = fresh_failed_retry
+        self.completed_page_reads = frozenset(completed_page_reads)
+        self.retry_receipts = frozenset(retry_receipts)
         super().__init__(store=context.store, binding=context.binding, authorized_owner_id=context.row.owner_id,
                          fence=context.fence)
 
     async def lookup(self, *args, **kwargs):
+        if self.fresh_failed_retry:
+            current = {call.artifact_id for call in self.context.checkpoint.calls if call.state == "stored"}
+            # Older batches persisted independent page reads in one operation.
+            # Keep only a verified whole-page read, never a failed response,
+            # an unfinished patch, or a locator decision from that batch.
+            if not (current or self.completed_page_reads or self.retry_receipts):
+                return RecognitionCallLookup("miss")
+            found = await super().lookup(*args, **kwargs)
+            if found.artifact_id in current or found.status == "source_unavailable":
+                return found
+            if found.status == "hit" and found.artifact_id in self.retry_receipts:
+                return found
+            if found.status == "hit" and found.artifact_id in self.completed_page_reads:
+                payload = found.receipt.envelope.payload
+                if payload.output_mapping == "single_region" and payload.region.as_tuple() == (0, 0, 1, 1):
+                    return found
+            return RecognitionCallLookup("miss")
         found = await super().lookup(*args, **kwargs)
         if found.status in {"not_success", "corrupt", "unavailable"} and (self.context.row.payload or {}).get("retry_origin_id"):
             # Only verified successful results survive a user retry. Missing or
@@ -389,7 +409,7 @@ class RecognitionRunService:
         return limits
 
     async def saved_page_extras(self, requests, *, engine, prompt_version, authorized_owner_id,
-                                binding=None, retry_key=None):
+                                binding=None, retry_key=None, fresh_failed_retry=False):
         """Seed the shared window allowance from persisted dispatches, including pending calls."""
         first = requests[0]
         if any(request.source != first.source for request in requests) or first.source.owner_id != authorized_owner_id:
@@ -401,15 +421,17 @@ class RecognitionRunService:
                                       workflow_version=2).key for request in requests]
         retries = {key: _retry_hash(key, retry_key)
                    for key in hashes} if retry_key is not None else {}
-        automatic = {key: _retry_hash(key, TRUNCATED_READ_RETRY) for key, req in zip(hashes, requests)
-                     if retry_key is None and req.purpose in TEACHER_OCR_PURPOSES and req.policy.enable_repair}
+        automatic = {key: _retry_hash(retries.get(key, key), TRUNCATED_READ_RETRY)
+                     for key, req in zip(hashes, requests) if (retry_key is None or fresh_failed_retry)
+                     and req.purpose in TEACHER_OCR_PURPOSES and req.policy.enable_repair}
         rows = await run_in_threadpool(self.repository.find_operations_by_hashes,
             assignment_id=assignment_id, owner_id=authorized_owner_id, operation_type=OPERATION_TYPE,
             input_hashes=hashes + list(retries.values()) + list(automatic.values()))
         counts = {"patch": 0, "empty_recovery": 0}
         for request, key in zip(requests, hashes):
             row = rows.get(key)
-            if row is not None and retry_key is not None and row.status not in {"pending", "running", "completed"}:
+            if retry_key is not None and (fresh_failed_retry or (row is not None
+                    and row.status not in {"pending", "running", "completed"})):
                 row = rows.get(retries[key])
             if row is None:
                 continue
@@ -479,10 +501,13 @@ class RecognitionRunService:
                                               and exc.code == "recognition_artifact_unavailable" else "recognition_artifact_invalid"))
 
     async def run(self, request, source_bytes, *, engine, prompt_version, authorized_owner_id, binding=None,
-                  retry_key=None, acknowledge_pending_retry=False, repair_admission=None, reuse_retained_source=False):
+                  retry_key=None, acknowledge_pending_retry=False, repair_admission=None, reuse_retained_source=False,
+                  fresh_failed_retry=False, recover_retry_truncation=False):
         # Only the business worker supplies this key after its explicit retry
         # endpoint has checked authorization and any duplicate-call acknowledgement.
         if retry_key is not None and (not isinstance(retry_key, str) or not 1 <= len(retry_key) <= 160):
+            raise RecognitionError("recognition_request_invalid")
+        if recover_retry_truncation and not (fresh_failed_retry and retry_key):
             raise RecognitionError("recognition_request_invalid")
         try:
             request = RecognitionReadRequestV1.model_validate(request.model_dump(warnings=False))
@@ -504,39 +529,71 @@ class RecognitionRunService:
         )
         # create_operation checks live assignment ownership. Crucially, this
         # internal operation never uses the legacy error/expiry retry reset.
-        row, _ = await _storage_step(run_in_threadpool(
-            self.repository.create_operation, assignment_id=assignment_id, owner_id=authorized_owner_id,
-            operation_type=OPERATION_TYPE, input_hash=identity.key, retry_existing=False,
-            payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_read_limit=_full_page_read_limit(request)),
-        ), response_only=response_only)
-        if retry_key is not None and row.status == "completed":
+        scope = dict(assignment_id=assignment_id, owner_id=authorized_owner_id, operation_type=OPERATION_TYPE)
+        if fresh_failed_retry and retry_key is not None:
+            historical_hash = _retry_hash(identity.key, retry_key) if recover_retry_truncation else identity.key
+            prior = await _storage_step(run_in_threadpool(
+                self.repository.find_operations_by_hashes, **scope, input_hashes=[historical_hash],
+            ), response_only=response_only)
+            row = prior.get(historical_hash)
+            if recover_retry_truncation and (row is None or row.status != "needs_review"):
+                raise RecognitionError("recognition_request_invalid")
+        else:
+            row, _ = await _storage_step(run_in_threadpool(
+                self.repository.create_operation, **scope, input_hash=identity.key, retry_existing=False,
+                payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_read_limit=_full_page_read_limit(request)),
+            ), response_only=response_only)
+        if retry_key is not None and row is not None and row.status == "completed":
             restored = await self._restored(row, request, identity, status="already_done")
             if restored.safe_error_code is None and restored.assembly is not None:
                 return restored
-        if retry_key is not None and row.status not in {"pending", "running"}:
+        completed_page_reads = retry_receipts = ()
+        if retry_key is not None and (fresh_failed_retry or row.status not in {"pending", "running"}):
             # Preserve the failed checkpoint and its uncertain-call evidence.
             # A stable parent attempt gives one retry child; successful leaf
             # artifacts keep their original identity and can still be reused.
             retry_hash = _retry_hash(identity.key, retry_key)
-            retry_payload = dict(identity_key=identity.key, binding=binding.model_dump(), retry_origin_id=row.id)
-            retry_payload["full_page_read_limit"] = _full_page_read_limit(request, row.payload or {})
-            truncated_key = _truncated_locator_key(row)
+            if recover_retry_truncation:
+                retry_hash = _retry_hash(retry_hash, TRUNCATED_READ_RETRY)
+            retry_payload = dict(identity_key=identity.key, binding=binding.model_dump())
+            if row is not None:
+                retry_payload["retry_origin_id"] = row.id
+            if fresh_failed_retry and row is not None and row.checkpoint:
+                try:
+                    recorded = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
+                except ValidationError:
+                    recorded = None  # An unreadable historical checkpoint cannot seed a manual retry.
+                if (recorded is not None and recorded.operation_id == row.id
+                        and recorded.attempt == row.attempt and recorded.identity_key == identity.key):
+                    if request.scope == "pages" and len(request.pages or ()) > 1:
+                        completed_page_reads = tuple(call.artifact_id for call in recorded.calls
+                            if call.kind == "initial" and call.state == "stored" and not call.math_crop)
+            retry_payload["full_page_read_limit"] = _full_page_read_limit(
+                request, None if fresh_failed_retry else (row.payload or {}))
+            truncated_key = None if fresh_failed_retry else _truncated_locator_key(row)
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
             bounded = caps is not None and caps.bounded_output_tokens
-            if (request.purpose != "knowledge" and row.status == "needs_review"
+            if ((not fresh_failed_retry or recover_retry_truncation)
+                    and request.purpose != "knowledge" and row.status == "needs_review"
                     and (bounded or reuse_retained_source)):
                 restored = await self._restored(row, request, identity, status="needs_review")
                 if reuse_retained_source and restored.retained_source_after_optional_read:
                     return restored
                 remaining = None
-                if retry_key == TRUNCATED_READ_RETRY:
+                if retry_key == TRUNCATED_READ_RETRY or recover_retry_truncation:
                     spent = restored.operation_usage.output_tokens
                     remaining = 0 if spent is None else max(0, request.policy.max_output_tokens - spent)
                 limits = truncated_visual_read_limits(restored.assembly, remaining_output=remaining) if bounded else {}
-                if retry_key == TRUNCATED_READ_RETRY and not limits:
+                if (retry_key == TRUNCATED_READ_RETRY or recover_retry_truncation) and not limits:
                     return restored
-                if (acknowledge_pending_retry and bounded and retry_key != TRUNCATED_READ_RETRY
+                if recover_retry_truncation:
+                    raw = restored.assembly.raw
+                    # Carry forward what this attempt actually used, including
+                    # whole pages it inherited from a verified older read.
+                    retry_receipts = tuple(record.artifact_id for record in
+                        [*raw.locator_provenance, *raw.read_batch.provenance] if record.artifact_id)
+                if (not recover_retry_truncation and acknowledge_pending_retry and bounded and retry_key != TRUNCATED_READ_RETRY
                         and request.purpose in TEACHER_OCR_PURPOSES and restored.assembly is None
                         and restored.safe_error_code == "provider_submit_uncertain"):
                     try:
@@ -610,7 +667,7 @@ class RecognitionRunService:
             context.checkpoint = checkpoint
             if any(call.state == "pending" for call in checkpoint.calls):
                 await context.write(checkpoint, status="needs_review", error="provider_submit_uncertain")
-                if (retry_key is not None and acknowledge_pending_retry
+                if (not fresh_failed_retry and retry_key is not None and acknowledge_pending_retry
                         and not (row.payload or {}).get("retry_origin_id")):
                     # The old run was safely claimed and is now terminal. An
                     # acknowledged restart can enter its unique retry child
@@ -618,7 +675,8 @@ class RecognitionRunService:
                     return await self.run(request, source_bytes, engine=engine,
                         prompt_version=prompt_version, authorized_owner_id=authorized_owner_id,
                         binding=binding, retry_key=retry_key, acknowledge_pending_retry=True,
-                        repair_admission=repair_admission, reuse_retained_source=reuse_retained_source)
+                        repair_admission=repair_admission, reuse_retained_source=reuse_retained_source,
+                        fresh_failed_retry=fresh_failed_retry)
                 return await self._restored(context.row, request, identity, status="needs_review")
             if checkpoint.final_artifact_id:
                 await context.write(checkpoint, status="completed")
@@ -635,7 +693,8 @@ class RecognitionRunService:
             local = RecognitionLocalEvidenceReader(store=self.store, cache=self.cache, binding=binding,
                                                     source=source, authorized_owner_id=authorized_owner_id, fence=context.fence,
                                                     progress=progress)
-            calls = _GuardedCalls(context)
+            calls = _GuardedCalls(context, fresh_failed_retry=fresh_failed_retry,
+                                  completed_page_reads=completed_page_reads, retry_receipts=retry_receipts)
             results = RecognitionResultService(store=self.store, binding=binding, authorized_owner_id=authorized_owner_id,
                                                 fence=context.fence)
             async with asyncio.timeout(remaining):
