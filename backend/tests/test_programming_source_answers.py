@@ -7,7 +7,7 @@ import pytest
 
 from backend.db import assignment_repository, course_repository, workflow_repository
 from backend.services import submissions, task_facade
-from backend.services.programming_submission_mapping import PYTHON_FLAG, source_answers
+from backend.services.programming_submission_mapping import NATIVE_SOURCE_MAPPING_VERSION, PYTHON_FLAG, source_answers
 from backend.services.submission_manual_review import continue_manually
 from backend.services.task_execution import stop_task_run
 from backend.tests.test_ocr_normalized_ingest import _seed_user
@@ -156,7 +156,7 @@ def test_numbered_entry_hints_bind_the_function_after_each_explicit_number():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [None, 1])
+@pytest.mark.parametrize("version", [None, 1, 5])
 async def test_old_mapping_checkpoint_recovers_original_bytes_and_previous_identity(monkeypatch, version):
     from dataclasses import replace
     from backend.db import file_repository
@@ -174,7 +174,7 @@ async def test_old_mapping_checkpoint_recovers_original_bytes_and_previous_ident
         student_candidate="prior-identity")
     restored = await task_facade._restore_legacy_native_result(old, questions(SUM, COUNT), task, owner)
     assert all(not a["flag"] for a in restored.student["stu_ans"])
-    assert restored.student["recognition"]["native_source_mapping_version"] == 4
+    assert restored.student["recognition"]["native_source_mapping_version"] == NATIVE_SOURCE_MAPPING_VERSION
     assert restored.student["stu_id"] == "prior-identity" and restored.student["identity_status"] == "matched"
     assert {a["q_id"]: a["content"] for a in restored.student["stu_ans"]} == {"q2": SOURCE, "q3": SOURCE}
     registry.provider.ainvoke.assert_not_awaited()

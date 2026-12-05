@@ -611,6 +611,7 @@ async def prepare_submission_sources(
     vision_unavailable_code: str | None = None,
     reporter=None,
     recognition_reader=None,
+    on_archive_members=None,
     reuse_source=None,
     on_source_ready: Callable[[PreparedSubmissionSource], Awaitable[None]] | None = None,
     prior_archive_members=None,
@@ -692,6 +693,8 @@ async def prepare_submission_sources(
         return [source]
 
     prepared: list[PreparedSubmissionSource] = []
+    if is_archive and on_archive_members is not None:
+        await on_archive_members(raw_sources)
     positions = {}
     lease_error: LeaseLost | None = None
 

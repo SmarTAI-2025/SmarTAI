@@ -195,6 +195,94 @@ async def test_programming_archive_uses_named_filename_identity_for_project_owne
     assert not task["student_data"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_two_question_files_publish_one_student_with_exact_answers(monkeypatch, manual):
+    from backend.db import workflow_repository
+    from backend.services.task_execution import stop_task_run
+
+    owner, tid = seed("Read one integer from stdin.", "Implement def second(x).")
+    registry = _registry(monkeypatch, AsyncMock(side_effect=AssertionError("Unexpected model call")))
+    code = {"q2": b"print(input())\n", "q3": b"def wrong_name(x):\n    return x\n"}
+    data = zipped([("S1_Alice/Q3.py", code["q3"]), ("S1_Alice/Q2.py", code["q2"])])
+    queued = task_facade.queue_task_submission_parsing(task_id=tid, owner_id=owner, content=data,
+        filename="class.zip", content_type="application/zip", registry=registry)
+    job = queued["job_id"]
+    if manual:
+        revision = workflow_repository.get_workflow(tid, owner_id=owner).workflow_revision
+        stop_task_run(task_id=tid, owner_id=owner, job_id=job, expected_revision=revision)
+        revision = workflow_repository.get_workflow(tid, owner_id=owner).workflow_revision
+        await continue_manually(task_id=tid, owner_id=owner, job_id=job, expected_revision=revision)
+    else:
+        await task_facade.run_durable_submission_recognition(_claim(owner, job))
+    task = task_facade.get_task(task_id=tid, owner_id=owner)
+    assert set(task["student_data"]) == {"S1"}
+    answers = task["student_data"]["S1"]["stu_ans"]
+    assert {a["q_id"]: a["content"].encode() for a in answers} == code
+    assert all("recognition_manual_pending" not in a["flag"] for a in answers)
+    assert len(task["submission_sources"]) == 2
+    registry.provider.ainvoke.assert_not_awaited()
+
+
+def test_same_question_or_unknown_label_does_not_separate_a_project():
+    from backend.services.submission_archive_ownership import archive_layout
+    problems = {"a": {"type": "programming", "number": "4"}, "b": {"type": "programming", "number": "5"}}
+    for second in ("backup_Q4.cpp", "Q9.py", "helper.py", "Q4_Q5.py"):
+        paths = ["S1_Alice/Q4.py", "S1_Alice/" + second]
+        _, _, blocked = archive_layout(paths, set(paths), [], programming=True, problems=problems)
+        assert blocked == set(paths)
+
+
+def test_question_shaped_student_id_is_not_a_question_label():
+    from backend.services.programming_submission_mapping import filename_question_id
+    from backend.services.submission_archive_ownership import archive_layout
+    problems = {"input": {"type": "programming", "number": "4"}}
+    path = "Q4_Alice.py"
+    owners, _, _ = archive_layout([path], {path}, [], programming=True, problems=problems)
+    assert owners[path].student_id == "Q4"
+    assert filename_question_id(path, problems) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("folder", "restart", "doc_id"), [(True, False, "S1"), (False, True, "S1"), (False, False, "s1")])
+async def test_written_answers_and_numbered_files_share_one_review_row(monkeypatch, folder, restart, doc_id):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from backend.tests.test_submission_incremental import _questions
+
+    owner, tid = seed("Read from stdin.", "Implement def count_positive(nums).")
+    add_reviewed_question(tid, teacher_id=owner, order_index=2, q_id="trace", number="1",
+        type="reasoning", stem="Give the output.", criterion="Exact output.")
+    def reply(messages):
+        assert [p["q_id"] for p in _questions(messages)] == ["trace"]
+        return SimpleNamespace(content=json.dumps({"stu_id": "S1", "stu_name": "Alice", "stu_ans": [
+            dict(q_id="trace", number="1", type="reasoning", content="three", flag=[])]}))
+
+    registry = _registry(monkeypatch, reply)
+    prefix = "S1_Alice/" if folder else "S1_Alice_"
+    entries = [(prefix + "Q3.py", CODE), (prefix + "Q2.py", b"print(input())\n"),
+               ("S1_Alice/work.txt" if folder else f"{doc_id}_Alice.txt", b"Question 1: three")]
+    queued = task_facade.queue_task_submission_parsing(task_id=tid, owner_id=owner, content=zipped(entries),
+        filename="class.zip", content_type="application/zip", registry=registry)
+    operation = _claim(owner, queued["job_id"])
+    if restart:
+        def interrupt(**kwargs):
+            raise asyncio.CancelledError()
+        with monkeypatch.context() as patch:
+            patch.setattr(task_facade.source_outcome_repository, "record_outcome", interrupt)
+            with pytest.raises(asyncio.CancelledError):
+                await task_facade.run_durable_submission_recognition(operation)
+    await task_facade.run_durable_submission_recognition(operation)
+    task = task_facade.get_task(task_id=tid, owner_id=owner)
+    student, = task["student_data"].values()
+    assert student["stu_id"].casefold() == "s1" and student["identity_status"] == "matched"
+    assert {a["q_id"]: a["content"] for a in student["stu_ans"]} == {
+        "trace": "three", "q2": "print(input())\n", "q3": CODE.decode()}
+    assert [(s["status"], s["matched_answer_count"]) for s in task["submission_sources"]] == [("parsed", 1)] * 3
+    registry.provider.ainvoke.assert_awaited_once()
+
+
 def test_question_folder_alone_cannot_identify_the_owner_of_an_anonymous_program():
     from backend.services.submission_archive_ownership import archive_layout
 
@@ -202,3 +290,87 @@ def test_question_folder_alone_cannot_identify_the_owner_of_an_anonymous_program
     owners, uncertain, blocked = archive_layout([path], {path}, [], programming=True)
     assert path in uncertain and not blocked
     assert not owners.get(path) or not owners[path].name
+
+@pytest.mark.asyncio
+async def test_flat_roster_id_resembling_a_question_uses_the_trailing_question_label(monkeypatch):
+    owner, tid = seed("Read from stdin.", "Implement def second(x).")
+    registry = _registry(monkeypatch, AssertionError("Unexpected model call"))
+    entries = [("Q2_Alice_Q2.py", b"print(input())\n"), ("Q2_Alice_Q3.py", b"def second(x): return x\n")]
+    queued = task_facade.queue_task_submission_parsing(task_id=tid, owner_id=owner, content=zipped(entries),
+        filename="class.zip", content_type="application/zip", registry=registry, identity_mode="roster",
+        roster_entries=[{"stu_id": "Q2", "stu_name": "Alice"}])
+    await task_facade.run_durable_submission_recognition(_claim(owner, queued["job_id"]))
+    task = task_facade.get_task(task_id=tid, owner_id=owner)
+    assert set(task["student_data"]) == {"Q2"}
+    student = task["student_data"]["Q2"]
+    assert (student["stu_name"], student["identity_status"]) == ("Alice", "matched")
+    assert {a["q_id"]: a["content"].encode() for a in student["stu_ans"]} == {
+        "q2": entries[0][1], "q3": entries[1][1]}
+    assert all(s["status"] == "parsed" for s in task["submission_sources"])
+    registry.provider.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty_path,owned", [("S1_Alice/Q3.py", True), ("Q3.py", False),
+    ("S1_Alice/S2_Bob/Q3.py", False)])
+async def test_manual_review_of_empty_numbered_source_preserves_known_ownership(monkeypatch, empty_path, owned):
+    owner, tid = seed(SUM, "Read from stdin.")
+    registry = _registry(monkeypatch, AssertionError("Unexpected model call"))
+    entries = [(empty_path, b""), ("S1_Alice/Q2.py", CODE)]
+    queued = task_facade.queue_task_submission_parsing(task_id=tid, owner_id=owner, content=zipped(entries),
+        filename="class.zip", content_type="application/zip", registry=registry)
+    await task_facade.run_durable_submission_recognition(_claim(owner, queued["job_id"]))
+    task = task_facade.get_task(task_id=tid, owner_id=owner)
+    assert {s["file_name"]: s["status"] for s in task["submission_sources"]} == {
+        empty_path: "failed", "S1_Alice/Q2.py": "parsed"}
+    await continue_manually(task_id=tid, owner_id=owner, job_id=queued["job_id"], expected_revision=task["workflow_revision"])
+    task = task_facade.get_task(task_id=tid, owner_id=owner)
+    assert set(task["student_data"]) == {"S1"}
+    student = task["student_data"]["S1"]
+    assert (student["stu_name"], student["identity_status"]) == ("Alice", "matched")
+    answers = {a["q_id"]: a for a in student["stu_ans"]}
+    assert answers["q2"]["content"].encode() == CODE and not answers["q2"]["flag"]
+    assert answers["q3"]["content"] == ""
+    assert ("submission_source_empty" in answers["q3"]["flag"]) is owned
+    sources = {s["file_name"]: s for s in task["submission_sources"]}
+    failed = sources[empty_path]
+    assert failed["reason_code"] == "submission_source_empty" and failed["requires_reupload"]
+    assert failed["student_candidate"] == ("S1" if owned else None)
+    assert failed["matched_answer_count"] == 0
+    if owned:
+        assert [row["q_id"] for row in failed["answer_diagnostics"]] == ["q3"]
+        assert sources["S1_Alice/Q2.py"]["answer_required_diagnostic_count"] == 0
+        task_facade.update_student_answer(task_id=tid, owner_id=owner, display_student_id="S1", q_id="q3",
+            patch={"content": "print(input())", "review_status": "confirmed"}, expected_revision=task["workflow_revision"])
+        repaired = task_facade.get_task(task_id=tid, owner_id=owner)
+        assert all(not s["requires_reupload"] and s["answer_required_diagnostic_count"] == 0
+                   for s in repaired["submission_sources"])
+        assert all("submission_source_empty" not in a["flag"] for a in repaired["student_data"]["S1"]["stu_ans"])
+    registry.provider.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,expected_ids", [("S1_Alice/Q2.py", {"S1"}), ("Q2.py", set())])
+async def test_empty_source_alone_creates_a_row_only_for_an_identified_owner(monkeypatch, path, expected_ids):
+    owner, tid, job, task = await batch(monkeypatch, [(path, b"")])
+    await continue_manually(task_id=tid, owner_id=owner, job_id=job, expected_revision=task["workflow_revision"])
+    task = task_facade.get_task(task_id=tid, owner_id=owner)
+    assert set(task["student_data"]) == expected_ids
+    source, = task["submission_sources"]
+    assert source["requires_reupload"] and source["reason_code"] == "submission_source_empty"
+    assert source["student_candidate"] == next(iter(expected_ids), None)
+    if expected_ids:
+        answer, = task["student_data"]["S1"]["stu_ans"]
+        assert answer["q_id"] == "q2" and "submission_source_empty" in answer["flag"]
+
+
+@pytest.mark.asyncio
+async def test_empty_duplicate_does_not_displace_the_readable_answer(monkeypatch):
+    owner, tid, job, task = await batch(monkeypatch, [("S1_Alice/Q2.py", CODE), ("S1_Alice/backup/Q2.py", b"")])
+    await continue_manually(task_id=tid, owner_id=owner, job_id=job, expected_revision=task["workflow_revision"])
+    task = task_facade.get_task(task_id=tid, owner_id=owner)
+    assert set(task["student_data"]) == {"S1"}
+    answer, = task["student_data"]["S1"]["stu_ans"]
+    assert answer["content"].encode() == CODE and not answer["flag"]
+    duplicate = next(s for s in task["submission_sources"] if "/backup/" in s["file_name"])
+    assert duplicate["requires_reupload"] and duplicate["matched_answer_count"] == 0

@@ -16,8 +16,9 @@ from backend.models import is_programming_question_type
 from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES
 from backend.services.programming_test_contract import required_function_names
 from backend.services.question_matching import question_number_candidates
+from backend.services.submission_identity import FILENAME_STUDENT_ID
 
-NATIVE_SOURCE_MAPPING_VERSION = 4
+NATIVE_SOURCE_MAPPING_VERSION = 6
 PYTHON_FLAG = "programming_source_language:python"
 C_FAMILY_FLAG = "programming_source_language:c_family"
 NATIVE_LANGUAGES = {"programming_source_language:c": "c", "programming_source_language:cpp": "cpp"}
@@ -26,6 +27,39 @@ SOURCE_LANGUAGE_FLAGS = frozenset({PYTHON_FLAG, C_FAMILY_FLAG, *NATIVE_LANGUAGES
 
 def is_source_file(filename):
     return PurePath(filename).suffix.lower() in PROGRAMMING_SOURCE_SUFFIXES
+
+
+_FILE_QUESTION = re.compile(r"(?:^|[_\s-])(?:q(?:uestion)?\s*(\d+(?:\.\d+)*)|第\s*(\d+(?:\.\d+)*)\s*题)(?=$|[_\s-])", re.I)
+
+
+def without_question_label(stem):
+    labels = list(_FILE_QUESTION.finditer(stem))
+    # A leading Q4 in Q4_Alice may be a student ID. Only remove trailing
+    # question labels from the identity (including a bare Q4 filename).
+    end = len(stem)
+    for label in reversed(labels):
+        if label.end() != end:
+            break
+        end = label.start()
+    return stem[:end].strip("_ -")
+
+
+def filename_question_id(filename, problems):
+    if not is_source_file(filename):
+        return None
+    stem = PurePath(filename).stem
+    labels = list(_FILE_QUESTION.finditer(stem))
+    # Q2_Alice_Q3 has an ID/name prefix. Adjacent labels (Q2_Q3)
+    # still give two possible question numbers.
+    if (len(labels) == 2 and labels[0].start() == 0
+            and FILENAME_STUDENT_ID.fullmatch(labels[0].group())
+            and stem[labels[0].end():labels[1].start()].strip("_ -")):
+        labels = labels[1:]
+    if len(labels) == 1 and labels[0].end() == len(stem):
+        candidates = question_number_candidates(labels[0][1] or labels[0][2], problems)
+        if len(candidates) == 1 and is_programming_question_type(problems[candidates[0]].get("type")):
+            return candidates[0]
+    return None
 
 
 def may_contain_source(filename, problems):
@@ -161,7 +195,8 @@ def source_answers(filename, text, problems, target_ids):
         return None
     suffix, text = native
     programming = {qid: p for qid, p in problems.items() if is_programming_question_type(p.get("type"))}
-    copies = len(programming.keys() & target_ids)
+    file_question = filename_question_id(filename, problems)
+    copies = int(file_question in target_ids) if file_question else len(programming.keys() & target_ids)
     if len(target_ids) > 1000 or len(text) > 500_000 or copies * len(text) + 1024 * len(target_ids) > 1_000_000:
         raise ValueError("source_text_too_large")
 
@@ -195,7 +230,7 @@ def source_answers(filename, text, problems, target_ids):
         if qid not in target_ids:
             continue
         content, flags = "", []
-        if qid not in programming:
+        if qid not in programming or (file_question and qid != file_question):
             # A code-only upload supplies no transcription of a non-code question.
             flags = ["recognition_manual_pending"]
         else:
@@ -203,7 +238,7 @@ def source_answers(filename, text, problems, target_ids):
             names = contracts[qid]
             entry = next(iter(names)) if len(names) == 1 else None
             labels = labelled[qid]
-            unique_question = len(programming) == 1
+            unique_question = len(programming) == 1 or qid == file_question
             ambiguous = qid in conflicts or len(names) > 1 or len(labels) > 1
             if entry:
                 ambiguous |= (not python or len(owners[entry]) != 1 or actual[entry] > 1

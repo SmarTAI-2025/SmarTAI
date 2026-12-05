@@ -9,8 +9,8 @@ export function submissionRequiresReupload(sources: SubmissionSourceOutcome[] | 
 }
 
 export function programmingArchiveGuidance(locale: Locale): string {
-  return tx(locale, "请按每名学生一份完整源码重新打包，用学号和姓名标记文件或学生目录。多文件工程请先整理成独立单文件。",
-    "Repack one self-contained source file per student. Label each file or student folder with the student ID and name. Combine multi-file projects before uploading.");
+  return tx(locale, "用学号和姓名标记学生目录，每题一份独立源码，并在文件名中标明题号，例如 Q4.py、Q5.py。同一题的多文件工程请先整理成一个可独立运行的文件。",
+    "Label each student folder with the student ID and name. Submit one self-contained source file per question, with the question number in its name (e.g. Q4.py and Q5.py). Combine files that form a single project before uploading.");
 }
 
 export interface SubmissionSourceReasonCopy {
@@ -28,7 +28,8 @@ export function getSubmissionSourceReasonCopy(
     title: tx(locale, "教师已完成处理", "Resolved by the teacher"),
     description: tx(locale, "原文件和识别记录已保留。", "Original files and recognition records are retained."),
   };
-  if (source.status === "manual_review" && source.reason_code === "submission_programming_multiple_files") {
+  if (source.status === "manual_review" && (source.reason_code === "submission_programming_multiple_files"
+      || source.reason_code === "submission_source_empty")) {
     return REASON_COPY[source.reason_code](locale, source);
   }
   if (source.status === "manual_review") return {
@@ -580,7 +581,9 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   }),
   source_decode_failed: (locale) => fileCopy(locale, "文本编码无法读取", "The text encoding could not be read", "请把文本另存为 UTF-8，或上传 PDF/图片版本。", "Save the text as UTF-8, or upload a PDF/image version."),
   submission_source_content_type_mismatch: (locale) => fileCopy(locale, "文件内容与扩展名或类型不一致", "The file contents do not match its name or declared type", "不要只修改扩展名；请从原应用重新导出为受支持的 PDF、TXT、JPG、PNG 或 WebP 后上传。", "Do not only rename the extension. Export the file again as a supported PDF, TXT, JPG, PNG, or WebP, then upload it."),
-  submission_source_empty: (locale) => fileCopy(locale, "文件没有可识别内容", "The file contains no recognizable content", "检查是否为空白页、空文件或只包含不可见字符。", "Check for a blank page, empty file, or invisible-only content."),
+  submission_source_empty: (locale, source) => source?.size_bytes === 0
+    ? fileCopy(locale, "文件为空，待补交", "The file is empty. A replacement is needed.", "请补交含有作答内容的文件。", "Submit a replacement file containing the answer.")
+    : fileCopy(locale, "文件没有可识别内容", "The file contains no recognizable content", "检查是否为空白页、空文件或只包含不可见字符。", "Check for a blank page, empty file, or invisible-only content."),
   submission_source_unsupported: (locale) => fileCopy(locale, "文件类型暂不支持", "This file type is not supported", "请重新上传单文件源码（.py、.c、.cc、.cpp），或支持的 DOCX、PDF、文本、Markdown 或图片。旧版 .doc 请另存为 .docx。", "Upload single-file source (.py, .c, .cc, .cpp), or a supported DOCX, PDF, text, Markdown or image file. Save legacy .doc files as .docx."),
   submission_source_too_large: (locale) => fileCopy(locale, "文件超过处理上限", "The file exceeds the processing limit", "压缩图片，或拆分 PDF/压缩包后重新上传。", "Compress the image or split the PDF/archive, then upload again."),
   ocr_input_invalid: (locale) => fileCopy(locale, "文件内容不是有效的 OCR 输入", "The file is not valid OCR input", "从原应用重新导出文件，不要只修改扩展名。", "Export the file again from its source application; do not only rename the extension."),

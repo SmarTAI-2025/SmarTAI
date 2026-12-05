@@ -44,6 +44,16 @@ describe("OCR review labels", () => {
     expect(answerReviewNotes({ ...answer, recognition_confidence: .4 }, "zh-CN")).toHaveLength(2);
   });
 
+  it("identifies an empty source awaiting replacement in the question queue and detail", () => {
+    const answer = { q_id: "q3", number: "3", type: "programming", content: "",
+      flag: ["submission_source_empty", "recognition_failed", "recognition_incomplete", "recognition_manual_pending"] };
+    expect(answerReviewNextBlocked(answer)).toBe(true);
+    expect(answerReviewQueueReason(answer, "zh-CN")).toBe("源码文件为空，待补交。");
+    expect(answerReviewNotes(answer, "en-US")).toEqual([
+      { label: "The source file is empty. A replacement is needed.", severity: "blocking" },
+    ]);
+  });
+
   it("shows only the blocking reason on empty answers affected by a failed page", () => {
     const answer = { q_id: "q1", number: "1", type: "reasoning", content: " ", recognition_confidence: .4,
       flag: ["recognition_failed", "recognition_failed_pages:1", "recognition_manual_pending", "recognition_incomplete", "unclear_text"] };

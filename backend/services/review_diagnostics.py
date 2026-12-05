@@ -6,7 +6,7 @@ from backend.services.question_matching import QUESTION_IDENTIFIER_CONFLICT_FLAG
 
 _ANSWER_FLAGS = frozenset({
     "answer_assignment_conflict", "recognition_matching_review", "recognition_matching_advisory", "recognition_failed", "parse_failed",
-    "no_matching_answer", "recognition_manual_pending", "recognition_paused", "recognition_incomplete",
+    "no_matching_answer", "recognition_manual_pending", "recognition_paused", "recognition_incomplete", "submission_source_empty",
     "recognition_partial", "recognition_needs_review", "recognition_metadata_review", "recognition_boundary_uncertain", "recognition_boundary_previous_page_failed",
     "recognition_boundary_next_page_failed",
     "ocr_only_structure_requires_teacher_review", "recognition_very_low_confidence", "very_low_confidence",
@@ -21,7 +21,7 @@ def public_answer_diagnostics(answers, limit=20, *, required_only=False):
     def required(row):
         return any(flag in {"answer_assignment_conflict", "recognition_matching_review", "recognition_failed",
                            "parse_failed", "no_matching_answer", "recognition_manual_pending",
-                           "recognition_paused", "recognition_incomplete"}
+                           "recognition_paused", "recognition_incomplete", "submission_source_empty"}
                    or flag.startswith("recognition_invalid_fields:") for flag in row["flag"])
     rows = []
     for answer in answers or []:
