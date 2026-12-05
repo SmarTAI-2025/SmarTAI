@@ -15,6 +15,7 @@ import {
   type ResultsModel,
   type StudentSummary,
 } from "@/components/tasks/resultsModel";
+import { StudentAnswerContent } from "@/components/tasks/StudentAnswerContent";
 import { MarkdownMath } from "@/components/ui/MarkdownMath";
 import type { Locale } from "@/i18n/messages";
 import { cn } from "@/lib/cn";
@@ -203,7 +204,7 @@ function QuestionResultCard({ locale, taskId, student, question, studentReturn, 
       </div>
 
       <div className="mt-3 grid gap-3 xl:grid-cols-2">
-        <ContentPanel title={tx(locale, "学生作答", "Student Response")}><MarkdownMath className="text-[13px] leading-6 text-foreground">{answer?.content || tx(locale, "未识别到该题作答。", "No response was recognized for this question.")}</MarkdownMath></ContentPanel>
+        <ContentPanel title={tx(locale, "学生作答", "Student Response")}>{answer?.content ? <StudentAnswerContent answer={answer} question={question} className="text-[13px] leading-6 text-foreground" /> : <p className="text-[13px] leading-6 text-foreground">{tx(locale, "未识别到该题作答。", "No response was recognized for this question.")}</p>}</ContentPanel>
         <ContentPanel title={tx(locale, "SmarTAI 原始批改结果", "Original SmarTAI Result")} meta={`${formatScore(aiCorrectionScore(correction), correction.max_score)} / ${String(correction.max_score)}`}><MarkdownMath className="text-[12px] leading-5 text-muted-foreground">{correction.comment || tx(locale, "SmarTAI 未返回文字依据。", "SmarTAI returned no written rationale.")}</MarkdownMath><div className="mt-3 grid grid-cols-3 gap-2"><SmallSignal label={tx(locale, "置信度", "Confidence")} value={formatConfidence(correction.confidence)} /><SmallSignal label={tx(locale, "专家数", "Models")} value={String(correction.expert_results?.length ?? 0)} /></div></ContentPanel>
         <ContentPanel title={tx(locale, "最终采用结果", "Final Applied Result")} meta={`${formatScore(finalScore, correction.max_score)} / ${String(correction.max_score)}`}><p className="text-[12px] leading-5 text-foreground">{correction.teacher_comment?.trim() || tx(locale, "没有额外教师评语。", "No additional teacher comment.")}</p><p className="mt-3 text-[10px] font-semibold text-muted-foreground">{formatCorrectionScoreSource(correction, locale)}</p></ContentPanel>
         <ContentPanel title={tx(locale, "题干与评分标准", "Question & rubric")}><MarkdownMath className="text-[12px] leading-5 text-foreground">{question.stem || tx(locale, "未提供题干。", "No question stem was provided.")}</MarkdownMath><div className="my-3 border-t" /><MarkdownMath className="text-[12px] leading-5 text-muted-foreground">{question.criterion || tx(locale, "未提供评分标准。", "No rubric was provided.")}</MarkdownMath></ContentPanel>

@@ -34,7 +34,8 @@ from backend.storage.base import (
     StorageObjectNotFound,
     StorageUnavailable,
 )
-from backend.tools.file_processing import inspect_upload_content
+from backend.services.python_source_encoding import PythonSourceEncodingError, decode_python_submission
+from backend.tools.file_processing import SUBMISSION_TEXT_EXTENSIONS, decode_plain_text, inspect_upload_content
 
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,23 @@ def detected_preview_mime(content_prefix: bytes, display_name: str) -> str:
     if active_type is not None:
         return active_type
     return inspect_upload_content(content_prefix, display_name).content_type
+
+
+def _submission_text_preview(stored: file_repository.StoredFile) -> bool:
+    return (stored.kind in {"submission", "submission_source", "submission_archive_member"}
+            and PurePosixPath(stored.original_name).suffix.lower() in SUBMISSION_TEXT_EXTENSIONS)
+
+
+def _read_preview_text(data: bytes, name: str) -> str:
+    try:
+        if PurePosixPath(name).suffix.lower() == ".py":
+            return decode_python_submission(data)
+        text = decode_plain_text(data)
+        if all(ch in "\t\r\n\f" or ord(ch) >= 32 for ch in text):
+            return text
+    except (PythonSourceEncodingError, UnicodeDecodeError):
+        pass
+    raise SourcePreviewUnsupportedType("The source could not be read as text.")
 
 
 def persist_problem_source(
@@ -375,6 +393,11 @@ def _descriptor_for_stored(
 
     mime_type = detected_preview_mime(prefix, display_name)
     preview_kind = _ALLOWED_PREVIEW_MIME.get(mime_type)
+    if _submission_text_preview(stored):
+        # The intake MIME covers the full file. The bounded prefix can end
+        # inside a multibyte character. Always validate all bytes on open.
+        if stored.content_type == "text/plain" or not prefix or mime_type == "text/plain":
+            mime_type, preview_kind = "text/plain", "text"
     if preview_kind is None:
         return _ResolvedSource(
             descriptor=_unavailable_descriptor(
@@ -776,7 +799,7 @@ def _read_current_content(
 
 
 def read_source_file_content(
-    *, task_id: str, file_id: str, owner_id: str, storage: StorageBackend
+    *, task_id: str, file_id: str, owner_id: str, storage: StorageBackend, as_text: bool = False
 ) -> SourceFileContent:
     _workflow, problem, submissions = _resolve_current_sources(
         task_id=task_id, owner_id=owner_id, storage=storage
@@ -822,6 +845,13 @@ def read_source_file_content(
     if not any(item.stored is not None and item.stored.id == file_id
                and item.descriptor.get("status") == "available" for item in current_candidates):
         raise SourcePreviewNotFound("Source preview not found.")
+    if descriptor["preview_kind"] == "text":
+        text = _read_preview_text(content, descriptor["display_name"])
+        return SourceFileContent(content=text.encode("utf-8") if as_text else content,
+                                 mime_type="text/plain; charset=utf-8" if as_text else "text/plain",
+                                 display_name=descriptor["display_name"])
+    if as_text:
+        raise SourcePreviewUnsupportedType("This original is not a text file.")
     mime_type = detected_preview_mime(
         content[:_SNIFF_BYTES], descriptor["display_name"]
     )

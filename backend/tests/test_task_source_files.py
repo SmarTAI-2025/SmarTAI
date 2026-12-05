@@ -1337,3 +1337,26 @@ def test_source_file_routes_require_authentication():
     api.include_router(tasks_api.router)
     response = TestClient(api).get("/tasks/unknown/source-files")
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("suffix, code", [
+    ("py", '# coding: gbk\r\nprint("学生")\r\n'),
+    ("c", 'int main(void) { /* 学生 */ return 0; }\n'),
+    ("cc", 'int main() { return 0; } // 学生\n'),
+    ("cpp", '#include <iostream>\nint main() { std::cout << "学生"; }\n'),
+])
+def test_source_preview_decodes_source_text_and_preserves_raw_bytes(tmp_path, monkeypatch, suffix, code):
+    owner, task = "code-owner", "code-preview"
+    _seed_task(owner, task)
+    storage = LocalStorage(tmp_path / "storage")
+    original = code.encode("gbk")
+    selection = _create_submission_selection(owner_id=owner, task_id=task, storage=storage,
+        files=[(f"S1/Q4.{suffix}", original, "submission_archive_member")])
+    client = _client(monkeypatch, owner_id=owner, storage=storage)
+    descriptor = client.get(f"/tasks/{task}/source-files").json()["submission_sources"][selection.sources[0].id]
+    assert (descriptor["preview_kind"], descriptor["size_bytes"]) == ("text", len(original))
+    path = f"/tasks/{task}/source-files/{descriptor['file_id']}/content"
+    assert client.get(path).content == original
+    response = client.get(path, params={"as_text": "true"})
+    assert response.status_code == 200 and response.content.decode("utf-8") == code
+    assert response.headers["x-content-type-options"] == "nosniff"

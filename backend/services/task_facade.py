@@ -1230,6 +1230,13 @@ def _answer_review_state(status):
     return {"review_status": status or "pending"}
 
 
+def _answer_source_language(flags):
+    languages = SOURCE_LANGUAGE_FLAGS.intersection(flags or ())
+    if len(languages) == 1:
+        return {"source_language": next(iter(languages)).removeprefix("programming_source_language:")}
+    return {}
+
+
 def _serialize_review_answers(answers, statuses, questions=(), *, diagnostics_only=False, match_problems=None):
     if match_problems is None and not diagnostics_only:
         match_problems = _answer_match_problems(questions)
@@ -1237,6 +1244,7 @@ def _serialize_review_answers(answers, statuses, questions=(), *, diagnostics_on
     duplicates = {q_id for q_id, count in counts.items() if count > 1}
     return [{
         "answer_id": answer.answer_key or answer.id,
+        **_answer_source_language(answer.flag),
         "q_id": answer.q_id, "number": answer.number, "type": normalize_question_type(answer.type),
         **({"has_content": bool(answer.has_content)} if diagnostics_only else {"content": answer.content}),
         "flag": _public_answer_flags(answer.flag, content=None if diagnostics_only else answer.content,
@@ -1264,17 +1272,26 @@ def _serialize_student_data(task_id: str, owner_id: str, submissions, questions)
     match_problems = _answer_match_problems(questions)
     presentations = workflow_repository.list_student_presentations(task_id)
     container_source = None
+    attachment_choices = {}
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     if workflow.parse_job_id:
         try:
             operation = workflow_repository.get_operation(workflow.parse_job_id, owner_id=owner_id)
+            bindings = (operation.checkpoint or {}).get("question_attachment_sources", {})
+            if bindings and operation.assignment_id == task_id:
+                files = {s.id: s.original_name for s in source_outcome_repository.list_sources(
+                    operation_id=operation.id, owner_id=owner_id, attempt=operation.attempt)}
+                for anchor, answers in bindings.items():
+                    if anchor in files:
+                        members = sorted(set(answers.values()).intersection(files) - {anchor}, key=files.get)
+                        attachment_choices[anchor] = [{"source_id": sid, "filename": files[sid]} for sid in [anchor, *members]]
             if operation.operation_type == "submission_manual_review":
                 container_source = (operation.checkpoint or {}).get("manual_student_container_source_id")
         except NotFound:
             pass
     revision_sources = defaultdict(list)
     for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
-        if stored.content_type in {"application/pdf", "image/png", "image/jpeg", "image/webp", "image/bmp", "image/tiff"}:
+        if not stored.original_name.lower().endswith(ARCHIVE_EXTENSIONS):
             revision_sources[stored.submission_revision_id].append({
                 "source_id": f"revision-{stored.submission_revision_id}-{stored.id}", "filename": stored.original_name})
     revisions = []
@@ -1289,6 +1306,10 @@ def _serialize_student_data(task_id: str, owner_id: str, submissions, questions)
     for submission, revision in revisions:
         presentation = presentations.get(submission.student_id)
         display_id = presentation.display_student_id if presentation else submission.student_id
+        anchor = presentation.source_id if presentation else None
+        if not anchor and presentation and presentation.identity_match_method == "manual_review":
+            anchor = container_source
+        choices = revision_sources[revision.id] or attachment_choices.get(anchor, [])
         output[display_id] = {
             "stu_id": display_id,
             "stu_name": presentation.display_name if presentation else submission.student_id,
@@ -1301,9 +1322,8 @@ def _serialize_student_data(task_id: str, owner_id: str, submissions, questions)
                 presentation.identity_match_method if presentation else "filename"
             ),
             "identity_status": presentation.identity_status if presentation else "matched",
-            "source_id": (revision_sources[revision.id][0]["source_id"] if revision_sources[revision.id]
-                          else (presentation.source_id or container_source if presentation.identity_match_method == "manual_review" else presentation.source_id) if presentation else None),
-            "source_choices": revision_sources[revision.id],
+            "source_id": choices[0]["source_id"] if choices else anchor,
+            "source_choices": choices,
         }
     return output
 
@@ -6863,6 +6883,7 @@ def update_student_answer(
                 "status": "ok", "stu_id": display_student_id, "q_id": q_id,
                 "answer": {
                     "answer_id": target.answer_key,
+                    **_answer_source_language(target.flag),
                     "q_id": target.q_id, "number": target.number, "type": normalize_question_type(target.type),
                     "content": target.content, "flag": _public_answer_flags(target.flag, content=target.content,
                         answer_type=target.type, review_status=review.review_status,

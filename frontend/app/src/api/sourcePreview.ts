@@ -55,9 +55,13 @@ export async function loadSourcePreviewFile(
   if (!descriptor.file_id || descriptor.status !== "available") {
     throw new SourcePreviewResponseError("source_preview_unavailable");
   }
-  const blob = await getBlob(
-    `/tasks/${encodeURIComponent(taskId)}/source-files/${encodeURIComponent(descriptor.file_id)}/content`,
-  );
+  const path = `/tasks/${encodeURIComponent(taskId)}/source-files/${encodeURIComponent(descriptor.file_id)}/content`;
+  const text = descriptor.preview_kind === "text";
+  const blob = await getBlob(text ? `${path}?as_text=true` : path);
+  if (text && descriptor.mime_type === "text/plain" && blob.type.split(";")[0].trim().toLowerCase() === "text/plain") {
+    // The server checks original size and hash before decoding the source encoding to UTF-8.
+    return blob;
+  }
   const responseKind = inferSourcePreviewKind("", blob.type);
   if (responseKind === "unsupported") {
     throw new SourcePreviewResponseError("source_preview_unsupported_type");

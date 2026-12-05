@@ -219,8 +219,12 @@ async def test_two_question_files_publish_one_student_with_exact_answers(monkeyp
     assert set(task["student_data"]) == {"S1"}
     answers = task["student_data"]["S1"]["stu_ans"]
     assert {a["q_id"]: a["content"].encode() for a in answers} == code
+    assert all(a["source_language"] == "python" for a in answers)
     assert all("recognition_manual_pending" not in a["flag"] for a in answers)
-    assert len(task["submission_sources"]) == 2
+    files = {s["source_id"]: s["file_name"] for s in task["submission_sources"]}
+    choices = task["student_data"]["S1"]["source_choices"]
+    assert len(choices) == len(files) == 2
+    assert {c["source_id"]: c["filename"] for c in choices} == files
     registry.provider.ainvoke.assert_not_awaited()
 
 

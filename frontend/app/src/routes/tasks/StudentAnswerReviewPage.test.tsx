@@ -338,19 +338,31 @@ describe("StudentAnswerReviewPage review shortcuts", () => {
 });
 
 describe("StudentAnswerReviewPage source preview", () => {
-  it("selects an individual original from a multi-file student upload", async () => {
-    taskData.student_data.S001.source_choices = [
-      { source_id: "source-student-1", filename: "Page 1.pdf" },
-      { source_id: "source-other", filename: "Page 2.pdf" },
-    ];
+  it("switches between the PDF and both source files inside the open preview", async () => {
+    const originals = [studentSource, ...["Q4.py", "Q5.py"].map(name => ({
+      ...studentSource, source_id: name, file_id: name, display_name: name, mime_type: "text/plain", preview_kind: "text",
+    }))];
+    taskData.student_data.S001.source_choices = originals.map(s => ({ source_id: s.source_id!, filename: s.display_name }));
+    sourcePreviewApi.getTaskSourceFiles.mockResolvedValue({ task_id: "task-1", workflow_revision: 3,
+      submission_sources: Object.fromEntries(originals.map(s => [s.source_id, s])) });
+    sourcePreviewApi.loadSourcePreviewFile.mockImplementation(async (_task, s) =>
+      s.preview_kind === "text" ? { text: async () => `# ${s.display_name}\nprint('<example>')` } : new Blob(["pdf"]));
     const user = userEvent.setup();
     renderPage();
-    await user.selectOptions(await screen.findByRole("combobox"), "source-other");
     await user.click(screen.getByRole("button", { name: "查看原文件" }));
-    await waitFor(() => expect(sourcePreviewApi.loadSourcePreviewFile).toHaveBeenCalledWith(
-      "task-1", expect.objectContaining({ file_id: "file-other" }),
-    ));
+    const panel = within(await screen.findByTestId("source-preview-panel"));
+    const selector = panel.getByRole("combobox", { name: "选择原文件" });
+    expect(await panel.findByTitle("原文件 · S001-calculus.pdf")).toBeVisible();
+    for (const name of ["Q4.py", "Q5.py"]) {
+      await user.selectOptions(selector, name);
+      const pre = await panel.findByLabelText(name);
+      await waitFor(() => expect(pre.querySelector('code[data-language="python"] span')).toBeVisible());
+      expect(pre.textContent).toBe(`# ${name}\nprint('<example>')`);
+    }
+    await user.selectOptions(selector, studentSource.source_id!);
+    expect(await panel.findByTitle("原文件 · S001-calculus.pdf")).toBeVisible();
   });
+
   it("maps the student by source_id and keeps an unsaved answer draft", async () => {
     const user = userEvent.setup();
     renderPage();

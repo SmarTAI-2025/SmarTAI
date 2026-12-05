@@ -160,6 +160,7 @@ export interface AICompletionProvenance {
 }
 
 export interface StudentAnswerInfo {
+  source_language?: "python" | "c" | "cpp" | "c_family";
   reviewed_field?: "content" | "assignment";
   answer_id?: string;
   recognition_confidence?: number | null;

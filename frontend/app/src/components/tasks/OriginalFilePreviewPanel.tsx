@@ -1,5 +1,6 @@
 import { FileText, Image, LoaderCircle, RefreshCw, X } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { CodeText, codeLanguage } from "@/components/ui/CodeText";
 import { Button } from "@/components/ui/Button";
 import { InlineNotice } from "@/components/ui/InlineNotice";
 import type { MessageKey } from "@/i18n/messages";
@@ -26,6 +27,8 @@ interface OriginalFilePreviewPanelProps {
   loadState: SourcePreviewLoadState;
   errorCode: SourcePreviewErrorCode | null;
   previewUrl: string | null;
+  previewText?: string | null;
+  fileSelector?: ReactNode;
   unavailableReason?: SourceUnavailableReason | null;
   onClose: () => void;
   onRetry: () => void;
@@ -48,6 +51,8 @@ function SourcePreviewPanel({
   loadState,
   errorCode,
   previewUrl,
+  previewText,
+  fileSelector,
   unavailableReason,
   onClose,
   onRetry,
@@ -89,9 +94,9 @@ function SourcePreviewPanel({
           </span>
           <div className="min-w-0">
             <h2 id="source-preview-title" className="text-sm font-bold text-foreground">{t("sourcePreviewTitle")}</h2>
-            <p className="truncate text-[11px] leading-4 text-muted-foreground" title={displayName || undefined}>
+            {fileSelector ?? <p className="truncate text-[11px] leading-4 text-muted-foreground" title={displayName || undefined}>
               {displayName || t("sourcePreviewUnknownFile")}
-            </p>
+            </p>}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -116,6 +121,7 @@ function SourcePreviewPanel({
           loadState={imageFailed ? "error" : loadState}
           errorCode={imageFailed ? "source_preview_load_failed" : errorCode}
           previewUrl={previewUrl}
+          previewText={previewText}
           initialPage={initialPage}
           unavailableReason={unavailableReason}
           onRetry={onRetry}
@@ -129,13 +135,14 @@ function SourcePreviewPanel({
   );
 }
 
-function PreviewContent({ descriptor, displayName, previewKind, loadState, errorCode, previewUrl, initialPage, unavailableReason, onRetry, imageState, onImageStateChange, t }: {
+function PreviewContent({ descriptor, displayName, previewKind, loadState, errorCode, previewUrl, previewText, initialPage, unavailableReason, onRetry, imageState, onImageStateChange, t }: {
   descriptor: SourceFileDescriptor | null;
   displayName: string;
   previewKind: SourcePreviewKind;
   loadState: SourcePreviewLoadState;
   errorCode: SourcePreviewErrorCode | null;
   previewUrl: string | null;
+  previewText?: string | null;
   initialPage?: number;
   unavailableReason?: SourceUnavailableReason | null;
   onRetry: () => void;
@@ -214,6 +221,11 @@ function PreviewContent({ descriptor, displayName, previewKind, loadState, error
         {unavailableDescription(unavailableReason, t)}
       </InlineNotice>
     );
+  }
+  if (previewKind === "text" && loadState === "ready" && previewText != null) {
+    return previewText.length
+      ? <pre aria-label={displayName} tabIndex={0} dir="ltr" className="h-full w-full overflow-auto rounded-md bg-card p-4 text-left font-mono text-sm leading-6 text-foreground"><CodeText source={previewText} language={codeLanguage(displayName.split(".").pop())} /></pre>
+      : <p className="text-sm text-muted-foreground">{t("sourcePreviewEmptyFile")}</p>;
   }
   if (loadState !== "ready" || !previewUrl) {
     return (

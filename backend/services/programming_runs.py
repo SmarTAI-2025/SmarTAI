@@ -10,6 +10,7 @@ import ast
 import asyncio
 import hashlib
 import json
+import keyword
 import math
 import re
 import uuid
@@ -228,6 +229,93 @@ _SOURCE_CAPTION = re.compile(
     re.I)
 
 
+def _outside_display_math(lines):
+    """Keep line indices while masking complete Markdown display formulas."""
+    visible = list(lines)
+    end_marker = ""
+    for index, line in enumerate(lines):
+        text = line.strip()
+        if not end_marker:
+            if not text.startswith(("$$", "\\[")):
+                continue
+            start = index
+            end_marker = "$$" if text.startswith("$$") else "\\]"
+            text = text[2:]
+        if text.endswith(end_marker):
+            visible[start:index + 1] = [""] * (index - start + 1)
+            end_marker = ""
+    return visible
+
+
+def _explanation_line(line):
+    """Recognize document text at the edge of a program, never inside its body."""
+    title = re.sub(r"^(?:#{1,6}|[-*+]|\d+[.)])[ \t]+", "", line).strip("* ")
+    if _SOURCE_CAPTION.fullmatch(title.strip("：:。.！! ")):
+        return True
+    if not title or title.startswith(("$$", "\\[")) or re.match(r"(?:`{3,}|~{3,})", title) or _DOCUMENT_LABEL.match(title):
+        return False
+    if re.fullmatch(r"[\u3400-\u9fff]{2,}", title) or re.match(r"^`[^`\n]+`\s*[^\W\d_]", title):
+        return True
+    # Code, including an incomplete statement, may contain words and formulas
+    # in literals. Only consider lines that start like prose or typeset math.
+    if not re.match(r"[^\W\d_]\w*(?:[ \t,，]+(?:[^\W\d_]|[\$`])|[:：])|[\u3400-\u9fff]|\$|\\(?:\(|\[)|"
+                    r"[\w()]+\s*=\s*\$", title):
+        return False
+    first = title.split(maxsplit=1)[0]
+    if keyword.iskeyword(first) or title.endswith((";", "{", "}")):
+        return False
+    try:
+        ast.parse(title)
+    except SyntaxError:
+        return True
+    except (ValueError, RecursionError):
+        pass
+    return False
+
+
+def _unfenced_document_program(source, question_number):
+    """Trim only outer explanations; require the remaining *whole* Python program."""
+    lines = source.splitlines(keepends=True)
+    # Treat a displayed formula as one piece of prose, even if its contents
+    # also happen to parse as Python. Slice source from the untouched lines.
+    margins = _outside_display_math(lines) if "$$" in source or "\\[" in source else lines
+
+    def margin(line):
+        text = line.rstrip("\r\n")
+        if not text.strip():
+            return True
+        if text.startswith(("#", " ", "\t")) or (text.isascii() and text.isidentifier()):
+            return False
+        return _explanation_line(text)
+
+    start, end = 0, len(lines)
+    while start < end and margin(margins[start]):
+        start += 1
+    while end > start and margin(margins[end - 1]):
+        end -= 1
+    # Leave plain modules (including leading/trailing whitespace) byte-for-byte
+    # intact. Never hunt for a parseable subset inside a broken student program.
+    if start == end or not ("".join(lines[:start]).strip() or "".join(lines[end:]).strip()):
+        return source
+    candidate = "".join(lines[start:end])
+    heading = re.sub(r"^#{1,6}[ \t]+", "", lines[start].strip()).strip("*$ ：:")
+    if _DOCUMENT_LABEL.fullmatch(heading):
+        from backend.services.teacher_score_constraints import normalize_question_number
+        if normalize_question_number(heading) != normalize_question_number(question_number):
+            raise ValueError("programming_question_heading_mismatch")
+        if not lines[start].lstrip().startswith("#"):
+            candidate = "".join(lines[start + 1:end])
+    if len(candidate.encode()) > 64 * 1024:
+        return candidate  # evidence_for_answer reports the source size limit.
+    try:
+        module = ast.parse(candidate)
+    except (SyntaxError, ValueError, RecursionError):
+        module = None
+    if module and any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Call)) for node in ast.walk(module)):
+        return candidate
+    raise ValueError("programming_ambiguous_code_blocks")
+
+
 def _document_program(content, question_number):
     """Select complete fenced source only if all surrounding lines are document text."""
     from backend.services.teacher_score_constraints import normalize_question_number
@@ -241,14 +329,16 @@ def _document_program(content, question_number):
     for block in [*blocks, None]:
         label = None
         outside = content[end:block.start() if block else len(content)]
-        for line in outside.splitlines():
+        for line in _outside_display_math(outside.splitlines()):
             line = line.strip()
             if not line or _DOCUMENT_RULE.fullmatch(line):
                 continue
             title = re.sub(r"^#{1,6}[ \t]+", "", line).strip("*$ ")
-            number, separator, caption = re.match(r"^(.*?)(\s*[-–—:：]+\s*|$)(.*)$", title).groups()
-            if _DOCUMENT_LABEL.fullmatch(number) and (
-                    not caption or re.fullmatch(r"programming(?: question)?|编程题", caption, re.I)):
+            number, _, caption = re.match(r"^(.*?)(\s*[-–—:：]+\s*|$)(.*)$", title).groups()
+            if _DOCUMENT_LABEL.fullmatch(number):
+                if caption and not (re.fullmatch(r"programming(?: question)?|编程题", caption, re.I)
+                                    or _explanation_line(caption)):
+                    return None
                 next_label = normalize_question_number(number)
                 if block is None or (label is not None and next_label != label):
                     return None
@@ -261,7 +351,7 @@ def _document_program(content, question_number):
                 label = next_label
                 seen.add(label)
                 continue
-            if _SOURCE_CAPTION.fullmatch(title.strip("：:。.！! ")):
+            if _explanation_line(line):
                 continue
             return None
         if block is None:
@@ -311,6 +401,10 @@ def _source(content, *, question_number=None):
     source = fenced["source"] if fenced else plain_source
     if has_markup_fence(source, python=(language or "python").lower() in {"python", "py"}):
         raise ValueError("programming_ambiguous_code_blocks")
+    if question_number and not fenced:
+        excerpt = _unfenced_document_program(candidate, question_number)
+        if excerpt != candidate:
+            return excerpt
     return source
 
 

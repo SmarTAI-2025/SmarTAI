@@ -444,6 +444,8 @@ class ProgrammingSkill(GradingSkill):
                 )
                 data = {**_teacher_material(problem), "submitted_source": run.code,
                         "execution": evidence.model_dump(exclude={"evidence_id"}), "case_examples": examples}
+                if answer.content != run.code:
+                    data.update(submitted_answer=answer.content, question_number=problem.number)
                 from backend.services.programming_rubric import frozen_programming_steps, grading_steps, settle_test_award
                 frozen_steps = frozen_programming_steps(problem)
                 if frozen_steps:
@@ -478,7 +480,7 @@ class ProgrammingSkill(GradingSkill):
                     settle_test_award(output, frozen_steps, run, self.language)
                     _validate_awards(output, problem.max_score)
                     if implementation_unreached:
-                        _check_unreached_zero(output, frozen_steps, run.code, problem.criterion or "")
+                        _check_unreached_zero(output, frozen_steps, answer.content, problem.criterion or "")
                 if chunks:
                     data["textbook_reference"] = kb_tool.context_text(chunks)
                 if self.reporter and unit:
@@ -543,7 +545,7 @@ class ProgrammingSkill(GradingSkill):
                     programming_evidence=evidence, knowledge_citations=kb_tool.citations(chunks),
                 ), problem.max_score)
                 from backend.services.programming_partial_review import record_deduction_basis
-                record_deduction_basis(vote, result.steps, run, problem)
+                record_deduction_basis(vote, result.steps, run, problem, answer.content)
                 mark_teacher_case_score_review(vote, self.language)
                 if evidence.execution_status == "unsupported" and round_ai_score(vote.score, vote.max_score) == 0:
                     # Without a run, code review alone cannot establish a publishable student zero.

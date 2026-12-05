@@ -21,6 +21,7 @@ export function useSourcePreview({
   sourceKind,
   sourceId = null,
   displayName,
+  hasFileChoices = false,
   refreshTask,
 }: {
   taskId?: string | null;
@@ -28,6 +29,7 @@ export function useSourcePreview({
   sourceKind: "problem" | "submission";
   sourceId?: string | null;
   displayName?: string | null;
+  hasFileChoices?: boolean;
   refreshTask?: () => Promise<unknown>;
 }) {
   const [catalogState, setCatalogState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -142,6 +144,7 @@ export function useSourcePreview({
   const [loadState, setLoadState] = useState<SourcePreviewLoadState>("idle");
   const [errorCode, setErrorCode] = useState<SourcePreviewErrorCode | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewStateSourceKey, setPreviewStateSourceKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const resourceUrlRef = useRef<string | null>(null);
@@ -162,6 +165,7 @@ export function useSourcePreview({
     setPreviewStateSourceKey(sourceKey);
     releaseResource();
     setPreviewUrl(null);
+    setPreviewText(null);
     setErrorCode(null);
 
     if (!isOpen) {
@@ -195,8 +199,15 @@ export function useSourcePreview({
 
     setLoadState("loading");
     void loadSourcePreviewFile(taskId, descriptor)
-      .then((blob) => {
+      .then(async (blob) => {
         if (cancelled) return;
+        if (descriptor.preview_kind === "text") {
+          const text = await blob.text();
+          if (cancelled) return;
+          setPreviewText(text);
+          setLoadState("ready");
+          return;
+        }
         if (typeof URL.createObjectURL !== "function") throw new Error("object_url_unavailable");
         const url = URL.createObjectURL(blob);
         resourceUrlRef.current = url;
@@ -229,10 +240,10 @@ export function useSourcePreview({
   useEffect(() => () => releaseResource(), [releaseResource]);
 
   const openPreview = useCallback(() => {
-    if (triggerState === "unavailable" || triggerState === "cleanup_pending") return;
+    if (!hasFileChoices && (triggerState === "unavailable" || triggerState === "cleanup_pending")) return;
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setIsOpen(true);
-  }, [triggerState]);
+  }, [triggerState, hasFileChoices]);
 
   const closePreview = useCallback(() => {
     setIsOpen(false);
@@ -253,12 +264,13 @@ export function useSourcePreview({
     descriptor,
     displayName: resolvedDisplayName,
     previewKind,
-    triggerState,
+    triggerState: hasFileChoices ? "ready" as const : triggerState,
     unavailableReason,
     isOpen,
     loadState: previewStateIsCurrent ? loadState : isOpen ? "loading" : "idle",
     errorCode: previewStateIsCurrent ? errorCode : null,
     previewUrl: previewStateIsCurrent ? previewUrl : null,
+    previewText: previewStateIsCurrent ? previewText : null,
     openPreview,
     closePreview,
     retryPreview,
