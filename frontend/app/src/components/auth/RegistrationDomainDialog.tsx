@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/Button";
-import { REGISTRATION_SUPPORT_EMAIL } from "@/lib/authErrors";
+import { SUPPORT_EMAIL } from "@/lib/supportContact";
 
 export function RegistrationDomainDialog({ zh, onClose }: { zh: boolean; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -26,8 +26,8 @@ export function RegistrationDomainDialog({ zh, onClose }: { zh: boolean; onClose
       </h2>
       <p id="registration-domain-description" className="mt-3 break-words text-sm leading-6 text-muted-foreground">
         {zh ? "请用学校邮箱发信至 " : "To request access, email "}
-        <a className="text-primary underline" href={`mailto:${REGISTRATION_SUPPORT_EMAIL}`}>{REGISTRATION_SUPPORT_EMAIL}</a>
-        {zh ? " 申请开通。" : " from your school email address."}
+        <a className="text-primary underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+        {zh ? " 申请开通。" : " from your university email address."}
       </p>
       <div className="mt-5 flex justify-end">
         <Button autoFocus onClick={onClose}>{zh ? "返回修改" : "Edit email"}</Button>

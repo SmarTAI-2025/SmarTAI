@@ -13,7 +13,8 @@ import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { formatCooldown, rateLimitDelay, useRetryCooldown } from "@/hooks/useRetryCooldown";
-import { localizedRegistrationRequestError, REGISTRATION_SUPPORT_EMAIL } from "@/lib/authErrors";
+import { localizedRegistrationRequestError } from "@/lib/authErrors";
+import { SUPPORT_EMAIL } from "@/lib/supportContact";
 import { createPendingRegistrationFlow, getPendingRegistrationFlowRequestId, savePendingRegistrationFlow } from "@/lib/registrationFlow";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -195,8 +196,8 @@ export function RegisterPage() {
               />
             </Field>
             <p id="registration-email-help" className="text-xs leading-5 text-muted-foreground">
-              {zh ? "学校邮箱暂未开放？请用该邮箱" : "School email not supported? "}
-              <a className="text-primary underline underline-offset-2" href={`mailto:${REGISTRATION_SUPPORT_EMAIL}`}>{zh ? "申请开通" : "Email us"}</a>
+              {zh ? "学校邮箱暂未开放？请用该邮箱" : "University email restricted? "}
+              <a className="text-primary underline underline-offset-2" href={`mailto:${SUPPORT_EMAIL}`}>{zh ? "申请开通" : "Request access"}</a>
               {zh ? "。" : " from that address."}
             </p>
           </div>

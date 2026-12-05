@@ -65,7 +65,7 @@ describe("RegisterPage", () => {
 
   it.each([
     ["zh-CN", "学校邮箱", "申请开通", /学校邮箱暂未开放？请用该邮箱\s*申请开通\s*。/],
-    ["en-US", "School email", "Email us", /School email not supported\? Email us from that address\./],
+    ["en-US", "School email", "Request access", /University email restricted\? Request access from that address\./],
   ])("shows a school email access link before submitting (%s)", (locale, field, link, text) => {
     window.localStorage.setItem("smartai_locale", locale);
     renderPage();

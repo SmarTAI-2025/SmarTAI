@@ -1,8 +1,7 @@
 import { getAPIErrorCode, normalizeAPIError } from "@/api/client";
+import { SUPPORT_EMAIL } from "@/lib/supportContact";
 
 type Locale = "zh-CN" | "en-US";
-
-export const REGISTRATION_SUPPORT_EMAIL = "smartai.univ@gmail.com";
 
 export type LinkFailure = "expired" | "used" | "invalid" | "retry";
 
@@ -42,8 +41,8 @@ export function localizedRegistrationRequestError(error: unknown, locale: Locale
 
   if (code === "registration_email_domain_not_allowed") {
     return zh
-      ? `该邮箱域名暂未开放注册。请用学校邮箱发信至 ${REGISTRATION_SUPPORT_EMAIL} 申请开通。`
-      : `Email domain not yet available. To request access, email ${REGISTRATION_SUPPORT_EMAIL} from your school email address.`;
+      ? `该邮箱域名暂未开放注册。请用学校邮箱发信至 ${SUPPORT_EMAIL} 申请开通。`
+      : `Email domain not yet available. To request access, email ${SUPPORT_EMAIL} from your university email address.`;
   }
   if (code === "registration_username_taken") {
     return zh ? "该用户名已被使用，请更换" : "This username is already in use. Choose another.";
