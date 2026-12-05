@@ -122,6 +122,16 @@ def test_growth_equivalence_and_factorial_and_quasipolynomial():
     assert not ordered_growth_classes(stem.replace("小到大", "大到小"))
 
 
+@pytest.mark.parametrize(("left", "right"), [("$$", "$$"), (r"\[", r"\]")])
+def test_growth_evidence_for_split_display_lists_requires_a_separator(left, right):
+    quotient = r"\frac{n}{\log_2 n}"
+    stem = f"按增长率由小到大排列：{left}n, n^2,{right}\n{left}{quotient}.{right}"
+    assert ordered_growth_classes(stem) == [[quotient], ["n"], ["n^2"]]
+    assert not ordered_growth_classes(stem.replace("n^2,", "n^2"))
+    assert not ordered_growth_classes(stem.replace("n^2,", "n^2 +"))
+    assert not ordered_growth_classes(stem.replace(quotient, "unknown(n)"))
+
+
 def test_monotone_invariants_and_restricted_domain_do_not_establish_unrelated_formulas():
     stem = """设 n 为正整数。求 @ 语句频度。
 (1) i=1;j=0;while(i+j<=n){ @ if(i>j)j++;else i++; }

@@ -63,6 +63,17 @@ def review_compiler(monkeypatch):
     install_review_compiler(monkeypatch)
 
 
+@pytest.fixture
+def unchanged_type_materials(monkeypatch):
+    from types import SimpleNamespace
+    from backend.services import question_stem_save
+    from backend.tests.test_question_material_format_repair import Provider
+
+    provider = Provider(['{"answer":false,"rubric":false,"execution":false}'])
+    monkeypatch.setattr(question_stem_save, "resolve_stage_provider_route", lambda **_: SimpleNamespace(provider=provider))
+    return provider
+
+
 
 def refresh_reviewed_questions(case, *, holistic=False):
     """Model question-review completion after a fixture changes scoring inputs."""

@@ -1,12 +1,13 @@
 import { userFacingError } from "@/lib/taskActionGuards";
 import { ArrowRight, Check, LoaderCircle, Save } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useStartGrading } from "@/api/hooks/tasks";
 import { getAPIErrorCode } from "@/api/client";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
 import { cn } from "@/lib/cn";
 import type { ReviewBlocker } from "@/lib/reviewConfirmation";
+import { useI18n } from "@/i18n/I18nProvider";
 
 export const reviewActionClass = "inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border px-4 text-sm font-semibold outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 type ReviewNavigationAction = { href?: string; label: string; onClick?: () => void; disabled?: boolean; busy?: boolean; id?: string };
@@ -15,7 +16,7 @@ type ReviewNavigationAction = { href?: string; label: string; onClick?: () => vo
 export function ReviewStageActions({ confirmation, back, next, note, leftAction, children, className }: {
   confirmation?: ReactNode;
   back: ReviewNavigationAction;
-  next: ReviewNavigationAction;
+  next: ReviewNavigationAction & { pending?: ReviewBlocker[] };
   note?: ReactNode;
   leftAction?: ReactNode;
   children?: ReactNode;
@@ -29,24 +30,49 @@ export function ReviewStageActions({ confirmation, back, next, note, leftAction,
       <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-end xl:ml-auto" data-review-stage-actions>
         {confirmation}
         <ReviewNavigationButton action={back} />
-        <ReviewNavigationButton action={next} primary />
+        <ReviewNextButton action={next} />
       </div>
     </div>
     {children}
   </footer>;
 }
 
-function ReviewNavigationButton({ action, primary = false }: { action: ReviewNavigationAction; primary?: boolean }) {
+export function focusReviewLocation(id: string) {
+  const target = document.getElementById(id);
+  if (!target) return false;
+  const focusTarget = target.matches(":disabled") ? target.parentElement ?? target : target;
+  if (!focusTarget.hasAttribute("tabindex")) focusTarget.tabIndex = -1;
+  focusTarget.focus({ preventScroll: true });
+  const heading = target.querySelector("h2, h3, h4, legend");
+  (heading ?? target).scrollIntoView({ block: "center" });
+  return true;
+}
+
+function ReviewNextButton({ action }: { action: ReviewNavigationAction & { pending?: ReviewBlocker[] } }) {
+  const [open, setOpen] = useState(false);
+  const { locale } = useI18n();
+  const pending = action.pending?.length ? action.pending : undefined;
+  if (open && !pending) setOpen(false);
+  return <>
+    <ReviewNavigationButton action={action} primary onExplain={pending ? () => setOpen(true) : undefined} />
+    {open && pending && <ReviewBlockDialog locale={locale} issues={pending} pending onClose={() => setOpen(false)} />}
+  </>;
+}
+
+function ReviewNavigationButton({ action, primary = false, onExplain }: {
+  action: ReviewNavigationAction; primary?: boolean; onExplain?: () => void;
+}) {
   const className = cn(reviewActionClass, primary
     ? "border-primary bg-primary text-primary-foreground hover:bg-primary/90"
     : "bg-card text-foreground");
-  const content = <>{action.label}{primary ? action.busy
+  const content = <>{action.label}{primary ? action.busy || onExplain
     ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
     : <ArrowRight className="h-4 w-4" aria-hidden="true" /> : null}</>;
-  if (action.href && !action.disabled && !action.busy && !action.onClick) {
+  if (action.href && !onExplain && !action.disabled && !action.busy && !action.onClick) {
     return <Link id={action.id} to={action.href} className={className}>{content}</Link>;
   }
-  return <button id={action.id} type="button" className={className} disabled={action.disabled || action.busy} onClick={action.onClick}>{content}</button>;
+  return <button id={action.id} type="button" className={className} aria-haspopup={onExplain ? "dialog" : undefined}
+    disabled={!onExplain && (action.disabled || action.busy)} onClick={onExplain ?? action.onClick}>{content}</button>;
 }
 export function ReviewSaveButton({ locale, dirty, pending, disabled, onClick, confirmIdentity = false }: {
   locale: string; dirty: boolean; pending: boolean; disabled: boolean; onClick: () => void; confirmIdentity?: boolean;
@@ -72,14 +98,32 @@ export function ReviewConfirmButton({ locale, confirmed = false, blocked = false
     {busy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Check className="h-4 w-4" aria-hidden="true" />}<span aria-live="polite">{label}</span>
   </button>;
 }
-export function ReviewBlockDialog({ locale, issues, onClose }: { locale: string; issues: ReviewBlocker[]; onClose: () => void }) {
+export function ReviewBlockDialog({ locale, issues, pending = false, onClose }: { locale: string; issues: ReviewBlocker[]; pending?: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   if (!issues.length) return null;
   const zh = locale === "zh-CN";
-  return <UnsavedChangesDialog title={zh ? "请先处理关键问题" : "Resolve required items first"}
-    description={zh ? "请在对应位置补全或修正关键问题后继续。" : "Correct the required items at the linked locations, then continue."}
-    stayLabel={zh ? "返回" : "Back"} leaveLabel={zh ? "前往问题位置" : "Go to issue"} onStay={onClose} onLeave={() => { onClose(); navigate(issues[0].href); }}>
-    <ul className="mt-3 max-h-64 space-y-2 overflow-auto text-sm">{issues.map((item, index) => <li key={`${item.href}-${index}`}><Link onClick={onClose} className="text-primary underline underline-offset-2" to={item.href}>{item.label}</Link></li>)}</ul>
+  function locate(item: ReviewBlocker) {
+    onClose();
+    const id = pending && decodeURIComponent(item.href.split("#")[1] ?? "");
+    if (id && document.getElementById(id)) {
+      window.requestAnimationFrame(() => focusReviewLocation(id));
+    } else {
+      navigate(item.href);
+    }
+  }
+  return <UnsavedChangesDialog title={pending ? (zh ? "暂时无法进入下一步" : "This step is still in progress")
+    : (zh ? "请先处理关键问题" : "Resolve required items first")}
+    description={pending ? (zh ? "以下项目处理完成后即可继续。点击项目可查看对应位置。" : "You can continue when the items below are ready. Select an item to go to it.")
+      : (zh ? "请在对应位置补全或修正关键问题后继续。" : "Correct the required items at the linked locations, then continue.")}
+    stayLabel={zh ? "返回" : "Back"} leaveLabel={pending ? (zh ? "查看处理位置" : "Go to item") : (zh ? "前往问题位置" : "Go to issue")}
+    onStay={onClose} onLeave={() => locate(issues[0])}>
+    <ul className="mt-3 max-h-64 space-y-2 overflow-auto text-sm">{issues.map((item, index) => <li key={`${item.href}-${index}`}>
+      <Link className="text-primary underline underline-offset-2" to={item.href} onClick={event => {
+        if (!pending) { onClose(); return; }
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        locate(item);
+      }}>{item.label}</Link></li>)}</ul>
   </UnsavedChangesDialog>;
 }
 export function RetryFailedGrading({ taskId, revision, locale, paused = false }: { taskId: string; revision: number; locale: string; paused?: boolean }) {

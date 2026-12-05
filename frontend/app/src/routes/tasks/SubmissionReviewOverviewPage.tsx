@@ -169,7 +169,7 @@ export function SubmissionReviewOverviewPage() {
       setRowError(locale === "zh-CN" ? "修改学生行失败，请刷新核对任务后重试。" : "Could not update student rows. Refresh the task and retry.");
     }
   }
-  const addStudentButton = canEditRows ? <button type="button" disabled={rowBusy || !questions.length} onClick={() => void changeStudentRow()} className={reviewActionClass}>
+  const addStudentButton = canEditRows ? <button id="add-student" type="button" disabled={rowBusy || !questions.length} onClick={() => void changeStudentRow()} className={reviewActionClass}>
     <Plus aria-hidden="true" className="h-4 w-4" />{addStudent.isPending ? (locale === "zh-CN" ? "正在添加学生…" : "Adding student…") : (locale === "zh-CN" ? "添加学生" : "Add student")}
   </button> : null;
 
@@ -220,6 +220,10 @@ export function SubmissionReviewOverviewPage() {
     }
   }
 
+  const pendingSaves: ReviewBlocker[] = [];
+  if (batchProgress) pendingSaves.push({ href: "#submission-confirm-progress",
+    label: `${locale === "zh-CN" ? "正在确认学生作答" : "Confirming student answers"} · ${batchProgress.completed}/${batchProgress.total}` });
+  if (addStudent.isPending) pendingSaves.push({ href: "#add-student", label: locale === "zh-CN" ? "正在添加学生" : "Adding student" });
   return (
     <div className="w-full max-w-[1300px]">
       <h1 className="min-h-9 text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
@@ -272,11 +276,12 @@ export function SubmissionReviewOverviewPage() {
 
             </div>
             <p className="mt-2 text-xs text-muted-foreground">{locale === "zh-CN" ? "一键确认仅处理当前“建议处理”队列，不修改作答内容；“需要处理”中的问题请逐项处理。" : "Confirm all acknowledges the visible Suggested review items without changing answers. Resolve Action required items individually."}</p>
-            {batchProgress ? <p role="status" className="mt-2 text-sm">{locale === "zh-CN" ? "正在确认" : "Confirming"} {batchProgress.completed}/{batchProgress.total}</p> : null}
+
             {batchResult ? <p role="status" className="mt-2 text-sm">{batchResult.message}{batchResult.href ? <Link className="ml-2 text-primary underline" to={batchResult.href}>{locale === "zh-CN" ? "打开未完成记录" : "Open unfinished record"}</Link> : null}</p> : null}
           </div>
         ) : null}
 
+        {batchProgress ? <p id="submission-confirm-progress" role="status" className="mt-2 text-sm">{locale === "zh-CN" ? "正在确认" : "Confirming"} {batchProgress.completed}/{batchProgress.total}</p> : null}
         {!isTaskAwaitingGrading(taskQuery.data?.status) && batchResult ? <p role="status" className="mt-3 text-sm">{batchResult.message}</p> : null}
         <TaskQueryBar className="mt-6" filter={smartFilter} taskId={taskId} locale={locale}
           label={locale === "zh-CN" ? "Ask SmarTAI：学生作答" : "Ask SmarTAI: student answers"}
@@ -369,7 +374,7 @@ export function SubmissionReviewOverviewPage() {
                 leftAction={addStudentButton}
 
                 back={{ href: detailHref, disabled: !detailHref, label: locale === "zh-CN" ? "查看作答详情" : "View Submission Details" }}
-                next={{ label: t("submissionReviewEnterGradingSetup"), disabled: batchProgress !== null, onClick: () => {
+                next={{ label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
                   const issues = submissionReviewBlockers(taskQuery.data, locale);
                   if (issues.length) setBlocked(issues);
                   else navigate(`/tasks/${taskId}/grading-setup`);

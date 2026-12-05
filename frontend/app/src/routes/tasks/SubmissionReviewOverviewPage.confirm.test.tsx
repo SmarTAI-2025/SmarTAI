@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,9 +72,17 @@ describe("submission review confirmation", () => {
   it("confirms all visible suggestions, without resending content or identities", async () => {
     suggestAnswers();
     const user = userEvent.setup();
+    let finish!: () => void;
+    state.answer.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ workflow_revision: 4 }); }));
     renderPage();
     await user.click(screen.getByRole("button", { name: "全部确认" }));
+    await user.click(screen.getByRole("button", { name: "submissionReviewEnterGradingSetup" }));
+    const dialog = screen.getByRole("alertdialog", { name: "暂时无法进入下一步" });
+    expect(within(dialog).getByRole("link", { name: "正在确认学生作答 · 0/3" })).toHaveAttribute("href", expect.stringMatching(/#submission-confirm-progress$/));
+    expect(document.getElementById("submission-confirm-progress")).toHaveTextContent("正在确认 0/3");
+    await act(async () => finish());
     await waitFor(() => expect(state.answer).toHaveBeenCalledTimes(3));
+    expect(dialog).not.toBeInTheDocument();
     expect(state.answer).toHaveBeenCalledWith({ taskId: "task-1", studentId: "S001", qId: "Q1", reviewStatus: "confirmed", expectedWorkflowRevision: 3 });
     expect(state.identity).not.toHaveBeenCalled();
     expect(screen.getByText("已确认全部 3 项。")).toBeInTheDocument();

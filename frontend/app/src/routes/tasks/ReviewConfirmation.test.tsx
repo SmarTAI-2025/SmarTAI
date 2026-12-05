@@ -76,6 +76,21 @@ beforeEach(async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 describe("one-click grading review", () => {
+  it("shows the current saved score and comment when an earlier receipt arrives late", async () => {
+    const newer = correction("Q1", { teacher_score: 9, teacher_comment: "Newer confirmed comment" });
+    state.update.mockImplementationOnce(async () => {
+      state.result = { results: [{ student_id: "S1", corrections: [newer] }] };
+      return { workflow_revision: 6, correction: correction("Q1", { teacher_score: 8, teacher_comment: "Earlier" }) };
+    });
+    show(true);
+    const score = screen.getByRole("textbox", { name: "Q1 final score" });
+    fireEvent.change(score, { target: { value: "8" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(score).toHaveValue("9"));
+    expect(screen.getByDisplayValue("Newer confirmed comment")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
   it.each(["zh-CN", "en-US"])("keeps review instructions outside final expert feedback (%s)", async locale => {
     state.locale = locale;
     const zh = locale === "zh-CN";
@@ -700,6 +715,24 @@ describe("one-click grading review", () => {
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Q1 final score" })).toHaveValue("2"));
     expect(screen.getByDisplayValue("Other student's note")).toBeInTheDocument();
     expect(screen.queryByText(/Saving review results\. Please wait before switching students/)).not.toBeInTheDocument();
+  });
+  it("locates the score and feedback being saved without navigating or confirming", async () => {
+    let finish!: () => void;
+    state.update.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ workflow_revision: 6, correction: correction("Q1", { teacher_score: 8 }) });
+    }));
+    const router = show(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Q1 final score" }), { target: { value: "8" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const next = screen.getByRole("button", { name: "View Results & Analysis" });
+    await userEvent.click(next);
+    const dialog = screen.getByRole("alertdialog", { name: "This step is still in progress" });
+    await userEvent.click(within(dialog).getByRole("link", { name: "Sample · Question Q1 · Saving score and feedback" }));
+    await waitFor(() => expect(document.getElementById("teacher-result-Q1")).toHaveFocus());
+    expect(router.state.location.pathname).toBe("/tasks/T1/review/S1/Q1");
+    expect(state.update).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(state.bulk).not.toHaveBeenCalled();
   });
   it("stashes without confirming and continues the original destination only once", async () => {
     const router = show(true);

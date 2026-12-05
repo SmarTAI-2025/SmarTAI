@@ -315,7 +315,9 @@ for (const locale of ["zh-CN", "en-US"]) {
     await expect(panel.locator("strong")).toContainText("WA");
     await expect(panel.locator("pre")).toHaveText(["4", "2", "3"]);
     expect(fetched).toEqual(["S1-q1"]);
-    await page.locator('[data-question-id="q2"]').getByRole("button", { name: zh ? "查看测试样例结果" : "View test case results" }).click();
+    // Scrolling to an inactive question can open its cases before a pointer click lands.
+    await expect(page.locator('[data-question-id="q2"]').getByRole("button", { name: zh ? "查看测试样例结果" : "View test case results" })).toBeVisible();
+    await card.getByRole("button", { name: zh ? "下一题" : "Next", exact: true }).click();
     await expect(page.locator('[data-question-id="q2"] pre').last()).toHaveText("2");
     expect(fetched).toEqual(["S1-q1", "S1-q2"]);
 

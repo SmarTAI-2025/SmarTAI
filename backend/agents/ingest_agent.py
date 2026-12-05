@@ -2483,6 +2483,7 @@ async def generate_missing_question_materials(
     follow_through_strictness: int | None = None,
     repair_feedback: dict[str, str] | None = None,
     review_feedback: dict[str, dict] | None = None,
+    repair_reviewed_rubric: bool = False,
 ) -> List[AICompletionCandidateOutput]:
     """Generate Q-09 values in one structured call; this function never stores them."""
 
@@ -2573,6 +2574,9 @@ async def generate_missing_question_materials(
                if problem.get("missing_reference_parts") else {}),
             **({"reference_instruction": "Provide only the missing derivation supporting the teacher's supplied result."}
                if problem.get("missing_derivation") else {}),
+            **({"reference_instruction": "Supply only the additional solution material needed for the new question type. "
+                "The teacher's existing answer will be retained verbatim above this supplement."}
+               if problem.get("supplement_for_type") else {}),
             **({"required_programming_test_points": problem["required_programming_test_points"]}
                if "required_programming_test_points" in problem else {}),
             "existing_solution_code": str(
@@ -2641,6 +2645,7 @@ async def generate_missing_question_materials(
     interpret_with_answer = {
         row["target_id"] for row in target_rows if row["target"] == "reference_answer"
         and uses_math_grading(problems_data[row["q_id"]].get("type") or "")
+        and not problems_data[row["q_id"]].get("preserve_criterion")
         and problems_data[row["q_id"]].get("criterion") and not saved_draft(problems_data[row["q_id"]])
         and f"{row['q_id']}:criterion" not in part_targets
     }
@@ -2805,8 +2810,9 @@ async def generate_missing_question_materials(
                     for case in item["test_cases"]
                 ]
         if item["target_id"] not in part_targets and item["target_id"] not in interpret_with_answer:
-            if item.get("target") == "reference_answer" and any(row["q_id"] == item.get("q_id")
-                    and row["target"] == "criterion" for row in target_rows):
+            if item.get("target") == "reference_answer" and (
+                    problems_data[target["q_id"]].get("preserve_criterion") or any(row["q_id"] == item.get("q_id")
+                    and row["target"] == "criterion" for row in target_rows)):
                 item.pop("rubric_definition", None)
             return item
         # Some providers emit the definition one level up. Recover only when
@@ -3158,6 +3164,27 @@ async def generate_missing_question_materials(
                                                 reference_answer=reference, language=generation_language or "zh",
                                                 validate_refinement=bind_proof_rubric)
         except ProofRubricUnverified as exc:
+            if repair_reviewed_rubric and exc.findings:
+                # A completed mathematical audit found a defect after the JSON
+                # validation/repair loop. Repair only the rubric against the
+                # same reference. The replacement goes through the full audit.
+                if reporter:
+                    await reporter._emit_message("Revising scoring criteria after mathematical review.")
+                if reference and not original.get("reference_answer"):
+                    material["ai_completion_provenance"] = {
+                        **(original.get("ai_completion_provenance") or {}),
+                        "reference_answer": {"source_kind": "ai_generated"},
+                    }
+                replacement, = await generate_missing_question_materials(
+                    problems_data={candidate.q_id: material},
+                    requested_targets=[expected_targets[candidate.target_id]],
+                    test_case_count=test_case_count, provider=provider, reporter=reporter,
+                    generation_language=generation_language, manage_progress_lifecycle=False,
+                    follow_through_strictness=follow_through_strictness,
+                    repair_feedback={candidate.target_id: str(exc)},
+                )
+                parsed.candidates[parsed.candidates.index(candidate)] = replacement
+                continue
             if not allow_partial:
                 raise
             parsed.candidates.remove(candidate)

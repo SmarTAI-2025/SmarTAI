@@ -82,7 +82,8 @@ export interface QuestionStemSave {
   workflow_revision: number | null;
   error_code: string | null;
   stem?: string;
-  field?: "stem" | "reference_answer" | "solution_code";
+  field?: "type" | "stem" | "reference_answer" | "solution_code";
+  type?: string;
   reference_answer?: string;
   solution_code?: string;
 }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from backend.tests.rubric_fixtures import add_reviewed_question
 
-from backend.tests.rubric_fixtures import review_compiler  # noqa: F401
+from backend.tests.rubric_fixtures import review_compiler, unchanged_type_materials  # noqa: F401
 
 import pytest
 
@@ -510,7 +510,9 @@ def test_unusable_question_inputs_cannot_start_grading(condition):
 
 @pytest.mark.parametrize("field,replacement", [("number", "1"), ("type", "concept"), ("stem", "Verified question text"), ("criterion", "Award 10 points")])
 @pytest.mark.parametrize("manual_marker", [False, True])
-def test_saved_question_repair_releases_next_stage_without_confirmation(review_compiler, field, replacement, manual_marker):
+def test_saved_question_repair_releases_next_stage_without_confirmation(
+    review_compiler, unchanged_type_materials, field, replacement, manual_marker,
+):
     from sqlalchemy import select
     from backend.db.models import AssignmentQuestionRecord
     from backend.db.session import session_scope
@@ -529,6 +531,7 @@ def test_saved_question_repair_releases_next_stage_without_confirmation(review_c
     assert "question_review_blocked" in task_facade.grading_readiness(**args)["blocking_issues"]
     repaired = task_facade.update_problem(**args, q_id="q1", patch={field: replacement},
         expected_revision=seeded["workflow"].workflow_revision)
+    assert len(unchanged_type_materials.calls) == (1 if field == "type" else 0)
     assert repaired["problem"]["review_status"] != "confirmed"
     if manual_marker:
         assert "question_review_blocked" in task_facade.grading_readiness(**args)["blocking_issues"]

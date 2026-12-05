@@ -13,6 +13,18 @@ vi.mock("@/api/tasks", () => ({ getTask: vi.fn(), addTaskQuestion: vi.fn(), dele
 vi.mock("@/components/new-task/NewTaskStepper", () => ({ NewTaskStepper: () => null }));
 const api = await import("@/api/tasks");
 beforeEach(() => { vi.clearAllMocks(); localStorage.setItem("smartai_locale", "zh-CN"); });
+it("keeps the latest question revision when an older save finishes after a refresh", async () => {
+  const client = new QueryClient();
+  const { result, rerender } = renderHook(({ revision }) => useQuestionReview("T", revision, "zh-CN"), {
+    initialProps: { revision: 1 },
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  const earlierSave = result.current.recordRevision;
+  rerender({ revision: 3 });
+  earlierSave(2);
+  expect(result.current.latestRevision.current).toBe(3);
+  client.clear();
+});
 it.each(["zh-CN", "en-US"])("lists current missing fields on confirmation and drops each saved repair (%s)", async locale => {
   const problem = { q_id: "Q1", number: "1", type: "", stem: "", criterion: "", reference_answer: "", max_score: 10,
     review_status: "needs_review", max_score_review_status: "confirmed", preparation_issues: [
@@ -43,6 +55,7 @@ it.each(["zh-CN", "en-US"])("synchronizes cells, counts and queue after confirmi
     preparation_issues: [{ issue_id: "uncertain", code: "low_confidence", field: "stem", severity: "warning", status: "open", details: { confidence: .4 } }],
   } as ProblemInfo;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(taskKeys.stemSaves("T"), []);
   client.setQueryData(taskKeys.detail("T"), { task_id: "T", status: "problems_ready", workflow_revision: 1, problem_data: { Q1: problem }, student_data: {} } as unknown as Task);
   // A slow refresh must not leave an acknowledged issue visible after a successful write.
   vi.mocked(api.getTask).mockImplementation(() => new Promise(() => {}));

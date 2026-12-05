@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getJSON, postJSON } from "@/api/client";
 import { taskKeys } from "@/api/hooks/keys";
 import type { QuestionStemSave } from "@/types";
+import type { PendingQuestionSave } from "@/lib/questionSaveLocation";
 
 type StemSaveInput = {
   qId: string;
@@ -65,12 +66,18 @@ export function useQuestionStemSaves(taskId: string, revision: number | undefine
       void client.invalidateQueries({ queryKey });
     },
   });
+  const pending: PendingQuestionSave[] = (saves.data ?? []).filter(row =>
+    inProgress(row) || (row.workflow_revision ?? 0) > (revision ?? 0)
+  ).map(row => ({ qId: row.q_id, field: row.field ?? "stem", readingSaved: row.status === "done" }));
+  if (submit.isPending && !pending.some(row => row.qId === submit.variables.qId && row.field === submit.variables.field)) {
+    pending.push({ qId: submit.variables.qId, field: submit.variables.field });
+  }
   return {
     forField: (qId: string, field: QuestionStemSave["field"]): QuestionFieldSave | undefined => {
       const save = saves.data?.find(row => row.q_id === qId && (row.field ?? "stem") === field);
       return save && { ...save, awaitingRefresh: (save.workflow_revision ?? 0) > (revision ?? 0) };
     },
-    busy: submit.isPending || Boolean(refreshRequired || saves.data?.some(inProgress)),
+    pending, busy: pending.length > 0,
     submitting: submit.isPending ? submit.variables : undefined,
     submit: submit.mutateAsync,
   };

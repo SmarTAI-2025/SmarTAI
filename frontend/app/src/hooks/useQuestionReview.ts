@@ -10,7 +10,7 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
   const taskRef = useRef(taskId);
   const inFlight = useRef(false);
   const [blocked, setBlocked] = useState<ReviewBlocker[]>([]);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmingProblem, setConfirmingProblem] = useState<ProblemInfo | null>(null);
   const [failure, setFailure] = useState<{ problem: ProblemInfo; completed: number; error: unknown } | null>(null);
 
   useEffect(() => {
@@ -23,6 +23,10 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
     }
   }, [taskId, workflowRevision]);
 
+  function recordRevision(revision: number) {
+    if (taskRef.current === taskId) latestRevision.current = Math.max(latestRevision.current ?? 0, revision);
+  }
+
   async function confirm(problems: ProblemInfo[], fields?: PreparationIssue["field"][]) {
     if (inFlight.current || updateProblem.isPending) return false;
     const blockers = problems.filter(questionReviewBlocked);
@@ -31,12 +35,12 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
       return false;
     }
     inFlight.current = true;
-    setConfirming(true);
     setFailure(null);
     let completed = 0;
     let expectedWorkflowRevision = latestRevision.current;
     try {
       for (const problem of problems) {
+        setConfirmingProblem(problem);
         try {
           const response = await updateProblem.mutateAsync({
             taskId, qId: problem.q_id,
@@ -44,7 +48,7 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
             review_status: "confirmed",
             ...(fields ? { review_fields: fields } : {}),
           });
-          latestRevision.current = response.workflow_revision;
+          recordRevision(response.workflow_revision);
           expectedWorkflowRevision = response.workflow_revision;
           completed += 1;
         } catch (error) {
@@ -55,9 +59,9 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
       return true;
     } finally {
       inFlight.current = false;
-      setConfirming(false);
+      setConfirmingProblem(null);
     }
   }
 
-  return { updateProblem, latestRevision, confirming, confirm, failure, blocked, clearBlocked: () => setBlocked([]) };
+  return { updateProblem, latestRevision, recordRevision, confirming: confirmingProblem !== null, confirmingProblem, confirm, failure, blocked, clearBlocked: () => setBlocked([]) };
 }

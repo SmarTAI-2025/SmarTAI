@@ -167,7 +167,7 @@ class SaveQuestionStemRequest(BaseModel):
 
 class SaveQuestionMaterialRequest(BaseModel):
     model_config = {"extra": "forbid"}
-    field: Literal["reference_answer", "solution_code"]
+    field: Literal["type", "reference_answer", "solution_code"]
     value: str = Field(max_length=200_000)
     expected_workflow_revision: int = Field(ge=0)
     retry_of: str | None = Field(default=None, max_length=64)

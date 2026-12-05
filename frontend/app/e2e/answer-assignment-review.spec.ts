@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function setup(page: Page, matching = false) {
+async function setup(page: Page, matching = false, beforeWrite?: Promise<void>) {
   const errors: string[] = [], mutations: Record<string, unknown>[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -25,6 +25,7 @@ async function setup(page: Page, matching = false) {
     if (path === "/auth/me") return json({ id: "teacher", username: "Synthetic teacher", role: "teacher", is_active: true });
     if (path === "/auth/activity") return json({ token: "synthetic-review" });
     if (request.method() === "PUT") {
+      await beforeWrite;
       const body = request.postDataJSON(); mutations.push(body);
       expect(body.expected_workflow_revision).toBe(task.workflow_revision);
       const answer = answers.find(a => a.answer_id === body.answer_id)!;
@@ -90,13 +91,22 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     });
 
     test("save duplicate, reload, locate other answer, resolve swap and proceed", async ({ page }, testInfo) => {
-      const { errors, mutations, answers } = await setup(page);
+      let release!: () => void;
+      const beforeWrite = new Promise<void>(resolve => { release = resolve; });
+      const { errors, mutations, answers } = await setup(page, false, beforeWrite);
       await page.goto("/tasks/assignment-review/students/S1?question=a2");
       const first = page.locator('[data-question-id="a1"]'), second = page.locator('[data-question-id="a2"]');
       await expect(second.getByRole("combobox", { name: "题号", exact: true })).toHaveValue("q2");
       expect(await second.locator("select option").allTextContents()).toEqual(["Section 1 / 1", "Section 2 / 1"]);
       await second.getByRole("combobox", { name: "题号", exact: true }).selectOption("q1");
       await second.getByRole("button", { name: "保存", exact: true }).click();
+      await page.getByRole("button", { name: "进入批改设置", exact: true }).click();
+      const pending = page.getByRole("alertdialog", { name: "暂时无法进入下一步" });
+      const item = pending.getByRole("link", { name: /Section 2 \/ 1.*正在保存作答归属题号/ });
+      await expect(item).toHaveAttribute("href", /question=a2#answer-reassign-a2$/);
+      await item.click();
+      await expect(second.locator("#answer-reassign-a2")).toBeFocused();
+      release();
       const dialog = page.getByRole("alertdialog");
       await expect(dialog).toBeVisible();
       expect(answers.map(a => a.q_id)).toEqual(["q1", "q1"]);

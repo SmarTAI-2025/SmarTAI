@@ -50,6 +50,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
         : Object.fromEntries(tasks.map(task => [task.task_id, task])));
       const task = tasks.find(item => path === `/tasks/${item.task_id}`);
       if (task) return json(task);
+      if (request.method() === "GET" && path === "/tasks/questions/question-stem-saves") return json([]);
       if (path === "/tasks/configured/grading-setup") return json({
         task_id: "configured", task_status: "grading_setup", workflow_revision: 1, configured: true,
         grading_setup: setup, suggested_setup: setup, grading_setup_fingerprint: "saved",

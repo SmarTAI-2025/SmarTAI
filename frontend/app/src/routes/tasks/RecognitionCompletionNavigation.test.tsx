@@ -9,6 +9,7 @@ import type { Task } from "@/types";
 import { QuestionPreparationOverviewPage } from "./QuestionPreparationOverviewPage";
 import { SubmissionReviewOverviewPage } from "./SubmissionReviewOverviewPage";
 
+vi.mock("@/hooks/useQuestionStemSaves", () => ({ useQuestionStemSaves: () => ({ pending: [] }) }));
 vi.mock("@/components/new-task/NewTaskStepper", () => ({ NewTaskStepper: () => null }));
 afterEach(() => vi.restoreAllMocks());
 

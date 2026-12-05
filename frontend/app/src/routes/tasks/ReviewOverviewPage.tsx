@@ -162,6 +162,8 @@ export function ReviewOverviewPage() {
     window.requestAnimationFrame(() => confirmButton?.focus());
   }
 
+  const confirmStatus = confirmReviews.isPending
+    ? `${locale === "zh-CN" ? "正在确认批改结果" : "Confirming grading results"} · ${confirmReviews.progress.completed}/${confirmReviews.progress.total}` : null;
   return (
     <div className="w-full max-w-[1300px]">
       <h1 className="min-h-9 text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
@@ -220,6 +222,7 @@ export function ReviewOverviewPage() {
             </p>
           ) : null}
 
+          {confirmStatus && <p id="grading-confirm-progress" role="status" className="mt-3 text-sm">{confirmStatus}</p>}
           <MatrixQueueWorkspace
             className={query ? "mt-5" : "mt-7"}
             matrix={(
@@ -254,7 +257,9 @@ export function ReviewOverviewPage() {
               : copy(locale, "readyHint")}
 
             back={{ href: targetHref, disabled: !targetHref, label: locale === "zh-CN" ? "查看批改详情" : "View Grading Details" }}
-            next={{ id: "confirm-review-complete", label: locale === "zh-CN" ? "查看结果分析" : "View Results & Analysis", disabled: confirmReviews.isPending, onClick: () => readyForConfirmation ? viewResults() : setBlockedDialog(true) }}
+            next={{ id: "confirm-review-complete", label: locale === "zh-CN" ? "查看结果分析" : "View Results & Analysis", pending: confirmStatus ? [
+              { href: "#grading-confirm-progress", label: confirmStatus },
+            ] : undefined, onClick: () => readyForConfirmation ? viewResults() : setBlockedDialog(true) }}
           >
             {batchError ? <p role="alert" className="mt-3 text-sm text-destructive">{locale === "en-US"
               ? `Confirmed ${confirmReviews.progress.completed}/${confirmReviews.progress.total}; the rest were not confirmed. ${batchError}`

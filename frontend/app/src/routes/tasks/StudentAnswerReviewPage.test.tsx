@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -318,10 +318,20 @@ describe("StudentAnswerReviewPage review shortcuts", () => {
     expect(mutations.answer).not.toHaveBeenCalled();
     expect(draft).toHaveValue("Student answer one corrected");
     expect(screen.getByRole("status")).toHaveTextContent("请先保存正在修改的作答");
+    let finish!: () => void;
+    mutations.answer.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ workflow_revision: 4 }); }));
     const saveConfirmation = screen.getByRole("button", { name: "保存" });
     expect(screen.queryByRole("button", { name: /answerReviewSaveNext/ })).not.toBeInTheDocument();
     expect(document.querySelector('[data-question-id="Q1"]')?.querySelectorAll('button[aria-label*="确认"]')).toHaveLength(1);
     await user.click(saveConfirmation);
+    await user.click(screen.getByRole("button", { name: "进入批改设置" }));
+    const dialog = screen.getByRole("alertdialog", { name: "暂时无法进入下一步" });
+    const link = within(dialog).getByRole("link", { name: "Lin · 第 1 题 · 正在保存作答" });
+    expect(link).toHaveAttribute("href", "/tasks/task-1/students/S001?question=Q1#answer-save-Q1");
+    expect(document.getElementById("answer-save-Q1")).toContainElement(draft);
+    await act(async () => finish());
+    expect(dialog).not.toBeInTheDocument();
+
     expect(mutations.answer.mock.calls[0][0]).not.toHaveProperty("reviewStatus");
     expect(mutations.answer).toHaveBeenCalledWith(expect.objectContaining({ content: "Student answer one corrected" }));
   });

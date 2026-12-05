@@ -7,7 +7,8 @@ import { APIError, getAPIErrorCode, getAPIErrorDetail } from "@/api/client";
 import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { questionReviewConfirmed, questionReviewIssues, questionReviewNotes, questionReviewBlocked, questionReviewNextBlocked, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
-import { ReviewConfirmButton, ReviewSaveButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { focusReviewLocation, ReviewConfirmButton, ReviewSaveButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
+import { linkedSaveLocations, questionSaveAnchor, questionSaveLocation, type QuestionSaveField } from "@/lib/questionSaveLocation";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { objectDraftCodec, type DraftCodec } from "@/lib/pageDraftStore";
 import { QUESTION_TYPES, hasQuestionType, questionTypeLabel, testCaseLabel } from "@/lib/reviewLabels";
@@ -87,7 +88,7 @@ function QuestionPreparationDetailPageForm() {
   const changingModel = useRef(false);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const { updateProblem, latestRevision: latestWorkflowRevisionRef, confirming, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
+  const { updateProblem, latestRevision: latestWorkflowRevisionRef, recordRevision, confirming, confirmingProblem, confirm, failure, blocked, clearBlocked } = useQuestionReview(stableTaskId, taskQuery.data?.workflow_revision, locale);
   const [confirmingAll, setConfirmingAll] = useState(false);
   const [applyingModel, setApplyingModel] = useState(false);
   const savingQuestion = applyingModel || updateProblem.isPending || confirming || updateModel.isPending || stemSaves.busy;
@@ -136,6 +137,7 @@ function QuestionPreparationDetailPageForm() {
       secondFrame = window.requestAnimationFrame(() => {
         positionedPathRef.current = pathKey;
         const requestedAnchor = decodeURIComponent(location.hash.replace(/^#/, ""));
+        if (requestedAnchor.startsWith("question-save-") && focusReviewLocation(requestedAnchor)) return;
         if (requestedAnchor === questionAnchorId(target.q_id)) scrollQuestionIntoView(target.q_id, "auto");
       });
     });
@@ -219,6 +221,19 @@ function QuestionPreparationDetailPageForm() {
   }
 
   const overviewHref = `/tasks/${encodeURIComponent(taskId)}/questions${searchParams.size ? `?${searchParams.toString()}` : ""}`;
+  const pendingSaves = linkedSaveLocations(taskId, taskQuery.data?.problem_data, stemSaves.pending, locale);
+  const patch = updateProblem.variables;
+  if (confirmingProblem) {
+    pendingSaves.push(questionSaveLocation(taskId, confirmingProblem, "confirm", locale));
+  } else if (updateProblem.isPending && patch) {
+    const field: QuestionSaveField = (["stem", "type", "number", "reference_answer", "solution_code", "test_cases"] as const).find(key => key in patch) ?? "scoring";
+    pendingSaves.push(questionSaveLocation(taskId, taskQuery.data?.problem_data?.[patch.qId] ?? { q_id: patch.qId, number: patch.qId }, field, locale));
+  }
+  if (applyingModel || updateModel.isPending) pendingSaves.push({
+    label: updateModel.isPending ? tx(locale, "正在保存题目准备模型", "Saving the question preparation model")
+      : tx(locale, "题目准备模型 · 请完成选择并保存", "Question preparation model · Finish and save your selection"),
+    href: "#question-model-control",
+  });
 
   async function chooseModel(providerId: string) {
     if (changingModel.current || latestWorkflowRevisionRef.current === undefined) return;
@@ -227,7 +242,7 @@ function QuestionPreparationDetailPageForm() {
       const saved = await updateModel.mutateAsync({ taskId: stableTaskId, providerId,
         expectedWorkflowRevision: latestWorkflowRevisionRef.current });
       if (!mounted.current) return;
-      latestWorkflowRevisionRef.current = Math.max(latestWorkflowRevisionRef.current, saved.workflow_revision);
+      recordRevision(saved.workflow_revision);
       setModelFailure(undefined);
     } catch (error) {
       if (mounted.current) setModelFailure(error);
@@ -245,10 +260,13 @@ function QuestionPreparationDetailPageForm() {
     const manualEntry = !problem[field] && problem.preparation_issues?.some(issue =>
       issue.code === "manual_completion_required" && issue.status === "open" &&
       Array.isArray(issue.details?.required_fields) && issue.details.required_fields.includes(field));
-    if (!manualEntry && (field === "stem" || field === "reference_answer" || field === "solution_code") && problem.stem.trim() && expectedRevision !== undefined) {
+    const checkType = field === "type" && Boolean(problem.type || problem.reference_answer || problem.criterion);
+    if ((checkType || !manualEntry && (field === "stem" || field === "reference_answer" || field === "solution_code"))
+        && problem.stem.trim() && expectedRevision !== undefined) {
       const dependentEditors = {
-        stem: ["answer", "scoring", "code", "tests"],
-        reference_answer: ["scoring", "code", "tests"],
+        type: ["stem", "answer", "scoring", "code", "tests"],
+        stem: ["type", "answer", "scoring", "code", "tests"],
+        reference_answer: ["type", "scoring", "code", "tests"],
         solution_code: ["tests"],
       }[field];
       if (dependentEditors.some(key => dirtyKeys.has(`${problem.q_id}:${key}`))) {
@@ -266,7 +284,7 @@ function QuestionPreparationDetailPageForm() {
       expectedWorkflowRevision: latestWorkflowRevisionRef.current,
       [field]: value,
     });
-    latestWorkflowRevisionRef.current = response.workflow_revision;
+    recordRevision(response.workflow_revision);
   }
 
   async function saveTests(problem: ProblemInfo, cases: TestCase[], origins?: (number | null)[]) {
@@ -277,7 +295,7 @@ function QuestionPreparationDetailPageForm() {
       test_cases: cases,
       ...(origins && latestWorkflowRevisionRef.current !== undefined ? { test_case_origins: origins } : {}),
     });
-    latestWorkflowRevisionRef.current = response.workflow_revision;
+    recordRevision(response.workflow_revision);
   }
 
   async function saveScoring(problem: ProblemInfo, maxScore: number, criterion: string, alternatives?: Record<string, string>, programmingScoring?: ProgrammingScoringPolicy) {
@@ -290,7 +308,7 @@ function QuestionPreparationDetailPageForm() {
       ...(alternatives ? { alternative_rule_edits: alternatives } : {}),
       ...(programmingScoring ? { programming_scoring: programmingScoring } : {}),
     });
-    latestWorkflowRevisionRef.current = response.workflow_revision;
+    recordRevision(response.workflow_revision);
   }
 
   async function confirmReview(selected: ProblemInfo[], all = false) {
@@ -417,7 +435,7 @@ function QuestionPreparationDetailPageForm() {
                 next={filtered[index + 1] ?? null}
                 readOnly={readOnly}
                 saving={savingQuestion}
-                confirming={confirming && updateProblem.variables?.qId === problem.q_id}
+                confirming={confirmingProblem?.q_id === problem.q_id}
                 fieldSave={field => stemSaves.forField(problem.q_id, field)}
                 submittingField={stemSaves.submitting?.qId === problem.q_id ? stemSaves.submitting.field : undefined}
                 locale={locale}
@@ -434,7 +452,7 @@ function QuestionPreparationDetailPageForm() {
               note={tx(locale, `共 ${problems.length} 道题`, `${problems.length} questions`)}
               confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={confirmingAll && confirming} disabled={savingQuestion} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem)), true)} />}
               back={{ href: overviewHref, label: tx(locale, "返回题目资料总览", "Back to Question Material Overview") }}
-              next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), disabled: savingQuestion, onClick: () => {
+              next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
                 if (hasDirty) { setShowUnsavedReview(true); return; }
                 const issues = questionReviewBlockers(problems, taskId, locale);
                 if (issues.length) setNextBlockers(issues);
@@ -485,15 +503,18 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
   onConfirm: (problem: ProblemInfo) => void;
 }) {
   const programming = isProgrammingProblem(problem);
+  const typeSave = fieldSave("type");
+  const shownType = typeSave?.status === "pending" || typeSave?.status === "running" || typeSave?.awaitingRefresh
+    ? typeSave.type : problem.type;
   const binding = problem.programming_reference_binding;
   const risks = questionReviewNotes(problem, locale, code => riskShortLabel(code, locale), { view: "detail" });
   return (
     <article id={questionAnchorId(problem.q_id)} data-question-id={problem.q_id} className="scroll-mt-[86px] overflow-clip rounded-[10px] border bg-card">
-      <header className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <header id={questionSaveAnchor(problem.q_id, "confirm")} className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-xl font-bold text-foreground">{tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)}</h2>
-            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-muted-foreground dark:bg-slate-800">{questionTypeLabel(problem.type, locale)}</span>
+            {shownType !== undefined && <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-muted-foreground dark:bg-slate-800">{questionTypeLabel(shownType, locale)}</span>}
             <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", problem.max_score_review_status === "confirmed" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/35" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/35")}>{tx(locale, `满分 ${formatScore(problem.max_score ?? 10)} 分`, `${formatScore(problem.max_score ?? 10)} points max`)}</span>
             {problem.question_structure?.subparts.length ? <span className="rounded-full bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:bg-violet-950/30 dark:text-violet-300">{tx(locale, `含 ${problem.question_structure.subparts.length} 个小问 · ${problem.question_structure.subparts.map((part) => part.label).join(" ")}`, `${problem.question_structure.subparts.length} subparts · ${problem.question_structure.subparts.map((part) => part.label).join(" ")}`)}</span> : null}
             {risks.length ? <span tabIndex={0} title={risks.map(issue => issue.label).join("；")} className={cn("cursor-help rounded-full px-2.5 py-1 text-xs font-semibold", risks.some(issue => issue.severity === "blocking") ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-800")}>{tx(locale, `${risks.length} 项待确认`, `${risks.length} to confirm`)}</span> : null}
@@ -513,7 +534,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
       <div className="space-y-0 divide-y">
         <div className="grid divide-y sm:grid-cols-2 sm:divide-x sm:divide-y-0">
           <EditableTextField fieldKey={`${problem.q_id}:number`} label={tx(locale, "题号", "Question number")} value={problem.number ?? ""} problem={problem} field="number" readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
-          <EditableTextField fieldKey={`${problem.q_id}:type`} label={tx(locale, "题型", "Question type")} value={normalizeFilterType(problem.type ?? "")} problem={problem} field="type" readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
+          <EditableTextField fieldKey={`${problem.q_id}:type`} label={tx(locale, "题型", "Question type")} value={normalizeFilterType(problem.type ?? "")} problem={problem} field="type" readOnly={readOnly} saving={saving} stemSave={typeSave} submittingStem={submittingField === "type"} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
         </div>
         <EditableTextField fieldKey={`${problem.q_id}:stem`} label={tx(locale, "题目", "Question")} value={problem.stem} problem={problem} field="stem" readOnly={readOnly} saving={saving} stemSave={fieldSave("stem")} submittingStem={submittingField === "stem"} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
 
@@ -683,7 +704,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
 
   const sourceLabel = maxScoreSourceLabel(problem.max_score_source, locale);
   return (
-    <section className="min-w-0 px-5 py-5 sm:px-6">
+    <section id={questionSaveAnchor(problem.q_id, "scoring")} className="min-w-0 px-5 py-5 sm:px-6">
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -833,7 +854,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   const [draft, setDraft] = useState(value);
   const savedType = useRef<string | null>(null);
   const submittedStem = useRef<string | null>(null);
-  if (field === "type" && savedType.current === value) savedType.current = null;
+  if (field === "type" && (savedType.current === value || stemSave?.status === "error")) savedType.current = null;
   const [error, setError] = useState<string | null>(null);
   const dirty = editing && draft !== value;
   const localDraft = useDraftProtection({ scope: `question:${useParams().taskId}:${encodeURIComponent(problem.q_id)}:${field}`, value: { draft }, baseline: { draft: value }, version: value, enabled: !readOnly, busy: saving, onRestore: (restored) => { setDraft(restored.draft); if (field !== "type" || restored.draft !== value) setEditing(true); } });
@@ -885,7 +906,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   }
 
   return (
-    <section className={cn("min-w-0 px-5 py-5 sm:px-6", compact && "px-4 py-4 sm:px-5")}>
+    <section id={questionSaveAnchor(problem.q_id, field)} className={cn("min-w-0 px-5 py-5 sm:px-6", compact && "px-4 py-4 sm:px-5")}>
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-foreground">{label}</h3>
         {!readOnly ? <button type="button" disabled={saving} aria-label={`${label} · ${editing ? tx(locale, "取消修改", "Cancel edit") : tx(locale, "修改", "Edit")}`} onClick={() => { if (editing) localDraft.requestLeave(() => { localDraft.discardEdits(); setEditing(false); setError(null); }); else setEditing(true); }} className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-45">
@@ -897,6 +918,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
         {submittingStem ? tx(locale, "正在提交修改…", "Submitting changes…")
           : awaitingRefresh ? tx(locale, "修改已保存，正在读取新版资料…", "Changes saved. Loading the updated materials…")
           : field === "stem" ? tx(locale, "新题目已提交，正在更新标答和评分标准…", "Revised question submitted. Updating the reference answer and scoring rubric…")
+          : field === "type" ? tx(locale, "新题型已提交，正在检查标答和评分标准，按需更新…", "Question type submitted. Checking the reference answer and rubric and updating them where needed…")
           : tx(locale, "修改已提交，正在核对关联材料…", "Changes submitted. Checking related materials…")}
       </p> : null}
       {failedStem !== undefined && !updatingStem && !editing && !readOnly ? <div role="alert" className="mt-3 text-sm text-danger">
@@ -924,7 +946,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
         </div>
       ) : (
         <div className={cn("mt-3 min-h-[92px] rounded-[8px] bg-slate-50 px-4 py-3 text-sm leading-6 dark:bg-slate-950/20", compact && "min-h-[72px]", (field === "number" || field === "type") && "min-h-[50px]")}>
-          {field === "type" ? questionTypeLabel(value, locale) : displayValue == null && showingPreview ? null : displayValue?.trim() ? (field === "solution_code"
+          {displayValue == null && showingPreview ? null : field === "type" ? questionTypeLabel(displayValue ?? undefined, locale) : displayValue?.trim() ? (field === "solution_code"
             ? <SyntaxHighlightedCode code={displayValue} languageHint={`${problem.type}\n${problem.stem}`} locale={locale} />
             : <MarkdownMath>{displayValue}</MarkdownMath>) : <p className="text-sm text-muted-foreground">{field === "reference_answer" ? tx(locale, "未提供标答（可选）。", "No reference answer provided (optional).") : tx(locale, "尚未提供。", "Not provided.")}</p>}
         </div>
@@ -1020,7 +1042,7 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
   }
 
   return (
-    <section className="border-t px-4 py-4 sm:px-5">
+    <section id={questionSaveAnchor(problem.q_id, "test_cases")} className="border-t px-4 py-4 sm:px-5">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h4 className="text-sm font-bold text-foreground">{tx(locale, "测试样例", "Test Cases")}</h4>

@@ -18,6 +18,176 @@ def criterion_reply(rule):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer,rubric", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("background", [False, True], ids=["put", "worker"])
+async def test_type_edit_updates_only_the_affected_materials(edit, monkeypatch, answer, rubric, background):
+    _, task, revision, client = edit
+    original = current(edit)
+    updated_answer = "Six equal groups of seven contain 42 objects."
+    updated_rule = "Award full credit for explaining equal groups."
+    targets = [field for field, needed in (("reference_answer", answer), ("criterion", rubric)) if needed]
+    candidates = json.loads(response(updated_answer, updated_rule))["candidates"]
+    replies = [json.dumps({"answer": answer, "rubric": rubric, "execution": False})]
+    if targets:
+        replies.append(json.dumps({"candidates": [item for item in candidates if item["target"] in targets]}))
+    provider = Provider(replies)
+    running = worker(monkeypatch, provider)
+    path = f"/tasks/{task}/problems/q1"
+    if background:
+        data = {"field": "type", "value": "concept", "expected_workflow_revision": revision}
+        receipt = client.post(path + "/material-save", json=data)
+        assert receipt.status_code == 202 and receipt.json()["type"] == "concept"
+        assert client.post(path + "/material-save", json=data).json()["id"] == receipt.json()["id"]
+        await run_once(running)
+        assert status(edit)["status"] == "done", status(edit)
+    else:
+        result = client.put(path, json={"type": "concept", "expected_workflow_revision": revision})
+        assert result.status_code == 200, result.text
+    assert len(provider.calls) == (2 if targets else 1)
+    assessment = json.loads(provider.calls[0][1].content)
+    assert assessment["edited_fields"] == {"type": "概念题"}
+    assert assessment["previous"]["type"] == "计算题" and assessment["previous"]["stem"] == original.stem
+    if targets:
+        generation = json.loads(provider.calls[1][1].content.split("\n", 1)[1])
+        assert [item["target"] for item in generation["requested_targets"]] == targets
+        assert generation["known_problems"][0]["type"] == "概念题"
+        if not answer:
+            assert generation["known_problems"][0]["existing_reference_answer"] == original.reference_answer
+        if not rubric:
+            assert generation["known_problems"][0]["existing_criterion"] == original.criterion
+    saved = current(edit)
+    assert saved.type == "概念题" and saved.version == original.version + 1
+    assert saved.source["presentation"]["review_status"] == "edited"
+    assert saved.reference_answer == (updated_answer if answer else original.reference_answer)
+    if rubric:
+        assert updated_rule in saved.criterion
+        assert saved_draft(problem_from_question(saved)).plan.adopted_material.reference_answer == saved.reference_answer
+    else:
+        assert saved.criterion == original.criterion
+
+
+@pytest.mark.asyncio
+async def test_switching_to_and_from_programming_uses_the_new_types_scoring_rules(edit, monkeypatch):
+    owner, task, revision, client = edit
+    assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,
+        stem="Implement square(x) for an integer x.")
+    answer = "Multiply x by itself.\n```python\ndef square(x): return x*x\n```"
+    provider = Provider(['{"answer":true,"rubric":true,"execution":false}',
+                         response(answer, "Return the square of x.", test_points=4)])
+    data = {"field": "type", "value": "programming", "expected_workflow_revision": revision}
+    assert client.post(f"/tasks/{task}/problems/q1/material-save", json=data).status_code == 202
+    await run_once(worker(monkeypatch, provider))
+    assert status(edit)["status"] == "done", status(edit)
+    saved = current(edit)
+    draft = saved_draft(problem_from_question(saved))
+    assert saved.reference_answer == answer and saved.type == "编程题"
+    assert [step.total_pts for step in draft.plan.part_rubric.parts[0].steps if step.test_suite] == [4]
+    assert "test_suite" in provider.calls[-1][0].content
+    provider = Provider(['{"answer":false,"rubric":true,"execution":false}', criterion_reply("Explain squaring x.")])
+    data.update(value="concept", expected_workflow_revision=status(edit)["workflow_revision"])
+    assert client.post(f"/tasks/{task}/problems/q1/material-save", json=data).status_code == 202
+    await run_once(worker(monkeypatch, provider))
+    assert status(edit)["status"] == "done", status(edit)
+    saved = current(edit)
+    draft = saved_draft(problem_from_question(saved))
+    assert saved.type == "概念题" and saved.reference_answer == answer
+    assert not any(step.test_suite for step in draft.plan.part_rubric.parts[0].steps)
+    assert "required_programming_test_points" not in provider.calls[-1][1].content
+
+
+@pytest.mark.asyncio
+async def test_type_change_supplements_a_teacher_answer_without_replacing_it(edit, monkeypatch):
+    owner, task, revision, client = edit
+    original = "42"
+    assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,
+        reference_answer=original, source={"presentation": {"ai_completion_provenance": {"criterion": {}}}})
+    supplement = "Six groups of seven contain 42 objects."
+    candidate = json.loads(response(answer=supplement))["candidates"][0]
+    provider = Provider(['{"answer":true,"rubric":false,"execution":false}', json.dumps({"candidates": [candidate]})])
+    running = worker(monkeypatch, provider)
+    data = {"field": "type", "value": "concept", "expected_workflow_revision": revision}
+    assert client.post(f"/tasks/{task}/problems/q1/material-save", json=data).status_code == 202
+    await run_once(running)
+    assert status(edit)["status"] == "done", status(edit)
+    saved = current(edit)
+    assert saved.reference_answer == original + "\n\n" + supplement
+    assert saved.source["presentation"]["teacher_material_supplements"]["reference_answer"]["original"] == original
+    assert "additional solution material" in provider.calls[1][1].content
+
+
+@pytest.mark.asyncio
+async def test_type_change_reinterprets_the_supplied_criterion_and_preserves_teacher_text(edit, monkeypatch):
+    owner, task, revision, client = edit
+    original = current(edit)
+    assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=original.version,
+                                          source={"presentation": {}})
+    rule = "Recognize 42 as the product of six groups of seven."
+    provider = Provider(['{"answer":false,"rubric":true,"execution":false}', criterion_reply(rule)])
+    running = worker(monkeypatch, provider)
+    assert client.post(f"/tasks/{task}/problems/q1/material-save", json={
+        "field": "type", "value": "concept", "expected_workflow_revision": revision,
+    }).status_code == 202
+    await run_once(running)
+    assert status(edit)["status"] == "done", status(edit)
+    saved = current(edit)
+    assert (saved.criterion, saved.reference_answer) == (original.criterion, original.reference_answer)
+    draft = saved_draft(problem_from_question(saved))
+    assert draft.plan.part_rubric.parts[0].steps[0].criterion == rule
+    assert "criterion" not in saved.source["presentation"].get("ai_completion_provenance", {})
+
+
+@pytest.mark.asyncio
+async def test_type_assessment_failure_keeps_the_original_and_can_retry(edit, monkeypatch):
+    _, task, revision, client = edit
+    original = current(edit)
+    path = f"/tasks/{task}/problems/q1/material-save"
+    data = {"field": "type", "value": "concept", "expected_workflow_revision": revision}
+    assert client.post(path, json={**data, "value": "unknown"}).status_code == 422
+    receipt = client.post(path, json=data).json()
+    await run_once(worker(monkeypatch, None))
+    assert status(edit)["error_code"] == "no_provider_configured" and status(edit)["type"] == "concept"
+    assert current(edit) == original
+    retry = client.post(path, json={**data, "retry_of": receipt["id"]})
+    assert retry.status_code == 202
+    await run_once(worker(monkeypatch, Provider(['{"answer":false,"rubric":false,"execution":false}'])))
+    assert current(edit).type == "概念题"
+
+
+def test_same_type_alias_saves_without_a_model(edit, monkeypatch):
+    _, task, revision, client = edit
+    worker(monkeypatch, None)
+    original = current(edit)
+    result = client.put(f"/tasks/{task}/problems/q1", json={"type": "calculation", "expected_workflow_revision": revision})
+    assert result.status_code == 200, result.text
+    saved = current(edit)
+    assert (saved.type, saved.criterion, saved.reference_answer) == (original.type, original.criterion, original.reference_answer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uncertain_charge", [False, True])
+async def test_unusable_wording_assessment_runs_normal_material_checks_only_after_a_known_response(edit, monkeypatch, uncertain_charge):
+    from backend.tools.structured_llm import StructuredOutputInvalidError
+    from backend.services import question_material_edits
+
+    async def invalid_assessment(*args, **kwargs):
+        error = StructuredOutputInvalidError("Invalid impact response")
+        error.submission_may_exist = uncertain_charge
+        raise error
+    monkeypatch.setattr(question_material_edits, "structured_llm_call", invalid_assessment)
+    provider = Provider([response(answer="Six groups of seven make 42.", rule="Award credit for explaining the groups.")])
+    submit(edit, stem="Calculate 6 × 7 and explain the groups.")
+    await run_once(worker(monkeypatch, provider))
+    if uncertain_charge:
+        assert status(edit)["error_code"] == "provider_submit_uncertain"
+        assert not provider.calls
+        return
+    assert status(edit)["status"] == "done"
+    updated = current(edit)
+    assert "explain the groups" in updated.stem and "explaining" in updated.criterion
+    assert updated.reference_answer == "Six groups of seven make 42."
+
+
+@pytest.mark.asyncio
 async def test_display_edit_does_not_resolve_a_provider_or_replace_materials(edit, monkeypatch):
     owner, task, _, _ = edit
     assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,

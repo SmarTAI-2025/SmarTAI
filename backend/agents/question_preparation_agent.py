@@ -256,6 +256,7 @@ async def generate_major_question_materials(
     provider: BaseProvider,
     reporter: ProgressReporter,
     generation_language: str | None = None,
+    repair_reviewed_rubric: bool = False,
     recovered_candidates_by_question: Mapping[
         str, Sequence[AICompletionCandidateOutput]
     ] | None = None,
@@ -388,6 +389,7 @@ async def generate_major_question_materials(
                     manage_progress_lifecycle=False,
                     generation_language=generation_language,
                     validate_candidates=validate_generated,
+                    repair_reviewed_rubric=repair_reviewed_rubric,
                 )
                 validated = _validate_major_question_candidates(
                     q_id,
