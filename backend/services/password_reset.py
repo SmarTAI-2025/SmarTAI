@@ -118,11 +118,11 @@ def _rate_limit_digest(purpose: str, value: str) -> str:
     ).hexdigest()
 
 
-def _neutral_response(resend_seconds: int | None = None) -> dict[str, int | str]:
+def _neutral_response(*, expiry_seconds: int, resend_seconds: int) -> dict[str, int | str]:
     return {
         "status": "reset_link_requested",
-        "expires_in_seconds": settings.email_verification_expiry_seconds,
-        "resend_after_seconds": settings.email_verification_resend_seconds if resend_seconds is None else resend_seconds,
+        "expires_in_seconds": expiry_seconds,
+        "resend_after_seconds": resend_seconds,
     }
 
 
@@ -213,7 +213,10 @@ def request_password_reset(
     except ValueError:
         with session_scope() as session:
             config = read_business_config(session)
-        return _neutral_response(config.values["email_verification_resend_seconds"])
+        return _neutral_response(
+            expiry_seconds=config.values["email_verification_expiry_seconds"],
+            resend_seconds=config.values["email_verification_resend_seconds"],
+        )
 
     with _process_reset_flow_locks(normalized_email, source_ip):
         return _request_password_reset_locked(
@@ -252,14 +255,15 @@ def _request_password_reset_locked(
             source_ip=source_ip,
         )
         config = read_business_config(session)
+        expiry_seconds = config.values["email_verification_expiry_seconds"]
         resend_seconds = config.values["email_verification_resend_seconds"]
         # Once administrators manage registration rules, recovery eligibility
         # cannot depend on either the current or any previous registration list.
         # All valid addresses share the limiter and deferred lookup boundary.
         if not config.registration_rules_managed and not email_domain_allowed(
-            normalized_email, settings.allowed_email_domains
+            normalized_email, config.values["allowed_email_domains"]
         ):
-            return _neutral_response(resend_seconds)
+            return _neutral_response(expiry_seconds=expiry_seconds, resend_seconds=resend_seconds)
         session.execute(
             delete(PasswordResetRateEventRecord).where(
                 PasswordResetRateEventRecord.created_at < window_start
@@ -328,6 +332,7 @@ def _request_password_reset_locked(
         source_ip=source_ip,
         sender=sender,
         requested_at=now,
+        expiry_seconds=expiry_seconds,
         resend_seconds=resend_seconds,
     )
     if delivery_scheduler is None:
@@ -337,12 +342,12 @@ def _request_password_reset_locked(
         # Otherwise SMTP (or a known-account-only scheduling path) can leak
         # account existence through the anonymous HTTP response latency.
         delivery_scheduler(delivery)
-    return _neutral_response(resend_seconds)
+    return _neutral_response(expiry_seconds=expiry_seconds, resend_seconds=resend_seconds)
 
 
 def _deliver_password_reset(
     *, normalized_email: str, source_ip: str | None,
-    sender: EmailSender, requested_at: float, resend_seconds: int | None = None,
+    sender: EmailSender, requested_at: float, expiry_seconds: int, resend_seconds: int,
 ) -> None:
     """Best-effort delivery after response; never a claim of durable mail.
 
@@ -373,7 +378,7 @@ def _deliver_password_reset(
             )
             if (
                 user is None
-                or now + settings.email_verification_expiry_seconds <= time.time()
+                or now + expiry_seconds <= time.time()
                 or (user.auth_invalid_before is not None and now <= user.auth_invalid_before)
             ):
                 return
@@ -386,8 +391,8 @@ def _deliver_password_reset(
                 user_id=user.id,
                 token_digest=digest_reset_token(raw_token),
                 created_at=now,
-                expires_at=now + settings.email_verification_expiry_seconds,
-                resend_available_at=now + (settings.email_verification_resend_seconds if resend_seconds is None else resend_seconds),
+                expires_at=now + expiry_seconds,
+                resend_available_at=now + resend_seconds,
                 delivery_status="pending",
                 source_ip=source_ip,
             )

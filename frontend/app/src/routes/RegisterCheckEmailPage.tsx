@@ -29,6 +29,7 @@ export function RegisterCheckEmailPage() {
   const [now, setNow] = useState(Date.now());
   const [error, setError] = useState<string | null>(null);
   const [resent, setResent] = useState(false);
+  const [nextResendCheckAt, setNextResendCheckAt] = useState(0);
   const [recoveryReason, setRecoveryReason] = useState<"expired" | "invalid" | null>(null);
   const [inviteFailure, setInviteFailure] = useState<"required" | "invalid" | null>(null);
   const steps = zh ? ["填写信息", "验证邮箱", "登录使用"] : ["Account details", "Verify email", "Sign in"];
@@ -78,8 +79,9 @@ export function RegisterCheckEmailPage() {
   const secondsUntilExpiry = Math.max(0, Math.ceil((flow.expiresAt - now) / 1000));
   const secondsUntilResend = Math.max(0, Math.ceil((flow.resendAvailableAt - now) / 1000));
 
-  async function handleResend() {
-    if (!active.current || !flow || inviteFailure || secondsUntilResend > 0 || submitting.current || resendRegistration.isPending) return;
+  async function handleResend(checkEarly = false) {
+    if (!active.current || !flow || inviteFailure || submitting.current || resendRegistration.isPending) return;
+    if (secondsUntilResend > 0 && (!checkEarly || now < nextResendCheckAt)) return;
     const requestId = flow.requestId;
     const isCurrent = () => active.current && isCurrentPendingRegistrationFlow(requestId);
     if (!isCurrent()) return;
@@ -116,10 +118,12 @@ export function RegisterCheckEmailPage() {
       }
       const retryAfterSeconds = normalizeAPIError(nextError).retryAfterSeconds;
       if (retryAfterSeconds !== undefined) {
+        const checkedAt = Date.now();
         const updated = {
           ...flow,
-          resendAvailableAt: Math.max(flow.resendAvailableAt, Date.now() + retryAfterSeconds * 1000),
+          resendAvailableAt: checkedAt + retryAfterSeconds * 1000,
         };
+        setNextResendCheckAt(checkedAt + 5000);
         savePendingRegistrationFlow(updated);
         setFlow(updated);
       }
@@ -141,7 +145,6 @@ export function RegisterCheckEmailPage() {
         <AuthFlowHeader
           icon={Inbox}
           eyebrow={zh ? "验证邮件已请求" : "Verification email requested"}
-          helper={zh ? "链接约 30 分钟内有效" : "Link valid for about 30 minutes"}
           title={zh ? "请查收学校邮箱" : "Check your school email"}
           description={zh
             ? `邮件请求已由服务端接受，目标邮箱显示为 ${flow.maskedEmail}。`
@@ -186,7 +189,7 @@ export function RegisterCheckEmailPage() {
             className="h-11 w-full"
             variant="secondary"
             disabled={Boolean(inviteFailure) || secondsUntilResend > 0 || resendRegistration.isPending}
-            onClick={handleResend}
+            onClick={() => void handleResend()}
           >
             {resendRegistration.isPending
               ? <Loader2 aria-hidden="true" className="animate-spin" size={16} />
@@ -197,6 +200,11 @@ export function RegisterCheckEmailPage() {
                 ? (zh ? `${formatDuration(secondsUntilResend)} 后可重新发送` : `Resend in ${formatDuration(secondsUntilResend)}`)
                 : (zh ? "重新发送验证链接" : "Resend verification link")}
           </Button>
+          {secondsUntilResend > 0 && !inviteFailure && (
+            <Button className="w-full" variant="ghost" disabled={resendRegistration.isPending || now < nextResendCheckAt} onClick={() => void handleResend(true)}>
+              {zh ? "现在检查能否重发" : "Check whether you can resend now"}
+            </Button>
+          )}
           <Button className="h-11 w-full" variant="ghost" onClick={restartRegistration}>
             {zh ? "返回修改信息" : "Change account details"}
           </Button>

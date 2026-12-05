@@ -137,7 +137,6 @@ export function RegisterPage() {
         <AuthFlowHeader
           icon={MailCheck}
           eyebrow={zh ? "学校邮箱验证" : "School email verification"}
-          helper={zh ? "链接 30 分钟内有效" : "Link valid for 30 minutes"}
           title={zh ? "创建教师账号" : "Create teacher account"}
           description={zh
             ? "填写信息后，通过学校邮箱完成验证。"

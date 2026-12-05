@@ -60,12 +60,12 @@ def verification_message(username: str, token: str) -> tuple[str, str, str]:
     html_username = escape(username)
     subject = "确认 SmarTAI 教师账号"
     text = (
-        f"你好，{username}\n\n请点击下面的链接确认 SmarTAI 教师账号。链接 30 分钟内有效，"
-        "并且需要在页面上再次点击确认：\n"
+        f"你好，{username}\n\n请尽快点击下面的链接确认 SmarTAI 教师账号，"
+        "打开页面后仍需再次点击确认：\n"
         f"{link}\n\n如果不是你本人操作，可以忽略此邮件。"
     )
     html = (
-        f"<p>你好，{html_username}</p><p>请点击下面的按钮确认 SmarTAI 教师账号。链接 30 分钟内有效，"
+        f"<p>你好，{html_username}</p><p>请尽快点击下面的按钮确认 SmarTAI 教师账号，"
         "打开页面后仍需再次点击确认。</p>"
         f'<p><a href="{escape(link, quote=True)}">确认教师账号</a></p>'
         f"<p>纯文本链接：{escape(link)}</p><p>如果不是你本人操作，可以忽略此邮件。</p>"
@@ -78,12 +78,12 @@ def password_reset_message(username: str, token: str, *, origin: str | None = No
     html_username = escape(username)
     subject = "SmarTAI 密码重置"
     text = (
-        f"你好，{username}\n\n你请求了 SmarTAI 密码重置。链接 30 分钟内有效，请打开后设置新密码：\n"
+        f"你好，{username}\n\n你请求了 SmarTAI 密码重置。请尽快打开链接并设置新密码：\n"
         f"{link}\n\n如果不是你本人操作，可以忽略此邮件，原密码不会改变。"
     )
     html = (
-        f"<p>你好，{html_username}</p><p>你请求了 SmarTAI 密码重置。链接 30 分钟内有效，"
-        "请点击下面的按钮设置新密码。</p>"
+        f"<p>你好，{html_username}</p><p>你请求了 SmarTAI 密码重置。"
+        "请尽快点击下面的按钮设置新密码。</p>"
         f'<p><a href="{escape(link, quote=True)}">重置密码</a></p>'
         f"<p>纯文本链接：{escape(link)}</p>"
         "<p>如果不是你本人操作，可以忽略此邮件，原密码不会改变。</p>"

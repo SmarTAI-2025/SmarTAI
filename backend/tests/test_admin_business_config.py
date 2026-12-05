@@ -64,7 +64,10 @@ def save(client, changes, *, user=None, version=None, global_version=None, key=N
 
 def test_unset_configuration_preserves_settings_and_never_mutates_singleton(client, monkeypatch):
     monkeypatch.setattr(settings, "knowledge_storage_quota_bytes", 27)
-    snapshot = client.get("/admin/business-config", headers=headers()).json()
+    response = client.get("/admin/business-config", headers=headers())
+    assert response.headers["Cache-Control"] == "no-store"
+    assert client.get("/admin/business-config/users/teacher", headers=headers()).headers["Cache-Control"] == "no-store"
+    snapshot = response.json()
     assert snapshot["version"] == 0
     for key, default in DEFAULTS.items():
         assert snapshot["fields"][key]["effective"] == getattr(settings, key, default)
@@ -93,7 +96,8 @@ def test_authorization_and_required_reason_key(client):
     {"allowed_email_domains": "*,example.edu"}, {"allowed_email_domains": "*.example.edu"},
     {"allowed_email_domains": "https://example.edu"}, {"allowed_email_domains": "a@example.edu"},
     {"allowed_email_domains": "bad_domain.edu"}, {"allowed_email_domains": "127.0.0.1"},
-    {"allowed_email_domains": "localhost"}, {"allowed_email_domains": "example.edu:443"},
+    {"allowed_email_domains": "localhost"}, {"allowed_email_domains": "my"}, {"allowed_email_domains": "example.edu:443"},
+    {"email_verification_expiry_seconds": 0}, {"email_verification_expiry_seconds": 1801},
     {"email_verification_resend_seconds": 0}, {"email_verification_resend_seconds": 3601},
     {"email_verification_hourly_email_limit": 101}, {"email_verification_hourly_ip_limit": 1001},
     {"knowledge_storage_quota_bytes": -1}, {"knowledge_storage_quota_bytes": 1099511627777},
@@ -212,6 +216,22 @@ def test_registration_rules_apply_at_request_resend_and_verification(client):
     assert verify_registration(token)["status"] == "already_verified"
 
 
+def test_edu_admits_the_edu_suffix_and_can_be_combined_with_country_domains(client):
+    sender = Sender()
+    assert save(client, {"allowed_email_domains": " EDU "}).json()["fields"]["allowed_email_domains"]["effective"] == "edu"
+    request("us@college.edu", sender)
+    request("dept@mail.college.edu", sender)
+    for domain in ("edu", "college.edu.cn", "college.edu.my", "college.edu.example.com"):
+        with pytest.raises(RegistrationError, match="registration_email_domain_not_allowed"):
+            request(f"test@{domain}", sender)
+    saved = save(client, {"allowed_email_domains": "edu.cn,edu,raffles-university.edu.my"})
+    assert saved.status_code == 200
+    request("cn@college.edu.cn", sender)
+    request("my@raffles-university.edu.my", sender)
+    with pytest.raises(RegistrationError, match="registration_email_domain_not_allowed"):
+        request("other@college.edu.my", sender)
+
+
 def test_registration_limits_reuse_existing_counts_and_frozen_token_deadlines(client, monkeypatch):
     sender = Sender()
     first = request("new@example.edu", sender)
@@ -235,6 +255,67 @@ def test_registration_limits_reuse_existing_counts_and_frozen_token_deadlines(cl
         row = session.get(EmailVerificationRequestRecord, created["request_id"])
         assert row.resend_available_at - row.created_at == 120
     assert len(sender.messages) == 2
+
+
+def test_updated_cooldown_rechecks_pending_registration_and_replacement(client):
+    sender = Sender()
+    assert save(client, {"email_verification_resend_seconds": 1}).status_code == 200
+    initial = request("pending@example.edu", sender)
+    with session_scope() as session:
+        row = session.get(EmailVerificationRequestRecord, initial["request_id"])
+        row.created_at -= 20
+        row.resend_available_at = row.created_at + 1
+
+    assert save(client, {"email_verification_resend_seconds": 120}).status_code == 200
+    for action in (
+        lambda: request("pending@example.edu", sender),
+        lambda: resend_registration(request_id=initial["request_id"], source_ip="ip", sender=sender),
+    ):
+        with pytest.raises(RegistrationError, match="registration_rate_limited") as refused:
+            action()
+        assert refused.value.retry_after > 60
+    assert len(sender.messages) == 1
+
+    assert save(client, {"email_verification_resend_seconds": 5}).status_code == 200
+    replacement = resend_registration(request_id=initial["request_id"], source_ip="ip", sender=sender)
+    assert replacement["resend_after_seconds"] == 5
+    assert len(sender.messages) == 2
+
+
+def test_mail_link_lifetime_applies_to_new_links_and_preserves_issued_expiry(client):
+    sender = Sender()
+    first = request("original@example.edu", sender)
+    with session_scope() as session:
+        row = session.get(EmailVerificationRequestRecord, first["request_id"])
+        original_expiry = row.expires_at
+        row.resend_available_at = row.created_at
+
+    changes = {"email_verification_expiry_seconds": 900, "email_verification_resend_seconds": 2}
+    saved = save(client, changes)
+    assert saved.status_code == 200
+    assert saved.json()["read_only"]["email_verification_expiry_seconds"] == 900
+    assert save(client, {"email_verification_expiry_seconds": 300}, user="teacher").status_code == 422
+    fresh = request("fresh@example.edu", sender)
+    replacement = resend_registration(request_id=first["request_id"], source_ip="ip", sender=sender)
+    assert fresh["expires_in_seconds"] == replacement["expires_in_seconds"] == 900
+
+    callbacks = []
+    known = request_password_reset(email="teacher@example.edu", source_ip="ip", sender=sender, delivery_scheduler=callbacks.append)
+    unknown = request_password_reset(email="unknown@example.edu", source_ip="ip", sender=sender, delivery_scheduler=callbacks.append)
+    assert known == unknown == {"status": "reset_link_requested", "expires_in_seconds": 900, "resend_after_seconds": 2}
+    assert save(client, {"email_verification_expiry_seconds": 300}).status_code == 200
+    for callback in callbacks:
+        callback()
+    request_password_reset(email="other@example.edu", source_ip="ip", sender=sender)
+    with session_scope() as session:
+        rows = {row.id: row for row in session.scalars(select(EmailVerificationRequestRecord))}
+        for item in (fresh, replacement):
+            row = rows[item["request_id"]]
+            assert row.expires_at - row.created_at == 900
+        assert rows[first["request_id"]].expires_at == original_expiry
+        resets = {row.user_id: row for row in session.scalars(select(PasswordResetRequestRecord))}
+        assert resets["teacher"].expires_at - resets["teacher"].created_at == 900
+        assert resets["other"].expires_at - resets["other"].created_at == 300
 
 
 def test_reset_preserves_legacy_then_keeps_recovery_independent_of_registration(client, monkeypatch):
@@ -330,17 +411,19 @@ def test_owner_delete_cascades_only_user_settings_and_clear_tables_restores_envi
 
 
 def test_running_second_process_reads_committed_updates_without_restart(client, tmp_path):
+    import json
     import os
     import subprocess
     import sys
     from pathlib import Path
-    code = """import sys
+    code = """import json
+import sys
 from backend.db.session import session_scope
 from backend.services.business_config import read_business_config
 for line in sys.stdin:
     with session_scope() as session:
         c = read_business_config(session, 'teacher')
-        print(c.values['knowledge_storage_quota_bytes'], flush=True)
+        print(json.dumps(c.values), flush=True)
 """
     env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1",
            "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
@@ -354,15 +437,31 @@ for line in sys.stdin:
         with selectors.DefaultSelector() as poll:
             poll.register(process.stdout, selectors.EVENT_READ)
             assert poll.select(10), "Configuration reader did not respond"
-            return int(process.stdout.readline())
+            return json.loads(process.stdout.readline())
     try:
-        assert read() == 536870912
-        assert save(client, {"knowledge_storage_quota_bytes": 30}).status_code == 200
-        assert read() == 30
+        old = read()
+        assert old["knowledge_storage_quota_bytes"] == 536870912
+        new = {
+            "allowed_email_domains": "edu.cn,edu,raffles-university.edu.my",
+            "email_verification_expiry_seconds": 900,
+            "email_verification_resend_seconds": 20,
+            "email_verification_hourly_email_limit": 6,
+            "email_verification_hourly_ip_limit": 30,
+            "unfinished_source_quota_bytes": 29,
+            "knowledge_storage_quota_bytes": 30,
+            "history_query_llm_daily_limit": 35,
+            "shared_pool_weekly_limit_cents": 625,
+            "shared_pool_valid_through": "2027-01-10",
+            "shared_pool_quota_period": "monthly",
+        }
+        assert new.keys() == old.keys()
+        assert all(old[key] != value for key, value in new.items())
+        assert save(client, new).status_code == 200
+        assert read() == new
         assert save(client, {"knowledge_storage_quota_bytes": 10}, user="teacher").status_code == 200
-        assert read() == 10
+        assert read() == {**new, "knowledge_storage_quota_bytes": 10}
         assert save(client, {"knowledge_storage_quota_bytes": None}, user="teacher").status_code == 200
-        assert read() == 30
+        assert read() == new
     finally:
         process.stdin.close()
         try:

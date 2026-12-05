@@ -15,6 +15,7 @@ const actions: Record<string, string> = {
 const fields: Record<string, string> = {
   role: "角色", is_active: "允许登录", is_read_only: "只读", mode: "模式", label: "名称", limit_cents: "费用上限（美分）", enabled: "已启用", order: "排列顺序", status: "处理状态",
   version: "配置版本", overrides: "覆盖设置", allowed_email_domains: "注册邮箱域名",
+  email_verification_expiry_seconds: "验证与重置链接有效期（秒）",
   email_verification_resend_seconds: "邮件冷却（秒）", email_verification_hourly_email_limit: "每邮箱每小时次数",
   email_verification_hourly_ip_limit: "每 IP 每小时次数", unfinished_source_quota_bytes: "批改原件存储（字节）",
   knowledge_storage_quota_bytes: "教材存储（字节）", auth_version: "登录版本", auth_invalid_before: "旧登录失效时间", updated_at: "更新时间",

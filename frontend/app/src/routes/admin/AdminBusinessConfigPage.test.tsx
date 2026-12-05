@@ -3,7 +3,7 @@ import { DraftActions, DraftLeaveProvider } from "@/hooks/useDraftLeave";
 import { PageDraftSession } from "@/hooks/useDraftProtection";
 import { clearPageDrafts } from "@/lib/pageDraftStore";
 import { beforeEach, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router-dom";
@@ -13,7 +13,11 @@ import { getBusinessConfig, saveBusinessConfig, type BusinessConfiguration, type
 import { AdminBusinessConfigPage } from "./AdminBusinessConfigPage";
 
 vi.mock("@/api/admin", () => ({ adminListUsers: vi.fn() }));
-vi.mock("@/api/adminBusinessConfig", () => ({ getBusinessConfig: vi.fn(), saveBusinessConfig: vi.fn() }));
+vi.mock("@/api/adminBusinessConfig", async importOriginal => ({
+  ...await importOriginal<typeof import("@/api/adminBusinessConfig")>(),
+  getBusinessConfig: vi.fn(),
+  saveBusinessConfig: vi.fn(),
+}));
 
 const globalConfig: BusinessConfiguration = {
   scope: "global", owner_id: null, version: 0, global_version: 0,
@@ -49,7 +53,7 @@ function mount(path = "/admin/business-config") {
 async function edit(label: string, value: string, form = screen.getByRole("form", { name: "全局配置表单" })) {
   const user = userEvent.setup();
   const input = within(form).getByLabelText(label) as HTMLInputElement;
-  if (input.disabled) await user.click(within(input.closest("label")!.parentElement!).getByRole("button", { name: /设置.*覆盖/ }));
+  expect(input).toBeEnabled();
   await user.clear(input);
   if (value) await user.type(input, value);
   return user;
@@ -73,6 +77,86 @@ it("shows grouped effective values, sources and explicit empty/zero semantics", 
   expect(screen.getByText(/@badexample.edu/)).toBeInTheDocument();
   expect(screen.getByText("模型额度计量说明")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "保存全局配置" })).toBeDisabled();
+});
+
+it("edits all inherited business fields directly and saves one explicit set of changes", async () => {
+  const config: BusinessConfiguration = { ...globalConfig, fields: {
+    ...globalConfig.fields,
+    email_verification_expiry_seconds: { effective: 1800, override: null, source: "default", bounds: [1, 1800] },
+    shared_pool_weekly_limit_cents: { effective: 500, override: null, source: "default", bounds: [0, 1000000] },
+    shared_pool_quota_period: { effective: "weekly", override: null, source: "default", bounds: null },
+    shared_pool_valid_through: { effective: "", override: null, source: "default", bounds: null },
+    history_query_llm_daily_limit: { effective: 20, override: null, source: "default", bounds: [-1, 1000000] },
+  } };
+  vi.mocked(getBusinessConfig).mockResolvedValue(config);
+  vi.mocked(saveBusinessConfig).mockImplementation(async input => {
+    const result = Object.entries(input.changes).reduce(
+      (current, [key, value]) => updated(current, key as BusinessConfigKey, value),
+      config,
+    );
+    vi.mocked(getBusinessConfig).mockResolvedValue(result);
+    return result;
+  });
+  mount();
+  await screen.findByRole("heading", { name: "注册规则" });
+  const entries = [
+    ["允许注册的邮箱域名", "edu.cn,edu,raffles-university.edu.my"],
+    ["验证与重置链接有效期（秒）", "900"],
+    ["重发冷却（秒）", "30"],
+    ["每邮箱每小时上限", "8"],
+    ["每 IP 每小时上限", "25"],
+    ["未完成任务原件配额（字节）", "600000000"],
+    ["个人知识资料配额（字节）", "700000000"],
+    ["每人共享额度（美元）", "6.25"],
+    ["额度重置周期", "monthly"],
+    ["共享额度有效至（UTC+8，含当天）", "2026-12-31"],
+    ["任务 Ask 每日模型调用次数", "25"],
+  ];
+  for (const [label, value] of entries) {
+    const input = screen.getByLabelText(label);
+    expect(input).toBeEnabled();
+    fireEvent.change(input, { target: { value } });
+  }
+  await userEvent.type(screen.getByLabelText("修改原因"), "国际试用");
+  await userEvent.click(screen.getByRole("button", { name: "保存全局配置" }));
+  expect(await screen.findByText("配置已保存，后续请求使用新设置。")).toBeInTheDocument();
+  expect(saveBusinessConfig).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(saveBusinessConfig).mock.calls[0][0].changes).toEqual({
+    allowed_email_domains: "edu.cn,edu,raffles-university.edu.my",
+    email_verification_expiry_seconds: 900,
+    email_verification_resend_seconds: 30,
+    email_verification_hourly_email_limit: 8,
+    email_verification_hourly_ip_limit: 25,
+    unfinished_source_quota_bytes: 600000000,
+    knowledge_storage_quota_bytes: 700000000,
+    shared_pool_weekly_limit_cents: 625,
+    shared_pool_quota_period: "monthly",
+    shared_pool_valid_through: "2026-12-31",
+    history_query_llm_daily_limit: 25,
+  });
+});
+
+it("refreshes inherited user values immediately while preserving their unsaved edits", async () => {
+  const updatedGlobal = updated(globalConfig, "knowledge_storage_quota_bytes", 500000000);
+  const latestUser: BusinessConfiguration = {
+    ...userConfig, global_version: updatedGlobal.version,
+    fields: { ...userConfig.fields, knowledge_storage_quota_bytes: { effective: 500000000, source: "global_override", override: null, bounds: [0, 1099511627776] } },
+  };
+  vi.mocked(saveBusinessConfig).mockImplementation(async () => {
+    vi.mocked(getBusinessConfig).mockImplementation(async owner => owner ? latestUser : updatedGlobal);
+    return updatedGlobal;
+  });
+  mount("/admin/business-config?userId=teacher");
+  const userForm = await screen.findByRole("form", { name: "用户配额表单" });
+  const globalForm = screen.getByRole("form", { name: "全局配置表单" });
+  const user = await edit("未完成任务原件配额（字节）", "12", userForm);
+  await user.type(within(userForm).getByLabelText("修改原因"), "本地草稿");
+  await edit("个人知识资料配额（字节）", "500000000", globalForm);
+  await user.type(within(globalForm).getByLabelText("修改原因"), "全局上限");
+  await user.click(within(globalForm).getByRole("button", { name: "保存全局配置" }));
+  expect(await within(userForm).findByText(/500,000,000 字节.*来源：全局覆盖/)).toBeInTheDocument();
+  expect(within(userForm).getByLabelText("未完成任务原件配额（字节）")).toHaveValue("12");
+  expect(within(userForm).getByRole("button", { name: "保存用户配额" })).toBeDisabled();
 });
 
 it("requires a reason and saves explicit deny-all with version and idempotency", async () => {

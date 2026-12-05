@@ -23,7 +23,7 @@ export function AuthFlowHeader({
 }: {
   icon: LucideIcon;
   eyebrow: string;
-  helper: string;
+  helper?: string;
   title: string;
   description: string;
   steps: readonly string[];
@@ -39,7 +39,7 @@ export function AuthFlowHeader({
         </span>
         <div>
           <p className="text-xs font-semibold text-primary">{eyebrow}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">{helper}</p>
+          {helper && <p className="mt-0.5 text-xs text-muted-foreground">{helper}</p>}
         </div>
       </div>
 

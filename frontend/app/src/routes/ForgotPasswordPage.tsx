@@ -62,8 +62,8 @@ export function ForgotPasswordPage() {
         <h1 className="mt-5 text-[27px] font-semibold">{zh ? "忘记密码" : "Forgot password"}</h1>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
           {zh
-            ? "输入注册邮箱。如果账号符合条件，我们会发送一个 30 分钟内有效的重置链接。"
-            : "Enter your registration email. If the account is eligible, we send a reset link valid for 30 minutes."}
+            ? "输入注册邮箱。如果账号符合条件，我们会发送重置链接。"
+            : "Enter your registration email. If the account is eligible, we send a reset link."}
         </p>
         <form className="mt-6 grid gap-4" onSubmit={handleSubmit}>
           <Field label={zh ? "学校邮箱" : "School email"}>

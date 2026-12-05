@@ -114,6 +114,27 @@ describe("RegisterCheckEmailPage", () => {
     expect(mutateAsync).toHaveBeenCalledTimes(1);
   });
 
+  it("can recheck a previously advertised wait and uses the new server timing", async () => {
+    savePendingRegistrationFlow(createPendingRegistrationFlow("teacher@school.edu", {
+      status: "verification_required",
+      request_id: "old-policy",
+      expires_in_seconds: 1800,
+      resend_after_seconds: 60,
+    }, Date.now()));
+    mutateAsync.mockResolvedValue({
+      status: "verification_required",
+      request_id: "new-policy",
+      expires_in_seconds: 900,
+      resend_after_seconds: 10,
+    });
+    renderPage();
+    expect(screen.getByRole("button", { name: "01:00 后可重新发送" })).toBeDisabled();
+    await act(async () => screen.getByRole("button", { name: "现在检查能否重发" }).click());
+    expect(mutateAsync).toHaveBeenCalledWith("old-policy");
+    expect(screen.getByText("本次链接将在 15:00 后失效")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "00:10 后可重新发送" })).toBeDisabled();
+  });
+
   it.each(["verification_link_expired", "verification_link_invalid", "verification_link_already_used"])(
     "clears stale metadata and offers registration recovery for %s",
     async (code) => {

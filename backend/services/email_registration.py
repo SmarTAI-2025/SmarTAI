@@ -11,6 +11,7 @@ from typing import Iterator
 
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from backend.auth import hash_password
 from backend.config import settings
@@ -27,6 +28,24 @@ class RegistrationError(ValueError):
         self.code = code
         self.status_code = status_code
         self.retry_after = retry_after
+
+
+def _check_resend_cooldown(session: Session, email: str, now: float, cooldown: int) -> None:
+    # Recalculate from the latest active attempt so an administrator's change
+    # applies to existing flows. A failed resend can explicitly release its
+    # predecessor by setting resend_available_at to that row's created_at.
+    record = EmailVerificationRequestRecord
+    latest = session.scalar(
+        select(func.max(record.created_at)).where(
+            record.normalized_email == email,
+            record.superseded_at.is_(None),
+            record.verified_at.is_(None),
+            record.delivery_status != "failed",
+            record.resend_available_at > record.created_at,
+        )
+    )
+    if latest is not None and latest + cooldown > now:
+        raise RegistrationError("registration_rate_limited", retry_after=math.ceil(latest + cooldown - now))
 
 
 _FLOW_LOCKS = tuple(Lock() for _ in range(64))
@@ -164,7 +183,7 @@ def email_domain_allowed(email: str, configured_domains: str) -> bool:
             allowed.append(_normalize_domain(item))
         except ValueError:
             continue
-    return any(domain == item or domain.endswith(f".{item}") for item in allowed if item)
+    return any(domain.endswith(f".{item}") or (domain == item and item != "edu") for item in allowed)
 
 
 def generate_token() -> str:
@@ -274,22 +293,7 @@ def _request_registration_locked(
                 ) or 0
             if email_count >= config["email_verification_hourly_email_limit"] or ip_count >= config["email_verification_hourly_ip_limit"]:
                 raise RegistrationError("registration_rate_limited", retry_after=3600)
-            active = session.scalars(
-                select(EmailVerificationRequestRecord).where(
-                    EmailVerificationRequestRecord.normalized_email == normalized_email,
-                    EmailVerificationRequestRecord.superseded_at.is_(None),
-                    EmailVerificationRequestRecord.verified_at.is_(None),
-                    EmailVerificationRequestRecord.delivery_status != "failed",
-                )
-            ).all()
-            cooling_down = [
-                previous.resend_available_at
-                for previous in active
-                if previous.resend_available_at > now
-            ]
-            if cooling_down:
-                retry_after = max(1, math.ceil(max(cooling_down) - now))
-                raise RegistrationError("registration_rate_limited", retry_after=retry_after)
+            _check_resend_cooldown(session, normalized_email, now, config["email_verification_resend_seconds"])
             # Username occupancy is intentionally public. Email occupancy is
             # still disclosed only after proof of mailbox ownership. This is
             # not a reservation: verify retains its locks and unique checks.
@@ -302,7 +306,7 @@ def _request_registration_locked(
                 password_hash=hash_password(password),
                 token_digest=digest_token(raw_token),
                 created_at=now,
-                expires_at=now + settings.email_verification_expiry_seconds,
+                expires_at=now + config["email_verification_expiry_seconds"],
                 resend_available_at=now + config["email_verification_resend_seconds"],
                 delivery_status="pending",
                 source_ip=source_ip,
@@ -339,7 +343,7 @@ def _request_registration_locked(
     return {
         "status": "verification_required",
         "request_id": request_id,
-        "expires_in_seconds": settings.email_verification_expiry_seconds,
+        "expires_in_seconds": config["email_verification_expiry_seconds"],
         "resend_after_seconds": config["email_verification_resend_seconds"],
     }
 
@@ -402,11 +406,9 @@ def _resend_registration_locked(
             raise RegistrationError("verification_link_invalid")
         if previous.expires_at <= now:
             raise RegistrationError("verification_link_expired")
-        if previous.resend_available_at > now:
-            retry_after = max(1, math.ceil(previous.resend_available_at - now))
-            raise RegistrationError("registration_rate_limited", retry_after=retry_after)
         if not email_domain_allowed(previous.normalized_email, config["allowed_email_domains"]):
             raise RegistrationError("registration_email_domain_not_allowed")
+        _check_resend_cooldown(session, normalized_email, now, config["email_verification_resend_seconds"])
         window_start = now - 3600
         email_count = session.scalar(
             select(func.count(EmailVerificationRequestRecord.id)).where(
@@ -440,7 +442,7 @@ def _resend_registration_locked(
             password_hash=previous.password_hash,
             token_digest=digest_token(raw_token),
             created_at=now,
-            expires_at=now + settings.email_verification_expiry_seconds,
+            expires_at=now + config["email_verification_expiry_seconds"],
             resend_available_at=now + config["email_verification_resend_seconds"],
             delivery_status="pending",
             source_ip=source_ip,
@@ -474,7 +476,7 @@ def _resend_registration_locked(
     return {
         "status": "verification_required",
         "request_id": new_request_id,
-        "expires_in_seconds": settings.email_verification_expiry_seconds,
+        "expires_in_seconds": config["email_verification_expiry_seconds"],
         "resend_after_seconds": config["email_verification_resend_seconds"],
     }
 
@@ -653,7 +655,7 @@ def _record_delivery_failure(
                     and retryable.verified_at is None
                     and retryable.superseded_at is None
                 ):
-                    retryable.resend_available_at = time.time()
+                    retryable.resend_available_at = retryable.created_at
     except Exception:
         # Preserve the stable SMTP failure even when best-effort status recovery
         # cannot reach the database. The persisted pending token remains usable

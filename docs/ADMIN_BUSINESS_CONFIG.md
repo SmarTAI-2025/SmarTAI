@@ -8,7 +8,8 @@
 
 | 字段 | 代码默认 | 后台可保存范围 | 空/零的含义 |
 | --- | --- | --- | --- |
-| allowed_email_domains | 空字符串 | 最多 64 个根域名、总长 4096；或单独 `*` | `""` 全拒绝；`*` 全允许；null 删除覆盖并继承 |
+| allowed_email_domains | 空字符串 | 最多 64 个根域名或 `edu`，总长 4096；或单独 `*` | `""` 全拒绝；`*` 全允许；null 删除覆盖并继承 |
+| email_verification_expiry_seconds | 1800 | 1–1800 整数秒 | 新签发链接的有效期；null 继承 |
 | email_verification_resend_seconds | 60 | 1–3600 整数秒 | 0、空字符串非法；null 继承 |
 | email_verification_hourly_email_limit | 5 | 1–100 整数 | 0、空字符串非法；null 继承 |
 | email_verification_hourly_ip_limit | 20 | 1–1000 整数 | 0、空字符串非法；null 继承 |
@@ -23,11 +24,11 @@
 
 ## 邮箱与发送
 
-- 域名沿用 `email_registration.email_domain_allowed`，复用 IDNA/去首尾空白/大小写规范化。后台配置拒绝 URL、邮箱、端口、IP、单标签、空列表项及混合通配符。`example.edu` 匹配自身与 `.example.edu` 子域，拒绝 `badexample.edu`、`example.edu.evil`。国际化域名存规范 ASCII。
+- 域名沿用 `email_registration.email_domain_allowed`，复用 IDNA/去首尾空白/大小写规范化。`edu` 是允许的单标签，覆盖 `example.edu` 等以 `.edu` 结尾的域名，可以写成 `edu.cn,edu,edu.my`。后台配置拒绝 URL、邮箱、端口、IP、其他单标签、空列表项及混合通配符。`example.edu` 匹配自身与 `.example.edu` 子域，拒绝 `badexample.edu`、`example.edu.evil`。国际化域名存规范 ASCII。
 - 当前规则检查 request、resend、首次完成 verify。待验证申请按验证时规则；新规则不修改已建账号，已完成验证的重复请求仍返回 already_verified。收紧后未过期 token 在规则重新允许时仍可验证。
 - 尚未在后台管理域名时，找回密码保留原 settings 域名资格语义。首次保存非 null 域名覆盖后，`business_configuration.registration_rules_managed` 置 true 并保留：从此找回密码独立于注册域名，包括后来恢复域名继承。否则在旧规则下合法建立的账号可能永久失去密码找回。所有合法邮箱使用相同匿名限流/中性响应及响应后的账号查询边界；只有存在的活动账号实际发邮件，未知账号不外发。全业务清空会删除标记并恢复部署初始行为。
 - 注册与找回密码继续使用各自原表计数（EmailVerificationRequestRecord / PasswordResetRateEventRecord）；设置保存不删除、不清零当前小时计数，不重写既有 token 的 expires_at。
-- 新注册邮件使用当前冷却时长；已有注册邮件保留已记录的 resend_available_at，以保持发送失败后的既有恢复语义。密码找回继续按最近匿名请求时间加当前冷却时长检查。保存页面明确说明该区别。
+- 注册和重发按最近仍有效的发送尝试及当前冷却时长检查，发送失败后仍可恢复。密码找回按最近匿名请求时间及当前冷却时长检查。旧页面上的重发提示可以主动向服务端重新检查。
 - 管理员协助发送密码重置仍调用相同 request_password_reset，因此同样受当前邮箱/IP/冷却限制；幂等重试不重复发送。管理员账号使用原先的私有找回链接逻辑。
 - client IP 沿用既有 Request.client 源，不新增对任意 X-Forwarded-For 的信任。没有新增外发地址、真实 SMTP 或模型调用。
 

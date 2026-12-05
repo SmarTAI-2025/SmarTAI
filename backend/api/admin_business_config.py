@@ -4,12 +4,11 @@ from __future__ import annotations
 import time
 from datetime import date
 from typing import Any
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, update
 from backend.api.admin import _audit, _request_hash, _replay_or_conflict
 from backend.auth import require_admin
-from backend.config import settings
 from backend.db.business_config_models import BusinessConfigRecord, UserStorageConfigRecord
 from backend.db.models import AccountClosureRecord, UserRecord
 from backend.db.session import session_scope
@@ -70,7 +69,7 @@ def _view(session, owner=None):
     else:
         result["read_only"] = {
             "shared_pool_weekly_limit_cents": config.values["shared_pool_weekly_limit_cents"],
-            "email_verification_expiry_seconds": settings.email_verification_expiry_seconds,
+            "email_verification_expiry_seconds": config.values["email_verification_expiry_seconds"],
             "password_recovery_independent_of_registration": config.registration_rules_managed,
             "history_query_llm_daily_limit": config.values["history_query_llm_daily_limit"],
             "model_quota_note": "已开放模型共用每人额度。费用按上游用量和已配置单价结算，未知用量保留预留。任务 Ask 按每日次数计量。",
@@ -88,13 +87,15 @@ def _target(session, user_id):
 
 
 @router.get("")
-def get_global(current: User = Depends(require_admin)):
+def get_global(response: Response, current: User = Depends(require_admin)):
+    response.headers["Cache-Control"] = "no-store"
     with session_scope() as session:
         return _view(session)
 
 
 @router.get("/users/{user_id}")
-def get_user_config(user_id: str, current: User = Depends(require_admin)):
+def get_user_config(user_id: str, response: Response, current: User = Depends(require_admin)):
+    response.headers["Cache-Control"] = "no-store"
     with session_scope() as session:
         target = session.get(UserRecord, user_id)
         if target is None:
