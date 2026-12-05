@@ -249,7 +249,7 @@ def _outside_display_math(lines):
 
 def _explanation_line(line):
     """Recognize document text at the edge of a program, never inside its body."""
-    title = re.sub(r"^#{1,6}[ \t]+", "", line).strip("* ")
+    title = re.sub(r"^(?:#{1,6}|[-*+]|\d+[.)])[ \t]+", "", line).strip("* ")
     if _SOURCE_CAPTION.fullmatch(title.strip("：:。.！! ")):
         return True
     if not title or title.startswith(("$$", "\\[")) or re.match(r"(?:`{3,}|~{3,})", title) or _DOCUMENT_LABEL.match(title):
@@ -258,7 +258,7 @@ def _explanation_line(line):
         return True
     # Code, including an incomplete statement, may contain words and formulas
     # in literals. Only consider lines that start like prose or typeset math.
-    if not re.match(r"[^\W\d_]\w*(?:[ \t]+[^\W\d_]|[:：])|[\u3400-\u9fff]|\$|\\(?:\(|\[)|"
+    if not re.match(r"[^\W\d_]\w*(?:[ \t,，]+(?:[^\W\d_]|[\$`])|[:：])|[\u3400-\u9fff]|\$|\\(?:\(|\[)|"
                     r"[\w()]+\s*=\s*\$", title):
         return False
     first = title.split(maxsplit=1)[0]

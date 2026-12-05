@@ -31,7 +31,7 @@ SOURCE = (
 @pytest.mark.parametrize("fence", ["```python", "~~~", ""])
 async def test_grading_executes_program_between_document_explanations(fence):
     code = f"{fence}\n{SOURCE}{fence[:3]}\n" if fence else SOURCE
-    text = "I add the two arguments using a helper.\n" + code + "总耗时为 $O(1)$。"
+    text = "1. First, add the two arguments using a helper.\n" + code + "总耗时为 $O(1)$。"
     answer = submission(text)
     cases = [Case(io_mode="function", function_args=args, expected_return=expected)
              for args, expected in [([2, 3], "5"), ([-2, 2], "0")]]
