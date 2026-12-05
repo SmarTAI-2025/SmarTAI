@@ -45,7 +45,7 @@ from backend.agents.question_preparation_agent import (
     prepare_question_packages,
 )
 from backend.api.errors import domain_error_response
-from backend.services.workflow_deadlines import QUESTION_WALL_SECONDS, TASK_CLEANUP_SECONDS
+from backend.services.workflow_deadlines import QUESTION_WALL_SECONDS
 from backend.auth import require_task_teacher as require_teacher
 from backend.db import (
     assignment_repository,
@@ -618,6 +618,12 @@ def check_material_draft_reference(
         return domain_error_response(exc)
 
 
+def _source_request_deadline():
+    from backend.services.submission_work_budget import current_budget
+    budget = current_budget()
+    return getattr(budget, "request_started_at", time.time()) + QUESTION_WALL_SECONDS
+
+
 def _timed_question_request(function):
     """Bound synchronous source OCR too; its saved recognition evidence survives."""
     from functools import wraps
@@ -803,7 +809,7 @@ async def preflight_problem_source(
             operation_type="problem_source",
             input_hash=input_hash,
             payload=provisional_payload,
-            expires_at=time.time() + QUESTION_WALL_SECONDS + TASK_CLEANUP_SECONDS,
+            expires_at=_source_request_deadline(),
             initial_status="preparing",
         )
         if not created:
@@ -2899,7 +2905,7 @@ async def preflight_material_import(
                 "base_workflow_revision": workflow.workflow_revision,
                 "state": "preparing_artifact",
             },
-            expires_at=time.time() + QUESTION_WALL_SECONDS + TASK_CLEANUP_SECONDS,
+            expires_at=_source_request_deadline(),
             initial_status="preparing",
         )
         from backend.services.submission_work_budget import current_budget

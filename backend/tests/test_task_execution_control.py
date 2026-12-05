@@ -433,7 +433,7 @@ async def test_stop_during_backoff_persists_wait_and_never_sends_second_attempt(
         await asyncio.wait_for(waiting.wait(), 2)
         durable = flows.get_operation(op.id, owner_id=owner).progress
         assert durable["model_waits"][0]["attempt"] == 2
-        assert durable["model_waits"][0]["max_attempts"] == 3
+        assert durable["model_waits"][0]["max_attempts"] == 4
         stop_task_run(task_id=task, owner_id=owner, job_id=op.id, expected_revision=workflow.workflow_revision)
         cancel_local(op.id)
         await _drain(worker)

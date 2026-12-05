@@ -920,19 +920,52 @@ def supersede_workflow_operation(
         return _detach_workflow(row)
 
 
+def expire_overdue_operations(operation_types):
+    """Expire claimed work, queued continuations and abandoned source preflights."""
+    from backend.services.workflow_deadlines import BUDGET_TYPES, CHECKPOINT_KEY, policy
+    op = WorkflowOperationRecord
+    now = time.time()
+    expired = ((op.operation_type.in_(BUDGET_TYPES.intersection(operation_types)))
+               & (op.status.in_(("running", "pending")))
+               & (op.checkpoint[CHECKPOINT_KEY]["attempt"].as_integer() == op.attempt)
+               & (op.checkpoint[CHECKPOINT_KEY]["deadline_at"].as_float() <= now))
+    if "question_preparation" in operation_types:
+        expired = or_(expired, (op.operation_type.in_(("problem_source", "material_source")))
+                      & (op.status == "preparing") & (op.expires_at <= now))
+    with session_scope() as session:
+        rows = session.execute(select(op.id, op.owner_id, op.attempt, op.operation_type, op.status).join(
+            AssignmentRecord, AssignmentRecord.id == op.assignment_id).where(
+                expired, AssignmentRecord.deletion_requested_at.is_(None),
+            ).order_by(op.created_at).limit(20)).all()
+    for row in rows:
+        preflight = row.status == "preparing"
+        kind = "question_preparation" if preflight else row.operation_type
+        fail_timed_out_operation(row.id, owner_id=row.owner_id, expected_attempt=row.attempt,
+            expected_lease_token=None, overdue_only=not preflight, expired_preflight=preflight,
+            code=policy(kind)[1] + "_wall_time_limit_reached")
+
+
 def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attempt: int,
                              expected_lease_token: str | None, code: str = "question_preparation_wall_time_limit_reached",
-                             pending_recognition_submit: bool = False) -> bool:
+                             pending_recognition_submit: bool = False, overdue_only: bool = False,
+                             expired_preflight: bool = False) -> bool:
     """Atomically fence a timed-out recognition run and release its task marker.
 
     Keep checkpoints/artifacts and provider-submit uncertainty intact. Only the
     current live lease can stop its attempt; a stale timer cannot stop a retry.
     """
-    from backend.services.workflow_deadlines import BUDGET_TYPES, LIMIT_CODES
-    if code not in LIMIT_CODES:
-        raise ValueError("Invalid timeout code")
+    from backend.services.workflow_deadlines import BUDGET_TYPES
     now = time.time()
-    preparing = expected_lease_token is None
+    preparing = expected_lease_token is None and not overdue_only
+    if overdue_only:
+        fence = [WorkflowOperationRecord.status.in_(("pending", "running")),
+                 WorkflowOperationRecord.checkpoint["execution_deadline"]["attempt"].as_integer() == expected_attempt,
+                 WorkflowOperationRecord.checkpoint["execution_deadline"]["deadline_at"].as_float() <= now]
+    else:
+        fence = [WorkflowOperationRecord.status == ("preparing" if preparing else "running"),
+                 _lease_write_predicate(expected_lease_token, now)]
+    if expired_preflight:
+        fence.append(WorkflowOperationRecord.expires_at <= now)
     kinds = {"problem_source", "material_source"} if preparing else BUDGET_TYPES
     with session_scope() as session:
         stopped = session.execute(update(WorkflowOperationRecord).where(
@@ -940,8 +973,7 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
             WorkflowOperationRecord.owner_id == owner_id,
             WorkflowOperationRecord.attempt == expected_attempt,
             WorkflowOperationRecord.operation_type.in_(kinds),
-            WorkflowOperationRecord.status == ("preparing" if preparing else "running"),
-            _lease_write_predicate(expected_lease_token, now),
+            *fence,
         ).values(status="error", error_code=code, completed_at=now, updated_at=now,
                  terminal_summary={"status": "error", "error_code": code} if preparing else None,
                  lease_owner=None, lease_token=None, lease_expires_at=None, lease_heartbeat_at=None))
@@ -949,7 +981,10 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
             return False
         operation = session.get(WorkflowOperationRecord, operation_id)
         progress = dict(operation.progress or {})
-        if (operation.operation_type == "question_preparation" and pending_recognition_submit
+        checkpoint = operation.checkpoint or {}
+        pending_read = pending_recognition_submit or (overdue_only and any(checkpoint.get(key) for key in (
+            "incremental_inflight_units", "base_provider_inflight_stage", "provider_inflight_question_ids")))
+        if (operation.operation_type == "question_preparation" and pending_read
                 and code == "question_preparation_wall_time_limit_reached"):
             # Keep the deadline as the stop reason, and surface the decision the
             # teacher must make before an in-flight read can be submitted again.
@@ -1378,6 +1413,14 @@ def update_operation(
     _validate_lease_token(expected_lease_token)
     now = time.time()
     with session_scope() as session:
+        if values.get("status") == "ready" and expected_lease_token is None:
+            op = WorkflowOperationRecord
+            expiry = session.scalar(select(op.expires_at).where(
+                op.id == operation_id, op.owner_id == owner_id, op.attempt == expected_attempt,
+                op.status == "preparing", op.operation_type.in_(("problem_source", "material_source"))))
+            if expiry is not None:
+                from backend.services.workflow_deadlines import guard_publication
+                guard_publication(session, {"deadline_at": expiry}, "question_preparation")
         result = session.execute(
             update(WorkflowOperationRecord).where(
                 WorkflowOperationRecord.id == operation_id,
@@ -1595,6 +1638,9 @@ def save_operation_checkpoint(
             "updated_at": now,
         }
         if terminal_status is not None:
+            if terminal_status not in {"error", "failed", "cancelled"}:
+                from backend.services.workflow_deadlines import guard_publication
+                guard_publication(session, checkpoint.get(CHECKPOINT_KEY), current.operation_type)
             checkpoint_values.update(
                 status=terminal_status,
                 completed_at=now,
@@ -1728,6 +1774,9 @@ def claim_operation(
                     "active_seconds": spent,
                     "deadline_at": started_at + policy(row.operation_type)[0],
                 }}
+            clock = row.checkpoint[CHECKPOINT_KEY]
+            row.checkpoint = {**row.checkpoint, CHECKPOINT_KEY: {
+                **clock, "execution_attempts": clock.get("execution_attempts", 0) + 1}}
         return _detach_operation(row)
 
 
@@ -1946,6 +1995,32 @@ def pending_provider_recoveries(operation_types, limit):
                    AssignmentRecord.deletion_requested_at.is_(None),
                    op.progress["automatic_recovery"].as_string() == "pending")
             .order_by(op.updated_at).limit(limit)).all()
+
+
+def admit_provider_recovery(operation_id, owner_id, attempt):
+    from backend.services.workflow_deadlines import CHECKPOINT_KEY, MAX_EXECUTION_ATTEMPTS
+    with session_scope() as session:
+        op = WorkflowOperationRecord
+        locked = session.execute(update(op).where(
+            op.id == operation_id, op.owner_id == owner_id, op.status == "error", op.attempt == attempt,
+            op.progress["automatic_recovery"].as_string() == "pending",
+        ).values(updated_at=op.updated_at))
+        if locked.rowcount != 1:
+            return False
+        row = session.get(op, operation_id)
+        if not row or row.progress.get("automatic_recovery") != "pending":
+            return False
+        clock = (row.checkpoint or {}).get(CHECKPOINT_KEY) or {}
+        tries = row.progress.get("recovery_launch_attempts", 0)
+        if clock.get("deadline_at", 0) <= time.time():
+            state = "time_limit_reached"
+        elif tries >= MAX_EXECUTION_ATTEMPTS - clock.get("execution_attempts", 1):
+            state = "attempts_exhausted"
+        else:
+            row.progress = {**row.progress, "recovery_launch_attempts": tries + 1}
+            return True
+        row.progress = {**row.progress, "automatic_recovery": state}
+        return False
 
 
 def finish_provider_recovery(operation_id, owner_id, attempt, state):

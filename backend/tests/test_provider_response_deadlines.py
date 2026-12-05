@@ -916,7 +916,7 @@ async def test_question_phase_charges_provider_retry_after_long_local_queue(monk
             await turns()
             assert scheduler.queue and not sends
             # In the memory case the last five seconds span the next sample.
-            now += 1564.5 if blocked_by == "host_memory" else 1569.5
+            now += 1195 if blocked_by == "host_memory" else 1200
             scheduler.wake.set()
             await turns()
             assert scheduler.queue and not sends
@@ -931,7 +931,7 @@ async def test_question_phase_charges_provider_retry_after_long_local_queue(monk
             assert result == "retained result"
             assert len(sends) == 2
             assert sends[1] - sends[0] == pytest.approx(65, rel=0, abs=1e-8)
-            assert spent == pytest.approx(365, abs=.01)
+            assert spent == pytest.approx(1565, abs=.01)
         finally:
             if holder is not None:
                 holder.release()

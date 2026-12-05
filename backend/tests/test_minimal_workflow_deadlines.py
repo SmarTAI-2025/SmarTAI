@@ -134,7 +134,7 @@ async def test_queue_age_is_excluded_but_restart_cannot_reset_question_deadline(
     async def handler(ctx):
         called.append(True)
     worker = _make_worker({op.operation_type: handler})
-    assert await worker.poll_once() == 1
+    assert await worker.poll_once() == 0  # Deadline reconciliation needs no execution slot.
     await _drain(worker)
     current = flows.get_operation(op.id, owner_id=owner)
     assert called == []
@@ -222,7 +222,7 @@ def test_grading_reclaim_keeps_first_started_at(setup_assignment):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["question_preparation", "submission_recognition", "grading"])
-async def test_shared_active_clock_excludes_queue_counts_parallel_once_and_drains(kind):
+async def test_shared_deadline_closes_admission_and_drains_parallel_calls(kind):
     from backend.services.submission_work_budget import current_budget
     from backend.llm.request_timeouts import ResponseDeadlineScope
     with pytest.raises(DomainError, match="time_limit_reached"):
@@ -240,7 +240,6 @@ async def test_shared_active_clock_excludes_queue_counts_parallel_once_and_drain
                         both_started.set()
                     await release.wait()
                 return await ResponseDeadlineScope(1, local_wait_seconds=1).run_response(response)
-            wall_started = asyncio.get_running_loop().time()
             first, second = asyncio.create_task(call()), asyncio.create_task(call())
             await both_started.wait()
             await asyncio.sleep(.01)
@@ -254,11 +253,6 @@ async def test_shared_active_clock_excludes_queue_counts_parallel_once_and_drain
             assert budget.active == 0
     assert budget.exhausted.is_set()
     assert current_budget() is None
-
-
-
-
-
 
 
 @pytest.mark.asyncio
@@ -332,13 +326,6 @@ def test_total_limit_errors_keep_existing_retry_and_manual_projection():
         assert safe_background_error_code(code, "workflow_failed") == code
 
 
-
-
-
-
-
-
-
 @pytest.mark.asyncio
 async def test_grading_final_persistence_cannot_publish_success_after_total_deadline(monkeypatch, setup_assignment):
     run = grading_runs.create_run(teacher_id=setup_assignment["teacher_id"], assignment_id=setup_assignment["assignment_id"])
@@ -373,7 +360,7 @@ def test_whole_task_policies_cover_auxiliary_question_entrypoints():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["question_preparation", "submission_recognition", "grading", "knowledge_ingestion"])
-async def test_claimed_pages_count_twenty_minutes_in_forty_minutes(monkeypatch, kind):
+async def test_claimed_pages_count_entire_forty_minutes(monkeypatch, kind):
     from backend.services import execution_control
     from backend.services.submission_work_budget import local_slot, gather_work
     from backend.tools.structured_llm import _sleep_before_retry
@@ -382,6 +369,7 @@ async def test_claimed_pages_count_twenty_minutes_in_forty_minutes(monkeypatch, 
     real_time = loop.time
     offset = 0
     monkeypatch.setattr(loop, "time", lambda: real_time() + offset)
+    monkeypatch.setattr(limits, "policy", lambda _: (3600, "phase"))
     first_slot, second_slot = asyncio.Semaphore(0), asyncio.Semaphore(0)
     first_work, retrying, allow_retry = (asyncio.Event() for _ in range(3))
 
@@ -421,10 +409,10 @@ async def test_claimed_pages_count_twenty_minutes_in_forty_minutes(monkeypatch, 
         driver = asyncio.create_task(timeline())
         await gather_work(page_a(), page_b())
         await driver
-        assert budget.elapsed == pytest.approx(1200, abs=1)
+        assert budget.elapsed == pytest.approx(2400, abs=1)
 
 
-def test_material_preflight_excludes_idle_before_next_claim():
+def test_material_preflight_preserves_heartbeat_samples_across_claims():
     owner, task, op = _seed_operation("material_import")
     activate(owner, task, op)
     flows.update_operation(op.id, owner_id=owner, expected_attempt=op.attempt,
@@ -439,3 +427,77 @@ def test_material_preflight_excludes_idle_before_next_claim():
     with pytest.raises(LeaseLost):
         flows.heartbeat_operation(op.id, owner_id=owner, worker_id="first", lease_seconds=60,
             lease_token=first.lease_token, active_seconds=1)
+
+
+@pytest.mark.asyncio
+async def test_expired_automatic_continuation_leaves_queue_without_execution_capacity():
+    owner, task, op = _seed_operation("submission_recognition")
+    activate(owner, task, op)
+    with session_scope() as session:
+        row = session.get(flows.WorkflowOperationRecord, op.id)
+        row.checkpoint = {limits.CHECKPOINT_KEY: {
+            "attempt": row.attempt, "started_at": time.time() - 3700, "deadline_at": time.time() - 100,
+        }}
+    worker = _make_worker({op.operation_type: lambda _: pytest.fail("expired operation dispatched")})
+    worker._max_in_flight = 0
+    assert await worker.poll_once() == 0
+    assert flows.get_operation(op.id, owner_id=owner).error_code == "submission_wall_time_limit_reached"
+    assert flows.get_workflow(task, owner_id=owner).active_job_id is None
+
+
+@pytest.mark.asyncio
+async def test_reclaimed_operation_never_executes_a_fifth_time():
+    owner, task, op = _seed_operation("question_preparation")
+    activate(owner, task, op)
+    for attempt in range(1, 5):
+        claimed = flows.claim_operation(op.id, owner_id=owner, worker_id="interrupted", lease_seconds=60)
+        assert claimed.checkpoint[limits.CHECKPOINT_KEY]["execution_attempts"] == attempt
+        _expire_lease(op.id)
+    worker = _make_worker({op.operation_type: lambda _: pytest.fail("fifth operation dispatched")})
+    assert await worker.poll_once() == 1
+    await _drain(worker)
+    assert flows.get_operation(op.id, owner_id=owner).error_code == "workflow_failed"
+    assert flows.get_workflow(task, owner_id=owner).active_job_id is None
+
+
+def test_manual_attempt_waiting_for_first_claim_ignores_previous_deadline():
+    owner, task, op = _seed_operation("question_preparation")
+    activate(owner, task, op)
+    with session_scope() as session:
+        row = session.get(flows.WorkflowOperationRecord, op.id)
+        row.attempt += 1
+        row.checkpoint = {limits.CHECKPOINT_KEY: {"attempt": row.attempt - 1,
+            "started_at": time.time() - 7200, "deadline_at": time.time() - 5400}}
+    flows.expire_overdue_operations([op.operation_type])
+    claimed = flows.claim_operation(op.id, owner_id=owner, worker_id="manual", lease_seconds=60)
+    clock = claimed.checkpoint[limits.CHECKPOINT_KEY]
+    assert clock["attempt"] == claimed.attempt and clock["execution_attempts"] == 1
+    assert clock["deadline_at"] > time.time()
+
+
+def test_recovery_publication_errors_have_a_durable_limit():
+    owner, _, op = _seed_operation("question_preparation")
+    with session_scope() as session:
+        row = session.get(flows.WorkflowOperationRecord, op.id)
+        row.status = "error"
+        row.progress = {"automatic_recovery": "pending"}
+        row.checkpoint = {limits.CHECKPOINT_KEY: {"attempt": row.attempt,
+            "deadline_at": time.time() + 1800, "execution_attempts": 1}}
+    assert [flows.admit_provider_recovery(op.id, owner, op.attempt) for _ in range(5)] == [
+        True, True, True, False, False]
+    assert flows.get_operation(op.id, owner_id=owner).progress["automatic_recovery"] == "attempts_exhausted"
+
+
+@pytest.mark.parametrize("kind", ["problem_source", "material_source"])
+def test_abandoned_source_preflight_expires_and_rejects_late_publication(kind):
+    owner, task, _ = _seed_operation("question_preparation")
+    op, _ = flows.create_operation(assignment_id=task, owner_id=owner, operation_type=kind,
+        input_hash="source-preflight", initial_status="preparing", expires_at=time.time() - 1)
+    with pytest.raises(DomainError, match="question_preparation_wall_time_limit_reached"):
+        flows.update_operation(op.id, owner_id=owner, expected_attempt=op.attempt, status="ready")
+    flows.expire_overdue_operations(["question_preparation"])
+    terminal = flows.get_operation(op.id, owner_id=owner)
+    assert terminal.status == "error" and terminal.terminal_summary["error_code"] == terminal.error_code
+    fresh, _ = flows.create_operation(assignment_id=task, owner_id=owner, operation_type=kind,
+        input_hash="source-preflight", initial_status="preparing", expires_at=time.time() + 1800)
+    assert fresh.attempt > op.attempt

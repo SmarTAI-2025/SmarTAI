@@ -1,10 +1,10 @@
 """Whole-workflow time limits with cancellation-safe admission and cleanup.
 
-Local admission is excluded. Provider retry waits consume the phase budget;
-explicit retry starts a new attempt. Parallel active intervals count once.
+Only the initial queue is excluded. All subsequent work, waits and automatic
+continuations share the first claim deadline. An explicit retry starts a fresh attempt.
 """
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 import logging
 import time
 
@@ -64,6 +64,22 @@ QUESTION_TYPES = frozenset({"question_preparation", "problem_extraction", "mater
                             QUESTION_STEM_SAVE_OPERATION})
 BUDGET_TYPES = QUESTION_TYPES | {"submission_recognition"}
 CHECKPOINT_KEY = "execution_deadline"
+MAX_EXECUTION_ATTEMPTS = 4
+
+
+def guard_publication(session, clock, kind):
+    """Recheck after the flush so a late result cannot commit a successful phase."""
+    if clock and "deadline_at" in clock:
+        from backend.db.session import bound_database_wait
+        deadline = clock["deadline_at"]
+        prefix = policy(kind)[1]
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            code = f"{prefix}_wall_time_limit_reached"
+            raise DomainError(code, code=code, status_code=504)
+        session.info["workflow_publication_deadline"] = (deadline, prefix)
+        bound_database_wait(session, remaining)
+
 LIMIT_CODES = frozenset(f"{kind}_wall_time_limit_reached"
     for kind in ("question_preparation", "submission", "grading", "knowledge"))
 
@@ -81,7 +97,7 @@ def policy(kind):
 
 
 def continuation_checkpoint(origin):
-    """Seed a new automatic operation from its frozen parent's last charged interval."""
+    """Seed a new automatic operation from its frozen parent's first-claim deadline."""
     clock = (origin.checkpoint or {}).get(CHECKPOINT_KEY)
     if not clock or clock.get("attempt") != origin.attempt:
         raise DomainError("Automatic recovery has no valid processing clock.", code="workflow_failed")
@@ -97,19 +113,18 @@ async def execution_deadline(deadline_at, code, *, budget=None, limit_seconds=No
     try:
         async with deadline:
             if budget is not None:
-                budget.attach_timer(deadline, limit_seconds, spent)
-            with budget.unit() if budget is not None else nullcontext():
-                yield
-                if budget is not None and budget.elapsed >= limit_seconds:
-                    budget.expire()
-                    raise DomainError(code, code=code, status_code=504)
+                budget.start_clock(limit_seconds, spent)
+            yield
+            if budget is not None and budget.elapsed >= limit_seconds:
+                budget.expire()
+                raise DomainError(code, code=code, status_code=504)
     except (Exception, asyncio.CancelledError):
         if not deadline.expired():
             raise
         raise DomainError(code, code=code, status_code=504) from None
     finally:
         if budget is not None:
-            budget.detach_timer()
+            budget.finish_clock()
             if deadline.expired():
                 budget.expire()
     if deadline.expired():
@@ -126,7 +141,7 @@ async def processing_budget(job_id, *, kind, started_at=None, deadline_at=None, 
     # previously charged interval until the first active-time sample is saved.
     started_at = now if started_at is None else started_at
     limit = wall_seconds if deadline_at is None else min(wall_seconds, deadline_at - started_at)
-    spent = max(0.0, now - started_at) if active_seconds is None else max(0.0, active_seconds)
+    spent = max(0.0, now - started_at, active_seconds or 0.0)
     completed = False
     try:
         async with execution_deadline(deadline_at, budget.code, budget=budget, limit_seconds=limit, spent=spent):
@@ -152,6 +167,8 @@ async def operation_budget(ctx):
     clock = ctx.checkpoint_data[CHECKPOINT_KEY]
     async with processing_budget(ctx.operation_id, kind=ctx.operation_type,
         started_at=clock["started_at"], deadline_at=clock["deadline_at"], active_seconds=clock.get("active_seconds")) as budget:
+        if clock.get("execution_attempts", 1) > MAX_EXECUTION_ATTEMPTS:
+            raise DomainError("Workflow attempts exhausted.", code="workflow_failed")
         ctx.work_clock = budget
         try:
             yield

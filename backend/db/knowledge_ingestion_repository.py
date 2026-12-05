@@ -62,6 +62,9 @@ def _job(session, job_id, owner_id, token=None):
     if token is not None and (row.lease_token != token or (row.lease_expires_at or 0) <= time.time()
                               or row.status != "processing"):
         raise LeaseLost()
+    if token is not None:
+        from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
+        guard_publication(session, row.configuration.get(CHECKPOINT_KEY), "knowledge_ingestion")
     return row
 
 
@@ -133,6 +136,9 @@ def _seed_gap_retry(session, row, previous):
 
 def create_ingestion_in_session(session, doc, configuration):
     """Called under the owner gate during original publication or explicit retry."""
+    from backend.services.workflow_deadlines import CHECKPOINT_KEY
+    configuration = {key: value for key, value in configuration.items()
+                     if key not in (CHECKPOINT_KEY, "abandoned_claims")}
     row = KnowledgeIngestionRecord(id=_id("ki_"), document_id=doc.id, owner_id=doc.owner_id,
         configuration=dict(configuration, source_sha256=doc.sha256), status="queued")
     session.add(row)
@@ -166,11 +172,15 @@ def claim_next(*, job_id=None):
                 continue
             if row.status not in {"queued", "processing"} or (row.lease_expires_at or 0) > now:
                 continue
+            abandoned = row.status == "processing" and row.lease_token is not None
             row.status, row.lease_token, row.lease_expires_at = "processing", uuid.uuid4().hex, now + LEASE_SECONDS
             from backend.services.workflow_deadlines import KNOWLEDGE_WALL_SECONDS, CHECKPOINT_KEY
             if CHECKPOINT_KEY not in row.configuration:
                 row.configuration = {**row.configuration, CHECKPOINT_KEY: {
                     "started_at": now, "deadline_at": now + KNOWLEDGE_WALL_SECONDS, "active_seconds": 0.0}}
+            if abandoned:
+                row.configuration = {**row.configuration,
+                    "abandoned_claims": row.configuration.get("abandoned_claims", 0) + 1}
             row.updated_at = now
             session.flush()
             return row
@@ -372,6 +382,43 @@ def _publish(session, row):
     doc.ingestion_summary, doc.updated_at = summary, time.time()
 
 
+def expire_overdue_ingestions():
+    """Fence old processing leases and inter-batch waits independently of new work."""
+    from backend.services.workflow_deadlines import CHECKPOINT_KEY
+    jobs = KnowledgeIngestionRecord
+    with session_scope() as session:
+        candidates = session.execute(select(jobs.id, jobs.owner_id).where(
+            jobs.status.in_(("processing", "queued")),
+            jobs.configuration[CHECKPOINT_KEY]["deadline_at"].as_float() <= time.time(),
+        ).order_by(jobs.updated_at).limit(20)).all()
+    for job_id, owner_id in candidates:
+        with session_scope() as session:
+            try:
+                row = _job(session, job_id, owner_id)
+            except NotFound:
+                continue
+            clock = row.configuration.get(CHECKPOINT_KEY)
+            if row.status not in {"processing", "queued"} or not clock or clock["deadline_at"] > time.time():
+                continue
+            _stop_ingestion(session, row, "paused", "knowledge_wall_time_limit_reached")
+
+
+def _stop_ingestion(session, row, status, error):
+    row.status, row.error_code = status, error
+    row.lease_token = row.lease_expires_at = None
+    row.updated_at = time.time()
+    doc = session.get(KnowledgeDocumentRecord, row.document_id)
+    if status == "failed" and doc.active_version is None:
+        doc.status = "failed"
+    try:
+        with session.begin_nested():
+            _publish(session, row)
+    except Exception:
+        # Summary enrichment is optional. Preserve the stop and last published pages.
+        doc.ingestion_summary = {**(doc.ingestion_summary or {}),
+                                 "id": row.id, "status": status, "error_code": error}
+
+
 def release(job, *, status=None, error=None, active_seconds=None):
     with session_scope() as session:
         row = _job(session, job.id, job.owner_id)
@@ -380,15 +427,11 @@ def release(job, *, status=None, error=None, active_seconds=None):
         if row.lease_token != job.lease_token or (row.lease_expires_at or 0) <= time.time():
             raise LeaseLost()
         _save_active_time(row, active_seconds)
-        if status:
-            row.status = status
-        elif row.status == "processing":
-            row.status = "queued"
+        if status in {"paused", "failed"}:
+            _stop_ingestion(session, row, status, error)
+            return
+        row.status = status or "queued"
         row.error_code = error
-        if status == "failed":
-            doc = session.get(KnowledgeDocumentRecord, row.document_id)
-            if doc.active_version is None:
-                doc.status = "failed"
         _publish(session, row)
         row.lease_token = row.lease_expires_at = None
         row.updated_at = time.time()
@@ -415,8 +458,10 @@ def resume(document_id, owner_id):
         if row is None or row.status not in {"paused", "cancelled"}:
             raise InvalidTransition("Only a paused or cancelled ingestion can resume.")
         from backend.services.workflow_deadlines import CHECKPOINT_KEY
-        configuration = {k: v for k, v in row.configuration.items() if k != CHECKPOINT_KEY}
-        if row.error_code in PAUSE_PROVIDER_ERRORS and row.total_pages:
+        configuration = {k: v for k, v in row.configuration.items() if k not in {CHECKPOINT_KEY, "abandoned_claims"}}
+        failed_page = session.scalar(select(KnowledgePageRecord.id).where(
+            KnowledgePageRecord.ingestion_id == row.id, KnowledgePageRecord.state == "failed").limit(1))
+        if row.total_pages and (row.error_code in PAUSE_PROVIDER_ERRORS or failed_page is not None):
             configuration.pop("usage", None)
             job_id = create_ingestion_in_session(session, doc, dict(configuration, retry_failed_only=True,
                                                                      resubmit_uncertain=False))

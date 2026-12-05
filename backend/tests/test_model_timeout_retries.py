@@ -300,10 +300,10 @@ async def test_recognition_accepts_recovered_content_but_not_invented_usage(purp
     "question_stem_save", "submission_recognition", "grading", "knowledge_ingestion",
 ])
 @pytest.mark.parametrize("last_status", [200, 503])
-async def test_unhinted_gateway_response_retries_up_to_ten_times(monkeypatch, scheduler, operation, last_status):
+async def test_unhinted_gateway_response_respects_three_retry_ceiling(monkeypatch, scheduler, operation, last_status):
     import httpx
 
-    statuses = [502, 503] * 5 + [last_status]
+    statuses = [502, 503, 502, last_status]
     calls, waits = [], []
     async def invoke(_options):
         status = statuses[len(calls)]
@@ -332,7 +332,7 @@ async def test_unhinted_gateway_response_retries_up_to_ten_times(monkeypatch, sc
                     assert state.submission_may_exist
         await run_controlled("gateway-recovery", lambda: False, work(), operation_type=operation)
     assert calls == (statuses if enable else [502])
-    assert waits == ([1] * 10 if enable else [])
+    assert waits == ([1] * 3 if enable else [])
 
 
 @pytest.mark.asyncio

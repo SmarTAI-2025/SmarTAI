@@ -704,6 +704,7 @@ class GradingRunRecord(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
     started_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    execution_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     active_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     completed_at: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
     # Teacher release timestamp. Null until the teacher explicitly releases the

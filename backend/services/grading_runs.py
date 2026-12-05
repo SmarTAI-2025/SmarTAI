@@ -174,6 +174,7 @@ async def worker_loop(*, worker_id: str, poll_seconds: int | None = None,
         while True:
             running = {key: task for key, task in running.items() if not task.done()}
             try:
+                grading_repository.expire_overdue_runs()
                 for run_id in poll_queued_runs():
                     if len(running) >= limit:
                         break
@@ -288,17 +289,18 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             try:
                 # This second claim can only reclaim expired work. It never
                 # calls a provider: an interrupted paid call is not reversible.
-                grading_repository.claim_lease(
+                reclaimed = grading_repository.claim_lease(
                     run_id=run_id, worker_id=worker_id,
                     lease_seconds=settings.grading_lease_seconds, allow_owned=False,
                 )
-                grading_repository.mark_failed(
-                    run_id=run_id, worker_id=worker_id,
-                    error_message=grading_repository.GRADING_INTERRUPTED,
-                )
+                from backend.services.workflow_deadlines import policy
+                reason = grading_repository.GRADING_INTERRUPTED
+                if reclaimed.started_at is not None and time.time() >= reclaimed.started_at + policy("grading")[0]:
+                    reason = "grading_wall_time_limit_reached"
+                grading_repository.mark_failed(run_id=run_id, worker_id=worker_id, error_message=reason)
                 grading_repository.record_event(
                     run_id=run_id, level="error", message="run_interrupted",
-                    payload={"code": grading_repository.GRADING_INTERRUPTED},
+                    payload={"code": reason},
                 )
             except DomainError:
                 pass
@@ -309,7 +311,6 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
     grading_task: Optional[asyncio.Task] = None
 
     budget = None
-    setup_started = time.monotonic()
 
     async def _heartbeat():
         while True:
@@ -321,6 +322,11 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             )
 
     try:
+        from backend.services.workflow_deadlines import MAX_EXECUTION_ATTEMPTS, policy
+        if run.started_at is not None and time.time() >= run.started_at + policy("grading")[0]:
+            raise DomainError("grading_wall_time_limit_reached", code="grading_wall_time_limit_reached")
+        if run.execution_attempts > MAX_EXECUTION_ATTEMPTS:
+            raise DomainError(grading_repository.GRADING_INTERRUPTED, code=grading_repository.GRADING_INTERRUPTED)
         heartbeat_task = asyncio.create_task(_heartbeat())
         run_registry = registry or _registry_for(run.teacher_id)
         grading_setup = None
@@ -427,15 +433,14 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
 
         def is_cancelled():
             try:
-                return grading_repository.get_run(run_id=run_id).status == "cancelled"
+                return grading_repository.get_run(run_id=run_id).status != "running"
             except NotFound:
                 return True
 
         from backend.services.workflow_deadlines import processing_budget, run_owned_work
         async def grade_with_budget():
             nonlocal budget
-            spent = None if run.active_seconds is None else run.active_seconds + time.monotonic() - setup_started
-            async with processing_budget(run_id, kind="grading", started_at=run.started_at, active_seconds=spent) as budget:
+            async with processing_budget(run_id, kind="grading", started_at=run.started_at, active_seconds=run.active_seconds) as budget:
                 return await run_owned_work(run_controlled(run_id, is_cancelled, checkpoints.run(grading_adapter.run_grading(
                     **retry_options,
                     run_id=run_id,

@@ -11,7 +11,15 @@ from backend.models import ExpertResult, ProblemInfo, StudentAnswerInfo, TaskGra
 from backend.services import grading_runs, task_facade
 from backend.services.grading_checkpoints import GradingCheckpoints, CheckpointWriteError
 from backend.services.task_execution import stop_task_run, continue_manual_grading
+from backend.tests.test_postgres_integration import pg_database  # noqa: F401
 from backend.tests.test_task_grading_retry import case, start  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def migrated_postgres_when_selected(request):
+    import os
+    if os.environ.get("SMARTAI_TEST_POSTGRES_URL") == os.environ["SMARTAI_DATABASE_URL"]:
+        request.getfixturevalue("pg_database")
 
 
 def prepare(case, run_id, worker="checkpoint-test"):
@@ -694,3 +702,77 @@ def test_missing_frozen_grades_are_required_readable_and_teacher_repairable(miss
                 grades.release(seeded["run_id"], teacher_id=seeded["owner_id"])
     assert task_facade.finalization(**args)["remaining_review_count"] == 0
     assert grades.release(seeded["run_id"], teacher_id=seeded["owner_id"]).released_at is not None
+
+
+@pytest.mark.parametrize("damaged", ["nul", "invalid_score"])
+def test_one_bad_legacy_receipt_cannot_hide_sibling_or_block_failed_only_retry(case, damaged):
+    """Use real JSON receipt rows; PostgreSQL TEXT rejects the decoded NUL."""
+    from sqlalchemy import select
+    from backend.db.models import GradingRunEventRecord
+    from backend.db.session import session_scope
+
+    run_id = start(case, "legacy-receipt")["job_id"]
+    checkpoints, _, revisions, setup = prepare(case, run_id)
+    provider = setup.setup["selected_provider_ids"][0]
+    for qid in ("q1", "q2"):
+        checkpoints.save_expert(revisions[0][1], qid, provider, 0,
+            ExpertResult(provider="model", provider_id=provider, score=8, max_score=10,
+                        confidence=.9, comment="saved before interruption"))
+    with session_scope() as session:
+        events = session.scalars(select(GradingRunEventRecord).where(
+            GradingRunEventRecord.grading_run_id == run_id,
+            GradingRunEventRecord.message == "grading_expert_checkpoint"))
+        first = next(row for row in events if row.payload["q_id"] == "q1")
+        bad = {"comment": "left\0right"} if damaged == "nul" else {"score": "unreadable"}
+        first.payload = {**first.payload, "result": {**first.payload["result"], **bad}}
+
+    grades.mark_failed(run_id, worker_id="checkpoint-test", error_message="grading_persistence_failed")
+    terminal = grades.get_run(run_id)
+    assert terminal.status == "failed"
+    assert (terminal.completed_submissions, terminal.failed_submissions) == ((1, 0) if damaged == "nul" else (0, 1))
+    assert workflows.get_live_workflow(case[0], owner_id=case[1]).active_job_id is None
+    rows = {item.q_id: item for item in grades.list_results_for_run(run_id)}
+    assert rows["q2"].ai_score == 8
+    if damaged == "nul":
+        assert rows["q1"].ai_comment == "left\ufffdright"
+    else:
+        assert "q1" not in rows
+    child = retry(case, "manual-gaps")
+    votes = workflows.get_run_setup(child).input_manifest["reused_experts"]
+    assert {item["q_id"] for item in votes} == ({"q1", "q2"} if damaged == "nul" else {"q2"})
+
+
+def test_overdue_run_with_live_lease_is_terminal_before_capacity_returns(case):
+    import time
+    from backend.db.models import GradingRunRecord
+    from backend.db.session import session_scope
+    run_id = start(case, "watchdog")["job_id"]
+    prepare(case, run_id)
+    with session_scope() as session:
+        session.get(GradingRunRecord, run_id).started_at = time.time() - 5401
+    grades.expire_overdue_runs()
+    assert grades.get_run(run_id).error_message == "grading_wall_time_limit_reached"
+    assert workflows.get_live_workflow(case[0], owner_id=case[1]).active_job_id is None
+    assert retry(case, "after-overdue") != run_id
+
+
+def test_postgres_rejects_one_result_without_rolling_back_sibling_or_terminal_state(case):
+    from sqlalchemy import text
+    from backend.db.session import get_engine, session_scope
+    if get_engine().dialect.name != "postgresql":
+        pytest.skip("exercises PostgreSQL transaction abort and savepoint recovery")
+    run_id = start(case, "savepoint")["job_id"]
+    checkpoints, _, revisions, setup = prepare(case, run_id)
+    provider = setup.setup["selected_provider_ids"][0]
+    for qid in ("q1", "q2"):
+        checkpoints.save_expert(revisions[0][1], qid, provider, 0, ExpertResult(
+            provider="model", provider_id=provider, score=8, max_score=10, confidence=.9, comment=qid))
+    with session_scope() as session:
+        session.execute(text("ALTER TABLE grade_results ADD CHECK (q_id <> 'q1')"))
+    grades.mark_failed(run_id, worker_id="checkpoint-test", error_message="grading_persistence_failed")
+    assert grades.get_run(run_id).status == "failed"
+    assert workflows.get_live_workflow(case[0], owner_id=case[1]).active_job_id is None
+    assert [row.q_id for row in grades.list_results_for_run(run_id)] == ["q2"]
+    child = retry(case, "reuse-both-receipts")
+    manifest = workflows.get_run_setup(child).input_manifest
+    assert {item["q_id"] for item in manifest["reused_experts"]} == {"q1", "q2"}

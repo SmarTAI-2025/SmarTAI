@@ -292,20 +292,27 @@ async def _recover_missing_responses(operation_types, limit):
     from backend.state import get_user_store
 
     for op in workflow_repository.pending_provider_recoveries(operation_types, limit):
-        user = get_user_store().get(op.owner_id)
-        state = "source_unavailable"
-        if user and user.is_active and not user.is_read_only:
-            registry = get_scoped_expert_registry(user)
-            values = dict(expected_workflow_revision=op.workflow_revision,
-                          recognition_provider_id=(op.payload or {}).get("recognition_provider_id"))
-            if op.operation_type == "question_preparation":
-                recover = task_preparation._retry_question_preparation
-                request = task_preparation.RetryQuestionPreparationRequest(**values)
-            else:
-                recover = tasks._retry_submission_recognition
-                request = tasks.RetrySubmissionRecognitionRequest(**values)
-            response = await recover(op.assignment_id, op.id, request, None, user, registry, automatic=True)
-            state = "requeued" if isinstance(response, dict) and response.get("job_id") else "input_changed"
+        if not workflow_repository.admit_provider_recovery(op.id, op.owner_id, op.attempt):
+            continue
+        try:
+            user = get_user_store().get(op.owner_id)
+            state = "source_unavailable"
+            if user and user.is_active and not user.is_read_only:
+                registry = get_scoped_expert_registry(user)
+                values = dict(expected_workflow_revision=op.workflow_revision,
+                              recognition_provider_id=(op.payload or {}).get("recognition_provider_id"))
+                if op.operation_type == "question_preparation":
+                    recover = task_preparation._retry_question_preparation
+                    request = task_preparation.RetryQuestionPreparationRequest(**values)
+                else:
+                    recover = tasks._retry_submission_recognition
+                    request = tasks.RetrySubmissionRecognitionRequest(**values)
+                response = await recover(op.assignment_id, op.id, request, None, user, registry, automatic=True)
+                state = "requeued" if isinstance(response, dict) and response.get("job_id") else "input_changed"
+        except Exception as exc:
+            logger.warning("Could not publish automatic recovery; operation=%s type=%s",
+                           op.id, type(exc).__name__)
+            continue
         workflow_repository.finish_provider_recovery(op.id, op.owner_id, op.attempt, state)
 
 
@@ -433,6 +440,7 @@ class WorkflowWorker:
         """
         if self._stopping:
             return 0
+        workflow_repository.expire_overdue_operations(self._handlers)
         capacity = max(0, self._max_in_flight - len(self._in_flight))
         if capacity <= 0:
             return 0
@@ -576,8 +584,8 @@ class WorkflowWorker:
         logger.warning(
             "workflow operation %s failed (%s)", ctx.operation_id, code
         )
-        from backend.services.workflow_deadlines import BUDGET_TYPES, LIMIT_CODES
-        if ctx.operation_type in BUDGET_TYPES and code in LIMIT_CODES:
+        from backend.services.workflow_deadlines import BUDGET_TYPES
+        if ctx.operation_type in BUDGET_TYPES:
             try:
                 workflow_repository.fail_timed_out_operation(ctx.operation_id, owner_id=ctx.owner_id,
                     expected_attempt=ctx.attempt, expected_lease_token=ctx.lease_token, code=code,

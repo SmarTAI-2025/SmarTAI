@@ -1683,3 +1683,21 @@ def test_shared_text_probe_start_order_is_atomic_on_postgres(pg_database):
         assert set_shared_text_evidence(owner, snapshot, status="verified", checked_at=123,
             reason=None) is (snapshot is latest)
     assert shared_text_evidence(owner, config).status == "verified"
+
+
+def test_workflow_deadline_interrupts_a_database_lock_wait(pg_database):
+    from sqlalchemy import text
+    from backend.domain.errors import DomainError
+    from backend.db.session import get_engine, session_scope
+    from backend.services.workflow_deadlines import guard_publication
+
+    with get_engine().begin() as holder:
+        holder.execute(text("SELECT pg_advisory_xact_lock(710731)"))
+        with pytest.raises(DomainError, match="grading_wall_time_limit_reached") as error:
+            with session_scope() as session:
+                session.execute(text("SET LOCAL statement_timeout = '5s'"))
+                guard_publication(session, {"deadline_at": time.time() + 0.2}, "grading")
+                session.execute(text("SELECT pg_advisory_xact_lock(710731)"))
+        assert error.value.__cause__.orig.sqlstate == "57014"
+    with session_scope() as session:
+        assert session.scalar(text("SELECT pg_try_advisory_xact_lock(710731)"))

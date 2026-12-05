@@ -14,12 +14,12 @@ from backend.tools import structured_llm as llm
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["text", "vision", "structured"])
 @pytest.mark.parametrize("sequence,waits,limits", [
-    ([(502, None), (503, None), (200, None)], [1, 1], [11, 11]),
-    ([(502, None), (429, None), (429, None)], [1, 65], [11, 3]),
-    ([(502, None), (403, "15")], [1], [11]),
-    ([(502, None), (504, None), (504, None)], [1, 0], [11, 3]),
-    ([(502, None), (503, "0"), (502, "20"), (200, None)], [1, 0, 20], [11, 4, 4]),
-    ([(502, None)] * 4 + [(503, "15")], [1, 1, 1, 1], [11] * 4),
+    ([(502, None), (503, None), (200, None)], [1, 1], [4, 4]),
+    ([(502, None)] + [(429, None)] * 3, [1, 65, 65], [4] * 3),
+    ([(502, None), (403, "15")], [1], [4]),
+    ([(502, None)] + [(504, None)] * 3, [1, 0, 0], [4] * 3),
+    ([(502, None), (503, "0"), (502, "20"), (200, None)], [1, 0, 20], [4, 4, 4]),
+    ([(502, None)] * 4, [1, 1, 1], [4] * 3),
     ([(503, "7")] * 4, [7, 7, 7], [4, 4, 4]),
     ([(429, "0")] * 3 + [(200, None)], [0, 0, 0], [4, 4, 4]),
     ([(429, "12")] * 4, [12, 12, 12], [4, 4, 4]),
@@ -95,7 +95,7 @@ async def test_shared_cooldown_does_not_grant_extra_gateway_attempts(monkeypatch
                 with pytest.raises(llm.MissingProviderResponse):
                     await llm.ainvoke_with_rate_retry(provider, MESSAGES)
         await run_controlled("shared-cooldown", lambda: False, work(), operation_type="grading")
-    assert sends == [1, 1, 1] and waits == [17, 17]
+    assert sends == [1] * 4 and waits == [17] * 3
 
 
 @pytest.mark.asyncio

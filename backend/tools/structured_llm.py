@@ -35,6 +35,7 @@ from tenacity import (
 )
 
 from backend.config import settings
+from backend.llm.output_text import storable_json, storable_text
 from backend.llm.providers import BaseProvider, LLMResponse, ProviderRequestError, is_preconnection_error
 from backend.llm.endpoint_policy import ProviderEndpointError
 from backend.llm.request_timeouts import current_response_scope, is_response_timeout, provider_local_step
@@ -1054,7 +1055,7 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
     """
     # Only an enclosing response fence is transport markup. Internal fences
     # are often the literal Markdown of a transcribed student program.
-    cleaned = raw.strip()
+    cleaned = storable_text(raw).strip()
     wrapped = re.fullmatch(r"```(?:json)?([\s\S]*)```", cleaned, re.I)
     if wrapped:
         cleaned = wrapped[1].strip()
@@ -1067,7 +1068,7 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
             if len(value) != len(pairs):
                 raise ValueError("ambiguous verification JSON")
             return value
-        return model.model_validate(json.loads(cleaned, object_pairs_hook=unique_object), strict=True)
+        return model.model_validate(storable_json(json.loads(cleaned, object_pairs_hook=unique_object)), strict=True)
 
     # 2. Find first BALANCED JSON object/array. We deliberately don't use
     # ``re.search(r"\{.*\}", ...)`` because it's greedy and will absorb a
@@ -1102,7 +1103,7 @@ def extract_and_parse_json(raw: str, model: Type[T], *, require_complete: bool =
         try:
             candidate = transform(json_str)
             candidate_dict = json.loads(candidate)
-            cleaned_dict = _clean_strings(candidate_dict)
+            cleaned_dict = _clean_strings(storable_json(candidate_dict))
             return model.model_validate(cleaned_dict)
         except ValidationError as e:
             errors = e.errors(include_input=False, include_context=False, include_url=False)
@@ -1208,6 +1209,14 @@ _MAX_ATTEMPTS = 3
 
 
 def _retry_limit(error=None, *, shared_cooldown=False) -> int:
+    from backend.services.submission_work_budget import current_budget
+    from backend.services.execution_control import current_execution
+    from backend.services.workflow_deadlines import BUDGET_TYPES, MAX_EXECUTION_ATTEMPTS
+    control = current_execution()
+    if current_budget() is not None or (
+        control is not None and control.operation_type in BUDGET_TYPES | {"grading", "knowledge_ingestion"}
+    ):
+        return min(MAX_EXECUTION_ATTEMPTS, max(1, settings.llm_max_retries + 1))
     ordinary = min(_MAX_ATTEMPTS, max(1, int(settings.llm_max_retries)))
     if ordinary < _MAX_ATTEMPTS:
         return ordinary

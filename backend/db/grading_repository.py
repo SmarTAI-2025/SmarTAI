@@ -22,7 +22,6 @@ import math
 import time
 import uuid
 
-from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import JSON, case, exists, func, literal, select, update
 
 from backend.db.models import (
@@ -151,6 +150,7 @@ def _run_to_dto(record: GradingRunRecord) -> education.GradingRunDTO:
         created_at=record.created_at,
         started_at=record.started_at,
         active_seconds=record.active_seconds,
+        execution_attempts=record.execution_attempts,
         completed_at=record.completed_at,
         released_at=record.released_at,
     )
@@ -716,6 +716,11 @@ def claim_lease(run_id: str, *, worker_id: str, lease_seconds: int,
                 lease_expiry=new_expiry,
                 last_heartbeat_at=now,
                 status=education.GradingRunStatus.RUNNING.value,
+                execution_attempts=case(
+                    (GradingRunRecord.lease_owner.is_(None), GradingRunRecord.execution_attempts + 1),
+                    (GradingRunRecord.lease_expiry < now, func.coalesce(
+                        func.nullif(GradingRunRecord.execution_attempts, 0), 1) + 1),
+                    else_=GradingRunRecord.execution_attempts),
                 active_seconds=case((GradingRunRecord.started_at.is_(None), 0.0), else_=GradingRunRecord.active_seconds),
                 started_at=func.coalesce(GradingRunRecord.started_at, now),
             )
@@ -791,16 +796,28 @@ def heartbeat(run_id: str, *, worker_id: str, lease_seconds: int, active_seconds
         return True
 
 
+def _guard_grading_publication(session, run_id):
+    from backend.services.workflow_deadlines import guard_publication, policy
+    started = session.scalar(select(GradingRunRecord.started_at).where(GradingRunRecord.id == run_id))
+    if started is not None:
+        guard_publication(session, {"deadline_at": started + policy("grading")[0]}, "grading")
+
+
 def _terminal_update(run_id: str, *, worker_id: str, status: str,
-                     completed: int, failed: int, error_message: str | None = None) -> education.GradingRunDTO:
+                     completed: int, failed: int, error_message: str | None = None,
+                     overdue_only: bool = False) -> education.GradingRunDTO:
+    from backend.services.workflow_deadlines import MAX_EXECUTION_ATTEMPTS, policy
     now = time.time()
+    fence = ([GradingRunRecord.started_at <= now - policy("grading")[0]] if overdue_only
+             else [GradingRunRecord.lease_owner == worker_id, GradingRunRecord.lease_expiry >= now])
     with session_scope() as session:
+        if status in {"completed", "partial_failed"}:
+            _guard_grading_publication(session, run_id)
         result = session.execute(
             update(GradingRunRecord)
             .where(
                 GradingRunRecord.id == run_id,
-                GradingRunRecord.lease_owner == worker_id,
-                GradingRunRecord.lease_expiry >= now,
+                *fence,
                 GradingRunRecord.status == education.GradingRunStatus.RUNNING.value,
             )
             .values(
@@ -835,13 +852,16 @@ def _terminal_update(run_id: str, *, worker_id: str, status: str,
             # task cannot acquire new result state while deletion is draining.
             raise LeaseLost("task_deleted")
 
-        if status == education.GradingRunStatus.FAILED.value:
-            from backend.services.grading_checkpoints import CheckpointWriteError, persist_paused_results
+        deadline_at = (record.started_at or now) + policy("grading")[0]
+        if (status == education.GradingRunStatus.FAILED.value and not overdue_only
+                and record.execution_attempts <= MAX_EXECUTION_ATTEMPTS and time.time() < deadline_at):
+            from backend.services.grading_checkpoints import persist_paused_results
 
             try:
                 with session.begin_nested():
-                    persist_paused_results(session, record, only_saved=error_message != GRADING_INTERRUPTED)
-            except (CheckpointWriteError, PydanticValidationError) as exc:
+                    persist_paused_results(session, record, only_saved=error_message != GRADING_INTERRUPTED,
+                                           deadline_at=deadline_at)
+            except Exception as exc:
                 # Incompatible evidence must not keep a failed run active.
                 logger.warning("Could not recover saved grading results; run=%s type=%s",
                                run_id, type(exc).__name__)
@@ -861,6 +881,7 @@ def _terminal_update(run_id: str, *, worker_id: str, status: str,
             "updated_at": now,
         }
         if status == education.GradingRunStatus.FAILED.value:
+            record.completed_submissions, record.failed_submissions = _stored_result_counters(session, record)
             workflow_values["last_failed_job_id"] = run_id
         else:
             workflow_values["last_failed_job_id"] = None
@@ -909,6 +930,23 @@ def _terminal_update(run_id: str, *, worker_id: str, status: str,
                     source_file_ids=frozen_source_file_ids,
                 )
         return _run_to_dto(record)
+
+
+def expire_overdue_runs():
+    """Fence overdue work even if no grading slot or live lease is available."""
+    from backend.services.workflow_deadlines import policy
+    with session_scope() as session:
+        ids = list(session.scalars(select(GradingRunRecord.id).join(AssignmentRecord).where(
+            GradingRunRecord.status == "running",
+            GradingRunRecord.started_at <= time.time() - policy("grading")[0],
+            AssignmentRecord.deletion_requested_at.is_(None),
+        ).order_by(GradingRunRecord.started_at).limit(20)))
+    for run_id in ids:
+        try:
+            _terminal_update(run_id, worker_id="", status="failed", completed=0, failed=0,
+                             error_message="grading_wall_time_limit_reached", overdue_only=True)
+        except LeaseLost:
+            continue  # Another finalizer won. Existing rows and receipts remain immutable.
 
 
 def mark_completed(run_id: str, *, worker_id: str, completed: int, failed: int) -> education.GradingRunDTO:
@@ -1216,7 +1254,7 @@ def _result_matrix_axes(
     ).all())
     setup = session.get(GradingRunSetupRecord, run.id)
     if setup is not None:
-        raw_questions = (setup.input_manifest or {}).get("questions")
+        raw_questions = setup.input_manifest.get("questions") if isinstance(setup.input_manifest, dict) else None
         if not isinstance(raw_questions, list):
             return revision_ids, set()
         question_ids = {
@@ -1246,33 +1284,37 @@ def persisted_result_counters(run_id: str) -> tuple[int, int]:
         run = session.get(GradingRunRecord, run_id)
         if run is None or _active_assignment_for_run(session, run_id) is None:
             raise NotFound("grading_run")
-        revision_ids, question_ids = _result_matrix_axes(session, run)
-        rows = session.execute(
-            select(
-                GradeResultRecord.submission_revision_id,
-                GradeResultRecord.question_id,
-                GradeResultRecord.result_status,
-            ).where(GradeResultRecord.grading_run_id == run_id)
-        ).all()
-        statuses_by_revision: dict[str, dict[str, str]] = {
-            revision_id: {} for revision_id in revision_ids
-        }
-        for revision_id, question_id, result_status in rows:
-            if revision_id in revision_ids and question_id in question_ids:
-                statuses_by_revision[revision_id][question_id] = result_status
+        return _stored_result_counters(session, run)
 
-        completed = 0
-        failed = 0
-        for statuses in statuses_by_revision.values():
-            complete = bool(question_ids) and question_ids.issubset(statuses)
-            if complete:
-                completed += 1
-            if not complete or any(
-                status in education.NON_SCOREABLE_RESULT_STATUSES
-                for status in statuses.values()
-            ):
-                failed += 1
-        return completed, failed
+
+def _stored_result_counters(session, run):
+    revision_ids, question_ids = _result_matrix_axes(session, run)
+    rows = session.execute(
+        select(
+            GradeResultRecord.submission_revision_id,
+            GradeResultRecord.question_id,
+            GradeResultRecord.result_status,
+        ).where(GradeResultRecord.grading_run_id == run.id)
+    ).all()
+    statuses_by_revision: dict[str, dict[str, str]] = {
+        revision_id: {} for revision_id in revision_ids
+    }
+    for revision_id, question_id, result_status in rows:
+        if revision_id in revision_ids and question_id in question_ids:
+            statuses_by_revision[revision_id][question_id] = result_status
+
+    completed = 0
+    failed = 0
+    for statuses in statuses_by_revision.values():
+        complete = bool(question_ids) and question_ids.issubset(statuses)
+        if complete:
+            completed += 1
+        if not complete or any(
+            status in education.NON_SCOREABLE_RESULT_STATUSES
+            for status in statuses.values()
+        ):
+            failed += 1
+    return completed, failed
 
 
 def _apply_teacher_review_state(result, score, confirmed) -> None:
@@ -1302,6 +1344,7 @@ def upsert_result(run_id: str, *, worker_id: str,
     """
     now = time.time()
     with session_scope() as session:
+        _guard_grading_publication(session, run_id)
         run = session.scalar(
             select(GradingRunRecord).where(
                 GradingRunRecord.id == run_id,

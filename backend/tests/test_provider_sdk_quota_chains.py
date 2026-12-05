@@ -211,7 +211,7 @@ def test_retry_after_ignores_unrelated_context_and_cyclic_causes():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["gemini", "openai", "anthropic"])
 @pytest.mark.parametrize("vision", [False, True])
-@pytest.mark.parametrize("hint,calls", [(None, 11), ("0", 4)])
+@pytest.mark.parametrize("hint,calls", [(None, 4), ("0", 4)])
 async def test_sdk_gateway_retry_budget(monkeypatch, scheduler, http_response, kind, vision, hint, calls):
     http_response.update(status=503, body={"error": {"code": 503, "message": "temporarily unavailable"}},
                          headers={"retry-after": hint} if hint is not None else {})
