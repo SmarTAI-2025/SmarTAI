@@ -125,7 +125,7 @@ describe("ProblemRecognitionProgressPage generation failure", () => {
 
   it.each([
     ["question_preparation_time_limit_reached", "本次题目处理已达到有效处理时限", "有效处理时限，排队不计时", "已达到有效处理时限"],
-    ["question_preparation_wall_time_limit_reached", "本次题目处理已达到总时限", "总时限，纯本机排队不计时，等待服务商重试计入", "已达到总时限"],
+    ["question_preparation_wall_time_limit_reached", "本次题目处理已达到总时限", "总时限，从开始执行起，包含等待、重试及保存时间", "已达到总时限"],
   ])("shows retained question results and existing recovery actions for %s", (code, title, timing, itemLabel) => {
     failureCode = code;
     generationProgress = { question_error_codes: { q2: code } };

@@ -86,9 +86,8 @@ def test_knowledge_queue_is_free_but_batch_release_and_reclaim_keep_deadline():
 
 
 @pytest.mark.asyncio
-async def test_only_charged_grading_time_reaches_the_limit_without_a_polling_task(monkeypatch):
+async def test_wait_after_grading_claim_reaches_deadline_without_a_polling_task(monkeypatch):
     from backend.domain.errors import DomainError
-    from backend.services.submission_work_budget import active_work
     loop = asyncio.get_running_loop()
     original = loop.time
     offset = 0
@@ -103,9 +102,7 @@ async def test_only_charged_grading_time_reaches_the_limit_without_a_polling_tas
         async with limits.processing_budget("synthetic", kind="grading") as guard:
             await guard.wait(queue())
             guard.check()
-            async with active_work():
-                offset += limits.GRADING_WALL_SECONDS + 1
-                guard.check()
+            pytest.fail("the queue wait exhausted the grading deadline")
     assert guard.exhausted.is_set()
     assert asyncio.all_tasks() == before
 
@@ -190,3 +187,47 @@ async def test_synchronous_source_timeout_preserves_checkpoint_and_allows_retry(
     retried, _ = flows.create_operation(assignment_id=task_id, owner_id=owner,
         operation_type="problem_source", input_hash="synthetic-source", initial_status="preparing")
     assert retried.attempt == row.attempt + 1 and retried.terminal_summary is None
+
+
+def test_knowledge_deadline_fences_last_page_and_keeps_manual_resume():
+    from backend.domain.errors import DomainError
+    owner, document, job_id = queued()
+    job = repo.claim_next(job_id=job_id)
+    repo.initialize(job, 2)
+    page, last = repo.next_pages(job)
+    repo.finish_page(job, page.id, text="kept", state="searchable", evidence={})
+    with session_scope() as session:
+        row = session.get(KnowledgeIngestionRecord, job_id)
+        row.configuration = {**row.configuration, limits.CHECKPOINT_KEY: {
+            "started_at": time.time() - 1900, "deadline_at": time.time() - 100}}
+    with pytest.raises(DomainError, match="knowledge_wall_time_limit_reached"):
+        repo.finish_page(job, last.id, text="too late", state="searchable", evidence={})
+    repo.expire_overdue_ingestions()
+    summary = repo.manifest(document, owner)["summary"]
+    assert (summary["status"], summary["processed_pages"]) == ("paused", 1)
+    repo.resume(document, owner)
+    recovered = repo.claim_next(job_id=job_id)
+    assert [item.id for item in repo.next_pages(recovered)] == [last.id]
+
+
+@pytest.mark.asyncio
+async def test_worker_thread_can_read_the_same_running_deadline():
+    async with limits.processing_budget("threaded-save", kind="submission_recognition") as budget:
+        before = budget.elapsed
+        sampled = await asyncio.to_thread(lambda: budget.elapsed)
+        assert before <= sampled <= budget.elapsed
+
+
+def test_resume_after_timeout_retries_earlier_failed_pages_and_unfinished_pages_only():
+    owner, document, job_id = queued()
+    job = repo.claim_next(job_id=job_id)
+    repo.initialize(job, 3)
+    good, bad, unfinished = repo.next_pages(job)
+    repo.finish_page(job, good.id, text="saved page", state="searchable", evidence={})
+    repo.finish_page(job, bad.id, text="", state="failed", evidence={"error_code": "ocr_empty_result"})
+    repo.release(job, status="paused", error="knowledge_wall_time_limit_reached")
+    repo.resume(document, owner)
+    child = repo.claim_next(job_id=repo.manifest(document, owner)["summary"]["id"])
+    assert child.configuration[limits.CHECKPOINT_KEY]["started_at"] > job.configuration[limits.CHECKPOINT_KEY]["started_at"]
+    assert [page.page_number for page in repo.next_pages(child)] == [bad.page_number, unfinished.page_number]
+    assert repo.manifest(document, owner)["summary"]["searchable_pages"] == 1

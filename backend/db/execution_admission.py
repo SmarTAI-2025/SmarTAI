@@ -12,6 +12,17 @@ WORKLOAD_TYPES = ("problem_extraction", "submission_recognition", "material_impo
                   "ai_completion", "question_preparation", QUESTION_STEM_SAVE_OPERATION)
 
 
+def workflow_past_deadline(op, now):
+    from backend.services.workflow_deadlines import CHECKPOINT_KEY
+    clock = op.checkpoint[CHECKPOINT_KEY]
+    return (clock["attempt"].as_integer() == op.attempt) & (clock["deadline_at"].as_float() <= now)
+
+
+def grading_past_deadline(run, now):
+    from backend.services.workflow_deadlines import policy
+    return (run.status == "running") & (run.started_at <= now - policy("grading")[0])
+
+
 def owner_running_predicate(owner_id, *, exclude_id: str = "", now: float | None = None):
     from backend.db.workflow_repository import WorkflowOperationRecord
     from backend.db.grading_repository import GradingRunRecord
@@ -46,6 +57,7 @@ def _earlier_workload_is_waiting(session, workload_id: str, now: float) -> bool:
         .join(Task, (Task.id == Op.assignment_id) & (Task.teacher_id == Op.owner_id))
         .where(Task.deletion_requested_at.is_(None), Op.operation_type.in_(WORKLOAD_TYPES),
                Op.status.in_(("pending", "running")),
+               workflow_past_deadline(Op, now).is_not(True),
                Op.lease_owner.is_(None) | (Op.lease_expires_at < now))
     )
     # The standalone grading API can queue a run without a workflow pointer.
@@ -54,6 +66,7 @@ def _earlier_workload_is_waiting(session, workload_id: str, now: float) -> bool:
         .join(Task, (Task.id == Run.assignment_id) & (Task.teacher_id == Run.teacher_id))
         .where(Task.deletion_requested_at.is_(None),
                Run.status.in_(("queued", "running")),
+               grading_past_deadline(Run, now).is_not(True),
                ((Run.status == "queued") & Run.lease_owner.is_(None)) | (Run.lease_expiry < now))
     )
     queue = union_all(operations, grading).cte("queued_workloads")

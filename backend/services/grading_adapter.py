@@ -24,6 +24,7 @@ from backend.domain import education
 from backend.domain.errors import DomainError
 from backend.models import Correction, TaskGradingSetup, is_programming_question_type
 from backend.config import settings
+from backend.llm.output_text import storable_text
 from backend.services.grading_scores import round_ai_score
 from backend.skills.base import (
     InvalidScoreScale,
@@ -198,7 +199,7 @@ def correction_to_result(
         question_id=question.id, student_id=student_id, q_id=q_id,
         ai_score=None if hard_failure else round_ai_score(normalized_score, question.max_score, normalized_steps),
         ai_max_score=question.max_score,
-        ai_comment=correction.comment or "",
+        ai_comment=storable_text(correction.comment or ""),
         ai_steps=[s.model_dump() for s in normalized_steps],
         ai_confidence=None if method == "paused" else correction.confidence,
         ai_expert_results=public_experts,

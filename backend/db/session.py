@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import math
+import time
 from pathlib import Path
 from threading import RLock
 from typing import Iterator
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.config import settings
@@ -118,14 +120,67 @@ def get_session() -> Session:
     return _session_factory()
 
 
+def bound_database_wait(session: Session, remaining_seconds: float) -> None:
+    """Bound a PostgreSQL statement, including lock waits, to the workflow time left."""
+    if session.get_bind().dialect.name == "postgresql":
+        milliseconds = max(1, math.ceil(remaining_seconds * 1000))
+        session.execute(text(
+            "SELECT set_config('statement_timeout', "
+            "least(coalesce(nullif(setting::integer, 0), :ms), :ms)::text, true) "
+            "FROM pg_settings WHERE name = 'statement_timeout'"
+        ), {"ms": milliseconds})
+
+
+class DeadlineLockBusy(Exception):
+    """Another transaction holds a row needed to finish this deadline."""
+
+
+@contextmanager
+def deadline_sweep_session() -> Iterator[Session]:
+    """Defer only a contended candidate. Its terminal update must roll back in full."""
+    try:
+        with session_scope() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                # Also covers dependent rows locked after the initial candidate scan.
+                # PostgreSQL's smallest lock timeout is 1 ms; zero disables it.
+                session.execute(text("SET LOCAL lock_timeout = '1ms'"))
+            yield session
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "55P03":
+            raise
+        raise DeadlineLockBusy from exc
+
+
 @contextmanager
 def session_scope() -> Iterator[Session]:
+    from backend.services.submission_work_budget import current_budget
     session = get_session()
     try:
+        budget = current_budget()
+        if budget is not None and budget.limit is not None:
+            remaining = budget.limit - budget.elapsed
+            if remaining > 0:
+                bound_database_wait(session, remaining)
         yield session
+        if deadline := session.info.get("workflow_publication_deadline"):
+            from backend.domain.errors import DomainError
+            session.flush()
+            if time.time() >= deadline[0]:
+                code = f"{deadline[1]}_wall_time_limit_reached"
+                raise DomainError(code, code=code, status_code=504)
         session.commit()
-    except Exception:
+    except Exception as exc:
         session.rollback()
+        # PostgreSQL cancels a blocked statement while asyncio is still waiting
+        # on its worker thread. Preserve the owning phase's terminal reason.
+        if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
+            from backend.domain.errors import DomainError
+            deadline = session.info.get("workflow_publication_deadline")
+            if deadline and time.time() >= deadline[0]:
+                code = f"{deadline[1]}_wall_time_limit_reached"
+                raise DomainError(code, code=code, status_code=504) from exc
+            if budget and budget.limit is not None and budget.elapsed >= budget.limit:
+                raise DomainError(budget.code, code=budget.code, status_code=504) from exc
         raise
     finally:
         session.close()

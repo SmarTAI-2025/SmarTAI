@@ -221,9 +221,10 @@ def test_utf8_byte_limit_is_checked_before_json_parsing(monkeypatch):
     assert result.reason_codes == ["repair_response_too_large"]
 
 
-def test_json_escaped_invalid_utf8_is_never_adopted():
+@pytest.mark.parametrize("escape", [r"\ud800", r"\u0000"])
+def test_json_escaped_invalid_text_is_never_adopted(escape):
     raw = candidate()
-    raw.text = '{"decision":"replace","text":"\\ud800","source_evidence":"cue"}'
+    raw.text = '{"decision":"replace","text":"' + escape + '","source_evidence":"cue"}'
     result = parse_repair_response(raw, context())
     assert result.parse_status == "invalid" and result.final_text == "x = 2"
 

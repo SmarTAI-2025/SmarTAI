@@ -174,6 +174,7 @@ class GradingRunDTO(BaseModel):
     failed_submissions: int = 0
     error_message: str | None = None
     created_at: float
+    execution_attempts: int = Field(default=0, exclude=True)
     active_seconds: float | None = Field(default=None, exclude=True)
     started_at: float | None = None
     completed_at: float | None = None

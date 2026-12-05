@@ -2768,6 +2768,8 @@ def _replace_draft_questions(
         if operation is not None:
             payload = dict(operation.payload or {})
             payload.update({"filename": filename, "problem_count": len(problem_data)})
+            from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
+            guard_publication(session, (operation.checkpoint or {}).get(CHECKPOINT_KEY), operation.operation_type)
             operation.status = "done"
             operation.progress = validated_progress
             operation.payload = payload
@@ -4551,6 +4553,9 @@ def apply_question_patches_atomic(
             question.version += 1
             question.updated_at = now
 
+        from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
+        if required_operation_status == "running":
+            guard_publication(session, (operation.checkpoint or {}).get(CHECKPOINT_KEY), operation.operation_type)
         operation.status = final_operation_status
         operation.payload = validated_payload
         operation.progress = (
@@ -4630,6 +4635,8 @@ def complete_planning_operation_atomic(
         if operation.operation_type in _AUXILIARY_QUESTION_OPERATION_TYPES:
             workflow.presentation_status = "problems_ready"
         workflow.updated_at = now
+        from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
+        guard_publication(session, (operation.checkpoint or {}).get(CHECKPOINT_KEY), operation.operation_type)
         operation.status = final_status
         if final_status == "ready":
             operation.expires_at = now + _MATERIAL_PLAN_REVIEW_TTL_SECONDS
@@ -4947,6 +4954,8 @@ def _commit_imported_submissions(
                 "replace_confirmed": replace_existing,
                 "source_summary": source_summary or {},
             })
+            from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
+            guard_publication(session, (operation.checkpoint or {}).get(CHECKPOINT_KEY), operation.operation_type)
             operation.status = "done"
             operation.progress = operation_progress or {}
             operation.payload = payload
@@ -5023,7 +5032,7 @@ def _fail_operation(
             if clock and clock.get("attempt") == operation.attempt:
                 # A failure between heartbeats still owes its last active interval.
                 budget = current_budget()
-                spent = clock.get("active_seconds", max(0.0, now - clock["started_at"]))
+                spent = max(now - clock["started_at"], clock.get("active_seconds", 0.0))
                 if budget is not None and budget.job_id == job_id:
                     spent = max(spent, budget.elapsed)
                 operation.checkpoint = {**operation.checkpoint, CHECKPOINT_KEY: {**clock, "active_seconds": spent}}
@@ -6179,6 +6188,8 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                 receipt, linked_edit.lease_token, time.time()
             ):
                 raise LeaseLost("The question save lease expired.", code="lease_lost")
+            from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
+            guard_publication(session, (receipt.checkpoint or {}).get(CHECKPOINT_KEY), receipt.operation_type)
         workflow_row = workflow_repository.lock_workflow_revision(
             session, assignment_id=task_id, owner_id=owner_id, expected_revision=expected_revision,
         )

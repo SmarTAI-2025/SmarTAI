@@ -325,7 +325,7 @@ describe("GradingProgressPage completion routing", () => {
 
   it.each([
     ["grading_time_limit_reached", "active processing limit", "active processing limit, excluding queue time"],
-    ["grading_wall_time_limit_reached", "total time limit", "total time limit, excluding time spent only in local queues and including waits before provider retries"],
+    ["grading_wall_time_limit_reached", "total time limit", "total time limit, measured from the start of execution, including waits, retries and saving"],
   ])("renders %s with retained results and recovery actions", (code, title, timing) => {
     taskStatus = "error";
     vi.mocked(useTaskProgress).mockReturnValue({

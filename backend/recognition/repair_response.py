@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+
 import re
 from typing import Annotated, Literal
 
 from pydantic import Field, ValidationError, model_validator
 
 from backend.domain.errors import RecognitionError
+from backend.llm.output_text import storable_text
 from backend.recognition.models import (
     Code, EvidenceModel, NormalizedRegionV1, Purpose, RecognitionCandidateV1,
 )
@@ -94,8 +96,8 @@ class _Response(EvidenceModel):
 
     @model_validator(mode="after")
     def valid_encoding(self):
-        self.text.encode("utf-8")
-        self.source_evidence.encode("utf-8")
+        if self.text != storable_text(self.text) or self.source_evidence != storable_text(self.source_evidence):
+            raise ValueError("Invalid source evidence encoding")
         return self
 
 

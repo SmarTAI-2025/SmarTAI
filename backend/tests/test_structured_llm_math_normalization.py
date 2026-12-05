@@ -164,3 +164,19 @@ def test_bare_multiline_environment_remains_one_complete_math_block():
     assert format_math_and_quotes("$$\n" + environment + "\n$$") == "$$\n" + environment + "\n$$"
     assert format_math_and_quotes("```tex\n" + environment + "\n```") == "```tex\n" + environment + "\n```"
     assert format_math_and_quotes(r"\begin{align*}") == r"\begin{align*}"
+
+
+def test_provider_and_decoded_model_text_are_storable_without_rewriting_literal_escapes():
+    import json
+    from pydantic import BaseModel
+    from backend.llm.providers import LLMResponse
+    from backend.tools.structured_llm import extract_and_parse_json
+
+    class Output(BaseModel):
+        source_excerpt: str
+
+    expected = "式子 α🙂\n" + r"\u0000" + " \ufffd \ufffd"
+    assert LLMResponse("a\x00b", "p", "m", 0).content == "a\ufffdb"
+    encoded = json.dumps({"source_excerpt": "式子 α🙂\n" + r"\u0000" + " \x00 \ud800"})
+    for strict in (False, True):
+        assert extract_and_parse_json(encoded, Output, require_complete=strict).source_excerpt == expected

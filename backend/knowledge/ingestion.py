@@ -165,6 +165,9 @@ class KnowledgeIngestionWorker:
             clock = job.configuration[CHECKPOINT_KEY]
             async with processing_budget(job.id, kind="knowledge_ingestion",
                     started_at=clock["started_at"], deadline_at=clock["deadline_at"], active_seconds=clock.get("active_seconds")) as budget:
+                from backend.services.workflow_deadlines import MAX_EXECUTION_ATTEMPTS
+                if job.configuration.get("abandoned_claims", 0) >= MAX_EXECUTION_ATTEMPTS:
+                    raise RecognitionError("knowledge_ingestion_failed")
                 await run_owned_work(self._process_job(job, reporter))
         except asyncio.CancelledError:
             # Keep any before-submit marker. Resumption never assumes a cancelled
@@ -172,7 +175,7 @@ class KnowledgeIngestionWorker:
             if not lease_lost or owner.cancelling() > 1:
                 raise
             owner.uncancel()  # Losing one job must not stop the shared worker loop.
-        except (DomainError, ValueError, OSError, TimeoutError) as exc:
+        except Exception as exc:
             code = exc.code if isinstance(exc, DomainError) else "knowledge_ingestion_failed"
             try:
                 immutable = code in {"source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}
@@ -258,7 +261,23 @@ class KnowledgeIngestionWorker:
                     return True
         await run_in_threadpool(repo.release, job, **clock_sample())
 
+    async def _watch_deadlines(self):
+        while not self.stopped:
+            try:
+                await run_in_threadpool(repo.expire_overdue_ingestions)
+            except Exception as exc:
+                logger.warning("Knowledge deadline check failed; type=%s", type(exc).__name__)
+            await asyncio.sleep(2)
+
     async def run_forever(self):
+        watcher = asyncio.create_task(self._watch_deadlines())
+        try:
+            await self._run_batches()
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
+    async def _run_batches(self):
         while not self.stopped:
             try:
                 worked = await self.run_once()

@@ -44,6 +44,7 @@ from backend.llm.endpoint_policy import (
     normalize_provider_endpoint,
     provider_operation_url,
 )
+from backend.llm.output_text import storable_text
 from backend.llm.provider_catalog import effective_wire_protocol
 from backend.llm.image_capability import is_explicit_image_rejection, explicitly_rejects_images
 from backend.llm.request_timeouts import (
@@ -124,6 +125,10 @@ class LLMResponse:
     output_tokens: Optional[int] = None
     finish_reason: Optional[str] = None
     refusal_code: Optional[str] = None
+
+    def __post_init__(self):
+        if isinstance(self.content, str):
+            self.content = storable_text(self.content)
 
 
 @dataclass

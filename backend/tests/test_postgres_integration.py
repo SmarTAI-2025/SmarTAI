@@ -1683,3 +1683,108 @@ def test_shared_text_probe_start_order_is_atomic_on_postgres(pg_database):
         assert set_shared_text_evidence(owner, snapshot, status="verified", checked_at=123,
             reason=None) is (snapshot is latest)
     assert shared_text_evidence(owner, config).status == "verified"
+
+
+def test_workflow_deadline_interrupts_a_database_lock_wait(pg_database):
+    from sqlalchemy import text
+    from backend.domain.errors import DomainError
+    from backend.db.session import get_engine, session_scope
+    from backend.services.workflow_deadlines import guard_publication
+
+    with get_engine().begin() as holder:
+        holder.execute(text("SELECT pg_advisory_xact_lock(710731)"))
+        with pytest.raises(DomainError, match="grading_wall_time_limit_reached") as error:
+            with session_scope() as session:
+                session.execute(text("SET LOCAL statement_timeout = '5s'"))
+                guard_publication(session, {"deadline_at": time.time() + 0.2}, "grading")
+                session.execute(text("SELECT pg_advisory_xact_lock(710731)"))
+        assert error.value.__cause__.orig.sqlstate == "57014"
+    with session_scope() as session:
+        assert session.scalar(text("SELECT pg_try_advisory_xact_lock(710731)"))
+
+
+@pytest.mark.parametrize("kind", ["question_preparation", "grading"])
+@pytest.mark.parametrize("lock_target", ["job", "workflow"])
+def test_deadline_sweep_finishes_other_teacher_before_lock_release(pg_database, monkeypatch, kind, lock_target):
+    from sqlalchemy import select
+    from backend.config import settings
+    from backend.db import grading_repository as grades, workflow_repository as flows
+    from backend.db.models import GradingRunRecord
+    from backend.db.session import session_scope
+    from backend.services.grading_runs import poll_queued_runs
+    from backend.tests.test_task_execution_control import claim_workload, seed_queued_workload
+
+    monkeypatch.setattr(settings, "workload_max_in_flight", 2)
+    jobs = [seed_queued_workload(kind) for _ in range(2)]
+    is_grading = kind == "grading"
+    table = GradingRunRecord if is_grading else flows.WorkflowOperationRecord
+    now = time.time()
+    for owner, assignment, job in jobs:
+        flows.update_workflow(assignment, owner_id=owner, active_operation=kind, active_job_id=job)
+        claim_workload(kind, owner, job)
+        with session_scope() as session:
+            row = session.get(table, job)
+            if is_grading:
+                row.started_at, row.lease_expiry = now - 5500, now - 10
+            else:
+                row.lease_expires_at = now - 10
+                row.checkpoint = {"execution_deadline": {
+                    "attempt": row.attempt, "started_at": now - 2000, "deadline_at": now - 100}}
+
+    def sweep():
+        if is_grading:
+            grades.expire_overdue_runs()
+        else:
+            flows.expire_overdue_operations([kind])
+
+    def check(index, active):
+        owner, assignment, job = jobs[index]
+        with session_scope() as session:
+            row = session.get(table, job)
+            terminal = "failed" if is_grading else "error"
+            assert row.status == ("running" if active else terminal)
+            if not active:
+                assert (row.error_message if is_grading else row.error_code) == kind + "_wall_time_limit_reached"
+        assert flows.get_workflow(assignment, owner_id=owner).active_job_id == (job if active else None)
+
+    _, locked_assignment, locked_job = jobs[0]
+    waiting_owner, _, waiting_job = seed_queued_workload("submission_recognition")
+    with ThreadPoolExecutor(1) as executor:
+        with session_scope() as holder:
+            key = table.id if lock_target == "job" else flows.AssignmentWorkflowRecord.assignment_id
+            holder.execute(select(key).where(key == (locked_job if lock_target == "job" else locked_assignment))
+                           .with_for_update()).scalar_one()
+            executor.submit(sweep).result(timeout=5)
+            check(0, active=True)
+            check(1, active=False)
+            claimable = poll_queued_runs() if is_grading else [row.id for row in flows.list_claimable_operations([kind])]
+            assert locked_job not in claimable
+            claim = executor.submit(claim_workload, "submission_recognition", waiting_owner, waiting_job)
+            assert claim.result(timeout=5).status == "running"
+    sweep()
+    check(0, active=False)
+
+
+def test_knowledge_deadline_sweep_defers_locked_owner_only(pg_database):
+    from sqlalchemy import select
+    from backend.db import knowledge_ingestion_repository as repo
+    from backend.db.models import KnowledgeIngestionRecord, UserRecord
+    from backend.db.session import session_scope
+    from backend.tests.test_knowledge_ingestion import queued
+
+    jobs = [queued(), queued()]
+    for _, _, job_id in jobs:
+        repo.claim_next(job_id=job_id)
+        with session_scope() as session:
+            job = session.get(KnowledgeIngestionRecord, job_id)
+            clock = {"started_at": time.time() - 1900, "deadline_at": time.time() - 100}
+            job.configuration = {**job.configuration, "execution_deadline": clock}
+    with ThreadPoolExecutor(1) as executor:
+        with session_scope() as holder:
+            holder.execute(select(UserRecord.id).where(UserRecord.id == jobs[0][0]).with_for_update()).scalar_one()
+            executor.submit(repo.expire_overdue_ingestions).result(timeout=5)
+            with session_scope() as session:
+                assert session.get(KnowledgeIngestionRecord, jobs[0][2]).status == "processing"
+                assert session.get(KnowledgeIngestionRecord, jobs[1][2]).status == "paused"
+    repo.expire_overdue_ingestions()
+    assert repo.manifest(jobs[0][1], jobs[0][0])["summary"]["error_code"] == "knowledge_wall_time_limit_reached"

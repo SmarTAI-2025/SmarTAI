@@ -7,12 +7,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+
 import re
 from typing import Annotated, Literal
 
 from pydantic import Field, ValidationError, model_validator
 
 from backend.domain.errors import RecognitionError
+from backend.llm.output_text import storable_text
 from backend.recognition.models import Code, EvidenceModel, RecognitionCandidateV1
 
 MAX_RESPONSE_BYTES = 32 * 1024
@@ -53,7 +55,8 @@ class ScanTargetLocationV1(EvidenceModel):
             raise ValueError("a page candidate requires visible clue text")
         if self.status == "not_visible" and self.pages:
             raise ValueError("not-visible responses cannot select pages")
-        self.evidence.encode("utf-8")
+        if self.evidence != storable_text(self.evidence):
+            raise ValueError("Invalid source evidence encoding")
         return self
 
 

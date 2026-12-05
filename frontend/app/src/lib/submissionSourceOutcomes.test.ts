@@ -91,7 +91,7 @@ describe("submission source reason copy", () => {
     {
       code: "question_preparation_wall_time_limit_reached",
       title: ["本次题目处理已达到总时限", "This question preparation run reached its total time limit"],
-      duration: ["总时限，纯本机排队不计时，等待服务商重试计入", "total time limit, excluding time spent only in local queues and including waits before provider retries"],
+      duration: ["总时限，从开始执行起，包含等待、重试及保存时间", "total time limit, measured from the start of execution, including waits, retries and saving"],
       saved: ["已保存的题干、参考答案和评分标准会保留", "Saved question text, reference answers, and rubrics are retained"],
       nextStep: ["可重试未完成部分，或人工核对并补齐。", "Retry unfinished work, or review and complete it manually."],
     },
@@ -105,7 +105,7 @@ describe("submission source reason copy", () => {
     {
       code: "grading_wall_time_limit_reached",
       title: ["本次批改已达到总时限", "This grading run reached its total time limit"],
-      duration: ["总时限，纯本机排队不计时，等待服务商重试计入", "total time limit, excluding time spent only in local queues and including waits before provider retries"],
+      duration: ["总时限，从开始执行起，包含等待、重试及保存时间", "total time limit, measured from the start of execution, including waits, retries and saving"],
       saved: ["已保存的批改结果会保留", "Saved grading results are retained"],
       nextStep: ["可重试失败项，或人工核对并补齐分数。", "Retry failed items, or review and complete the scores manually."],
     },
@@ -135,10 +135,10 @@ describe("submission source reason copy", () => {
     expect(JSON.stringify(copy)).not.toMatch(/管理员|administrator/);
   });
 
-  it.each(["zh-CN", "en-US"] as const)("explains the total deadline excluding time spent only in local queues and including waits before provider retries (%s)", locale => {
+  it.each(["zh-CN", "en-US"] as const)("explains the total deadline measured from the start of execution, including waits, retries and saving (%s)", locale => {
     const item = source({ reason_code: "submission_wall_time_limit_reached" });
     const copy = getSubmissionSourceReasonCopy(item, locale);
-    expect(copy.description).toContain(locale === "zh-CN" ? "总时限，纯本机排队不计时，等待服务商重试计入" : "total time limit, excluding time spent only in local queues and including waits before provider retries");
+    expect(copy.description).toContain(locale === "zh-CN" ? "总时限，从开始执行起，包含等待、重试及保存时间" : "total time limit, measured from the start of execution, including waits, retries and saving");
     expect(copy.description).toContain(locale === "zh-CN" ? "结构化作答已保留" : "structured answers are retained");
     expect(copy.nextStep).toContain(locale === "zh-CN" ? "重试失败项" : "Retry failed files");
     expect(copy.nextStep).toContain(locale === "zh-CN" ? "人工继续处理" : "continue manually");
