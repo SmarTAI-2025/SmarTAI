@@ -223,7 +223,9 @@ async def test_manual_retry_really_requests_only_failed_material_and_keeps_saved
         read_source=pipeline.read_source)
     await retry.run()
     final, rows = persisted(owner, next_operation)
-    assert next_operation.attempt == 2 and len(provider.calls) == 3 and len(retry_provider.calls) == 2
+    assert next_operation.operation_id != operation.operation_id
+    assert next_operation.payload["manual_retry_origin"] == operation.operation_id
+    assert next_operation.attempt == 1 and len(provider.calls) == 3 and len(retry_provider.calls) == 2
     request = json.loads(retry_provider.calls[0][1].content.split("\n", 1)[1])
     assert {t["target"] for t in request["requested_targets"]} == {"solution_code", "test_cases"}
     assert len(rows["q1"]["test_cases"]) == 10 and not final.checkpoint["incremental_errors"]

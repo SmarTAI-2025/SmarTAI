@@ -97,6 +97,16 @@ it.each(["complete", "complete_with_warning"])("does not expand a successfully p
   expect(models.listStageProviders).not.toHaveBeenCalled();
 });
 
+it("offers coverage details for an unsupported Word file without offering a retry", async () => {
+  const summary = { id: "run", status: "failed", error_code: "source_docx_incomplete", failed_pages: 1 };
+  api.getJSON.mockResolvedValue({ summary, pages: [], next_offset: null });
+  render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
+  await userEvent.click(screen.getByText("处理未完成"));
+  await waitFor(() => expect(api.getJSON).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: "重试缺页" })).not.toBeInTheDocument();
+  expect(models.listStageProviders).not.toHaveBeenCalled();
+});
+
 it("keeps a failed page visible when the model list is unavailable", async () => {
   const summary = { id: "run", status: "failed", failed_pages: 1 };
   api.getJSON.mockResolvedValue({ summary, pages: [{ page_number: 1, state: "failed" }], next_offset: null });

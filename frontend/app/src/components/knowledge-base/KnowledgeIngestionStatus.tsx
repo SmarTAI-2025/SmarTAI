@@ -16,6 +16,10 @@ interface Coverage {
   next_offset: number | null;
 }
 
+const reuploadRequired = new Set([
+  "source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large",
+]);
+
 function pageStateLabel(state: string, zh: boolean) {
   const labels: Record<string, [string, string]> = {
     unprocessed: ["待处理", "Pending"], processing: ["处理中", "Processing"],
@@ -46,7 +50,8 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const summary = coverage?.summary ?? ingestion;
   const active = ["queued", "processing"].includes(summary?.status ?? "");
   const paused = ["paused", "cancelled"].includes(summary?.status ?? "");
-  const canRetry = !active && (!!summary?.failed_pages || paused || summary?.status === "failed");
+  const canRetry = !active && !reuploadRequired.has(summary?.error_code ?? "")
+    && (!!summary?.failed_pages || paused || summary?.status === "failed");
   useEffect(() => {
     if (frontier || !expanded || !canRetry) return;
     let cancelled = false;

@@ -78,7 +78,8 @@ def queue_document(document_id, owner_id, configuration, *, new_version=False, r
             if existing and existing.configuration.get("retry_from_ingestion_id") == expected_ingestion_id:
                 return existing.id
             raise VersionConflict("The document ingestion changed before retry.", code="stale_revision")
-        if existing and new_version and not retry_failed_only and existing.error_code in {"source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}:
+        if existing and new_version and existing.error_code in {
+                "source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}:
             raise RecognitionError(existing.error_code)
         if existing and (not new_version or existing.status in {"queued", "processing"}):
             return existing.id
