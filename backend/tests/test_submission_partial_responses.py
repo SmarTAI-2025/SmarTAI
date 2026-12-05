@@ -202,6 +202,7 @@ async def test_explicit_retry_repairs_only_invalid_fields_and_keeps_original_ide
         calls.append([q["q_id"] for q in _questions(messages)])
         if repair:
             assert calls[-1] == ["q2"]
+            assert "Keep second answer" not in messages[-1].content
             return _response([_answer("q2", "Unwanted rewrite")], stu_id="S2", stu_name="Wrong identity")
         broken = _answer("q2", "Keep second answer")
         broken["type"] = {"invalid": True}
@@ -406,7 +407,7 @@ def test_model_review_of_discarded_rewrite_does_not_contaminate_saved_answer():
 
 
 @pytest.mark.asyncio
-async def test_model_review_survives_unit_aggregation_and_explicit_format_retry(monkeypatch):
+async def test_successful_explicit_retry_supersedes_previous_matching_review(monkeypatch):
     owner, task = _setup()
     retry = False
     calls = []
@@ -433,20 +434,16 @@ async def test_model_review_survives_unit_aggregation_and_explicit_format_retry(
         background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
     await task_facade.run_durable_submission_recognition(_claim(owner, queued_retry['job_id']))
     after = task_facade.get_task(task_id=task, owner_id=owner)
-    # Explicit retry still reports the unresolved source for manual handling.
-    assert after['status'] == 'error'
-    await continue_manually(task_id=task, owner_id=owner, job_id=queued_retry['job_id'],
-                            expected_revision=after['workflow_revision'])
-    after = task_facade.get_task(task_id=task, owner_id=owner)
+    assert after['status'] == 'submissions_ready'
     answers = {answer['q_id']: answer for answer in after['student_data']['S1']['stu_ans']}
     assert calls.count(['q1']) == 1 and calls.count(['q2']) == 4
     assert answers['q1']['content'] == 'Preserved work for q1' and not answers['q1']['flag']
     assert answers['q2']['content'] == 'Preserved work for q2' and answers['q2']['type'] == '概念题'
-    assert 'recognition_matching_advisory' in answers['q2']['flag']
+    assert 'recognition_matching_advisory' not in answers['q2']['flag']
     assert not any(flag.startswith('recognition_invalid_fields:') for flag in answers['q2']['flag'])
     readiness = task_facade.grading_readiness(task_id=task, owner_id=owner)
     assert 'submission_recognition_blocked' not in readiness['blocking_issues']
-    assert 'submission_recognition_needs_review' in readiness['warnings']
+    assert 'submission_recognition_needs_review' not in readiness['warnings']
 
 
 @pytest.mark.asyncio
@@ -538,9 +535,9 @@ async def test_interrupted_units_keep_review_provenance_through_retry(monkeypatc
     assert not any(flag.startswith('recognition_invalid_fields:') for flag in answers['q2']['flag'])
     readiness = task_facade.grading_readiness(task_id=task, owner_id=owner)
     expected_review = model_review is True
-    assert ('recognition_matching_advisory' in answers['q2']['flag']) is expected_review
+    assert 'recognition_matching_advisory' not in answers['q2']['flag']
     assert 'submission_recognition_blocked' not in readiness['blocking_issues']
-    assert ('submission_recognition_needs_review' in readiness['warnings']) is expected_review
+    assert 'submission_recognition_needs_review' not in readiness['warnings']
     assert restored['recognition']['model_review_question_ids'] == (['q2'] if expected_review else [])
 
 

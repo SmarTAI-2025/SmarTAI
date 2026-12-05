@@ -17,7 +17,7 @@ from backend.db.models import (KnowledgeChunkRecord, KnowledgeDocumentRecord, Kn
                                KnowledgeIngestionRecord, KnowledgePageRecord, KnowledgeStorageRecord,
                                StoredFileRecord)
 from backend.db.session import DeadlineLockBusy, deadline_sweep_session, session_scope
-from backend.domain.errors import LeaseLost, NotFound, RecognitionError, InvalidTransition
+from backend.domain.errors import LeaseLost, NotFound, RecognitionError, InvalidTransition, VersionConflict
 from backend.rag.chunker import chunk_spans
 
 TERMINAL_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed", "failed"}
@@ -69,18 +69,25 @@ def _job(session, job_id, owner_id, token=None):
 
 
 def queue_document(document_id, owner_id, configuration, *, new_version=False, resubmit_uncertain=False,
-                   retry_failed_only=False):
+                   retry_failed_only=False, expected_ingestion_id=None):
     with session_scope() as session:
         doc = live_document(session, document_id, owner_id, lock=True)
         existing = session.scalar(select(KnowledgeIngestionRecord).where(
             KnowledgeIngestionRecord.document_id == document_id).order_by(KnowledgeIngestionRecord.created_at.desc()))
-        if existing and new_version and existing.error_code in {"source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}:
+        if expected_ingestion_id is not None and (existing is None or existing.id != expected_ingestion_id):
+            if existing and existing.configuration.get("retry_from_ingestion_id") == expected_ingestion_id:
+                return existing.id
+            raise VersionConflict("The document ingestion changed before retry.", code="stale_revision")
+        if existing and new_version and existing.error_code in {
+                "source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}:
             raise RecognitionError(existing.error_code)
         if existing and (not new_version or existing.status in {"queued", "processing"}):
             return existing.id
         job_id = create_ingestion_in_session(session, doc, dict(configuration,
             resubmit_uncertain=bool(new_version and resubmit_uncertain),
-            retry_failed_only=retry_failed_only))
+            retry_failed_only=retry_failed_only,
+            **({"retry_from_ingestion_id": expected_ingestion_id} if expected_ingestion_id else {}),
+            manual_gap_retry=bool(new_version and retry_failed_only and resubmit_uncertain)))
         if retry_failed_only and existing and existing.total_pages:
             _seed_gap_retry(session, session.get(KnowledgeIngestionRecord, job_id), existing)
         return job_id
@@ -102,12 +109,20 @@ def _seed_gap_retry(session, row, previous):
         KnowledgeChunkRecord.document_id == row.document_id, KnowledgeChunkRecord.content_version == previous.id))}
     total_chars = session.scalar(select(func.coalesce(func.sum(func.length(KnowledgeChunkRecord.content)), 0))
         .where(KnowledgeChunkRecord.document_id == row.document_id))
+    manual = row.configuration.get("manual_gap_retry")
     for old in session.scalars(select(KnowledgePageRecord).where(KnowledgePageRecord.ingestion_id == previous.id)
                               .order_by(KnowledgePageRecord.page_number)):
         page = KnowledgePageRecord(id=_id("kp_"), ingestion_id=row.id, page_number=old.page_number)
         session.add(page)
-        uncertain = old.evidence.get("error_code") == "provider_submit_uncertain" or any(
+        error = old.evidence.get("error_code")
+        uncertain = error == "provider_submit_uncertain" or any(
             call.get("state") == "pending" for call in (old.operation.get("checkpoint") or {}).get("calls", []))
+        start, count = old.evidence.get("chunk_start", 0), old.evidence.get("chunk_count", 0)
+        indices = range(start, start + count)
+        # Provisional text can be searchable even when its read failed. A
+        # missing published chunk also leaves this page unverified.
+        if manual and (error or any(index not in chunks for index in indices)):
+            continue
         if uncertain and row.configuration.get("resubmit_uncertain"):
             continue
         if old.state not in GOOD_PAGES and not uncertain:
@@ -117,8 +132,7 @@ def _seed_gap_retry(session, row, previous):
             current_usage=dict(initial_calls=0, input_tokens=0, output_tokens=0, usage_complete=True))
         if uncertain:
             page.evidence["error_code"] = "provider_submit_uncertain"
-        start, count = old.evidence.get("chunk_start", 0), old.evidence.get("chunk_count", 0)
-        for index in range(start, start + count):
+        for index in indices:
             chunk = chunks.get(index)
             if chunk is None:
                 raise RecognitionError("recognition_artifact_invalid")

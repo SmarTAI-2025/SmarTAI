@@ -678,7 +678,7 @@ class RestoredPreparationUnits:
     inflight: set[str]
 
 
-def read_incremental_preparation_units(*, checkpoint, artifact_refs, **context) -> RestoredPreparationUnits:
+def read_incremental_preparation_units(*, checkpoint, artifact_refs, skip_unreadable=False, **context) -> RestoredPreparationUnits:
     """Read the bounded manifest, including one interrupted planned object write."""
     from concurrent.futures import ThreadPoolExecutor
     refs = dict(checkpoint.get("incremental_unit_artifacts") or {})
@@ -691,25 +691,40 @@ def read_incremental_preparation_units(*, checkpoint, artifact_refs, **context) 
         attempt = attempts.get(file_id, context["attempt"])
         if file_id not in artifact_refs or type(attempt) is not int or not 1 <= attempt <= context["attempt"]:
             raise _artifact_error()
-        saved = read_base_preparation_artifact(file_id, stage=QUESTIONS_EXTRACTED_STAGE,
-            **{**context, "attempt": attempt})
-        if saved is None:
-            raise _artifact_error()
-        return key, saved.payload.problem_data
+        try:
+            saved = read_base_preparation_artifact(file_id, stage=QUESTIONS_EXTRACTED_STAGE,
+                **{**context, "attempt": attempt})
+            if saved is None:
+                raise _artifact_error()
+            return key, saved.payload.problem_data
+        except ValidationError:
+            if not skip_unreadable:
+                raise
+            return key, None
     # Bounded independent reads avoid serial object-store round trips during
-    # restart or recovery of an interrupted write. Identity checks remain local
-    # to each immutable unit, and any invalid unit still rejects the projection.
+    # restart or recovery of an interrupted write. A new manual attempt can
+    # regenerate unreadable artifacts while continuing to validate ownership.
     if refs:
         with ThreadPoolExecutor(max_workers=min(8, len(refs))) as readers:
-            units.update(readers.map(read_unit, refs.items()))
+            for key, rows in readers.map(read_unit, list(refs.items())):
+                if rows is None:
+                    refs.pop(key)
+                else:
+                    units[key] = rows
     for key, plan in (checkpoint.get("incremental_saving_units") or {}).items():
         attempt = plan.get("attempt")
         if type(attempt) is not int or not 1 <= attempt <= context["attempt"]:
             raise _artifact_error()
         bound = {**context, "attempt": attempt}
-        stored = find_base_preparation_snapshot(digest=plan.get("digest"), **bound)
+        try:
+            stored = find_base_preparation_snapshot(digest=plan.get("digest"), **bound)
+            if stored is not None:
+                saved = read_base_preparation_artifact(stored.id, stage=QUESTIONS_EXTRACTED_STAGE, **bound)
+        except ValidationError:
+            if not skip_unreadable:
+                raise
+            continue
         if stored is not None:
-            saved = read_base_preparation_artifact(stored.id, stage=QUESTIONS_EXTRACTED_STAGE, **bound)
             units[key], refs[key], attempts[stored.id] = saved.payload.problem_data, stored.id, attempt
             outcome = plan.get("outcome")
             if outcome == "complete":

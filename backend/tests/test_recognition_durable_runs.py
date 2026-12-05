@@ -462,6 +462,58 @@ async def test_question_material_read_recovers_confirmed_truncation_once_and_pre
 
 
 @pytest.mark.asyncio
+async def test_manual_retry_recovers_truncation_from_this_attempt_only(tmp_path):
+    from backend.services.question_source_batches import read_with_truncation_recovery
+
+    service, req, data, engine = runner(tmp_path, pdf=True, pages=2)
+    req = req.model_copy(update={"scope": "pages", "pages": [1, 2]})
+    async def read(unit):
+        engine.reads.append(unit)
+        clipped = unit.page_number == 2 and unit.max_output_tokens == 8192
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=10,
+            status="empty" if clipped else "ok", text="" if clipped else f"Q{unit.page_number}. x = -2",
+            output_tokens=8188 if clipped else 2, finish_reason="length" if clipped else "stop")
+
+    engine.recognize = read
+    options = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id)
+    before = await run(service, req, data, engine)
+    assert before.assembly.document.coverage.failed_pages == [2]
+    engine.reads.clear()
+    retry_options = dict(options, retry_key="manual-attempt", fresh_failed_retry=True)
+    retried = await read_with_truncation_recovery(service, req, data, **retry_options)
+    assert retried.status == "completed"
+    assert [(unit.page_number, unit.max_output_tokens) for unit in engine.reads] == [(2, 8192), (2, 16384)]
+    assert retried.assembly.document.coverage.processed_pages == [1, 2]
+    replay = await read_with_truncation_recovery(service, req, data, **retry_options)
+    assert replay.operation_id == retried.operation_id and replay.current_usage.total_calls == 0
+    assert len(engine.reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_manual_retry_reads_again_with_unreadable_historical_checkpoint(tmp_path):
+    from backend.db.session import session_scope
+    from backend.recognition.cache_identity import final_cache_identity
+
+    service, req, data, engine = runner(tmp_path, pdf=True, pages=2, initial=["First answer", "Second answer"])
+    req = req.model_copy(update={"scope": "pages", "pages": [1, 2]})
+    options = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id)
+    identity = final_cache_identity(req, capabilities=engine.capabilities,
+                                    prompt_version=options["prompt_version"], workflow_version=2)
+    historical, _ = service.repository.create_operation(
+        assignment_id=req.source.business_id, owner_id=req.source.owner_id, operation_type=OPERATION_TYPE,
+        input_hash=identity.key, retry_existing=False,
+    )
+    with session_scope() as session:
+        row = session.get(workflow_repository.WorkflowOperationRecord, historical.id)
+        row.status = "needs_review"
+        row.checkpoint = {"calls": "unreadable"}
+    retried = await service.run(req, data, **options, retry_key="manual-attempt", fresh_failed_retry=True)
+    assert retried.status == "completed"
+    assert retried.operation_id != historical.id
+    assert [unit.page_number for unit in engine.reads] == [1, 2]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("total_budget,expected_calls", [(32768, 4), (24576, 2)])
 async def test_two_truncated_regions_fit_recovery_without_raising_total(tmp_path, monkeypatch, total_budget, expected_calls):
     import io

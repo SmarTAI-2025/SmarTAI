@@ -422,7 +422,8 @@ def _install_incremental_preparer(
     async def finish(self, key, rows=None, error=None, **kwargs):
         nonlocal stopped
         await _REAL_INCREMENTAL_FINISH(self, key, rows, error, **kwargs)
-        if key.startswith("generation:") and error is None and identities.get(key.split(":", 1)[1]) == cancel_after_question:
+        if (cancel_after_question is not None and key.startswith("generation:") and error is None
+                and identities.get(key.split(":", 1)[1]) == cancel_after_question):
             stopped = True
             raise asyncio.CancelledError
 
@@ -1188,7 +1189,7 @@ def test_maximum_incremental_question_checkpoint_fits_bounded_contract():
 
 @pytest.mark.parametrize("requested_provider_id", [None, "test-provider"])
 @pytest.mark.asyncio
-async def test_safe_retry_inherits_frozen_provider_and_reuses_operation_id(
+async def test_safe_retry_inherits_frozen_provider_and_gets_a_new_operation_id(
     requested_provider_id,
 ):
     owner_id, task_id = _seed_task()
@@ -1229,13 +1230,15 @@ async def test_safe_retry_inherits_frozen_provider_and_reuses_operation_id(
     )
 
     persisted = workflow_repository.get_operation(
-        first.operation_id,
+        retried["job_id"],
         owner_id=owner_id,
     )
     assert retried["status"] == "started"
-    assert retried["job_id"] == first.operation_id
+    assert retried["job_id"] != first.operation_id
+    assert persisted.payload["manual_retry_origin"] == first.operation_id
     assert retried["recognition_provider_id"] == "test-provider"
-    assert persisted.attempt == first.attempt + 1
+    assert persisted.attempt == 1
+    assert workflow_repository.get_operation(first.operation_id, owner_id=owner_id).error_code == "provider_rate_limited"
     assert persisted.status == "pending"
     assert persisted.payload["requested_workflow_revision"] == 0
     assert persisted.payload["base_workflow_revision"] == 1
@@ -1457,15 +1460,13 @@ async def test_safe_retry_reuses_four_successful_questions_and_calls_only_q5(
         current=SimpleNamespace(id=owner_id),
         registry=_RecoveryRegistry(),
     )
-    pending = workflow_repository.get_operation(failed.id, owner_id=owner_id)
+    pending = workflow_repository.get_operation(retried["job_id"], owner_id=owner_id)
     assert retried["status"] == "started"
-    assert pending.attempt == failed.attempt + 1
-    assert _completed_questions(pending) == [
-        "q1", "q2", "q3", "q4",
-    ]
-    assert pending.checkpoint.get("incremental_inflight_units") == []
-    assert pending.checkpoint["retry_frozen_contract"]["from_attempt"] == 1
-    assert set(pending.checkpoint["artifact_attempts"].values()) == {1}
+    assert pending.id != failed.id and pending.attempt == 1
+    assert pending.payload["manual_retry_origin"] == failed.id
+    assert _completed_questions(pending) == []
+    assert not pending.checkpoint.get("incremental_inflight_units")
+    assert not pending.checkpoint.get("incremental_errors")
 
     _install_incremental_preparer(monkeypatch,
             provider_calls,
@@ -1478,7 +1479,8 @@ async def test_safe_retry_reuses_four_successful_questions_and_calls_only_q5(
 
     completed = workflow_repository.get_operation(pending.id, owner_id=owner_id)
     assert completed.status == "done"
-    assert completed.attempt == 2
+    assert completed.attempt == 1
+    assert completed.checkpoint["retry_origin_copied"] == failed.id
     assert _completed_questions(completed) == [
         "q1", "q2", "q3", "q4", "q5",
     ]
@@ -1488,13 +1490,12 @@ async def test_safe_retry_reuses_four_successful_questions_and_calls_only_q5(
         "q5",
     ]
     artifact_attempts = completed.checkpoint["artifact_attempts"]
-    inherited_question_ids = _generated_artifacts(failed)
-    assert {
-        artifact_attempts[artifact_id]
-        for fields in inherited_question_ids.values() for artifact_id in fields.values()
-    } == {1}
-    assert {artifact_attempts[file_id] for file_id in _generated_artifacts(completed)["q5"].values()} == {2}
-    assert artifact_attempts[completed.checkpoint["questions_extracted_artifact_id"]] == 2
+    previous_ids = _generated_artifacts(failed)
+    current_ids = _generated_artifacts(completed)
+    for q_id, fields in previous_ids.items():
+        assert set(current_ids[q_id]) >= set(fields)
+        assert all(fields[name] != current_ids[q_id][name] for name in fields)
+    assert set(artifact_attempts.values()) == {1}
 
 
 @pytest.mark.asyncio
@@ -1540,14 +1541,15 @@ async def test_switching_back_to_prior_model_only_retries_latest_failed_question
             assert _completed_questions(completed) == ["q1", "q2", "q3"]
             return
         resumed = await retry(failed_before_copy, "replacement-byok")
-        assert resumed["job_id"] == switched["job_id"]
+        assert resumed["job_id"] != failed_before_copy.id
+        switched = resumed
     second = await finish(switched["job_id"], ["q3"])
     assert _completed_questions(second) == ["q1", "q2"]
     assert generation_routes == [("q2", "replacement-byok"), ("q3", "replacement-byok")]
 
     generation_routes.clear()
     resumed = await retry(second, "replacement-byok")
-    assert resumed["job_id"] == second.id
+    assert resumed["job_id"] != second.id
     second = await finish(resumed["job_id"], ["q3"])
     assert _completed_questions(second) == ["q1", "q2"]
     assert generation_routes == [("q3", "replacement-byok")]
@@ -1590,7 +1592,7 @@ async def test_multiple_safe_retries_keep_mixed_attempt_artifact_lineage(
         response["job_id"], owner_id=owner_id
     )
     workflow = workflow_repository.get_workflow(task_id, owner_id=owner_id)
-    await task_preparation.retry_question_preparation(
+    retried = await task_preparation.retry_question_preparation(
         task_id=task_id,
         job_id=attempt_one.id,
         request=task_preparation.RetryQuestionPreparationRequest(
@@ -1608,13 +1610,14 @@ async def test_multiple_safe_retries_keep_mixed_attempt_artifact_lineage(
             record_base_provider_calls=True,
         )
     await task_preparation.run_durable_question_preparation(
-        _claim(owner_id, attempt_one.id, "worker-attempt-two")
+        _claim(owner_id, retried["job_id"], "worker-attempt-two")
     )
     attempt_two = workflow_repository.get_operation(
-        attempt_one.id, owner_id=owner_id
+        retried["job_id"], owner_id=owner_id
     )
     assert attempt_two.status == "error"
-    assert attempt_two.attempt == 2
+    assert attempt_two.attempt == 1
+    assert attempt_two.checkpoint["retry_origin_copied"] == attempt_one.id
     assert _completed_questions(attempt_two) == [
         "q1", "q2", "q3", "q4",
     ]
@@ -1623,10 +1626,10 @@ async def test_multiple_safe_retries_keep_mixed_attempt_artifact_lineage(
     assert {
         q_id: {attempts_after_two[file_id] for file_id in fields.values()}
         for q_id, fields in question_artifacts_after_two.items()
-    } == {"q1": {1}, "q2": {1}, "q3": {2}, "q4": {1}}
+    } == {"q1": {1}, "q2": {1}, "q3": {1}, "q4": {1}}
 
     workflow = workflow_repository.get_workflow(task_id, owner_id=owner_id)
-    await task_preparation.retry_question_preparation(
+    retried = await task_preparation.retry_question_preparation(
         task_id=task_id,
         job_id=attempt_two.id,
         request=task_preparation.RetryQuestionPreparationRequest(
@@ -1642,12 +1645,13 @@ async def test_multiple_safe_retries_keep_mixed_attempt_artifact_lineage(
             record_base_provider_calls=True,
         )
     await task_preparation.run_durable_question_preparation(
-        _claim(owner_id, attempt_two.id, "worker-attempt-three")
+        _claim(owner_id, retried["job_id"], "worker-attempt-three")
     )
 
-    completed = workflow_repository.get_operation(attempt_two.id, owner_id=owner_id)
+    completed = workflow_repository.get_operation(retried["job_id"], owner_id=owner_id)
     assert completed.status == "done"
-    assert completed.attempt == 3
+    assert completed.attempt == 1
+    assert completed.checkpoint["retry_origin_copied"] == attempt_two.id
     assert provider_calls == [
         "questions_extracted",
         "q1", "q2", "q3", "q4", "q5",
@@ -1659,12 +1663,13 @@ async def test_multiple_safe_retries_keep_mixed_attempt_artifact_lineage(
     assert {
         q_id: {final_attempts[file_id] for file_id in fields.values()}
         for q_id, fields in final_question_artifacts.items()
-    } == {"q1": {1}, "q2": {1}, "q3": {2}, "q4": {1}, "q5": {3}}
+    } == {"q1": {1}, "q2": {1}, "q3": {1}, "q4": {1}, "q5": {1}}
 
 
+@pytest.mark.parametrize("interrupted_write", [False, True])
 @pytest.mark.asyncio
-async def test_safe_retry_rejects_corrupt_inherited_question_artifact(
-    monkeypatch,
+async def test_safe_retry_regenerates_corrupt_field_and_preserves_verified_answer(
+    monkeypatch, interrupted_write,
 ):
     owner_id, task_id = _seed_task()
     _source, response, _background = await _queue_question_preparation(
@@ -1691,10 +1696,23 @@ async def test_safe_retry_rejects_corrupt_inherited_question_artifact(
         file_id=q1_artifact_id,
         owner_id=owner_id,
     )
+    if interrupted_write:
+        with session_scope() as session:
+            row = session.get(workflow_repository.WorkflowOperationRecord, failed.id)
+            checkpoint = dict(row.checkpoint)
+            units = dict(checkpoint["incremental_unit_artifacts"])
+            key = next(key for key, file_id in units.items() if file_id == q1_artifact_id)
+            del units[key]
+            checkpoint["incremental_unit_artifacts"] = units
+            checkpoint["incremental_saving_units"] = {
+                key: {"attempt": first.attempt, "digest": stored.original_name.rsplit("-", 1)[-1].removesuffix(".json"),
+                      "outcome": "complete"},
+            }
+            row.checkpoint = checkpoint
     get_storage().save(stored.storage_key, b"{}")
     workflow = workflow_repository.get_workflow(task_id, owner_id=owner_id)
 
-    await task_preparation.retry_question_preparation(
+    retried = await task_preparation.retry_question_preparation(
         task_id=task_id,
         job_id=failed.id,
         request=task_preparation.RetryQuestionPreparationRequest(
@@ -1704,17 +1722,17 @@ async def test_safe_retry_rejects_corrupt_inherited_question_artifact(
         current=SimpleNamespace(id=owner_id),
         registry=_RecoveryRegistry(),
     )
-    pending = workflow_repository.get_operation(failed.id, owner_id=owner_id)
+    pending = workflow_repository.get_operation(retried["job_id"], owner_id=owner_id)
     calls_before_retry_worker = list(provider_calls)
     _install_incremental_preparer(monkeypatch, provider_calls, question_count=2)
     await task_preparation.run_durable_question_preparation(
         _claim(owner_id, pending.id, "worker-corrupt-second")
     )
 
-    rejected = workflow_repository.get_operation(pending.id, owner_id=owner_id)
-    assert rejected.status == "error"
-    assert rejected.error_code == "question_preparation_artifact_invalid"
-    assert provider_calls == calls_before_retry_worker
+    completed = workflow_repository.get_operation(pending.id, owner_id=owner_id)
+    assert completed.status == "done", completed.error_code
+    assert _completed_questions(completed) == ["q1", "q2"]
+    assert sorted(provider_calls[len(calls_before_retry_worker):]) == ["q1", "q2"]
 
 
 @pytest.mark.parametrize("tamper_mode", ["changed", "missing"])
@@ -1738,7 +1756,7 @@ async def test_safe_retry_rejects_tampered_frozen_lineage_before_provider(
         expected_lease_token=first.lease_token,
     )
     workflow = workflow_repository.get_workflow(task_id, owner_id=owner_id)
-    await task_preparation.retry_question_preparation(
+    retried = await task_preparation.retry_question_preparation(
         task_id=task_id,
         job_id=first.operation_id,
         request=task_preparation.RetryQuestionPreparationRequest(
@@ -1748,21 +1766,19 @@ async def test_safe_retry_rejects_tampered_frozen_lineage_before_provider(
         current=SimpleNamespace(id=owner_id),
         registry=_RecoveryRegistry(),
     )
-    pending = workflow_repository.get_operation(first.operation_id, owner_id=owner_id)
-    tampered_checkpoint = dict(pending.checkpoint)
+    pending = workflow_repository.get_operation(retried["job_id"], owner_id=owner_id)
+    tampered_payload = dict(pending.payload)
     if tamper_mode == "changed":
-        tampered_contract = dict(tampered_checkpoint["retry_frozen_contract"])
-        tampered_contract["provider_record_id"] = "other-provider"
-        tampered_checkpoint["retry_frozen_contract"] = tampered_contract
+        tampered_payload["retry_origin_id"] = "other-operation"
     else:
-        tampered_checkpoint.pop("retry_frozen_contract")
+        tampered_payload.pop("retry_origin_id")
     with session_scope() as session:
         session.execute(
             update(workflow_repository.WorkflowOperationRecord)
             .where(
                 workflow_repository.WorkflowOperationRecord.id == pending.id
             )
-            .values(checkpoint=tampered_checkpoint)
+            .values(payload=tampered_payload)
         )
 
     provider_called = False

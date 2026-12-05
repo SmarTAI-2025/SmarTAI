@@ -402,7 +402,8 @@ async def test_gap_retry_keeps_successful_pages_from_queue_through_worker(monkey
             repo.prepare_page(job, page.id, batch_extra_remaining=0)
             repo.finish_page(job, page.id, text="" if page.page_number == 1 else f"Original page {page.page_number}",
                 state=state, evidence={"warning_codes": ["knowledge_native_math_unverified"],
-                    "artifact_ids": [f"evidence-{page.page_number}"], "usage": {"initial_calls": 1}})
+                    "artifact_ids": [f"evidence-{page.page_number}"], "usage": {"initial_calls": 1},
+                    **({"error_code": "provider_submit_uncertain"} if page.page_number == 99 else {})})
     old_pages = repo.manifest(doc_id, who)["pages"]
     old_chunks = {c.chunk_metadata["page_number"]: c.content for c in list_chunks([doc_id])}
     calls = []
@@ -423,7 +424,7 @@ async def test_gap_retry_keeps_successful_pages_from_queue_through_worker(monkey
     monkeypatch.setattr(ingestion, "recognition_engine", engine)
     monkeypatch.setattr(ingestion, "_page_result", lambda run: run.result)
     response = await retry_document(doc_id, recognition_route_id=route_id,
-        accept_uncertain_resubmission=False, current=SimpleNamespace(id=who))
+                                    expected_ingestion_id=job_id, current=SimpleNamespace(id=who))
     retry = response["id"]
     initial = repo.manifest(doc_id, who)
     assert initial["summary"]["status"] == "queued"
@@ -441,16 +442,57 @@ async def test_gap_retry_keeps_successful_pages_from_queue_through_worker(monkey
     assert filtered["next_offset"] is None
     # A duplicate click while queued must not start another retry.
     assert (await retry_document(doc_id, recognition_route_id=route_id,
-        accept_uncertain_resubmission=False, current=SimpleNamespace(id=who)))["id"] == retry
+                                 expected_ingestion_id=job_id, current=SimpleNamespace(id=who)))["id"] == retry
     await KnowledgeIngestionWorker(registry_factory=lambda _: Registry(), page_reader=read).run_once(retry)
     assert calls == [[99]]
     final = repo.manifest(doc_id, who)
     assert final["summary"]["coverage_complete"]
     assert final["summary"]["usage"]["initial_calls"] == 1
     assert repo.manifest(doc_id, who, issues_only=True)["pages"] == []
+    replay = await retry_document(doc_id, recognition_route_id=route_id,
+                                  expected_ingestion_id=job_id, current=SimpleNamespace(id=who))
+    assert replay["id"] == retry
+    assert repo.manifest(doc_id, who)["summary"]["status"] in {"complete", "complete_with_warning"}
+    stale = await retry_document(doc_id, recognition_route_id=route_id,
+                                 expected_ingestion_id="stale", current=SimpleNamespace(id=who))
+    assert stale.status_code == 409
+    assert repo.manifest(doc_id, who)["summary"]["id"] == retry
     for chunk in list_chunks([doc_id]):
         number = chunk.chunk_metadata["page_number"]
         assert chunk.content == ("Recovered page 99" if number == 99 else old_chunks[number])
+
+
+@pytest.mark.parametrize("prior_error", ["provider_vision_not_supported", None])
+def test_manual_gap_retry_rereads_unverified_searchable_page(prior_error):
+    from backend.db.models import KnowledgeChunkRecord
+
+    who, doc_id, job_id = queued(pdf(3))
+    job = repo.claim_next(job_id=job_id)
+    repo.initialize(job, 3)
+    first, second, third = repo.next_pages(job)
+    for page, state, body, evidence in (
+        (first, "searchable_with_warning", "Verified native page", {"warning_codes": ["knowledge_native_math_unverified"]}),
+        (second, "searchable_with_warning", "Provisional page", {"error_code": prior_error}),
+        (third, "failed", "", {"error_code": "provider_auth_failed"}),
+    ):
+        repo.prepare_page(job, page.id, batch_extra_remaining=0)
+        repo.finish_page(job, page.id, text=body, state=state, evidence=evidence)
+    if prior_error is None:
+        with session_scope() as session:
+            chunk = session.scalar(select(KnowledgeChunkRecord).where(
+                KnowledgeChunkRecord.document_id == doc_id, KnowledgeChunkRecord.chunk_index == 1,
+            ))
+            session.delete(chunk)
+
+    retry = repo.queue_document(doc_id, who, job.configuration, new_version=True,
+        retry_failed_only=True, resubmit_uncertain=True, expected_ingestion_id=job_id)
+    initial = repo.manifest(doc_id, who)
+    assert initial["summary"]["processed_pages"] == 1
+    assert initial["pages"][0]["reused_page_id"] == first.id
+    claimed = repo.claim_next(job_id=retry)
+    pages = repo.next_pages(claimed)
+    assert [page.page_number for page in pages] == [2, 3]
+    assert all(not page.evidence.get("error_code") for page in pages)
 
 
 @pytest.mark.parametrize("accept_uncertain", [False, True])

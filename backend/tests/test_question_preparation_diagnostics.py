@@ -32,9 +32,12 @@ async def test_three_questions_first_failed_rubric_then_retry_uses_saved_fields(
     async def complete(data, targets, *args, **kwargs):
         number = data["q1"]["number"]
         calls.append((number, [target["target"] for target in targets]))
+        if retrying:
+            assert not kwargs["repair_feedback"]
         if not retrying and number == "1.8" and missing_both:
             return []
         if not retrying and number == "1.8" and [target["target"] for target in targets] == ["criterion"]:
+            kwargs["repair_feedback"]["q1:criterion"] = "Only the old attempt reported this error."
             if error_code == "question_rubric_review_failed":
                 kwargs["review_feedback"]["q1:criterion"] = {
                     "fields": [], "findings": [{"part": "(a)", "reason": "Two steps reward the same result."}],

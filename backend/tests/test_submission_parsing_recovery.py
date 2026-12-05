@@ -1156,9 +1156,9 @@ async def test_explicit_retry_only_parses_unfinished_questions_and_keeps_saved_i
     prompts = []
     failed_attempts = 3 if failure_mode == "partial" else int(failure_mode is not None)
     attempts = failed_attempts + int(not manual)
-    fragments = [] if missing_q2 else ["Visible beginning of q2"]
     async def invoke(messages):
         prompt = messages[-1].content
+        assert "Visible beginning of q2" not in prompt
         questions = json.loads(prompt.split("**[Question Data (JSON)]**:\n", 1)[1].split("\n\n**[Student Submission Content]**:", 1)[0])
         prompts.append([question["q_id"] for question in questions])
         if failure_mode == "exception" and len(prompts) == 1:
@@ -1166,8 +1166,6 @@ async def test_explicit_retry_only_parses_unfinished_questions_and_keeps_saved_i
         failed_answer = attempt < failed_attempts
         text = ("Visible ending of q2" if attempt < 2 else "Visible middle of q2") if failure_mode == "partial" else ""
         content = text if failed_answer else "Completed q2 answer"
-        if failed_answer and text and text not in fragments:
-            fragments.append(text)
         return SimpleNamespace(content=json.dumps({"stu_id": "changed-id", "stu_name": "Changed identity",
             "stu_ans": [{"q_id": "q1", "number": "1", "type": "concept", "content": "Must not replace saved q1", "flag": []},
                         {"q_id": "q2", "number": "2", "type": "concept", "content": content, "flag": ["recognition_failed"] if failed_answer else []}]}))
@@ -1210,7 +1208,8 @@ async def test_explicit_retry_only_parses_unfinished_questions_and_keeps_saved_i
             saved = task_facade._load_submission_results(task_facade._submission_result_artifact(
                 owner_id=owner, task_id=task, job_id=row.id, job_attempt=row.attempt))[0]
             assert saved.student["stu_ans"][0]["content"] == "Durably recognized q1 answer"
-            assert saved.student["stu_ans"][1]["content"] == "\n\n".join(fragments)
+            latest_fragment = ("Visible ending of q2" if attempt < 2 else "Visible middle of q2") if failure_mode == "partial" else ""
+            assert saved.student["stu_ans"][1]["content"] == latest_fragment
     if manual:
         from backend.services.submission_manual_review import continue_manually
         current = task_facade.get_task(task_id=task, owner_id=owner)
@@ -1226,7 +1225,7 @@ async def test_explicit_retry_only_parses_unfinished_questions_and_keeps_saved_i
     assert by_id["q1"]["content"] == "Durably recognized q1 answer" and by_id["q1"]["flag"] == []
     if manual:
         from backend.domain.errors import DomainError
-        assert by_id["q2"]["content"] == "\n\n".join(fragments)
+        assert by_id["q2"]["content"] == "Visible middle of q2"
         assert "recognition_manual_pending" in by_id["q2"]["flag"]
         with pytest.raises(DomainError):
             task_facade.update_student_answer(task_id=task, owner_id=owner, display_student_id="S1", q_id="q2",

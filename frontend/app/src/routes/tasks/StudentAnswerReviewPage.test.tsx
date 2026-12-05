@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SourceFileDescriptor } from "@/types/sourcePreview";
+import type { SubmissionSourceOutcome } from "@/types";
 import { EMPTY_FILTER_INTENT } from "@/lib/taskFilterIntent";
 import { StudentAnswerReviewPage } from "./StudentAnswerReviewPage";
 
@@ -32,6 +33,7 @@ const taskData = vi.hoisted(() => ({
   workflow_revision: 3,
   problem_count: 1,
   student_count: 1,
+  submission_sources: [] as SubmissionSourceOutcome[],
   kb_docs: {},
   kb_doc_count: 0,
   created_at: 1,
@@ -107,6 +109,7 @@ function renderPage(search = "?question=Q1") {
   const router = createMemoryRouter([
     { path: "/tasks/:taskId/students/:studentId", element: <StudentAnswerReviewPage /> },
     { path: "/tasks/:taskId/submissions", element: <div>Submission overview</div> },
+    { path: "/tasks/:taskId/*", element: <div>Other task step</div> },
     { path: "/tasks/:taskId/grading-setup", element: <div>Grading setup</div> },
   ], { initialEntries: [`/tasks/task-1/students/S001${search}`] });
   render(<RouterProvider router={router} />);
@@ -114,6 +117,7 @@ function renderPage(search = "?question=Q1") {
 }
 
 beforeEach(() => {
+  taskData.submission_sources = [];
   taskData.student_data.S001.stu_ans.splice(1);
   taskData.student_data.S001.stu_ans[0].answer_id = undefined;
   interpretFilterIntent.mockReset();
@@ -159,6 +163,36 @@ beforeEach(() => {
 });
 
 describe("StudentAnswerReviewPage review shortcuts", () => {
+  it.each([
+    ["", "parsed", true],
+    ["A response was matched", "parsed", false],
+    ["", "failed", false],
+  ] as const)("advises about a completed file only when its responses are all blank (%s, %s)",
+    (content, status, visible) => {
+      const source: SubmissionSourceOutcome = {
+        source_id: "source-student-1", file_id: "file-student-1", file_name: studentSource.display_name,
+        content_type: "application/pdf", size_bytes: 43, status, internal_status: status === "parsed" ? "parsed" : "parse_failed",
+        retryable: false, matched_answer_count: 1, unknown_question_ids: [], job_id: "recognize", attempt: 1, created_at: 1,
+      };
+      taskData.submission_sources = [source];
+      taskData.student_data.S001.stu_ans[0].content = content;
+      taskData.student_data.S001.stu_ans.push({ ...taskData.student_data.S001.stu_ans[0], q_id: "Q2", number: "2", content: "" });
+      const original = taskData.problem_data;
+      const problems = { ...original, Q2: { ...original.Q1, q_id: "Q2", number: "2" } };
+      taskData.problem_data = problems;
+      try {
+        renderPage();
+        const notes = screen.queryAllByText("未找到与本题对应的作答，请核对是否上传了正确的原文件。");
+        expect(notes).toHaveLength(visible ? 2 : 0);
+        for (const note of notes) {
+          expect(note).toHaveClass("text-amber-800");
+          expect(note.previousElementSibling).toHaveTextContent("计算题");
+        }
+      } finally {
+        taskData.problem_data = original;
+      }
+    });
+
   it("saves a missing answer from beside its editor", async () => {
     const student = taskData.student_data.S001;
     const original = student.stu_ans;

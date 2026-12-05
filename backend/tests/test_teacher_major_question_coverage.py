@@ -192,13 +192,14 @@ async def test_missing_extraction_can_retry_without_reupload_or_bad_cache(monkey
         request=task_preparation.RetryQuestionPreparationRequest(expected_workflow_revision=workflow.workflow_revision),
         background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry,
     )
-    assert retried["job_id"] == first.operation_id
-    second = _claim(owner, first.operation_id, "second-worker")
+    assert retried["job_id"] != first.operation_id
+    second = _claim(owner, retried["job_id"], "second-worker")
+    assert second.payload["manual_retry_origin"] == first.operation_id
     await task_preparation.run_durable_question_preparation(second)
-    finished = workflow_repository.get_operation(first.operation_id, owner_id=owner)
+    finished = workflow_repository.get_operation(second.operation_id, owner_id=owner)
     result = task_facade.get_task(task_id=task, owner_id=owner, full=True)
     assert finished.error_code is None
-    assert second.attempt == first.attempt + 1
+    assert second.attempt == 1
     assert len(extraction_calls) == 4 and generator.await_count == 3
     assert [row["number"] for row in result["problem_data"].values()] == ["1", "2", "3"]
     assert sum(row["max_score"] for row in result["problem_data"].values()) == 100

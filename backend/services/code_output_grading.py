@@ -1,4 +1,4 @@
-"""One question-level execution, reused for every answer and grading retry."""
+"""One verified program execution per question and grading attempt."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar

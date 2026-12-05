@@ -270,7 +270,6 @@ export function FrontierLiveDemoPage() {
     if (submissionReviewTask && isTaskAwaitingGrading(snapshot?.status)) return confirmSubmissionReview();
     const run = beginRun(taskId);
     if (!run) return;
-    const previousError = error;
     setError(null);
     try {
       const current = await run.step(() => getTaskState(taskId));
@@ -285,7 +284,7 @@ export function FrontierLiveDemoPage() {
         } else {
           const submissions = current.parse_job_id && (failedJobId === current.parse_job_id || status === "submissions_paused");
           const jobId = submissions ? current.parse_job_id : current.extract_job_id && (failedJobId === current.extract_job_id || status === "problems_paused") ? current.extract_job_id : null;
-          if (!jobId) throw new Error(current.error || previousError?.message || "workflow_error");
+          if (!jobId) throw new Error(tx(locale, "当前没有可重试的任务记录。", "There is no current job to retry."));
           const recognitionProviderId = await run.step(() => demoRecognitionProvider(taskId));
           await run.step(() => (submissions ? retrySubmissionRecognition : retryQuestionPreparation)({
             taskId, jobId, recognitionProviderId, expectedWorkflowRevision: current.workflow_revision,

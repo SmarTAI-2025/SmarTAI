@@ -76,7 +76,9 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
     if getattr(run, "retained_source_after_optional_read", False):
         # Advance the source consumer without changing the original receipt or its recorded usage.
         return replace(run, status="completed" if run.current_usage.total_calls else "already_done", safe_error_code=None)
-    if (request.purpose not in TEACHER_OCR_PURPOSES or options.get("retry_key") or not request.policy.enable_repair
+    fresh_retry = bool(options.get("fresh_failed_retry") and options.get("retry_key"))
+    if (request.purpose not in TEACHER_OCR_PURPOSES or (options.get("retry_key") and not fresh_retry)
+            or not request.policy.enable_repair
             or run.status != "needs_review" or run.safe_error_code or not run.assembly
             or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
         return run
@@ -120,7 +122,9 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
         return False
 
     retried = await service.run(request, content, **{
-        **options, "retry_key": TRUNCATED_READ_RETRY, "repair_admission": skip_additional_patches,
+        **options, "retry_key": options["retry_key"] if fresh_retry else TRUNCATED_READ_RETRY,
+        "repair_admission": skip_additional_patches,
+        **({"recover_retry_truncation": True} if fresh_retry else {}),
     })
     return replace(retried, current_usage=RecognitionUsageV1(**_usage([run, retried], "current_usage")),
                    operation_usage=RecognitionUsageV1(**_usage([run, retried], "operation_usage")),
@@ -151,7 +155,7 @@ def _longer_submission_read(request):
 async def read_question_pdf_batches(*, service, request, content, engine, total_pages, reporter, binding=None,
                                     allow_native_partial=False, retry_key=None, acknowledge_pending_retry=False,
                                     timeout_profile=None, allow_partial=False, on_pages=None, output_targets=None,
-                                    include_program_native=False, prior_page_runs=()):
+                                    include_program_native=False, prior_page_runs=(), fresh_failed_retry=False):
     requested = request.pages or list(range(1, total_pages + 1))
     image = request.source.content_type.startswith("image/")
     incremental = engine is not None and (on_pages is not None or image)
@@ -160,10 +164,9 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     failed_pages, unprocessed_pages, page_errors, failure_codes = set(), set(), [], []
 
     restored = {}
-    if (prior_page_runs and retry_key and request.purpose == "submissions" and not image
-            and incremental and request.policy.execution_scope):
-        from backend.services.submission_page_recovery import completed_submission_pages
-        restored = await completed_submission_pages(service.store.storage, request, prior_page_runs, requested)
+    if prior_page_runs and retry_key and not image and incremental and request.policy.execution_scope:
+        from backend.services.submission_page_recovery import completed_recognition_pages
+        restored = await completed_recognition_pages(service.store.storage, request, prior_page_runs, requested)
 
     panel_pages = set()
     def scoped_request(batch):
@@ -188,6 +191,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                                      reserve_recovery=None if batch[0] in saved_rereads else repair_admission, engine=engine, prompt_version=PROMPT_VERSION,
                                      authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
                                      acknowledge_pending_retry=acknowledge_pending_retry,
+                                     **({"fresh_failed_retry": True} if fresh_failed_retry else {}),
                                      **({"repair_admission": repair_admission} if repair_admission is not None else {}))
         try:
             run = await read(scoped)
@@ -225,8 +229,11 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         for page in document.pages:
             if page.page_number in document.coverage.processed_pages:
                 pages[page.page_number] = page
-                ready.append(saved_page_evidence(page, output_targets=output_targets, include_program_native=include_program_native,
-                    submission_assembly=run.assembly if scoped.purpose == "submissions" else None))
+                evidence = saved_page_evidence(page, output_targets=output_targets, include_program_native=include_program_native,
+                    submission_assembly=run.assembly if scoped.purpose == "submissions" else None)
+                if scoped.purpose != "submissions":
+                    evidence["operation_id"] = run.operation_id
+                ready.append(evidence)
         if ready and on_pages is not None:
             # service.run has already persisted and verified these page results.
             # A page completion is deliberately not a question-boundary claim.
@@ -283,12 +290,13 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             native, panel_numbers = await service.inspect_page_window(scoped_request(window), content, engine=engine,
                 authorized_owner_id=request.source.owner_id, binding=binding)
             panel_pages.update(panel_numbers)
-        if not incremental or native:
+        if not incremental or (native and not any(page in restored for page in window)):
             await process(window)
             continue
         scoped = [scoped_request([page]) for page in window]
         used = (await service.saved_page_extras(scoped, engine=engine, prompt_version=PROMPT_VERSION,
-            authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key)
+            authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
+            **({"fresh_failed_retry": True} if fresh_failed_retry else {}))
             if hasattr(service, "saved_page_extras") else {"patch": 0, "empty_recovery": 0})
         limits = {"patch": request.policy.max_patches, "empty_recovery": request.policy.max_empty_recoveries}
         admitted_math = set(used.get("math_regions", ()))

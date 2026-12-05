@@ -213,9 +213,9 @@ async def test_generated_response_round_trip_binds_without_any_grading_preparati
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("new_operation", [False, True])
+@pytest.mark.parametrize("change_model", [False, True])
 @pytest.mark.parametrize("first,missing", [("criterion", "reference_answer"), ("reference_answer", "criterion")])
-async def test_retry_recovers_saved_generation_context_and_provenance(monkeypatch, first, missing, new_operation):
+async def test_retry_recovers_saved_generation_context_and_provenance(monkeypatch, first, missing, change_model):
     import json
     from backend.agents import incremental_question_preparation as inc
     from backend.api import task_preparation as api
@@ -251,14 +251,15 @@ async def test_retry_recovers_saved_generation_context_and_provenance(monkeypatc
     task_facade._fail_operation(task, owner, operation.operation_id, operation.attempt,
         "provider_auth_failed", expected_lease_token=operation.lease_token)
     workflow = workflow_repository.get_workflow(task, owner_id=owner)
-    registry = _RecoveryRegistry("changed-model" if new_operation else "test-model")
+    registry = _RecoveryRegistry("changed-model" if change_model else "test-model")
     retry = await api.retry_question_preparation(task_id=task, job_id=operation.operation_id,
         request=api.RetryQuestionPreparationRequest(expected_workflow_revision=workflow.workflow_revision,
-            use_current_configuration=new_operation), background_tasks=None,
+            use_current_configuration=change_model), background_tasks=None,
         current=SimpleNamespace(id=owner), registry=registry)
-    assert (retry["job_id"] != operation.operation_id) is new_operation
+    assert retry["job_id"] != operation.operation_id
     monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
     resumed = _claim(owner, retry["job_id"], "retry-with-saved-materials")
+    assert resumed.payload["manual_retry_origin"] == operation.operation_id
     inputs = api._rehydrate_question_preparation_inputs(resumed)
     provider = ReplayProvider({"candidates": [candidate(missing)]})
     next_pipeline = inc.IncrementalQuestionPreparation(operation=resumed, sources=inputs["sources"],

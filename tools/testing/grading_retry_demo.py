@@ -52,7 +52,11 @@ def main():
 
     async def controlled_batch(**kwargs):
         first = not calls
-        calls.append({"attempt": len(calls) + 1, "failed_qids": ["q2"] if first else []})
+        selected = kwargs.get("question_ids_by_student")
+        requested = (sorted({qid for qids in selected.values() for qid in qids})
+                     if selected is not None else sorted(kwargs["problem_store"]))
+        calls.append({"attempt": len(calls) + 1, "requested_qids": requested,
+                      "failed_qids": ["q2"] if first else []})
         (root / "model-calls.json").write_text(json.dumps(calls, indent=2))
         if not first:
             await asyncio.sleep(5)  # Keep genuine in-progress UI observable.

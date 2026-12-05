@@ -67,8 +67,8 @@ async def test_selected_source_keeps_section_footer_and_all_seven_questions(monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("complete_first_stem", [False, True])
-async def test_four_of_seven_keeps_total_and_retry_repairs_the_missing_unit(monkeypatch, complete_first_stem):
+@pytest.mark.parametrize("offers_rewrite_of_saved_stem", [False, True])
+async def test_four_of_seven_keeps_total_and_retry_repairs_the_missing_unit(monkeypatch, offers_rewrite_of_saved_stem):
     owner, task, operation, pipeline = await targeted_setup(monkeypatch)
     pipeline.read_source = page_reader(PAGES)
     calls = []
@@ -112,7 +112,7 @@ async def test_four_of_seven_keeps_total_and_retry_repairs_the_missing_unit(monk
         provider=inputs['route'].provider, provider_id=inputs['recognition_provider_id'],
         reporter=ProgressReporter(next_op.operation_id), score_policy=inputs['score_policy'], read_source=page_reader(PAGES))
     repaired = [row(n, stem=first_stem if n == TARGETS[0] else None) for n in TARGETS]
-    if complete_first_stem:
+    if offers_rewrite_of_saved_stem:
         repaired[0]['stem'] += ' Include the justification omitted on the first attempt.'
     repair = AsyncMock(return_value=inc._rows(repaired))
     monkeypatch.setattr(inc, '_extract_problems_call', repair)
@@ -121,7 +121,8 @@ async def test_four_of_seven_keeps_total_and_retry_repairs_the_missing_unit(monk
     assert {r['number'] for r in result.values() if r['stem']} == set(TARGETS)
     _, durable = persisted(owner, next_op)
     assert len(durable) == 7
-    assert durable['q1']['stem'] == repaired[0]['stem']
+    assert durable['q1']['stem'] == first_stem
+    assert "Omit completed question(s)" in repair.await_args.kwargs["repair_reason"]
     assert all(r['reference_answer'] and r['criterion'] for r in durable.values())
     assert (await restored.reporter.snapshot()).stage_metrics['solution_total_questions'] == 7
     assert (await restored.reporter.snapshot()).stage_metrics['solution_completed_questions'] == 7

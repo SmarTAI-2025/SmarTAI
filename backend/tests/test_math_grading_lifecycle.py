@@ -18,6 +18,7 @@ from backend.services import grading_adapter, math_grading_context as context
 from backend.services import math_rubric_plan as rubric
 from backend.services import task_facade
 from backend.services.grading_checkpoints import CheckpointWriteError, MATH_TRACE_EVENT, saved_experts
+from backend.services.task_execution import continue_manual_grading
 from backend.tests.test_grading_checkpoints import prepare, retry, stop
 from backend.tests.test_postgres_integration import pg_database  # noqa: F401
 from backend.tests.test_task_grading_retry import case as base_case, finish, start  # noqa: F401
@@ -602,6 +603,40 @@ def test_failed_only_old_engine_recomputes_math_but_keeps_nonmath_success(case, 
     assert finish(case, resumed, monkeypatch, ())["question_ids_by_student"] == {
         original[0].student_id: {"q1"},
     }
+
+
+@pytest.mark.parametrize("teacher_only", [False, True])
+def test_stopping_queued_retry_preserves_accepted_math_result(case, monkeypatch, teacher_only):
+    task_id, owner = case
+    first = start(case, "math-original")["job_id"]
+    if teacher_only:
+        stop(case, first)
+        flow = workflows.get_live_workflow(task_id, owner_id=owner)
+        continue_manual_grading(task_id=task_id, owner_id=owner, job_id=first,
+                                expected_revision=flow.workflow_revision)
+        blank = next(row for row in grades.list_results_for_run(first) if row.q_id == "q1")
+        assert blank.ai_score is None
+        assert not any(event["message"] == context.PLAN_EVENT for event in grades.list_events(first))
+        grades.add_teacher_review(blank.id, teacher_id=owner, new_score=0,
+                                  new_comment="Confirmed blank", confirm=True)
+    else:
+        finish(case, first, monkeypatch, ("q2",))
+    original = next(row for row in grades.list_results_for_run(first) if row.q_id == "q1")
+
+    queued = retry(case, "math-retry-stopped-before-work")
+    manifest = workflows.get_run_setup(queued).input_manifest
+    assert manifest["fresh_failed_retry"] and manifest["math_rubric_plans"] == {}
+    assert [row["q_id"] for row in manifest["reused_results"]] == ["q1"]
+    assert not grades.list_results_for_run(queued)
+    stop(case, queued)
+    stopped = next(row for row in grades.list_results_for_run(queued) if row.q_id == "q1")
+    assert stopped.ai_score == original.ai_score
+    assert stopped.effective_score == original.effective_score
+    assert stopped.effective_comment == original.effective_comment
+
+    resumed = retry(case, "math-retry-after-stop")
+    calls = finish(case, resumed, monkeypatch, ())
+    assert calls["question_ids_by_student"] == {original.student_id: {"q2"}}
 
 
 def test_old_success_cannot_short_circuit_failed_only_as_already_done(case, monkeypatch):
