@@ -343,9 +343,11 @@ def persist_paused_results(session, run, *, only_saved=False, deadline_at=None):
     existing = {(row.submission_revision_id, row.question_id) for row in session.scalars(
         select(GradeResultRecord).where(GradeResultRecord.grading_run_id == run.id))}
     # A queued retry can be stopped before the worker imports its completed rows.
+    # Validated results were checked against the prior run before they were frozen.
+    validated_inherited = manifest.get("reused_results_validated", False)
     inherited = {(item["submission_revision_id"], item["question_id"]): item
                  for item in manifest.get("reused_results", [])
-                 if item.get("q_id") not in math_qids or item.get("q_id") in plans}
+                 if validated_inherited or item.get("q_id") not in math_qids or item.get("q_id") in plans}
     if only_saved and not (saved or inherited or manifest.get("teacher_review_overrides")):
         return
     samples = [(provider, index) for provider in config.selected_provider_ids
@@ -387,7 +389,7 @@ def persist_paused_results(session, run, *, only_saved=False, deadline_at=None):
                 comment="尚未完成批改", error_kind="not_completed" if failed else "operation_cancelled"))
         successes = [item for item in experts if _is_successful_expert(item)]
         preserved = inherited.get(pair)
-        if uses_math_grading(question.type) and question.q_id not in question_plans:
+        if not validated_inherited and uses_math_grading(question.type) and question.q_id not in question_plans:
             preserved = None
         review = (preserved or {}).get("teacher_review") or matching_teacher_review(
             manifest, student_id=frozen.student_id, revision_id=frozen.submission_revision_id,

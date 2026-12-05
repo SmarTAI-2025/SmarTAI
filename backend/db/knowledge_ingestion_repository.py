@@ -109,12 +109,20 @@ def _seed_gap_retry(session, row, previous):
         KnowledgeChunkRecord.document_id == row.document_id, KnowledgeChunkRecord.content_version == previous.id))}
     total_chars = session.scalar(select(func.coalesce(func.sum(func.length(KnowledgeChunkRecord.content)), 0))
         .where(KnowledgeChunkRecord.document_id == row.document_id))
+    manual = row.configuration.get("manual_gap_retry")
     for old in session.scalars(select(KnowledgePageRecord).where(KnowledgePageRecord.ingestion_id == previous.id)
                               .order_by(KnowledgePageRecord.page_number)):
         page = KnowledgePageRecord(id=_id("kp_"), ingestion_id=row.id, page_number=old.page_number)
         session.add(page)
-        uncertain = old.evidence.get("error_code") == "provider_submit_uncertain" or any(
+        error = old.evidence.get("error_code")
+        uncertain = error == "provider_submit_uncertain" or any(
             call.get("state") == "pending" for call in (old.operation.get("checkpoint") or {}).get("calls", []))
+        start, count = old.evidence.get("chunk_start", 0), old.evidence.get("chunk_count", 0)
+        indices = range(start, start + count)
+        # Provisional text can be searchable even when its read failed. A
+        # missing published chunk also leaves this page unverified.
+        if manual and (error or any(index not in chunks for index in indices)):
+            continue
         if uncertain and row.configuration.get("resubmit_uncertain"):
             continue
         if old.state not in GOOD_PAGES and not uncertain:
@@ -124,8 +132,7 @@ def _seed_gap_retry(session, row, previous):
             current_usage=dict(initial_calls=0, input_tokens=0, output_tokens=0, usage_complete=True))
         if uncertain:
             page.evidence["error_code"] = "provider_submit_uncertain"
-        start, count = old.evidence.get("chunk_start", 0), old.evidence.get("chunk_count", 0)
-        for index in range(start, start + count):
+        for index in indices:
             chunk = chunks.get(index)
             if chunk is None:
                 raise RecognitionError("recognition_artifact_invalid")

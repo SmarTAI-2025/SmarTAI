@@ -462,6 +462,39 @@ async def test_gap_retry_keeps_successful_pages_from_queue_through_worker(monkey
         assert chunk.content == ("Recovered page 99" if number == 99 else old_chunks[number])
 
 
+@pytest.mark.parametrize("prior_error", ["provider_vision_not_supported", None])
+def test_manual_gap_retry_rereads_unverified_searchable_page(prior_error):
+    from backend.db.models import KnowledgeChunkRecord
+
+    who, doc_id, job_id = queued(pdf(3))
+    job = repo.claim_next(job_id=job_id)
+    repo.initialize(job, 3)
+    first, second, third = repo.next_pages(job)
+    for page, state, body, evidence in (
+        (first, "searchable_with_warning", "Verified native page", {"warning_codes": ["knowledge_native_math_unverified"]}),
+        (second, "searchable_with_warning", "Provisional page", {"error_code": prior_error}),
+        (third, "failed", "", {"error_code": "provider_auth_failed"}),
+    ):
+        repo.prepare_page(job, page.id, batch_extra_remaining=0)
+        repo.finish_page(job, page.id, text=body, state=state, evidence=evidence)
+    if prior_error is None:
+        with session_scope() as session:
+            chunk = session.scalar(select(KnowledgeChunkRecord).where(
+                KnowledgeChunkRecord.document_id == doc_id, KnowledgeChunkRecord.chunk_index == 1,
+            ))
+            session.delete(chunk)
+
+    retry = repo.queue_document(doc_id, who, job.configuration, new_version=True,
+        retry_failed_only=True, resubmit_uncertain=True, expected_ingestion_id=job_id)
+    initial = repo.manifest(doc_id, who)
+    assert initial["summary"]["processed_pages"] == 1
+    assert initial["pages"][0]["reused_page_id"] == first.id
+    claimed = repo.claim_next(job_id=retry)
+    pages = repo.next_pages(claimed)
+    assert [page.page_number for page in pages] == [2, 3]
+    assert all(not page.evidence.get("error_code") for page in pages)
+
+
 @pytest.mark.parametrize("accept_uncertain", [False, True])
 @pytest.mark.parametrize("unfinished", [False, True])
 def test_gap_retry_preserves_uncertain_request_guard_after_model_change(accept_uncertain, unfinished):

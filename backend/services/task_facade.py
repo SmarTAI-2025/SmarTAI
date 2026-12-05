@@ -5895,6 +5895,7 @@ def start_task_grading(
                     if result.effective_score is not None and math.isfinite(result.effective_score)
                     and (result.teacher_review or result.result_status != education.GradeResultStatus.FAILED.value)
                     and (result.q_id not in math_qids or result.q_id in plans
+                         or (result.teacher_review and result.ai_score is None)
                          or (result.submission_revision_id, result.q_id) in verified_inherited)
                     and (result.q_id not in sandbox_qids or compatible_programming or result.teacher_review)
                     and (result.teacher_review or not {"grading_paused", "grading_incomplete"}.intersection(result.initial_review_reasons))]
