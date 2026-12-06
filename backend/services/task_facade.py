@@ -8,6 +8,7 @@ recreate the removed TaskStore or JobStore.
 from __future__ import annotations
 from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
 from backend.config import settings
+from backend.llm.concurrency import review_save_priority
 from backend.llm.image_capability import can_attempt_images
 
 import asyncio
@@ -6234,6 +6235,7 @@ def update_question_provider(*, task_id: str, owner_id: str, provider_id: str, e
                 "workflow_revision": workflow.workflow_revision}
 
 
+@review_save_priority()
 def update_problem(
     *, task_id: str, owner_id: str, q_id: str, patch: dict,
     expected_revision: int | None = None, run_async=None,
@@ -6271,7 +6273,7 @@ def update_problem(
                               compiled=draft, question_version=result.question_version)
 
 
-def publish_linked_question_edit(operation, question_version, patch, compiled):
+def publish_linked_question_edit(operation, question_version, patch, compiled, *, run_async=None):
     field = operation.payload.get("field", "stem")
     args = dict(
         task_id=operation.assignment_id, owner_id=operation.owner_id,
@@ -6282,7 +6284,7 @@ def publish_linked_question_edit(operation, question_version, patch, compiled):
     )
     pending = _save_problem_edit(**args, compiled=compiled)
     if isinstance(pending, _PendingRubricEdit):
-        draft = _compile_review_edit(operation.owner_id, pending, None)
+        draft = _compile_review_edit(operation.owner_id, pending, run_async)
         _save_problem_edit(**args, compiled=draft)
 
 

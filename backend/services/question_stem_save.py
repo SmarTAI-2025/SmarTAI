@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import logging
 
+from anyio.from_thread import run as run_on_worker_loop
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
@@ -14,6 +15,7 @@ from backend.db.session import session_scope
 from backend.domain.code_output import code_output_data
 from backend.domain.errors import DomainError, InvalidTransition, NotFound, ValidationError
 from backend.domain.question_types import require_question_type
+from backend.llm.concurrency import review_save_priority
 from backend.models import is_programming_question_type
 from backend.progress.tracker import ProgressReporter
 from backend.services import task_facade
@@ -440,6 +442,8 @@ async def run(operation: LeasedOperation) -> None:
     patch = {field: operation.payload[field]}
     reporter = ProgressReporter(operation.operation_id, total_questions=1)
     await reporter.set_stage_progress("generating_question_edit", total_steps=2, completed_steps=0)
-    result, compiled = await prepare(question, workflow, patch, owner_id=operation.owner_id, reporter=reporter, operation=operation)
-    await reporter.set_stage_progress("saving_question_edit", total_steps=2, completed_steps=1)
-    await run_in_threadpool(task_facade.publish_linked_question_edit, operation, question.version, result, compiled)
+    with review_save_priority():
+        result, compiled = await prepare(question, workflow, patch, owner_id=operation.owner_id, reporter=reporter, operation=operation)
+        await reporter.set_stage_progress("saving_question_edit", total_steps=2, completed_steps=1)
+        await run_in_threadpool(task_facade.publish_linked_question_edit, operation, question.version, result, compiled,
+                                run_async=run_on_worker_loop)

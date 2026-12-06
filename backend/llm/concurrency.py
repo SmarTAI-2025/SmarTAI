@@ -40,7 +40,18 @@ class _AdmissionOrder:
 
 
 _order: ContextVar[_AdmissionOrder | None] = ContextVar("model_admission_order", default=None)
+_review_save = ContextVar("model_review_save", default=False)
 _sequence = count()
+
+
+@contextmanager
+def review_save_priority():
+    """All model calls originating in this teacher edit use the next eligible slot."""
+    token = _review_save.set(True)
+    try:
+        yield
+    finally:
+        _review_save.reset(token)
 
 
 @contextmanager
@@ -63,6 +74,44 @@ def ordered_call(invoke):
         with admission_order():
             return await invoke(*args, **kwargs)
     return wrapped
+
+
+class _ProxyClientSlots:
+    """Bound prepared Gemini clients; let a waiting save prepare first on release."""
+    def __init__(self, limit: int):
+        self._value = limit
+        self._saves: dict[asyncio.Future, None] = {}
+        self._ordinary: dict[asyncio.Future, None] = {}
+
+    async def __aenter__(self):
+        if self._value:
+            self._value -= 1
+            return self
+        waiters = self._saves if _review_save.get() else self._ordinary
+        turn = asyncio.get_running_loop().create_future()
+        waiters[turn] = None
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if not turn.cancelled():
+                self._release()  # Cancelled after a slot was handed to us.
+            raise
+        finally:
+            waiters.pop(turn, None)
+        return self
+
+    def _release(self):
+        for waiters in (self._saves, self._ordinary):
+            while waiters:
+                turn = next(iter(waiters))
+                del waiters[turn]
+                if not turn.done():
+                    turn.set_result(None)
+                    return
+        self._value += 1
+
+    async def __aexit__(self, *_):
+        self._release()
 
 
 def initial_concurrency(rpm: int) -> int:
@@ -202,6 +251,7 @@ class _Waiter:
     memory: int
     future: asyncio.Future
     order: int
+    review_save: bool
     ready: Any = None
     model_limit: int = 0
 
@@ -263,7 +313,7 @@ class ModelScheduler:
         self._adaptive_refresh_task: asyncio.Task | None = None
         # Local Gemini proxy mode needs one client per sync thread. Bound
         # prepared clients as well as actual calls, including RPM waiters.
-        self.proxy_slots = asyncio.Semaphore(HARD_LIMIT)
+        self.proxy_slots = _ProxyClientSlots(HARD_LIMIT)
 
     @property
     def thread_limiter(self):
@@ -529,8 +579,8 @@ class ModelScheduler:
         if ticket.order is None:
             ticket.order = next(_sequence)
         waiter = _Waiter(key, rpm, owner, endpoint, min(HARD_LIMIT, max(1, endpoint_limit)),
-                         memory, future, ticket.order, ready, model_limit)
-        insort_right(self.queue, waiter, key=lambda item: item.order)
+                         memory, future, ticket.order, _review_save.get(), ready, model_limit)
+        insort_right(self.queue, waiter, key=lambda item: (not item.review_save, item.order))
         self.wake.set()
         if self.pump is None or self.pump.done():
             self.pump = asyncio.create_task(self._run())
@@ -572,8 +622,8 @@ class ModelScheduler:
         if self.active >= HARD_LIMIT:
             return False
         self.queue[:] = [waiter for waiter in self.queue if not waiter.future.cancelled()]
-        # Across all owners, take the earliest eligible logical call. Skipping
-        # cooling/rate/capacity-blocked calls never changes their queue order.
+        # Eligible saves precede batch calls. FIFO (including retry tickets)
+        # holds within each group; blocked candidates never stop other work.
         now = self.clock()
         idle_host_busy = False
         for candidate in self.queue:

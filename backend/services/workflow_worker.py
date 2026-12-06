@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.config import settings
 from backend.db import workflow_repository
+from backend.db.execution_admission import QUESTION_STEM_SAVE_OPERATION
 from backend.domain.errors import (
     DomainError,
     InvalidTransition,
@@ -406,8 +407,8 @@ class WorkflowWorker:
                 raise ValueError(f"{name} must be positive.")
 
         self._stopping = False
-        self._stop_event = asyncio.Event()
-        self._in_flight: set[asyncio.Task] = set()
+        self._wake_event = asyncio.Event()
+        self._in_flight: dict[asyncio.Task, str] = {}
         self._heartbeats: set[asyncio.Task] = set()
 
     # ─── Read-only surface ───────────────────────────────────────────────
@@ -433,7 +434,10 @@ class WorkflowWorker:
     def stop(self) -> None:
         """Request a graceful stop: no new claims after the current tick."""
         self._stopping = True
-        self._stop_event.set()
+        self.wake()
+
+    def wake(self) -> None:
+        self._wake_event.set()
 
     async def poll_once(self) -> int:
         """Claim and dispatch one bounded batch; returns rows dispatched.
@@ -446,9 +450,16 @@ class WorkflowWorker:
         if self._stopping:
             return 0
         await run_in_threadpool(workflow_repository.expire_overdue_operations, self._handlers)
-        capacity = max(0, self._max_in_flight - len(self._in_flight))
-        if capacity <= 0:
-            return 0
+        # A teacher edit can enqueue its model work even when all batch workers
+        # are occupied. It still uses the usual model/host admission permits.
+        dispatched = 0
+        if QUESTION_STEM_SAVE_OPERATION in self._handlers:
+            dispatched = await self._dispatch_claimable((QUESTION_STEM_SAVE_OPERATION,), self._claim_batch_size)
+        regular_types = self._handlers.keys() - {QUESTION_STEM_SAVE_OPERATION}
+        regular_active = sum(kind != QUESTION_STEM_SAVE_OPERATION for kind in self._in_flight.values())
+        capacity = self._max_in_flight - regular_active
+        if capacity <= 0 or not regular_types:
+            return dispatched
         limit = min(self._claim_batch_size, capacity)
         recoverable = self._handlers.keys() & {"question_preparation", "submission_recognition"}
         if recoverable:
@@ -456,12 +467,14 @@ class WorkflowWorker:
                 await _recover_missing_responses(recoverable, limit)
             except Exception:
                 logger.exception("Could not reconcile unfinished provider requests")
-        rows = await run_in_threadpool(workflow_repository.list_claimable_operations,
-            tuple(self._handlers), limit=limit
-        )
+        return dispatched + await self._dispatch_claimable(tuple(regular_types), limit)
+
+    async def _dispatch_claimable(self, types, limit) -> int:
+        limit = min(limit, workflow_repository.MAX_OPERATION_CLAIM_BATCH)
+        rows = await run_in_threadpool(workflow_repository.list_claimable_operations, types, limit=limit)
         dispatched = 0
         for row in rows:
-            if self._stopping or len(self._in_flight) >= self._max_in_flight:
+            if self._stopping:
                 break
             try:
                 claimed = await run_in_threadpool(workflow_repository.claim_operation,
@@ -476,14 +489,19 @@ class WorkflowWorker:
             if self._stopping:
                 break  # Shutdown leaves an acquired lease to expire, as on cancellation.
             task = asyncio.create_task(self._run_claim(claimed))
-            self._in_flight.add(task)
-            task.add_done_callback(self._in_flight.discard)
+            self._in_flight[task] = claimed.operation_type
+            task.add_done_callback(self._claim_finished)
             dispatched += 1
         return dispatched
+
+    def _claim_finished(self, task):
+        if self._in_flight.pop(task) == QUESTION_STEM_SAVE_OPERATION:
+            self.wake()  # The next edit of this assignment may now be eligible.
 
     async def run_forever(self) -> None:
         """Poll until :meth:`stop` or cancellation. One loop per process."""
         while not self._stopping:
+            self._wake_event.clear()
             try:
                 await self.poll_once()
             except asyncio.CancelledError:
@@ -492,7 +510,7 @@ class WorkflowWorker:
                 logger.exception("workflow worker tick failed")
             try:
                 await asyncio.wait_for(
-                    self._stop_event.wait(), timeout=self._poll_seconds
+                    self._wake_event.wait(), timeout=self._poll_seconds
                 )
             except asyncio.TimeoutError:
                 pass

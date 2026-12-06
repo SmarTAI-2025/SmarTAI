@@ -47,3 +47,25 @@ def test_postgres_global_capacity_is_shared_across_users_and_workers(pg_database
                     lambda: grades.claim_lease(run_id, worker_id="grader", lease_seconds=60),
                     lambda: claim(owner3, op3)])
     assert sorted(results) == ["running", "running", "server_capacity_full"]
+
+
+def test_postgres_save_and_bulk_claims_do_not_compete_for_the_last_slot(pg_database, monkeypatch):
+    from backend.db.execution_admission import QUESTION_STEM_SAVE_OPERATION
+    monkeypatch.setattr(settings, "workload_max_in_flight", 1)
+    owner, task, batch = _seed_operation()
+    _, save = another_task(owner, task, QUESTION_STEM_SAVE_OPERATION)
+    assert race([lambda: claim(owner, batch), lambda: claim(owner, save)]) == ["running", "running"]
+    assert race([lambda: claim(owner, save), lambda: claim(owner, save)]) == [
+        "operation_not_claimable", "operation_not_claimable",
+    ]
+
+
+def test_postgres_competing_workers_only_generate_first_edit_of_one_assignment(pg_database):
+    from backend.db import workflow_repository as flows
+    from backend.db.execution_admission import QUESTION_STEM_SAVE_OPERATION as save
+    owner, task, first = _seed_operation(save)
+    second, _ = flows.create_operation(assignment_id=task, owner_id=owner, operation_type=save,
+                                       input_hash="another-edit")
+    assert race([lambda: claim(owner, first), lambda: claim(owner, second)]) == [
+        "running", "operation_not_claimable",
+    ]
