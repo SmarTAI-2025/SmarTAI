@@ -4,6 +4,7 @@ from datetime import date
 
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
+from backend.llm.shared_request_timing import SharedRequestTiming
 from backend.llm.providers import (
     SafeRelayProvider, _build_httpx_clients, _configured_proxy_url, _request_definitely_rejected,
 )
@@ -189,12 +190,15 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
     # Share this immutable URL's HTTP connection pool. Credentials live only in
     # per-request headers, never the transport's defaults or registry snapshot.
     selected.activity_provider = transport
+    # selected is created for this reservation, unlike the pooled transport.
+    timing = selected._shared_request_timing = SharedRequestTiming(charge_id)
     try:
         output = requested_output
         if inputs is not None and (requested_output is not None or maximum < provision):
             output = maximum
-        return await selected.ainvoke(messages, max_output_tokens=output)
+        response = await selected.ainvoke(messages, max_output_tokens=output)
     except BaseException as exc:
+        timing.mark("cancelled" if isinstance(exc, asyncio.CancelledError) else "failed")
         rejected = not selected.submitted or _request_definitely_rejected(exc)
         finish(owner, charge_id, rejected=rejected)
         if isinstance(exc, ProviderRequestError) and exc.code == "provider_quota_exceeded" and rejected:
@@ -205,3 +209,5 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
             # No replay after a response might have incurred a charge.
             raise ModelQuotaError("shared_pool_usage_unavailable") from exc
         raise
+    timing.mark("finished")
+    return response

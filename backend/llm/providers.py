@@ -52,6 +52,7 @@ from backend.llm.request_timeouts import (
     provider_local_step,
 )
 from backend.llm.response_cleanup import GeminiHTTPTransport, protect_client, protect_response, start_cleanup
+from backend.llm.shared_request_timing import SharedRequestTiming
 from backend.models import ProviderConfig
 
 logger = logging.getLogger(__name__)
@@ -453,6 +454,7 @@ class BaseProvider(ABC):
 
     def __init__(self, config: ProviderConfig):
         self.config = config
+        self._shared_request_timing: SharedRequestTiming | None = None
         self.model = config.model
         self._client = None
         self._client_lock = None
@@ -531,7 +533,12 @@ class BaseProvider(ABC):
                     ready=lambda: not self._endpoint_breaker().is_open,
                 )
                 from backend.services.submission_work_budget import local_slot
+                timing = self._shared_request_timing
+                if timing is not None:
+                    timing.mark("capacity_wait_started")
                 async with local_slot(lease):
+                    if timing is not None:
+                        timing.mark("capacity_acquired")
                     if control is not None:
                         await control.check(self)
                     # Time spent waiting for RPM/capacity is not provider
@@ -1457,6 +1464,11 @@ class SafeRelayProvider(BaseProvider):
     async def _relay_response(self, messages, *, client, headers, payload, request_options, started):
         if current_response_scope() is not None:
             started = time.perf_counter()
+        timing = self._shared_request_timing
+        if timing is not None:
+            request_options["extensions"] = {"trace": timing.trace}
+            timing.mark("http_started")
+        response = None
         try:
             response = await client.post(
                 self._target_url,
@@ -1468,6 +1480,12 @@ class SafeRelayProvider(BaseProvider):
             raise ProviderRequestError("provider_timeout") from exc
         except httpx.TransportError as exc:
             raise ProviderRequestError(_transport_error_code(exc)) from exc
+        finally:
+            if timing is not None:
+                if response is None:
+                    timing.mark("http_response_incomplete")
+                else:
+                    timing.mark("response_received", status=response.status_code)
         if response.status_code >= 400:
             code = _response_error_code(response.status_code)
             from backend.llm.provider_errors import structured_error_code
@@ -1533,7 +1551,10 @@ class SafeRelayProvider(BaseProvider):
         # DNS validation/client construction must finish before minute quota
         # admission; a delayed cold start must not accumulate a send burst.
         await _wait_provider_local(self._relay_client())
-        await self._endpoint_breaker().before_call()
+        breaker = self._endpoint_breaker()
+        if self._shared_request_timing is not None and breaker.is_open:
+            self._shared_request_timing.mark("endpoint_cooldown")
+        await breaker.before_call()
         async with self._call_capacity(messages, response_timeout=self._response_timeout_override()):
             try:
                 options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
