@@ -84,6 +84,22 @@ it("server changes preserve current input, demand explicit conflict resolution, 
   expect(screen.getByLabelText("name")).toHaveValue("new input"); await screen.findByText(/任务内容已更新/); fireEvent.click(screen.getByRole("button", { name: "暂存" })); await screen.findByText(/请先选择保留当前输入或恢复保留的内容/);
   fireEvent.click(screen.getByText("恢复保留的内容")); expect(screen.getByLabelText("name")).toHaveValue("old local"); await save();
 });
+it("discarding a conflicting edit unblocks the next edit and preserves the explicit draft on disk", async () => {
+  setup(); await ready();
+  type("explicit"); await save();
+  type("unsubmitted"); fireEvent.click(screen.getByText("server changes"));
+  await screen.findByText(/任务内容已更新/);
+  fireEvent.click(screen.getByText("close editor"));
+  fireEvent.click(await screen.findByRole("button", { name: "不暂存并离开" }));
+  expect(screen.getByLabelText("name")).toHaveValue("server");
+  expect(screen.queryByRole("button", { name: "恢复保留的内容" })).toBeNull();
+  expect((await store.readPageDraft("draft-teacher", "test:task:field", store.objectDraftCodec())).value)
+    .toMatchObject({ name: "explicit" });
+  type("fresh edit"); await save();
+  expect((await store.readPageDraft("draft-teacher", "test:task:field", store.objectDraftCodec())).value)
+    .toMatchObject({ name: "fresh edit" });
+});
+
 it("can explicitly keep current input after a server update and save without submitting", async () => {
   setup(); await ready(); type("old local"); await save(); type("new input");
   fireEvent.click(screen.getByText("server changes"));

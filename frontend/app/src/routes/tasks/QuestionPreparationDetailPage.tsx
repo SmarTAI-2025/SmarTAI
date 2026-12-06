@@ -13,7 +13,7 @@ import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { objectDraftCodec, type DraftCodec } from "@/lib/pageDraftStore";
 import { QUESTION_TYPES, hasQuestionType, questionTypeLabel, testCaseLabel } from "@/lib/reviewLabels";
 import { normalizeFilterType } from "@/lib/taskFilterIntent";
-import { useDraftLeave } from "@/hooks/useDraftLeave";
+import { focusDraftConflict } from "@/hooks/useDraftLeave";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -656,7 +656,6 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
       }
     },
   });
-  const leave = useDraftLeave();
   const savedSummary = problem.rubric_point_summary
     ?? summarizeRubricPoints(originalCriterion, originalScore, problem.question_structure);
 
@@ -678,7 +677,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
   useEffect(() => { onDirtyChange(fieldKey, dirty); return () => onDirtyChange(fieldKey, false); }, [dirty, fieldKey, onDirtyChange]);
 
   async function save() {
-    if (localDraft.conflict) return;
+    if (localDraft.conflict) return focusDraftConflict(localDraft.controller().scope);
     if (!scoreValid || !draftSummary.is_valid) {
       setError(scoringValidationMessage(draftSummary, scoreValid, locale));
       return;
@@ -857,8 +856,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   if (field === "type" && (savedType.current === value || stemSave?.status === "error")) savedType.current = null;
   const [error, setError] = useState<string | null>(null);
   const dirty = editing && draft !== value;
-  const localDraft = useDraftProtection({ scope: `question:${useParams().taskId}:${encodeURIComponent(problem.q_id)}:${field}`, value: { draft }, baseline: { draft: value }, version: value, enabled: !readOnly, busy: saving, onRestore: (restored) => { setDraft(restored.draft); if (field !== "type" || restored.draft !== value) setEditing(true); } });
-  const leave = useDraftLeave();
+  const localDraft = useDraftProtection({ scope: `question:${useParams().taskId}:${encodeURIComponent(problem.q_id)}:${field}`, value: { draft }, baseline: { draft: value }, version: value, enabled: !readOnly, busy: saving, onRestore: (restored) => { setDraft(restored.draft); if (restored.draft !== value) setEditing(true); } });
   const updatingStem = submittingStem || stemSave?.status === "pending" || stemSave?.status === "running";
   const awaitingRefresh = stemSave?.awaitingRefresh;
   const showingPreview = updatingStem || awaitingRefresh;
@@ -892,7 +890,7 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   useEffect(() => { onDirtyChange(fieldKey, dirty); return () => onDirtyChange(fieldKey, false); }, [dirty, fieldKey, onDirtyChange]);
 
   async function save() {
-    if (localDraft.conflict) return;
+    if (localDraft.conflict) return focusDraftConflict(localDraft.controller().scope);
     submittedStem.current = draft;
     setError(null);
     try {
@@ -1023,14 +1021,18 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
     scope: `question:${useParams().taskId}:${encodeURIComponent(problem.q_id)}:tests`,
     value: { cases, origins }, baseline: { cases: original, origins: initialOrigins }, codec: caseDraftCodec,
     version: JSON.stringify(original), enabled: !readOnly, busy: saving,
-    onRestore: restored => { setCases(restored.cases); setOrigins(restored.origins); setEditing(true); },
+    onRestore: restored => {
+      setCases(restored.cases);
+      setOrigins(restored.origins);
+      if (JSON.stringify(restored.cases) !== JSON.stringify(original)
+          || JSON.stringify(restored.origins) !== JSON.stringify(initialOrigins)) setEditing(true);
+    },
   });
-  const leave = useDraftLeave();
   const exampleCount = original.filter((item) => (item.visibility ?? "example") === "example").length;
   const hiddenCount = original.length - exampleCount;
 
   async function save() {
-    if (localDraft.conflict) return;
+    if (localDraft.conflict) return focusDraftConflict(localDraft.controller().scope);
     setError(null);
     try {
       if (!await localDraft.runFormal(() => onSave(problem, cases, origins), { cases, origins })) return;

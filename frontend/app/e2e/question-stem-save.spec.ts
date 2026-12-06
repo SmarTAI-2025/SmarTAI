@@ -32,6 +32,7 @@ for (const width of [1280, 390]) {
     };
     const task = {
       task_id: "linked-stem", name: "Linked question save", status: "problems_ready", workflow_revision: 4,
+      question_recognition_provider_id: "terra",
       problem_data: { q1: problem }, student_data: {}, problem_count: 1, student_count: 0,
       created_at: 1, updated_at: 1, kb_docs: {},
     };
@@ -42,6 +43,15 @@ for (const width of [1280, 390]) {
       if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: {
         "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*",
       } });
+      if (requestPath === "/experts/stage-options") return json(["terra", "luna"].map(model => ({
+        provider_id: model, provider_type: "openai", enabled: true, model,
+      })));
+      if (requestPath === path + "/question-preparation/provider" && request.method() === "PUT") {
+        expect(request.postDataJSON()).toEqual({ provider_id: "luna", expected_workflow_revision: 6 });
+        task.question_recognition_provider_id = "luna";
+        task.workflow_revision = 7;
+        return json({ question_recognition_provider_id: "luna", workflow_revision: 7 });
+      }
       if (requestPath === "/auth/me") return json({ id: "teacher", username: "Teacher", role: "teacher", is_active: true });
       if (requestPath === "/auth/activity") return json({ token: "synthetic-save-token" });
       if (requestPath === `${path}/question-stem-saves`) return json(operation ? [operation] : []);
@@ -171,6 +181,40 @@ for (const width of [1280, 390]) {
     acceptNumber();
     await expect(card.getByRole("heading", { name: "第 1.2 题" })).toBeVisible();
     await expect(page).toHaveURL(/questions\/q1\/content/);
+    await expect(page.getByRole("button", { name: "恢复保留的内容" })).toHaveCount(0);
+    const model = page.locator("#question-model-control");
+    await model.getByRole("combobox").selectOption("luna");
+    await model.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(model.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
+
+    const stemField = card.locator("#question-save-q1-stem");
+    const edit = stemField.getByRole("button", { name: "题目 · 修改", exact: true });
+    await edit.click();
+    if (width === 1280) {
+      await stem.fill("先放弃的修改");
+      await stemField.getByRole("button", { name: "题目 · 取消修改" }).click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "不暂存并离开" }).click();
+      await edit.click();
+    }
+    await expect(stem).toHaveValue(newStem);
+    const nextStem = "计算 6 × 9。";
+    await stem.fill(nextStem);
+    await page.route(backend + path + "/problems/q1/stem-save", async route => {
+      operation = { id: "next-edit", q_id: "q1", status: "running", workflow_revision: null, error_code: null, stem: nextStem };
+      await route.fulfill({ status: 202, json: operation });
+    });
+    const [request] = await Promise.all([
+      page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === path + "/problems/q1/stem-save"),
+      stemField.getByRole("button", { name: "保存", exact: true }).click(),
+    ]);
+    expect(request.postDataJSON()).toEqual({ stem: nextStem, expected_workflow_revision: 7 });
+    await expect(updating).toBeVisible();
+    Object.assign(problem, { stem: nextStem, reference_answer: "答案是 54。", criterion: "答案 54 得 10 分。", effective_criterion: "答案 54 得 10 分。" });
+    task.workflow_revision = 8;
+    operation = { ...operation!, status: "done", workflow_revision: 8 };
+    await expect(card.getByText("答案是 54。")).toBeVisible();
+    await expect(stemField.getByText(nextStem, { exact: true })).toBeVisible();
+    await expect(updating).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 }

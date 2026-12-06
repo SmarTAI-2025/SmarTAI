@@ -42,6 +42,7 @@ export function useDraftProtection<T extends object>({ scope, value, onRestore, 
   const codecRef = useRef(codec ?? objectDraftCodec<T>(value));
   const fingerprint = draftFingerprint(value);
   const baselineFingerprint = draftFingerprint(baseline ?? value);
+  const previousBaseline = useRef(baselineFingerprint);
   const completedBusy = useRef(false);
   const effectiveBusy = busy || formalPending;
   const previousBusy = useRef(effectiveBusy);
@@ -86,18 +87,28 @@ export function useDraftProtection<T extends object>({ scope, value, onRestore, 
   }, [enabled, owner, scope, secret]);
 
   useEffect(() => {
-    if (cleared.current) { saved.current = null; cleared.current = null; render((n) => n + 1); }
-  }, [baselineFingerprint]);
-  useEffect(() => {
+    const oldBaseline = previousBaseline.current;
+    previousBaseline.current = baselineFingerprint;
+    if (oldBaseline !== baselineFingerprint && cleared.current) {
+      saved.current = null;
+      cleared.current = null;
+      render((n) => n + 1);
+    }
     if (!enabled) { lastVersion.current = version; return; }
     if (lastVersion.current === version) return;
     lastVersion.current = version;
     if (cleared.current) return;
-    if (load.current?.value || isDirty()) {
+    // The editor may still display the previous server value in this render.
+    // Only independent input or an explicit stored draft needs reconciliation.
+    const followedServer = latest.current.baseline && draftFingerprint(latest.current.value) === oldBaseline;
+    if (load.current?.value || (!followedServer && isDirty())) {
       setConflict(load.current?.value ?? latest.current.value);
       setNotice("versionConflict");
-    } else if (latest.current.baseline) latest.current.onRestore(latest.current.baseline);
-  }, [version, enabled]);
+    } else if (latest.current.baseline) {
+      saved.current = null;
+      latest.current.onRestore(latest.current.baseline);
+    }
+  }, [version, enabled, baselineFingerprint]);
 
   useEffect(() => subscribeDraftChanges((event) => {
     const detail = (event as CustomEvent<{ type: string; key?: string; remote?: boolean }>).detail;
@@ -146,12 +157,17 @@ export function useDraftProtection<T extends object>({ scope, value, onRestore, 
     } finally { formalActive.current = false; setFormalPending(false); }
   }
   function discardEdits() {
-    const previous = load.current?.value ?? latest.current.baseline;
-    if (previous) latest.current.onRestore(previous);
-    else latest.current.onRestore(initialValue.current);
-    // A server conflict's saved draft must not become an unannounced restore.
-    if (conflict) latest.current.onRestore(latest.current.baseline ?? initialValue.current);
-    saved.current = draftFingerprint(previous ?? latest.current.baseline ?? initialValue.current);
+    // Discard the conflicting working copy. Leave any explicit draft on disk.
+    const baseline = latest.current.baseline ?? initialValue.current;
+    const restored = conflict ? baseline : load.current?.value ?? baseline;
+    if (conflict) {
+      if (load.current) load.current = { ...load.current, value: null };
+      setConflict(null);
+      setNotice(null);
+      setSavedAt(null);
+    }
+    latest.current.onRestore(restored);
+    saved.current = draftFingerprint(restored);
     render((n) => n + 1);
   }
   function restoreConflict() {
