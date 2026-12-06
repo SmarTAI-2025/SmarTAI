@@ -353,6 +353,114 @@ def test_unknown_usage_is_not_free(usage):
         actual_charge("m",facts,PRICE)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "incomplete_response", "cancel_in_queue"])
+async def test_generation_timing_matches_charge_and_transport(admin, scheduler, monkeypatch, caplog, outcome):
+    from contextlib import asynccontextmanager
+    import httpcore
+    from sqlalchemy import select
+    from backend.llm import shared_request_timing, shared_token_count
+    from backend.services.workflow_deadlines import processing_budget, QUESTION_STEM_SAVE_OPERATION
+
+    conn, (key,) = add(admin)
+    identity = publish(admin, conn, key)
+    now = 0
+    monkeypatch.setattr(shared_request_timing, "monotonic", lambda: now)
+    caplog.set_level("INFO", logger=shared_request_timing.__name__)
+    lease = scheduler.lease
+
+    @asynccontextmanager
+    async def delayed_lease(**kwargs):
+        nonlocal now
+        now += 450
+        if outcome == "cancel_in_queue":
+            raise asyncio.CancelledError
+        async with lease(**kwargs):
+            yield
+
+    monkeypatch.setattr(scheduler, "lease", delayed_lease)
+    async def no_count(*args):
+        return None
+    monkeypatch.setattr(shared_token_count, "count_free_input", no_count)
+    body = json.dumps({"model": "gpt-5.2", "choices": [{"message": {"content": "private answer"}}],
+                       "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4,
+                                 "prompt_tokens_details": {"cached_tokens": 0}}}).encode()
+
+    # Exercise HTTPX and httpcore's actual write/body events without a network call.
+    class Stream(httpcore.AsyncMockStream):
+        async def read(self, *args, **kwargs):
+            nonlocal now
+            now += 10
+            return await super().read(*args, **kwargs)
+
+    class Network(httpcore.AsyncMockBackend):
+        async def connect_tcp(self, *args, **kwargs):
+            nonlocal now
+            now += 3
+            headers = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+            return Stream([headers, body if outcome == "success" else b""])
+
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool = httpcore.AsyncConnectionPool(network_backend=Network([]))
+    async with httpx.AsyncClient(transport=transport) as http:
+        async def client(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", client)
+        async with processing_budget("test-save-job", kind=QUESTION_STEM_SAVE_OPERATION):
+            call = registry().get(identity).ainvoke([HumanMessage(content="private question")])
+            if outcome == "cancel_in_queue":
+                with pytest.raises(asyncio.CancelledError):
+                    await call
+            elif outcome == "incomplete_response":
+                with pytest.raises(SharedPoolLimitError):
+                    await call
+            else:
+                assert (await call).content == "private answer"
+    with session_scope() as session:
+        charge = session.scalars(select(SharedModelChargeRecord)).one()
+        charge_id = charge.id
+        assert charge.state == {"success": "settled", "incomplete_response": "unknown",
+                                "cancel_in_queue": "released"}[outcome]
+    messages = [r.getMessage() for r in caplog.records if r.name == shared_request_timing.__name__]
+    fields = [dict(item.split("=", 1) for item in message.split()[1:]) for message in messages]
+    phases = ["reserved", "capacity_wait_started"]
+    if outcome == "cancel_in_queue":
+        phases.append("cancelled")
+    else:
+        phases += ["capacity_acquired", "http_started", "request_body_sent"]
+        phases += (["response_received", "finished"] if outcome == "success"
+                   else ["http_response_incomplete", "failed"])
+    assert [entry["phase"] for entry in fields] == phases
+    assert {entry["charge_id"] for entry in fields} == {charge_id}
+    assert {entry["job_id"] for entry in fields} == {"test-save-job"}
+    assert all(int(entry["unix_ms"]) > 0 for entry in fields)
+    assert float(fields[2]["previous_ms"]) == 450_000
+    if outcome != "cancel_in_queue":
+        sent, received_or_failed = fields[4:6]
+        assert float(sent["previous_ms"]) == 3_000
+        assert float(received_or_failed["previous_ms"]) == 20_000
+    if outcome == "success":
+        assert received_or_failed["http_status"] == "200"
+    assert all(value not in " ".join(messages) for value in ("private", "synthetic-", "Authorization"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["http11", "http2"])
+async def test_only_completed_generation_upload_marks_request_sent(caplog, protocol):
+    from types import SimpleNamespace
+    from backend.llm import shared_request_timing
+
+    caplog.set_level("INFO", logger=shared_request_timing.__name__)
+    timing = shared_request_timing.SharedRequestTiming("test-charge")
+    for method, last_event in [(b"CONNECT", "complete"), (b"POST", "failed")]:
+        await timing.trace(f"{protocol}.send_request_body.started", {"request": SimpleNamespace(method=method)})
+        await timing.trace(f"{protocol}.send_request_body.{last_event}", {})
+    assert "request_body_sent" not in caplog.text
+    await timing.trace(f"{protocol}.send_request_body.started", {"request": SimpleNamespace(method=b"POST")})
+    await timing.trace(f"{protocol}.send_request_body.complete", {})
+    assert "phase=request_body_sent" in caplog.text
+
+
 @pytest.mark.parametrize(("requested", "returned", "configured", "valid"), [
     ("gpt-6.1-terra", "gpt-6.1-terra-2026-10-26", None, True),
     ("gpt-6.1-terra", "gpt-6.1-terra", None, True),
@@ -497,8 +605,9 @@ def test_retired_environment_and_old_requests_never_create_models(admin, keys, m
 
 
 @pytest.mark.asyncio
-async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch):
+async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, caplog):
     from sqlalchemy import select
+    caplog.set_level("INFO", logger="backend.llm.shared_request_timing")
     view, write = admin
     conn, (key, spare) = add(admin, count=2)
     identity = publish(admin, conn, key)
@@ -520,6 +629,10 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch):
     with session_scope() as s:
         charge = s.scalars(select(SharedModelChargeRecord)).one()
         assert charge.state == "unknown" and charge.cost_nano_usd is None and charge.reserved_nano_usd > 0
+        timing = [r.getMessage() for r in caplog.records if r.name == "backend.llm.shared_request_timing"]
+        assert all(f"charge_id={charge.id} " in line for line in timing)
+        assert "phase=response_received " in timing[-2] and "http_status=200" in timing[-2]
+        assert "phase=failed " in timing[-1]
 
 
 @pytest.mark.asyncio
