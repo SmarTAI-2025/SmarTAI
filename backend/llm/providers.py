@@ -52,7 +52,6 @@ from backend.llm.request_timeouts import (
     provider_local_step,
 )
 from backend.llm.response_cleanup import GeminiHTTPTransport, protect_client, protect_response, start_cleanup
-from backend.llm.shared_request_timing import SharedRequestTiming
 from backend.models import ProviderConfig
 
 logger = logging.getLogger(__name__)
@@ -454,7 +453,6 @@ class BaseProvider(ABC):
 
     def __init__(self, config: ProviderConfig):
         self.config = config
-        self._shared_request_timing: SharedRequestTiming | None = None
         self.model = config.model
         self._client = None
         self._client_lock = None
@@ -533,7 +531,7 @@ class BaseProvider(ABC):
                     ready=lambda: not self._endpoint_breaker().is_open,
                 )
                 from backend.services.submission_work_budget import local_slot
-                timing = self._shared_request_timing
+                timing = getattr(self, "_shared_request_timing", None)
                 if timing is not None:
                     timing.mark("capacity_wait_started")
                 async with local_slot(lease):
@@ -1464,7 +1462,7 @@ class SafeRelayProvider(BaseProvider):
     async def _relay_response(self, messages, *, client, headers, payload, request_options, started):
         if current_response_scope() is not None:
             started = time.perf_counter()
-        timing = self._shared_request_timing
+        timing = getattr(self, "_shared_request_timing", None)
         if timing is not None:
             request_options["extensions"] = {"trace": timing.trace}
             timing.mark("http_started")
@@ -1552,8 +1550,9 @@ class SafeRelayProvider(BaseProvider):
         # admission; a delayed cold start must not accumulate a send burst.
         await _wait_provider_local(self._relay_client())
         breaker = self._endpoint_breaker()
-        if self._shared_request_timing is not None and breaker.is_open:
-            self._shared_request_timing.mark("endpoint_cooldown")
+        timing = getattr(self, "_shared_request_timing", None)
+        if timing is not None and breaker.is_open:
+            timing.mark("endpoint_cooldown")
         await breaker.before_call()
         async with self._call_capacity(messages, response_timeout=self._response_timeout_override()):
             try:
