@@ -294,6 +294,7 @@ def create_app() -> FastAPI:
             "task_delete": run_task_deletion,
         })
         _workflow_worker["worker"] = worker
+        app.state.workflow_worker = worker
         _workflow_worker["task"] = _asyncio.create_task(worker.run_forever())
 
     @app.on_event("shutdown")

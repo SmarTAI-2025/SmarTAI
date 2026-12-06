@@ -2,14 +2,16 @@
 import hashlib
 import time
 
-from sqlalchemy import exists, func, or_, select, text, union_all, update
+from sqlalchemy import exists, func, select, text, union_all, update
 from sqlalchemy.orm import aliased
 
 from backend.domain.errors import LeaseLost
 
 QUESTION_STEM_SAVE_OPERATION = "question_stem_save"
-WORKLOAD_TYPES = ("problem_extraction", "submission_recognition", "material_import",
-                  "ai_completion", "question_preparation", QUESTION_STEM_SAVE_OPERATION)
+BULK_WORKLOAD_TYPES = ("problem_extraction", "submission_recognition", "material_import",
+                       "ai_completion", "question_preparation")
+# Saves are durable workloads for lease/replay purposes, but have no bulk slot.
+WORKLOAD_TYPES = (*BULK_WORKLOAD_TYPES, QUESTION_STEM_SAVE_OPERATION)
 
 
 def workflow_past_deadline(op, now):
@@ -31,7 +33,7 @@ def owner_running_predicate(owner_id, *, exclude_id: str = "", now: float | None
         now = time.time()
     return exists(select(Op.id).where(
         Op.owner_id == owner_id, Op.id != exclude_id,
-        Op.operation_type.in_(WORKLOAD_TYPES), Op.status == "running",
+        Op.operation_type.in_(BULK_WORKLOAD_TYPES), Op.status == "running",
         Op.lease_owner.is_not(None), Op.lease_expires_at > now,
     )).correlate_except(Op) | exists(select(Run.id).where(
         Run.teacher_id == owner_id, Run.id != exclude_id, Run.status == "running",
@@ -53,9 +55,9 @@ def _earlier_workload_is_waiting(session, workload_id: str, now: float) -> bool:
         select(Op.id, Op.owner_id, Op.updated_at.label("queued_at"))
         .join(Workflow, (Workflow.assignment_id == Op.assignment_id)
               & (Workflow.owner_id == Op.owner_id)
-              & or_(Workflow.active_job_id == Op.id, Op.operation_type == QUESTION_STEM_SAVE_OPERATION))
+              & (Workflow.active_job_id == Op.id))
         .join(Task, (Task.id == Op.assignment_id) & (Task.teacher_id == Op.owner_id))
-        .where(Task.deletion_requested_at.is_(None), Op.operation_type.in_(WORKLOAD_TYPES),
+        .where(Task.deletion_requested_at.is_(None), Op.operation_type.in_(BULK_WORKLOAD_TYPES),
                Op.status.in_(("pending", "running")),
                workflow_past_deadline(Op, now).is_not(True),
                Op.lease_owner.is_(None) | (Op.lease_expires_at < now))
@@ -96,7 +98,7 @@ def admit_owner(session, owner_id: str, *, exclude_id: str) -> None:
     from backend.db.grading_repository import GradingRunRecord as Run
     now = time.time()
     count = session.scalar(select(func.count()).select_from(Op).where(
-        Op.id != exclude_id, Op.operation_type.in_(WORKLOAD_TYPES), Op.status == "running",
+        Op.id != exclude_id, Op.operation_type.in_(BULK_WORKLOAD_TYPES), Op.status == "running",
         Op.lease_owner.is_not(None), Op.lease_expires_at > now,
     )) + session.scalar(select(func.count()).select_from(Run).where(
         Run.id != exclude_id, Run.status == "running", Run.lease_owner.is_not(None), Run.lease_expiry > now,

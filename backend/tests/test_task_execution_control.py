@@ -96,6 +96,53 @@ def test_older_workload_of_busy_owner_does_not_block_other_lane(monkeypatch):
     assert claim_workload("grading", free_owner, free_run).status == "running"
 
 
+@pytest.mark.asyncio
+async def test_review_edits_run_with_full_bulk_slots_without_occupying_one(monkeypatch):
+    from backend.db.execution_admission import QUESTION_STEM_SAVE_OPERATION as save
+    monkeypatch.setattr(settings, "workload_max_in_flight", 1)
+    owner, task, _ = seed_queued_workload("question_preparation")
+    bulk_release, save_release = asyncio.Event(), asyncio.Event()
+
+    async def hold(ctx):
+        await (save_release if ctx.operation_type == save else bulk_release).wait()
+        await ctx.complete(status="done", summary={})
+
+    worker = _make_worker({"question_preparation": hold, save: hold}, max_in_flight=1)
+    try:
+        assert await worker.poll_once() == 1
+        another_task(owner, task, save)
+        another_task(owner, task, save)
+        assert await worker.poll_once() == 2
+        assert worker.in_flight_count == 3
+        bulk_release.set()
+        await _drain(worker, remaining=2)
+        # Same owner, different assignment. Two pending model saves cost zero bulk slots.
+        next_task, queued = another_task(owner, task, "question_preparation")
+        activate(owner, next_task, queued)
+        assert await worker.poll_once() == 1
+        await _drain(worker, remaining=2)
+        assert flows.get_operation(queued.id, owner_id=owner).status == "done"
+    finally:
+        save_release.set()
+        bulk_release.set()
+        await worker.shutdown()
+
+
+def test_saves_sharing_one_assignment_revision_are_claimed_in_order():
+    from backend.db.execution_admission import QUESTION_STEM_SAVE_OPERATION as save
+    owner, task, first = _seed_operation(save)
+    second, _ = flows.create_operation(assignment_id=task, owner_id=owner,
+                                       operation_type=save, input_hash="another-field")
+    assert [op.id for op in flows.list_claimable_operations([save])] == [first.id]
+    with pytest.raises(LeaseLost):
+        claim(owner, second)
+    active = claim(owner, first)
+    assert flows.list_claimable_operations([save]) == []
+    flows.update_operation(first.id, owner_id=owner, expected_attempt=active.attempt,
+                           expected_lease_token=active.lease_token, status="done")
+    assert claim(owner, second).status == "running"
+
+
 def test_resumed_operation_uses_new_queue_position():
     owner, task, op = _seed_operation("material_import")
     workflow = activate(owner, task, op)

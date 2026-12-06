@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage
 
 from backend.llm.concurrency import (
     HARD_LIMIT, MEMORY_PER_CALL, ModelScheduler, initial_concurrency, memory_pressure_clear,
-    quota_key, target_concurrency,
+    quota_key, review_save_priority, target_concurrency,
 )
 from backend.llm.providers import (
     BaseProvider, GeminiProvider, ProviderRequestError, SafeRelayProvider, ZhipuProvider,
@@ -353,6 +353,57 @@ async def test_fifo_across_teachers_does_not_move_a_late_owner_ahead(scheduler, 
         assert sum(task.done() for task in first) == 2
     finally:
         await cleanup(tasks)
+
+
+@pytest.mark.asyncio
+async def test_review_saves_take_next_eligible_slot_in_arrival_order(scheduler, host):
+    host.capacity = 1
+    active = await scheduler.acquire(**call("busy"))
+    ready = False
+    first_batch = asyncio.create_task(scheduler.acquire(**call()))
+    await turns()
+    with review_save_priority():
+        first_save = asyncio.create_task(scheduler.acquire(**call("blocked", ready=lambda: ready)))
+        second_save = asyncio.create_task(scheduler.acquire(**call(owner="other-teacher")))
+        third_save = asyncio.create_task(scheduler.acquire(**call()))
+    last_batch = asyncio.create_task(scheduler.acquire(**call()))
+    tasks = [first_batch, first_save, second_save, third_save, last_batch]
+    try:
+        await turns()
+        assert not any(t.done() for t in tasks)
+        active.release()
+        for expected in (second_save, third_save, first_batch, first_save, last_batch):
+            await turns()
+            assert expected.done()
+            if expected is first_batch:
+                ready = True
+            expected.result().release()
+        assert host.peak == 1
+    finally:
+        active.release()
+        await cleanup(tasks)
+
+
+@pytest.mark.asyncio
+async def test_proxy_client_preparation_prioritizes_saves_and_recovers_cancelled_grant():
+    from backend.llm.concurrency import _ProxyClientSlots
+    slots = _ProxyClientSlots(1)
+    received = []
+
+    async def enter(name):
+        async with slots:
+            received.append(name)
+
+    async with slots:
+        ordinary = asyncio.create_task(enter("ordinary"))
+        with review_save_priority():
+            cancelled = asyncio.create_task(enter("cancelled"))
+            save = asyncio.create_task(enter("save"))
+        await turns()
+    cancelled.cancel()  # The first save has a grant but has not resumed.
+    await asyncio.gather(cancelled, return_exceptions=True)
+    await asyncio.wait_for(asyncio.gather(ordinary, save), 1)
+    assert received == ["save", "ordinary"] and slots._value == 1
 
 
 @pytest.mark.parametrize(("occupied", "capacity"), [(0, 1), (49, 50)])

@@ -27,6 +27,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
@@ -828,18 +829,27 @@ def update_problem(task_id: str, q_id: str, request: UpdateProblemRequest,
     ))
 
 
+def _submit_review_save(http_request: Request, submit):
+    receipt = _domain(submit)
+    worker = getattr(http_request.app.state, "workflow_worker", None)
+    if worker is not None and isinstance(receipt, dict) and receipt.get("status") == "pending":
+        from anyio.from_thread import run_sync
+        run_sync(worker.wake)
+    return receipt
+
+
 @router.post("/{task_id}/problems/{q_id}/stem-save", status_code=202)
-def save_question_stem(task_id: str, q_id: str, request: SaveQuestionStemRequest,
+def save_question_stem(task_id: str, q_id: str, request: SaveQuestionStemRequest, http_request: Request,
                        current: User = Depends(require_teacher)):
-    return _domain(lambda: question_stem_save.start(
+    return _submit_review_save(http_request, lambda: question_stem_save.start(
         task_id=task_id, owner_id=current.id, q_id=q_id, **request.model_dump(),
     ))
 
 
 @router.post("/{task_id}/problems/{q_id}/material-save", status_code=202)
-def save_question_material(task_id: str, q_id: str, request: SaveQuestionMaterialRequest,
+def save_question_material(task_id: str, q_id: str, request: SaveQuestionMaterialRequest, http_request: Request,
                            current: User = Depends(require_teacher)):
-    return _domain(lambda: question_stem_save.start_field(
+    return _submit_review_save(http_request, lambda: question_stem_save.start_field(
         task_id=task_id, owner_id=current.id, q_id=q_id, **request.model_dump(),
     ))
 

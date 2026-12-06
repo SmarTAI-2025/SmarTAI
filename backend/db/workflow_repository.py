@@ -38,10 +38,10 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, aliased, mapped_column
 
 from backend.db.base import Base
-from backend.db.execution_admission import WORKLOAD_TYPES
+from backend.db.execution_admission import BULK_WORKLOAD_TYPES, QUESTION_STEM_SAVE_OPERATION, WORKLOAD_TYPES
 # Import the normalized records before configuring string-based foreign keys.
 from backend.db.models import (  # noqa: F401
     AssignmentRecord,
@@ -1660,6 +1660,19 @@ def save_operation_checkpoint(
         return _detach_operation(current)
 
 
+def _review_save_has_turn(now):
+    """Edits publish one assignment revision. Don't generate competing versions concurrently."""
+    op = WorkflowOperationRecord
+    other = aliased(op)
+    ahead = (other.created_at < op.created_at) | ((other.created_at == op.created_at) & (other.id < op.id))
+    live = (other.status == "running") & (other.lease_owner.is_not(None)) & (other.lease_expires_at > now)
+    return ~select(other.id).where(
+        other.assignment_id == op.assignment_id, other.id != op.id,
+        other.operation_type == QUESTION_STEM_SAVE_OPERATION, other.status.in_(("pending", "running")),
+        ahead | live,
+    ).correlate(op).exists()
+
+
 def claim_operation(
     operation_id: str,
     *,
@@ -1685,18 +1698,20 @@ def claim_operation(
         )
     now = time.time()
     with session_scope() as session:
-        from backend.db.execution_admission import WORKLOAD_TYPES, admit_owner
+        from backend.db.execution_admission import admit_owner
         operation_type = session.scalar(select(WorkflowOperationRecord.operation_type).where(
             WorkflowOperationRecord.id == operation_id, WorkflowOperationRecord.owner_id == owner_id,
         ))
-        if operation_type in WORKLOAD_TYPES:
+        if operation_type in BULK_WORKLOAD_TYPES:
             admit_owner(session, owner_id, exclude_id=operation_id)
+        edit_turn = (_review_save_has_turn(now),) if operation_type == QUESTION_STEM_SAVE_OPERATION else ()
         result = session.execute(
             update(WorkflowOperationRecord)
             .where(
                 WorkflowOperationRecord.id == operation_id,
                 WorkflowOperationRecord.owner_id == owner_id,
                 WorkflowOperationRecord.status.in_(("pending", "running")),
+                *edit_turn,
                 or_(
                     WorkflowOperationRecord.operation_type.not_in(
                         tuple(DELAYED_SOURCE_OPERATION_TYPES)
@@ -2058,7 +2073,11 @@ def list_claimable_operations(
         )
     now = time.time()
     with session_scope() as session:
-        from backend.db.execution_admission import WORKLOAD_TYPES, owner_running_predicate, workflow_past_deadline
+        from backend.db.execution_admission import owner_running_predicate, workflow_past_deadline
+        edit_turn = ()
+        if QUESTION_STEM_SAVE_OPERATION in types:
+            edit_turn = (or_(WorkflowOperationRecord.operation_type != QUESTION_STEM_SAVE_OPERATION,
+                             _review_save_has_turn(now)),)
         rows = session.scalars(
             select(WorkflowOperationRecord)
             .where(
@@ -2078,7 +2097,8 @@ def list_claimable_operations(
                         AssignmentRecord.deletion_requested_at.is_(None),
                     ).exists(),
                 ),
-                or_(WorkflowOperationRecord.operation_type.not_in(WORKLOAD_TYPES),
+                *edit_turn,
+                or_(WorkflowOperationRecord.operation_type.not_in(BULK_WORKLOAD_TYPES),
                     ~owner_running_predicate(WorkflowOperationRecord.owner_id)),
                 WorkflowOperationRecord.status.in_(("pending", "running")),
                 or_(

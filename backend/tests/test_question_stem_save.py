@@ -89,6 +89,42 @@ async def run_once(worker):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("route", "patch"), [
+    ("stem-save", {"stem": NEW_STEM}),
+    ("material-save", {"field": "reference_answer", "value": ANSWER}),
+])
+async def test_manual_save_wakes_idle_worker_on_commit(edit, monkeypatch, route, patch):
+    import httpx
+    _, task, revision, client = edit
+    idle, handled = asyncio.Event(), asyncio.Event()
+
+    async def handle(ctx):
+        await ctx.complete(status="done", summary={})
+        handled.set()
+
+    runner = WorkflowWorker(handlers={question_stem_save.QUESTION_STEM_SAVE_OPERATION: handle}, poll_seconds=600)
+    poll = runner.poll_once
+    async def poll_once():
+        result = await poll()
+        idle.set()
+        return result
+    monkeypatch.setattr(runner, "poll_once", poll_once)
+    client.app.state.workflow_worker = runner
+    loop = asyncio.create_task(runner.run_forever())
+    try:
+        await asyncio.wait_for(idle.wait(), 5)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url="http://test") as api:
+            response = await api.post(f"/tasks/{task}/problems/q1/{route}", headers=client.headers,
+                                      json={**patch, "expected_workflow_revision": revision})
+        assert response.status_code == 202
+        await asyncio.wait_for(handled.wait(), 5)
+    finally:
+        runner.stop()
+        await asyncio.wait_for(loop, 5)
+        await runner.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_saves_all_fields_once_after_duplicate_and_reloaded_status(edit, monkeypatch):
     began = asyncio.Event()
     release = asyncio.Event()
@@ -101,6 +137,17 @@ async def test_saves_all_fields_once_after_duplicate_and_reloaded_status(edit, m
 
     provider = SlowProvider([response()])
     running = worker(monkeypatch, provider)
+    publish = task_facade.publish_linked_question_edit
+    loop = asyncio.get_running_loop()
+
+    def publish_from_thread(*args, run_async):
+        async def check_rubric_bridge():
+            from backend.llm.concurrency import _review_save
+            assert asyncio.get_running_loop() is loop and _review_save.get()
+        run_async(check_rubric_bridge)
+        return publish(*args, run_async=run_async)
+
+    monkeypatch.setattr(task_facade, "publish_linked_question_edit", publish_from_thread)
     original = current(edit)
     receipt = submit(edit)
     assert receipt["status"] == "pending"
@@ -240,7 +287,13 @@ async def test_display_math_edit_repairs_rejected_rubric_before_publication(edit
         return json.dumps({"parts": [{"part_id": "p1", "verdict": "consistent" if accepted else "inconsistent",
                                      "reason": "Correct." if accepted else reason, "bundled_steps": []}]})
 
-    provider = Provider([initial, verdict(False), json.dumps({"candidates": [corrected]}), verdict(repair_succeeds)])
+    class SaveProvider(Provider):
+        async def ainvoke(self, messages):
+            from backend.llm.concurrency import _review_save
+            assert _review_save.get(), "Every generation, review and repair belongs to the teacher save"
+            return await super().ainvoke(messages)
+
+    provider = SaveProvider([initial, verdict(False), json.dumps({"candidates": [corrected]}), verdict(repair_succeeds)])
     runner = worker(monkeypatch, provider)
     if direct:
         saved = client.put(f"/tasks/{task}/problems/q1", json={"stem": stem, "expected_workflow_revision": revision})

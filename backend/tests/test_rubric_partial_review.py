@@ -180,6 +180,8 @@ def test_first_manual_rubric_must_compile_before_confirmation_and_next_stage(mon
     assert record().source == draft.source
     calls = []
     def compile_current(_owner, edit, _run):
+        from backend.llm.concurrency import _review_save
+        assert _review_save.get()
         calls.append(edit)
         assert edit.problem.criterion == before.criterion
         return valid
