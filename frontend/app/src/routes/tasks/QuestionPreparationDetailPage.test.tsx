@@ -857,6 +857,28 @@ describe("QuestionPreparationDetailPage navigation", () => {
 });
 
 
+it("focuses the field's conflict choices and preserves genuine input until the teacher resolves it", async () => {
+  const user = userEvent.setup();
+  await renderPage();
+  const field = within(document.getElementById("question-save-Q2-reference_answer")!);
+  await user.click(field.getByRole("button", { name: "标答 / 解题步骤 · 修改" }));
+  const editor = field.getByRole("textbox");
+  taskData.problem_data = { ...taskData.problem_data,
+    Q2: { ...taskData.problem_data.Q2, reference_answer: "server revision" } };
+  taskData.workflow_revision = 8;
+  fireEvent.change(editor, { target: { value: "teacher revision" } });
+  const keep = await screen.findByRole("button", { name: "保留当前输入" });
+  await user.click(field.getByRole("button", { name: "保存" }));
+  expect(keep).toHaveFocus();
+  expect(editor).toHaveValue("teacher revision");
+  expect(submitStem).not.toHaveBeenCalled();
+  await user.click(keep);
+  await user.click(field.getByRole("button", { name: "保存" }));
+  expect(submitStem).toHaveBeenCalledExactlyOnceWith({
+    expectedRevision: 8, qId: "Q2", field: "reference_answer", value: "teacher revision", retryOf: undefined,
+  });
+});
+
 it("protects a pending answer edit before submitting the stem and preserves the stem on failure", async () => {
   await clearPageDrafts();
   const user = userEvent.setup();
