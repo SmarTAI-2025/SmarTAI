@@ -37,6 +37,21 @@ interface OriginalFilePreviewPanelProps {
   t: (key: MessageKey) => string;
 }
 
+export function OriginalFileSelector({ choices, value, label, onChange }: {
+  choices: Array<{ id: string; name: string; role?: string }>;
+  value?: string; label: string; onChange: (id: string) => void;
+}) {
+  if (choices.length < 2) return null;
+  const names = choices.map(choice => choice.name.split("/").pop() || choice.name);
+  return <select aria-label={label} value={value} title={choices.find(choice => choice.id === value)?.name}
+    onChange={event => onChange(event.target.value)}
+    className="mt-1 h-8 max-w-full rounded-md border bg-background px-2 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+    {choices.map((choice, index) => <option key={choice.id} value={choice.id}>
+      {choice.role && choice.role + " · "}{names.indexOf(names[index]) === names.lastIndexOf(names[index]) ? names[index] : choice.name}
+    </option>)}
+  </select>;
+}
+
 export function OriginalFilePreviewPanel(props: OriginalFilePreviewPanelProps) {
   const imageKey = props.previewKind === "image"
     ? `${props.descriptor?.file_id ?? ""}:${props.previewUrl ?? ""}:${props.loadState}`
@@ -235,6 +250,9 @@ function PreviewContent({ descriptor, displayName, previewKind, loadState, error
         <p className="mt-1 text-xs leading-5">{t("sourcePreviewLoadingDescription")}</p>
       </div>
     );
+  }
+  if (previewKind === "attachment") {
+    return <a className="text-sm text-primary underline" href={previewUrl} download={displayName}>{t("sourcePreviewDownload")}</a>;
   }
   if (previewKind === "image") {
     return (

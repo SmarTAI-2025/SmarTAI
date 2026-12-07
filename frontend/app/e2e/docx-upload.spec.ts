@@ -31,11 +31,12 @@ for (const [width, locale] of [[1440, "en-US"], [390, "zh-CN"]] as const) {
     const response = await uploaded;
     expect(response.ok(), await response.text()).toBeTruthy();
     const material = await response.json();
-    expect(material.parse_status).toBe("ready");
+    await expect(dialog).toBeHidden();
+    const row = page.getByRole("row").filter({ has: page.getByText(name, { exact: true }) });
+    await expect(row.getByText(zh ? /^已解析(?: ·|$)/ : /^Parsed(?: ·|$)/)).toBeVisible({ timeout: 15_000 });
     const original = await request.get(`${backend}/knowledge/documents/${material.document_id}/download`, { headers });
     expect(original.ok()).toBeTruthy();
     expect(await original.body()).toEqual(bytes);
-    await expect(dialog).toBeHidden();
     const task = await request.post(`${backend}/tasks/`, { headers, data: { name: `Native Word ${width}` } });
     expect(task.ok()).toBeTruthy();
     await page.goto(`/tasks/${(await task.json()).task_id}/upload/problems`);

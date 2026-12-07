@@ -1,6 +1,13 @@
 from backend.services.source_question_units import source_question_units, source_page_groups
 
 
+def test_explicit_headings_keep_the_entire_major_number_before_a_subpart():
+    from backend.services.source_question_units import question_headings
+    text = "### 3.14.27(b): Refraction\n\nQuestion 4.12（2）：Reflection\n\n2. Intermediate calculation"
+    assert [(m["number"], m["title"]) for m in question_headings(text, qualified=True)] == [
+        ("3.14.27", "(b): Refraction"), ("4.12", "（2）：Reflection")]
+
+
 def test_contiguous_saved_pages_close_only_the_previous_question():
     units = source_question_units({1: "Name: Learner\nQuestion 1: First part",
                                    2: "Continuation\nQuestion 2: Incomplete tail"})

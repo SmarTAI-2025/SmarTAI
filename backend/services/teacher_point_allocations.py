@@ -32,6 +32,7 @@ class TeacherPolicyCheck(TypedDict):
     source_quote: Annotated[str, Field(min_length=1, max_length=100000)]
     verdict: Literal["consistent", "inconsistent", "uncertain"]
     reason: Annotated[str, Field(min_length=1, max_length=4000)]
+    policy_type: NotRequired[Literal["shared_primary_deductions", "method_scope"]]
     follow_through_targets: NotRequired[list[FollowThroughTarget]]
 
 
@@ -295,7 +296,7 @@ def _distributive_policy(rules, ordinary, quoted, rate):
     return teacher_policy_issue("per_item_allocation", span.text, targets)
 
 
-def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None):
+def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None, shared_source="", verified_policy_ids=()):
     from backend.services.part_rubric import PER_PART_POINTS
     from backend.services.math_rubric_plan import (
         _AMOUNT, _DEDUCTION, _FLOOR_RULE, _amount_value, _score_context_clause, _scoring_numeric_text,
@@ -312,6 +313,27 @@ def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None):
         if step.code_output and step.criterion.strip() == ordinary.strip() and multiple_choice(rules.stem):
             independent_output_steps(rules, 1, allow_output_marker=True)
             selection_awards(ordinary, rules.total_pts)
+            return {}
+    # A shared policy may define alternative severity tiers for several types
+    # of exercise. Verify its applicable rules against the whole question;
+    # a sentence fragment alone cannot bind a tier to one leaf of one part.
+    source = shared_source or rules.teacher_rubric
+    document_check = None
+    if source and all(p.deductions and not p.steps for p in rules.parts):
+        from backend.services.part_rubric import canonical_label
+        schedule = [{
+            "id": p.id, "label": canonical_label(p.label, rules.label), "total_pts": p.total_pts,
+            "confirmed_unanswered_score": p.unanswered_credit(),
+            "answer_refs": list(p.answer_refs),
+            "deductions": [d.model_dump(mode="json", exclude_defaults=True) for d in p.deductions],
+            **{k: amount.model_dump() for k in ("max_primary_loss", "unanswered_loss")
+               if (amount := getattr(p, k)) is not None},
+        } for p in rules.parts]
+        document_check = teacher_policy_issue("shared_primary_deductions", source, schedule)
+        if shared_source or document_check["policy_id"] in verified_policy_ids:
+            if allocation_policies is None:
+                raise TeacherPolicyUnresolved([document_check])
+            allocation_policies.append(document_check)
             return {}
     parts = rules.parts
     scope = parts
@@ -440,6 +462,14 @@ def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None):
         matches = named or quoted or (items if len(items) == 1 else [])
         if len(matches) > 1 and quoted:
             matches = [(p,it) for p,it in matches if (p,it) in quoted]
+        # A clause can describe a part-wide limit or a different condition.
+        # A sole deduction with a different rate is no evidence of a match.
+        if (document_check and deduction and not (named or quoted)
+                and (len(matches) != 1 or Decimal(str(matches[0][1].deduct_pts)) != expected)):
+            if allocation_policies is None:
+                raise TeacherPolicyUnresolved([document_check])
+            allocation_policies.append(document_check)
+            return {}
         if len(matches) != 1:
             raise ValueError(f"Teacher allocation «{clause}» must identify exactly one {'deduction' if deduction else 'step'} in "
                              f"{[p.label or p.id for p in scope]}. Quote that condition on its scoring item.")
@@ -530,13 +560,21 @@ def bind_step_conditions(parts, ordinary, anchors):
 
 def teacher_awards_match(rules, *, verified_policy_ids=(), verified_policy_checks=()):
     from backend.services.part_rubric import (
-        _NOT_FULL, _REQUIRED, _requires_method, _teacher_alternative_fields, ordinary_criterion, verify_teacher_numbers,
+        _NOT_FULL, _REQUIRED, _method_scope_check, _requires_method, _teacher_alternative_fields, primary_rule_text, verify_teacher_numbers,
     )
 
     if not rules:
         return True
+    method_checks = [c for c in verified_policy_checks if c.get("policy_type") == "method_scope"]
+    if any(p.alternative.use_primary for p in rules.parts) and not method_checks:
+        return False
+    if method_checks and (_method_scope_check(rules.teacher_rubric, rules)["policy_id"] not in verified_policy_ids):
+        return False
     for part in rules.parts:
         policy = part.alternative
+        if method_checks:
+            # The complete original and every part's policy are already bound together.
+            continue
         if policy.max_deduction is not None and policy.source_quote:
             try:
                 fields = _teacher_alternative_fields(policy.source_quote, policy)
@@ -550,9 +588,11 @@ def teacher_awards_match(rules, *, verified_policy_ids=(), verified_policy_check
                 and not _requires_method(policy.source_quote)):
             return False
     try:
-        ordinary = ordinary_criterion(rules.teacher_rubric or "")
+        ordinary = primary_rule_text(rules.teacher_rubric or "", rules, interpreted_methods=bool(method_checks))
         allocation_policies = []
-        anchors = validate_teacher_point_items(rules, ordinary, allocation_policies=allocation_policies)
+        anchors = validate_teacher_point_items(rules, ordinary, allocation_policies=allocation_policies,
+                                              verified_policy_ids=verified_policy_ids, shared_source=(rules.teacher_rubric if
+            any(c.get("policy_type") == "shared_primary_deductions" for c in verified_policy_checks) else ""))
         verify_teacher_numbers(rules.teacher_rubric or "", rules, rules.total_pts,
                                anchors=anchors, allocation_policies=allocation_policies, verified_policy_ids=verified_policy_ids, verified_policy_checks=verified_policy_checks)
         conditions, gaps = bind_step_conditions(rules.parts, ordinary, anchors)

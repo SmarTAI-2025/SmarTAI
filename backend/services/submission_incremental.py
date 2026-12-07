@@ -232,14 +232,15 @@ def split_submission_question_units(source, problems, target_ids=None):
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         q_id = resolve_question_match(match.group("number"), text[match.start():end], problems)
-        mapped.append([q_id] if q_id else [])
-    if (any(len(ids) != 1 for ids in mapped)
-            or len({ids[0] for ids in mapped}) != len(mapped)):
+        if not q_id:
+            return [(source, targets)]
+        mapped.append(q_id)
+    matched_ids = set(mapped)
+    if len(matched_ids) != len(mapped) or not targets.issubset(matched_ids):
         return [(source, targets)]
     preamble = text[:matches[0].start()].strip()
     units = []
-    for index, (match, ids) in enumerate(zip(matches, mapped)):
-        q_id = ids[0]
+    for index, (match, q_id) in enumerate(zip(matches, mapped)):
         if q_id not in targets:
             continue
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)

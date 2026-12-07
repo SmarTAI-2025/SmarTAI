@@ -35,7 +35,7 @@ import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
 import { useTaskFilterIntent } from "@/hooks/useTaskFilterIntent";
 import { resolvePreparationQuery, selectPreparationQuestions } from "@/lib/taskPreparationFilter";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
-import { OriginalFilePreviewPanel } from "@/components/tasks/OriginalFilePreviewPanel";
+import { OriginalFilePreviewPanel, OriginalFileSelector } from "@/components/tasks/OriginalFilePreviewPanel";
 import { OriginalFilePreviewTrigger } from "@/components/tasks/OriginalFilePreviewTrigger";
 import { SourceComparisonWorkspace } from "@/components/tasks/SourceComparisonWorkspace";
 import { problemLabel } from "@/components/tasks/resultsModel";
@@ -95,10 +95,12 @@ function QuestionPreparationDetailPageForm() {
   useEffect(() => {
     if (failure && isQuestionModelError(failure.error)) setModelFailure(failure.error);
   }, [failure]);
+  const [selectedOriginal, selectOriginal] = useState<string>();
   const sourcePreview = useSourcePreview({
     taskId,
     workflowRevision: taskQuery.data?.workflow_revision,
     sourceKind: "problem",
+    sourceId: selectedOriginal,
     displayName: taskQuery.data?.problem_file_name,
     refreshTask: taskQuery.refetch,
   });
@@ -337,7 +339,7 @@ function QuestionPreparationDetailPageForm() {
             open={sourcePreview.isOpen}
             onOpen={sourcePreview.openPreview}
             onClose={sourcePreview.closePreview}
-            openLabel={t("sourcePreviewOpenProblem")}
+            openLabel={sourcePreview.materialSources?.some(f => f.role !== "problem") ? t("sourcePreviewOpen") : t("sourcePreviewOpenProblem")}
             t={t}
           />
         </div>
@@ -371,6 +373,14 @@ function QuestionPreparationDetailPageForm() {
             loadState={sourcePreview.loadState}
             errorCode={sourcePreview.errorCode}
             previewUrl={sourcePreview.previewUrl}
+            previewText={sourcePreview.previewText}
+            fileSelector={(sourcePreview.materialSources?.length ?? 0) > 1 ? <OriginalFileSelector choices={(sourcePreview.materialSources ?? []).map(f => ({
+              id: `${f.role}:${f.source_id ?? f.file_id}`, name: f.display_name, role: {
+                problem: tx(locale, "题干", "Question"), reference_answer: tx(locale, "标答", "Reference answer"),
+                rubric: tx(locale, "评分标准", "Rubric"), programming_tests: tx(locale, "测试用例", "Test cases"),
+              }[f.role],
+            }))} value={sourcePreview.materialChoiceId}
+              label={tx(locale, "选择原文件", "Select original file")} onChange={selectOriginal} /> : undefined}
             unavailableReason={sourcePreview.unavailableReason}
             onClose={sourcePreview.closePreview}
             onRetry={sourcePreview.retryPreview}
@@ -582,14 +592,17 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
   const programming = isProgrammingProblem(problem);
   const originalScore = String(problem.max_score ?? 10);
   const originalCriterion = (programming ? problem.programming_scoring?.code_criterion : undefined) ?? problem.criterion ?? "";
-  const editableCriterion = originalCriterion.trim()
-    ? originalCriterion
-    : rubricReviewText(problem.preparation_issues, locale);
+  const [originalOpen, setOriginalOpen] = useState(false);
+  const reviewDraft = rubricReviewText(problem.preparation_issues, locale);
+  const pendingRules = programming || problem.rubric_version ? "" : reviewDraft;
+  const unparsed = !programming && !problem.rubric_version && !pendingRules && problem.preparation_issues?.some(
+    issue => issue.status === "open" && issue.field === "rubric" && issue.details?.reason === "invalid_structured_rubric");
   const originalInputRules = problem.programming_scoring?.input_rules ?? "";
   const originalTestPoints = problem.programming_scoring?.test_points?.toString() ?? "";
-  const scoringRules = problem.effective_criterion?.trim()
+  const scoringRules = pendingRules || problem.effective_criterion?.trim()
     || (programming ? problem.criterion?.trim() : "")
-    || editableCriterion;
+    || originalCriterion || reviewDraft;
+  const editableCriterion = programming ? originalCriterion || reviewDraft : scoringRules;
   const legacyCriterion = programming && originalCriterion !== problem.criterion ? problem.criterion : null;
   const alternativeGroups = new Map<string, string[]>();
   for (const part of problem.alternative_rules ?? []) {
@@ -621,7 +634,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
     issue => issue.status === "open" && issue.field === "rubric" && issue.details?.reason === "invalid_structured_rubric",
   ));
   const draftSummary = useMemo(
-    () => criterionDraft === originalCriterion && scoreDraft === originalScore && problem.rubric_point_summary
+    () => criterionDraft === editableCriterion && scoreDraft === originalScore && problem.rubric_point_summary
       ? problem.rubric_point_summary
       : needsStructuredReview
         // The saved structured ledger is authoritative. Edited prose is checked
@@ -629,7 +642,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
         ? { contract_version: 1 as const, has_explicit_subpart_points: false, items: [],
             major_max_score: scoreDraft, is_valid: true }
         : summarizeRubricPoints(criterionDraft, scoreDraft, problem.question_structure),
-    [criterionDraft, originalCriterion, originalScore, problem.question_structure, problem.rubric_point_summary, needsStructuredReview, scoreDraft],
+    [criterionDraft, editableCriterion, originalScore, problem.question_structure, problem.rubric_point_summary, needsStructuredReview, scoreDraft],
   );
   const draftValues = { scoreDraft, criterionDraft, alternateDrafts,
     ...(programming ? { testPointsDraft, inputRulesDraft } : {}) };
@@ -639,6 +652,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
     baseline: { scoreDraft: originalScore, criterionDraft: editableCriterion, alternateDrafts: {},
       ...(programming ? { testPointsDraft: originalTestPoints, inputRulesDraft: originalInputRules } : {}) },
     version: JSON.stringify([originalScore, editableCriterion, problem.alternative_rules,
+      ...(editableCriterion !== originalCriterion ? [originalCriterion] : []),
       ...(programming ? [originalTestPoints, originalInputRules] : [])]),
     enabled: !readOnly, busy: saving,
     onRestore: (draft) => {
@@ -692,7 +706,8 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
       ? { test_points: testHundredths / 100, input_rules: inputRulesDraft }
       : undefined;
     try {
-      if (!await localDraft.runFormal(() => onSave(problem, Number(scoreDraft), criterionDraft,
+      const criterion = originalCriterion && criterionDraft === editableCriterion ? originalCriterion : criterionDraft;
+      if (!await localDraft.runFormal(() => onSave(problem, Number(scoreDraft), criterion,
         Object.keys(alternateDrafts).length ? alternateDrafts : undefined, programmingScoring), draftValues)) return;
       onDirtyChange(fieldKey, false);
       setEditing(false);
@@ -711,7 +726,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
           </div>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">{sourceLabel} · {programming
             ? tx(locale, "测试配分和代码配分的合计等于本题满分。", "Test points and code points add up to the question maximum.")
-            : tx(locale, "小问仍属于同一道大题；若评分标准写出分项分值，合计必须等于本题满分。", "Subparts remain inside one major question. Explicit rubric points must equal this maximum.")}</p>
+            : tx(locale, "各小问满分之和应等于本题满分。扣分项按实际错误和规定的扣分上限结算。", "Subpart maxima add up to the question maximum. Deductions follow the errors found and the stated caps.")}</p>
         </div>
         {!readOnly ? <button type="button" disabled={saving} aria-label={tx(locale, `修改第 ${problem.number || "—"} 题满分与评分标准`, `Edit score and rubric for question ${problem.number || "—"}`)} onClick={() => { if (editing) localDraft.requestLeave(() => { localDraft.discardEdits(); setEditing(false); setError(null); }); else setEditing(true); }} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-45">
           {editing ? <X aria-hidden="true" className="h-3.5 w-3.5" /> : <Pencil aria-hidden="true" className="h-3.5 w-3.5" />}
@@ -775,8 +790,18 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
         <div className="mt-3 space-y-3">
           <strong className="block text-lg text-foreground">{formatScore(problem.max_score ?? 10)} {tx(locale, "分", "pts")}</strong>
           <div className="min-h-[92px] rounded-[8px] bg-slate-50 px-4 py-3 text-sm leading-6 dark:bg-slate-950/20">
-            {scoringRules.trim() ? <MarkdownMath>{scoringRules}</MarkdownMath> : <p className="text-sm text-muted-foreground">{tx(locale, "尚未提供评分标准。", "No rubric has been provided.")}</p>}
+            {pendingRules && <h4 className="mb-2 font-semibold">{tx(locale, "解析草稿（待核对）", "Parsed draft (needs review)")}</h4>}
+            {unparsed ? <p>{tx(locale, "评分项待补全，请核对评分标准。", "Scoring items are incomplete. Review the rubric.")}</p>
+              : scoringRules.trim() ? <MarkdownMath>{scoringRules}</MarkdownMath> : <p className="text-sm text-muted-foreground">{tx(locale, "尚未提供评分标准。", "No rubric has been provided.")}</p>}
           </div>
+          {!programming && originalCriterion.trim() && (unparsed || originalCriterion.trim() !== scoringRules.trim()) && !problem.ai_completion_provenance?.criterion && (
+            <div className="rounded-[8px] border px-4 py-2 text-sm">
+              <button type="button" className="font-semibold" aria-expanded={originalOpen} onClick={() => setOriginalOpen(!originalOpen)}>
+                {originalOpen ? tx(locale, "收起评分标准原文", "Hide original rubric") : tx(locale, "查看评分标准原文", "View original rubric")}
+              </button>
+              {originalOpen && <MarkdownMath className="mt-2">{originalCriterion}</MarkdownMath>}
+            </div>
+          )}
           <RubricPointStatus summary={savedSummary} locale={locale} />
         </div>
       )}

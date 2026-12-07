@@ -108,6 +108,16 @@ export function recognitionIssueLabel(issue: PreparationIssue, locale: string, v
       return label;
     }
   }
+  if (issue.code === "math_rubric_advisory" && issue.details?.reason === "supplemented_primary") return locale === "zh-CN"
+    ? "AI 补充了本题评分标准，请核对并确认是否采用。" : "AI added scoring rules for this question. Review them and confirm whether to use them.";
+  if (issue.code === "teacher_material_unclear") return locale === "zh-CN"
+    ? "教师资料中有内容识别不清，请对照原件核对。" : "Part of the supplied material was unclear. Check it against the source.";
+  if (issue.code === "rubric_supplemented") return locale === "zh-CN"
+    ? "教师资料中未找到本题评分标准，已由 AI 补齐，请核对并确认是否采用。"
+    : "The supplied materials had no rubric for this question. Please review the AI-generated rubric.";
+  if (issue.code === "reference_answer_supplemented") return locale === "zh-CN"
+    ? "教师资料中未找到本题标答，已由 AI 补齐，请核对。"
+    : "The supplied materials had no answer for this question. Please review the AI-generated reference answer.";
   if (issue.code === "math_rubric_advisory" && issue.details?.reason === "teacher_rule_interpretation") return locale === "zh-CN" ? "请核对教师评分规则的解读。" : "Check how the teacher’s scoring rule was interpreted.";
   if (issue.code === "math_rubric_advisory") return locale === "zh-CN"
     ? "本题评分标准有待核对的内容。" : "Some rubric details need review.";
@@ -263,8 +273,8 @@ export function questionReviewNotes(problem: ProblemInfo, locale: string, fallba
     .filter(issue => !((names.length || answerMissing) && ((issue.code === "manual_completion_required" && issue.details?.review_display_reason !== "confirm_rubric")
     || ["missing_number", "missing_type", "empty_stem", "missing_rubric", "missing_answer"].includes(String(issue.details?.review_display_reason)))))
     .map(issue => {
-      const rubricMessage = view === "detail" && issue.code === "math_rubric_advisory" && issue.details?.reason === "teacher_rule_interpretation"
-        ? issue.details.message : undefined;
+      const rubricMessage = view === "detail" && issue.code === "math_rubric_advisory" && ["teacher_rule_interpretation", "supplemented_primary"].includes(String(issue.details?.reason))
+        ? issue.details?.message : undefined;
       return {
         label: typeof rubricMessage === "string" && rubricMessage.trim()
           ? rubricMessage : recognitionIssueLabel(issue, locale, view) ?? fallbackLabel(issue.code),

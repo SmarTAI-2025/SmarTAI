@@ -63,6 +63,15 @@ describe("source preview API", () => {
     await expect(loadSourcePreviewFile("task/1", source)).rejects.toMatchObject({ code: "source_preview_unsupported_type" });
   });
 
+  it("opens download-only formats as verified attachments", async () => {
+    const file: SourceFileDescriptor = { ...descriptor, preview_kind: "attachment", display_name: "reference.docx" };
+    const blob = new Blob(["doc"], { type: "application/octet-stream" });
+    clientMocks.getBlob.mockResolvedValueOnce(blob);
+    await expect(loadSourcePreviewFile("task/1", file)).resolves.toBe(blob);
+    clientMocks.getBlob.mockResolvedValueOnce(new Blob(["doc"], { type: "text/html" }));
+    await expect(loadSourcePreviewFile("task/1", file)).rejects.toMatchObject({ code: "source_preview_unsupported_type" });
+  });
+
   it("rejects active or mismatched response MIME types", async () => {
     clientMocks.getBlob.mockResolvedValue(new Blob(["<html>"], { type: "text/html" }));
 

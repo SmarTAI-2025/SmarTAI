@@ -161,7 +161,11 @@ async def test_historical_gemini_audit_response_still_reloads_and_settles(case):
                 # it is not evidence of a fresh model call on the new prompt.
                 current = json.loads(messages[1].content)
                 historical = json.loads(case['audit_request'][1]['content'])
-                assert current['policies_to_verify'] == historical['policies_to_verify']
+                from backend.services.teacher_point_allocations import teacher_policy_issue
+                for ix, issue in enumerate(current['policies_to_verify'], 1):
+                    assert issue['policy_id'] == f'check{ix}'
+                assert [teacher_policy_issue(p['type'], p['source_quote'], p['candidates'])
+                        for p in current['policies_to_verify']] == historical['policies_to_verify']
 
             return await super().ainvoke(messages, **kwargs)
 

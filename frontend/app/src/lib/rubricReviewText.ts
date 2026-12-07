@@ -11,12 +11,13 @@ const labels: Record<string, [string, string]> = {
   required_conditions: ["给分条件", "Award conditions"], source_quote: ["教师原文", "Teacher wording"],
   answer_refs: ["对应标答内容", "Related reference material"], exclusive_group: ["互斥扣分组", "Exclusive deduction group"],
   nonblank_floor: ["非空作答最低分", "Nonblank answer minimum"], alternative: ["其他正确解法", "Alternative methods"],
+  max_primary_loss: ["本小问累计扣分上限", "Maximum primary deduction for this part"],
+  unanswered_loss: ["本小问未答扣分", "Deduction for an unanswered part"],
   test_suite: ["测试计分", "Test scoring"],
 };
 const objectLabels: Record<string, [string, string]> = {
   maximum: ["最高分", "Maximum"], minimum: ["最低分", "Minimum"],
   deduct_per_error: ["每个独立错误的扣分额", "Deduction per independent error"], max_deduction: labels.max_deduction,
-  source_quote: labels.source_quote,
 };
 const counts: Record<string, [string, string]> = {
   independent_error: ["独立错误", "Independent error"], wrong_step: ["错误步骤", "Incorrect step"],
@@ -64,12 +65,14 @@ function rubricReviewLines(issues: PreparationIssue[] = [], locale: string) {
       else if (["total_pts", "follow_through_pts", "deduct_pts", "max_deduction"].includes(key)) text = points(value);
       else if (key === "follow_through_keep" && typeof value === "number") text = `${Math.round(value * 10000) / 100}%`;
       else if (key === "nonblank_floor") text = amount(value, lang === 0 ? "本题满分" : "the question maximum");
+      else if (key === "max_primary_loss" || key === "unanswered_loss") text = amount(value, "");
       else if (key === "alternative") {
         const a = object(value);
-        if (a) text = Object.entries(a).flatMap(([name, v]) => {
+        if (a?.use_primary === true) text = lang === 0 ? "沿用本问主评分标准" : "Use this part’s primary rubric";
+        else if (a) text = Object.entries(a).flatMap(([name, v]) => {
           if (!objectLabels[name] || v == null || v === "") return [];
           const rendered = name === "maximum" || name === "minimum" ? amount(v, lang === 0 ? "小问满分" : "the part maximum")
-            : name === "source_quote" ? String(v) : points(v);
+            : points(v);
           return rendered ? [`${objectLabels[name][lang]} ${rendered}`] : [];
         }).join(lang === 0 ? "，" : ", ");
       } else if (key === "count_by" && typeof value === "string") text = counts[value]?.[lang] ?? "";
@@ -99,7 +102,7 @@ function rubricReviewLines(issues: PreparationIssue[] = [], locale: string) {
       const score = items.get(kind === "steps" ? "total_pts" : "deduct_pts");
       const budget = kind === "deductions" && score ? `${lang === 0 ? "扣" : "Deduct "}${score}` : score;
       const qualifiers = [...items].flatMap(([key, text]) => {
-        if (["criterion", "total_pts", "deduct_pts"].includes(key)) return [];
+        if (["criterion", "total_pts", "deduct_pts", "source_quote"].includes(key)) return [];
         return [key === "test_suite" ? text : `${labels[key][lang]} ${text}`];
       });
       const notes = [budget, ...qualifiers].filter(Boolean).join(lang === 0 ? "；" : "; ");

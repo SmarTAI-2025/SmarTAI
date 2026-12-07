@@ -113,11 +113,13 @@ async def test_retry_of_teacher_rubric_recompiles_and_clears_old_review_issue(mo
 
     owner, task, first, _ = await setup(monkeypatch)
     teacher = make_row("A correct explanation earns full credit.")
-    extract = AsyncMock(return_value=inc._rows([teacher]))
+    extract = AsyncMock(return_value=inc._rows([teacher, {**teacher, "number": "2", "stem": "Explain the second result."}]))
     monkeypatch.setattr(inc, "_extract_problems_call", extract)
     raw = proposed()
     raw["parts"][0]["steps"][1].pop("total_pts")
     async def invalid(problem, *_args, **_kwargs):
+        if problem["number"] == "2":
+            raise ValidationError("Provider unavailable.", code="provider_auth_failed")
         raise ValidationError("Incomplete rules.", code="invalid_structured_rubric",
             details={"rubric_review_draft": review_extraction({"part_rubric": raw}, problem)})
     monkeypatch.setattr(rubric_drafts, "compile_parts_draft", invalid)
@@ -140,7 +142,7 @@ async def test_retry_of_teacher_rubric_recompiles_and_clears_old_review_issue(mo
     assert done.status == "done", done.error_code
     assert not done.checkpoint["incremental_incomplete_units"]
     extract.assert_awaited_once()
-    compile_rule.assert_awaited_once()
+    assert compile_rule.await_count == 2
     assert saved_draft(rows["q1"]) and rows["q1"]["criterion"] == teacher["criterion"]
     assert not any(i.get("details", {}).get("rubric_review_draft") for i in rows["q1"]["preparation_issues"])
     view = task_facade.get_task(task_id=task, owner_id=owner)["problem_data"]["q1"]
@@ -231,8 +233,9 @@ async def test_conflict_does_not_stop_later_questions_and_survives_manual_handof
         raw = proposed(points=(3, 8) if row["number"] == "1" else (3, 7))
         return await original(row, Provider([json.dumps({"part_rubric": raw})] * 3), **kwargs)
     monkeypatch.setattr(rubric_drafts, "compile_parts_draft", compile_rule)
-    with pytest.raises(ValidationError):
-        await pipeline.freeze_supplied_rules(pipeline.project())
+    packages = await pipeline.freeze_supplied_rules(pipeline.project())
+    assert packages["q1"]["criterion"] == rows[0]["criterion"]
+    assert not saved_draft(packages["q1"]) and saved_draft(packages["q2"])
     assert seen == ["1", "2"]
     _, stored = persisted(owner, operation)
     assert saved_draft(stored["q2"]) is not None
@@ -400,3 +403,36 @@ async def test_recovered_rubric_uses_normal_save_validation_then_confirmation_re
     assert confirmed["problem"]["review_status"] == "confirmed"
     assert task_facade._question_review_blockers([record()]) == []
     assert saved_draft(problem_from_question(record())).plan.part_rubric.parts == frozen.plan.part_rubric.parts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_fields", [False, True])
+async def test_individual_invalid_teacher_rule_opens_review_with_completed_siblings(monkeypatch, keep_fields):
+    from backend.agents import incremental_question_preparation as inc
+    from backend.api import task_preparation as api
+    from backend.services import rubric_drafts, task_facade
+    from backend.tests.test_incremental_question_preparation import setup, persisted, mock_supplied_rule_interpretation
+
+    owner, task, operation, _ = await setup(monkeypatch)
+    teacher = make_row("A correct explanation earns full credit.")
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([
+        teacher, {**teacher, "number": "2", "stem": "Explain the second result."}])))
+    mock_supplied_rule_interpretation(monkeypatch)
+    original = rubric_drafts.compile_parts_draft
+    async def compile_question(row, *args, **kwargs):
+        if row["number"] == "2":
+            details = {"rubric_review_draft": review_extraction({"part_rubric": proposed()}, row)} if keep_fields else {}
+            raise ValidationError("Check this rule.", code="invalid_structured_rubric", details=details)
+        return await original(row, *args, **kwargs)
+    monkeypatch.setattr(rubric_drafts, "compile_parts_draft", compile_question)
+    await api.run_durable_question_preparation(operation)
+    done, rows = persisted(owner, operation)
+    assert done.status == "done", done.error_code
+    assert saved_draft(rows["q1"]) and not saved_draft(rows["q2"])
+    view = task_facade.get_task(task_id=task, owner_id=owner)["problem_data"]
+    assert view["q2"]["criterion"] == view["q1"]["criterion"] == teacher["criterion"]
+    issue, = [i for i in view["q2"]["preparation_issues"] if i["severity"] == "blocking" and i["field"] == "rubric"]
+    assert bool(issue["details"].get("rubric_review_draft")) == keep_fields
+    from backend.db import assignment_repository
+    questions = assignment_repository.list_questions(task, teacher_id=owner)
+    assert "question_review_blocked" in task_facade._question_review_blockers([q for q in questions if q.q_id == "q2"])

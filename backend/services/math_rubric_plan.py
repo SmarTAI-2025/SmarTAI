@@ -217,6 +217,9 @@ def _question_input(problem: Any) -> dict[str, Any]:
            ("q_id", "number", "type", "stem", "criterion", "reference_answer")},
         "max_score": maximum,
         "criterion_source": criterion_source,
+        **({"shared_teacher_criterion": True} if row.get("shared_teacher_criterion") or
+           (material.get("criterion") or {}).get("scope") in {"overall", "group"} or
+           (material.get("criterion") or {}).get("includes_shared") else {}),
         **({"code_output": descriptor} if (descriptor := code_output_data(problem)) else {}),
         **({"rubric_generation_preferences": row.get("rubric_generation_preferences") or presentation["rubric_generation_preferences"]}
            if row.get("rubric_generation_preferences") or presentation.get("rubric_generation_preferences") else {}),

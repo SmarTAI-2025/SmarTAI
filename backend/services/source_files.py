@@ -35,7 +35,7 @@ from backend.storage.base import (
     StorageUnavailable,
 )
 from backend.services.python_source_encoding import PythonSourceEncodingError, decode_python_submission
-from backend.tools.file_processing import SUBMISSION_TEXT_EXTENSIONS, decode_plain_text, inspect_upload_content
+from backend.tools.file_processing import DOCUMENT_TEXT_EXTENSIONS, SUBMISSION_TEXT_EXTENSIONS, decode_plain_text, inspect_upload_content
 
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,10 @@ def detected_preview_mime(content_prefix: bytes, display_name: str) -> str:
     return inspect_upload_content(content_prefix, display_name).content_type
 
 
-def _submission_text_preview(stored: file_repository.StoredFile) -> bool:
+def _supports_text_preview(stored: file_repository.StoredFile) -> bool:
+    extension = PurePosixPath(stored.original_name).suffix.lower()
+    if stored.kind == "problem_source" or stored.knowledge_document_id is not None:
+        return extension in DOCUMENT_TEXT_EXTENSIONS or extension in {".json", ".csv"}
     return (stored.kind in {"submission", "submission_source", "submission_archive_member"}
             and PurePosixPath(stored.original_name).suffix.lower() in SUBMISSION_TEXT_EXTENSIONS)
 
@@ -393,11 +396,16 @@ def _descriptor_for_stored(
 
     mime_type = detected_preview_mime(prefix, display_name)
     preview_kind = _ALLOWED_PREVIEW_MIME.get(mime_type)
-    if _submission_text_preview(stored):
+    if _supports_text_preview(stored):
         # The intake MIME covers the full file. The bounded prefix can end
         # inside a multibyte character. Always validate all bytes on open.
         if stored.content_type == "text/plain" or not prefix or mime_type == "text/plain":
             mime_type, preview_kind = "text/plain", "text"
+    if preview_kind is None and (stored.kind == "problem_source" or stored.knowledge_document_id is not None):
+        attachment_types = {".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff"}
+        if mime_type == attachment_types.get(PurePosixPath(display_name).suffix.lower()):
+            preview_kind = "attachment"
     if preview_kind is None:
         return _ResolvedSource(
             descriptor=_unavailable_descriptor(
@@ -470,39 +478,7 @@ def _problem_from_workflow_source(
     )
 
 
-def _problem_from_question_preparation(
-    *,
-    storage: StorageBackend,
-    task_id: str,
-    owner_id: str,
-    operation,
-    workflow,
-) -> _ResolvedSource | None:
-    refs = operation.payload.get("source_refs")
-    if not isinstance(refs, list):
-        refs = operation.checkpoint.get("source_refs")
-    if not isinstance(refs, list):
-        refs = []
-    selected = next(
-        (
-            ref
-            for ref in refs
-            if isinstance(ref, dict) and ref.get("role") == "problem"
-        ),
-        None,
-    )
-    if selected is None:
-        if operation.status in {"preparing", "pending"}:
-            return _ResolvedSource(
-                descriptor=_unavailable_descriptor(
-                    display_name=workflow.problem_file_name or "source",
-                    reason="not_persisted",
-                    processing=True,
-                ),
-                stored=None,
-            )
-        return None
-
+def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedSource:
     display_name = safe_display_name(selected.get("display_name") or "source")
     source_kind = selected.get("source_kind")
     if source_kind == "inline_text":
@@ -569,20 +545,20 @@ def _problem_from_question_preparation(
     return resolved
 
 
-def _resolve_problem_source(
-    *, storage: StorageBackend, task_id: str, owner_id: str, workflow
-) -> _ResolvedSource | None:
+def _resolve_material_sources(
+    *, storage: StorageBackend, task_id: str, owner_id: str, workflow, file_id: str | None = None
+) -> list[tuple[str, _ResolvedSource]]:
     operation_id = workflow.extract_job_id
     if not operation_id:
         if workflow.problem_file_name:
-            return _ResolvedSource(
+            return [("problem", _ResolvedSource(
                 descriptor=_unavailable_descriptor(
                     display_name=workflow.problem_file_name,
                     reason="not_persisted",
                 ),
                 stored=None,
-            )
-        return None
+            ))]
+        return []
     try:
         operation = workflow_repository.get_operation(
             operation_id, owner_id=owner_id
@@ -592,19 +568,30 @@ def _resolve_problem_source(
     if operation.assignment_id != task_id:
         raise SourcePreviewNotFound("Source preview not found.")
     if operation.operation_type == "question_preparation":
-        resolved = _problem_from_question_preparation(
-            storage=storage,
-            task_id=task_id,
-            owner_id=owner_id,
-            operation=operation,
-            workflow=workflow,
-        )
-        if resolved is not None:
-            return resolved
+        refs = operation.payload.get("source_refs")
+        if not isinstance(refs, list):
+            refs = (operation.checkpoint or {}).get("source_refs")
+        materials = []
+        for ref in refs or []:
+            if not isinstance(ref, dict) or ref.get("role") not in {"problem", "reference_answer", "rubric", "programming_tests"}:
+                continue
+            if file_id and ref.get("stored_file_id") != file_id:
+                continue
+            try:
+                original = _preparation_original(storage=storage, task_id=task_id, owner_id=owner_id, selected=ref)
+            except SourcePreviewNotFound:
+                if ref["role"] == "problem" and not materials:
+                    raise
+                # An obsolete optional library reference cannot hide the remaining originals.
+                original = _ResolvedSource(_unavailable_descriptor(display_name=ref.get("display_name") or "source",
+                    source_id=ref.get("source_id") or ref.get("source_operation_id"), reason="missing"), stored=None)
+            materials.append((ref["role"], original))
+        if materials:
+            return materials
     elif operation.operation_type == "problem_extraction":
         source_id = operation.payload.get("source_id")
         if isinstance(source_id, str):
-            return _problem_from_workflow_source(
+            return [("problem", _problem_from_workflow_source(
                 storage=storage,
                 task_id=task_id,
                 owner_id=owner_id,
@@ -612,14 +599,15 @@ def _resolve_problem_source(
                 expected_operation_id=operation.id,
                 expected_attempt=operation.attempt,
                 expected_operation_type="problem_extraction",
-            )
-    return _ResolvedSource(
+            ))]
+    return [("problem", _ResolvedSource(
         descriptor=_unavailable_descriptor(
             display_name=workflow.problem_file_name or "source",
             reason="not_persisted",
+            processing=operation.status in {"preparing", "pending"},
         ),
         stored=None,
-    )
+    ))]
 
 
 def _resolve_submission_sources(
@@ -687,8 +675,8 @@ def _resolve_submission_sources(
 
 
 def _resolve_current_sources(
-    *, task_id: str, owner_id: str, storage: StorageBackend
-) -> tuple[object, _ResolvedSource | None, list[_ResolvedSource]]:
+    *, task_id: str, owner_id: str, storage: StorageBackend, file_id: str | None = None
+) -> tuple[object, list[tuple[str, _ResolvedSource]], list[_ResolvedSource]]:
     try:
         assignment_repository.get_assignment(task_id, actor_id=owner_id)
         workflow = workflow_repository.get_live_workflow(
@@ -696,8 +684,8 @@ def _resolve_current_sources(
         )
     except DomainError:
         raise SourcePreviewNotFound("Source preview not found.") from None
-    problem = _resolve_problem_source(
-        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow
+    materials = _resolve_material_sources(
+        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, file_id=file_id
     )
     submissions = _resolve_submission_sources(
         storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow
@@ -705,13 +693,13 @@ def _resolve_current_sources(
     for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
         submissions.append(_descriptor_for_stored(storage=storage, task_id=task_id,
             source_id=f"revision-{stored.submission_revision_id}-{stored.id}", stored=stored))
-    return workflow, problem, submissions
+    return workflow, materials, submissions
 
 
 def describe_source_files(
     *, task_id: str, owner_id: str, storage: StorageBackend
 ) -> dict:
-    workflow, problem, submissions = _resolve_current_sources(
+    workflow, materials, submissions = _resolve_current_sources(
         task_id=task_id, owner_id=owner_id, storage=storage
     )
     usage = source_storage_repository.source_quota_usage(owner_id)
@@ -722,7 +710,8 @@ def describe_source_files(
         "source_cleanup": source_storage_repository.cleanup_summary(
             assignment_id=task_id, owner_id=owner_id
         ),
-        "problem_source": problem.descriptor if problem is not None else None,
+        "problem_source": next((item.descriptor for role, item in materials if role == "problem"), None),
+        "material_sources": [dict(item.descriptor, role=role) for role, item in materials if item.stored is not None or item.descriptor.get("source_id")],
         "submission_sources": {
             item.descriptor["source_id"]: item.descriptor
             for item in submissions
@@ -801,10 +790,10 @@ def _read_current_content(
 def read_source_file_content(
     *, task_id: str, file_id: str, owner_id: str, storage: StorageBackend, as_text: bool = False
 ) -> SourceFileContent:
-    _workflow, problem, submissions = _resolve_current_sources(
-        task_id=task_id, owner_id=owner_id, storage=storage
+    _workflow, materials, submissions = _resolve_current_sources(
+        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id
     )
-    candidates = ([problem] if problem is not None else []) + submissions
+    candidates = [item for _, item in materials] + submissions
     selected = next(
         (
             item
@@ -839,12 +828,15 @@ def read_source_file_content(
         storage=storage, stored=selected.stored, task_id=task_id
     )
     # A deletion or revision replacement during object I/O revokes this preview.
-    _, current_problem, current_submissions = _resolve_current_sources(
-        task_id=task_id, owner_id=owner_id, storage=storage)
-    current_candidates = ([current_problem] if current_problem is not None else []) + current_submissions
+    _, current_materials, current_submissions = _resolve_current_sources(
+        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id)
+    current_candidates = [item for _, item in current_materials] + current_submissions
     if not any(item.stored is not None and item.stored.id == file_id
                and item.descriptor.get("status") == "available" for item in current_candidates):
         raise SourcePreviewNotFound("Source preview not found.")
+    if descriptor["preview_kind"] == "attachment" and not as_text:
+        return SourceFileContent(content=content, mime_type="application/octet-stream",
+                                 display_name=descriptor["display_name"])
     if descriptor["preview_kind"] == "text":
         text = _read_preview_text(content, descriptor["display_name"])
         return SourceFileContent(content=text.encode("utf-8") if as_text else content,

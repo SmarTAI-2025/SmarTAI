@@ -124,7 +124,7 @@ def show_alternative(rules, part, display_plan=None, expected_truth=None):
     policy = part.alternative
     # A display annotation cannot hide an explicit teacher policy or a special
     # numerical restriction, even if the model classified the response wrongly.
-    special = (policy.source_quote or policy.field_sources or policy.inferred_method_cap
+    special = (policy.use_primary or policy.source_quote or policy.field_sources or policy.inferred_method_cap
         or policy.maximum.resolve(part.total_pts) != part.total_pts
         or policy.minimum.resolve(part.total_pts) != 0
         or policy.max_deduction is not None)
@@ -144,7 +144,7 @@ def simple_decisions(rules, stem=None, *, display_plan=None, expected_truth=None
                 and part.steps[0].total_pts == part.total_pts for part in rules.parts))
 
 
-def rubric_display(rules, stem, language="zh", *, display_plan=None, expected_truth=None, semantic_policy_checks=()):
+def rubric_display(rules, stem, language="zh", *, display_plan=None, expected_truth=None, semantic_policy_checks=(), include_source_fallback=True):
     zh = language == "zh"
     if simple_decisions(rules, stem, display_plan=display_plan, expected_truth=expected_truth):
         values = {part.total_pts for part in rules.parts}
@@ -169,7 +169,8 @@ def rubric_display(rules, stem, language="zh", *, display_plan=None, expected_tr
         except ValueError:
             # Older drafts may lack semantic binding evidence. Keep the teacher's
             # original instruction visible instead of silently omitting it.
-            teacher_fallback = rules.teacher_rubric
+            teacher_fallback = rules.teacher_rubric if include_source_fallback else ""
+    from backend.services.part_rubric import part_deduction_limits
     sections = []
     for part in rules.parts:
         unit = "分" if zh else "points"
@@ -207,6 +208,7 @@ def rubric_display(rules, stem, language="zh", *, display_plan=None, expected_tr
                 if rule.exclusive_group:
                     text += "；同一目标只取一档" if zh else "; apply one tier per goal"
                 lines.append("- " + text + ("。" if zh else "."))
+        lines.extend(part_deduction_limits(part, zh))
         sections.append("\n\n".join(lines))
     floor = float(rules.nonblank_floor.resolve(rules.total_pts))
     if floor > 0:
@@ -219,6 +221,9 @@ def rubric_display(rules, stem, language="zh", *, display_plan=None, expected_tr
 def alternative_display(part, language="zh"):
     zh = language == "zh"
     policy = part.alternative
+    if policy.use_primary:
+        from backend.services.part_rubric import alternative_text
+        return alternative_text(part, zh=zh)
     maximum, minimum = float(policy.maximum.resolve(part.total_pts)), float(policy.minimum.resolve(part.total_pts))
     if maximum == minimum:
         return f"其他解法按 {maximum:g} 分计。" if zh else f"Alternative methods receive {maximum:g} points."

@@ -210,11 +210,11 @@ def public_preparation_review(value):
     codes = {"recognition_partial", "recognition_needs_review", "low_confidence", "generation_failed",
              "manual_completion_required", "parse_anomaly", "source_conflict", "ambiguous_question_match",
              "rubric_step_reference_conflict", "invalid_test_case", "reference_solution_failed_case",
-             "math_rubric_advisory", "ai_source_conflict", "unmapped_source_content", "max_score_not_found",
+             "math_rubric_advisory", "reference_answer_supplemented", "rubric_supplemented", "teacher_material_unclear", "ai_source_conflict", "unmapped_source_content", "max_score_not_found",
              "material_recognition_review_required", "material_parser_provider_required"}
     fields = {"stem", "answer", "rubric", "source", "programming_tests", "max_score"}
     reasons = {"conflicting_printed_formula", "incomplete_question_text", "invalid_structured_rubric", "test_case_output_conflict", "alternative_cap_review",
-               "required_programming_tests_missing", "programming_test_award_unset", "teacher_rule_interpretation"}
+               "required_programming_tests_missing", "programming_test_award_unset", "teacher_rule_interpretation", "supplemented_primary"}
     for row in value[:500] if isinstance(value, list) else []:
         if not isinstance(row, dict) or not isinstance(row.get("q_id"), str):
             continue

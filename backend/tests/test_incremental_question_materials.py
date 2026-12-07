@@ -22,16 +22,17 @@ from backend.tests.test_question_preparation_recovery import _RecoveryRegistry, 
 from backend.tests.test_task_background_workflows import _seed_task
 
 
-async def material_setup(monkeypatch, materials):
+async def material_setup(monkeypatch, materials, *, inline_roles=()):
     """Publish real source records and a fenced operation; no fake persistence."""
     owner, task = _seed_task()
     registry = _RecoveryRegistry()
     tokens = []
     for role, text in [("problem", "Question text"), *materials]:
+        inline = role == "problem" or role in inline_roles
         source = await api.preflight_problem_source(task_id=task,
-            file=None if role == "problem" else UploadFile(io.BytesIO(text.encode()), filename=role + ".txt",
+            file=None if inline else UploadFile(io.BytesIO(text.encode()), filename=role + ".txt",
                 headers=Headers({"content-type": "text/plain"})),
-            inline_text=text if role == "problem" else None,
+            inline_text=text if inline else None,
             library_material_id=None, stored_file_id=None, structure_mode="organized", role=role,
             extraction_hint="", save_to_library=False, recognition_provider_id="test-provider",
             current=SimpleNamespace(id=owner), registry=registry)
@@ -455,32 +456,18 @@ async def test_unlabelled_material_matches_only_a_single_known_question(monkeypa
         return [generated(item["target"], "AI draft awaiting review.") for item in targets]
 
     monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
-    if count == 1:
+    if count == 1 or role == "rubric":
         result = await pipeline.run()
-        assert len(result) == 1 and result["q1"][target] == literal
+        assert len(result) == count and all(item[target] == literal for item in result.values())
         assert not calls
     else:
-        with pytest.raises(ValidationError) as failed:
-            await pipeline.run()
-        assert failed.value.code == "question_source_incomplete"
-        _, result = persisted(owner, operation)
-        unassigned = [value for value in result.values() if not value["number"]]
-        assert len(unassigned) == 1 and unassigned[0][target] == literal
-        assert unassigned[0]["stem"] == ""
-        assigned = [value for value in result.values() if value["number"]]
-        assert len(assigned) == 2 and all(value[target] != literal for value in assigned)
-        from backend.services.task_execution import stop_task_run
-        workflow = workflow_repository.get_workflow(task, owner_id=owner)
-        stop_task_run(task_id=task, owner_id=owner, job_id=operation.operation_id,
-                      expected_revision=workflow.workflow_revision)
-        workflow = workflow_repository.get_workflow(task, owner_id=owner)
-        response = await api.manually_complete_question_preparation(task, operation.operation_id,
-            api.ManualQuestionPreparationRequest(expected_workflow_revision=workflow.workflow_revision),
-            current=SimpleNamespace(id=owner))
-        assert response["status"] == "ready_for_review"
-        published = task_facade.get_task(task_id=task, owner_id=owner)["problem_data"]
-        unassigned = [value for value in published.values() if not value["number"]]
-        assert len(unassigned) == 1 and unassigned[0][target] == literal
+        result = await pipeline.run()
+        assert len(result) == count
+        assert not calls
+        for item in result.values():
+            assert item["stem"] and not item.get(target)
+            assert any(issue["code"] == "ambiguous_question_match" and issue["source_ids"]
+                       for issue in item["preparation_issues"])
     saved, _ = persisted(owner, operation)
     material_id = next(file_id for key, file_id in saved.checkpoint["incremental_unit_artifacts"].items()
                        if key.startswith("material:"))
@@ -671,18 +658,12 @@ async def test_duplicate_number_preserves_unassigned_material_in_manual_review(m
     published = task_facade.get_task(task_id=task, owner_id=owner)["problem_data"]
     token = next(draft.source_token for draft, _, _ in pipeline.sources if draft.role == role)
     for rows in (saved, published):
-        assert len(rows) == 3
-        for item, expected in zip((rows["q1"], rows["q2"]), extracted):
+        assert len(rows) == 2
+        for item, expected in zip(rows.values(), extracted):
             for key in ("stem", "criterion", "reference_answer"):
                 assert item[key] == expected[key]
-        pending = rows["q3"]
-        assert not pending["stem"] and pending[field] == literal
-        assert pending["review_status"] == "needs_review"
-        assert pending["material_provenance"][field]["source_token"] == token
-        assert any(i["code"] == "ambiguous_question_match" and i["status"] == "open" and token in i["source_ids"]
-                   for i in pending["preparation_issues"])
-    readiness = task_facade.grading_readiness(task_id=task, owner_id=owner)
-    assert "question_manual_completion_required" in readiness["blocking_issues"]
+            assert any(i["code"] == "ambiguous_question_match" and i["status"] == "open" and token in i["source_ids"]
+                       for i in item["preparation_issues"])
 
 
 @pytest.mark.asyncio
@@ -708,3 +689,215 @@ async def test_math_delimiters_in_supplied_material_restore_the_exact_source(mon
             assert error is None and rows["q1"][target] == body
         else:
             assert error is not None and not rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_reference,has_rubric", [(True, True), (True, False), (False, True), (False, False)])
+async def test_only_assigned_questions_adopt_supplied_fields_and_warn_for_reference_gaps(monkeypatch, has_reference, has_rubric):
+    reference = "Question 7: Teacher solution.\nQuestion 98: Unassigned solution."
+    rubric = "All assigned questions: deduct 2 for a wrong method and 1 for an independent arithmetic error."
+    materials = ([("reference_answer", reference)] if has_reference else []) + ([("rubric", rubric)] if has_rubric else [])
+    owner, _, operation, pipeline = await material_setup(monkeypatch, materials)
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([row(7), row(8)])))
+
+    async def parse(provider, *, user_prompt, **kwargs):
+        if reference in user_prompt:
+            return inc._MaterialItems(items=[
+                {"number": "7", "source_quote": "Teacher solution."},
+                {"number": "98", "source_quote": "Unassigned solution."}]), None
+        assert rubric in user_prompt
+        return inc._MaterialItems(whole_source_is_overall_rubric=True), None
+
+    async def generate(data, targets, *args, **kwargs):
+        return [generated(t["target"], "Generated " + t["target"]) for t in targets]
+
+    monkeypatch.setattr(inc, "structured_llm_call", parse)
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    result = await pipeline.run()
+    _, persisted_rows = persisted(owner, operation)
+    for rows in (result, persisted_rows):
+        assert [item["number"] for item in rows.values()] == ["7", "8"]
+        for item in rows.values():
+            teacher_answer = has_reference and item["number"] == "7"
+            assert item["reference_answer"] == ("Teacher solution." if teacher_answer else "Generated reference_answer")
+            assert item["criterion"] == (rubric if has_rubric else "Generated criterion")
+            assert ("reference_answer" in item.get("material_provenance", {})) == teacher_answer
+            if has_rubric:
+                assert item["material_provenance"]["criterion"]["scope"] == "overall"
+            warnings = [issue for issue in item["preparation_issues"] if issue["code"] == "reference_answer_supplemented"]
+            assert len(warnings) == int(has_reference and not teacher_answer)
+            if warnings:
+                assert warnings[0]["field"] == "answer" and warnings[0]["severity"] == "warning"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("common", [True, False])
+async def test_mixed_scope_rubric_retains_source_and_inherits_only_the_primary_mode(monkeypatch, common):
+    shared = "All solutions: accept equivalent arguments."
+    local = "Deduct two points for an invalid implication."
+    unrelated = "Subtract four for an undefined logarithm."
+    source = (shared + "\n" if common else "") + f"Question 3: {local}\nQuestion 9: {unrelated}"
+    _, _, _, pipeline = await material_setup(monkeypatch, [("rubric", source)])
+    rows = [row(n, reference_answer="A supplied answer.") for n in (3, 6)]
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows(rows)))
+    parts = ([{"source_quote": shared}] if common else []) + [
+        {"number": "3", "source_quote": local, "primary_scoring_mode": "deductions"},
+        {"number": "9", "source_quote": unrelated, "primary_scoring_mode": "deductions"}]
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(inc._MaterialItems(items=parts), None)))
+
+    async def generate(data, targets, *args, **kwargs):
+        assert not common and data["q1"]["number"] == "6"
+        assert data["q1"]["rubric_generation_preferences"]["primary_scoring_mode"] == "deductions"
+        return [generated("criterion", "An independently generated deduction rubric.")]
+
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    result = await pipeline.run()
+    assert [r["number"] for r in result.values()] == ["3", "6"]
+    assert result["q1"]["criterion"] == ((shared + "\n\n") if common else "") + local
+    assert result["q2"]["criterion"] == (shared if common else "An independently generated deduction rubric.")
+    assert any(i["code"] == "rubric_supplemented" for i in result["q2"]["preparation_issues"]) == (not common)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason,code,severity", [("unclear", "teacher_material_unclear", "warning"),
+                                                   ("conflict", "source_conflict", "blocking")])
+async def test_teacher_review_is_attached_to_affected_question(monkeypatch, reason, code, severity):
+    text = "Question 2: Keep the original conditions.\nQuestion 3: Compare the two limits."
+    _, _, _, pipeline = await material_setup(monkeypatch, [("rubric", text)])
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([
+        row(n, reference_answer="Teacher solution.") for n in (2, 3)])))
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(inc._MaterialItems(items=[
+        dict(number="2", source_quote="Keep the original conditions.", review=reason),
+        dict(number="3", source_quote="Compare the two limits.")]), None)))
+    result = await pipeline.run()
+    issues = [i for i in result["q1"]["preparation_issues"] if i["code"] == code]
+    assert len(issues) == 1 and issues[0]["field"] == "rubric" and issues[0]["severity"] == severity
+    assert not any(i["code"] == code for i in result["q2"]["preparation_issues"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role, field", [("reference_answer", "reference_answer"), ("rubric", "criterion")])
+async def test_only_related_questions_adopt_a_group_premise_and_keep_their_private_material(monkeypatch, role, field):
+    text = "Introduction to optics. Use the thin lens approximation. Left focus. Right focus. Reflecting prism."
+    _, _, _, pipeline = await material_setup(monkeypatch, [(role, text)])
+    sibling = "criterion" if field == "reference_answer" else "reference_answer"
+    questions = [row(n, **{sibling: "Supplied."}) for n in ("2.4", "2.7", "3.4")]
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows(questions)))
+    items = [{"source_quote": "Use the thin lens approximation.", "context_for": ["2.4", "2.7"]},
+             *[{"number": n, "source_quote": quote} for n, quote in zip(
+                 ("2.4", "2.7", "3.4"), ("Left focus.", "Right focus.", "Reflecting prism."))]]
+    if role == "reference_answer":
+        items.insert(0, {"source_quote": "Introduction to optics."})
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(inc._MaterialItems(items=items), None)))
+    result = await pipeline.run()
+    assert [q[field] for q in result.values()] == ["Use the thin lens approximation.\n\nLeft focus.",
+        "Use the thin lens approximation.\n\nRight focus.", "Reflecting prism."]
+    assert all(not any(issue["code"] == "ambiguous_question_match" for issue in q["preparation_issues"])
+               for q in result.values())
+
+
+@pytest.mark.asyncio
+async def test_exercise_numbers_used_as_examples_in_an_overall_policy(monkeypatch):
+    text = "For every exercise use the same error scale.\nQuestion 21: for example, a wrong unit loses two marks."
+    _, _, _, pipeline = await material_setup(monkeypatch, [("rubric", text)])
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([
+        row(n, reference_answer="Supplied.") for n in (21, 35)])))
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(inc._MaterialItems(
+        whole_source_is_overall_rubric=True), None)))
+    result = await pipeline.run()
+    assert [q["criterion"] for q in result.values()] == [text, text]
+
+
+@pytest.mark.asyncio
+async def test_explicitly_irrelevant_reference_is_discarded_before_generation(monkeypatch):
+    _, _, _, pipeline = await material_setup(monkeypatch, [("reference_answer", "History of trigonometry.")])
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([row(4, criterion="Supplied.")])))
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(inc._MaterialItems(no_relevant_content=True), None)))
+    monkeypatch.setattr(inc, "generate_missing_question_materials", AsyncMock(return_value=[generated("reference_answer", "Completed.")]))
+    result = await pipeline.run()
+    assert [q["number"] for q in result.values()] == ["4"]
+    assert result["q1"]["reference_answer"] == "Completed."
+    assert any(i["code"] == "reference_answer_supplemented" for i in result["q1"]["preparation_issues"])
+
+
+@pytest.mark.asyncio
+async def test_addressed_reference_preserves_private_intro_and_closing_conditions(monkeypatch):
+    blocks = ["Background history.", "For both optics problems assume a thin lens.", "Question 4",
+              "Allow either sign convention.", "Image distance is 12 cm.", "The tolerance awaits teacher confirmation.",
+              "Question 6", "Magnification is one half."]
+    _, _, _, pipeline = await material_setup(monkeypatch, [("reference_answer", "\n\n".join(blocks))])
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([row(n, criterion="Provided.") for n in (4, 6)])))
+    async def parse(provider, *, user_prompt, validate_output, **kwargs):
+        assert "[B6] " + blocks[5] in user_prompt
+        parsed = inc._MaterialItems(items=[
+            {"context_for": ["4", "6"], "blocks": [2]},
+            {"number": "4", "blocks": [4, 5, 6], "review": "unclear"},
+            {"number": "6", "blocks": [8]}], ignored_blocks=[1, 3, 7])
+        validate_output(parsed)
+        return parsed, None
+    monkeypatch.setattr(inc, "structured_llm_call", parse)
+    result = await pipeline.run()
+    assert result["q1"]["reference_answer"] == "\n\n".join([blocks[1], *blocks[3:6]])
+    assert result["q2"]["reference_answer"] == "\n\n".join([blocks[1], blocks[7]])
+    assert [issue["code"] for issue in result["q1"]["preparation_issues"]].count("teacher_material_unclear") == 1
+    assert not any(issue["code"] == "teacher_material_unclear" for issue in result["q2"]["preparation_issues"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inline", [False, True])
+async def test_sibling_context_and_private_answers_survive_material_projection(monkeypatch, inline):
+    text = "Question 12\n\nUse the stated sign convention.\n\nThe left reading is four.\n\nThe right reading is six."
+    _, _, _, pipeline = await material_setup(monkeypatch, [("reference_answer", text)],
+                                             inline_roles=("reference_answer",) if inline else ())
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([row(12, criterion="Provided.")])))
+    def parse(provider, *, validate_output, **kwargs):
+        shared = {"context_for": ["12(a)", "12(b)"], "blocks": [2]}
+        bad = inc._MaterialItems(items=[{**shared, "blocks": [2, 3, 4]}], ignored_blocks=[1])
+        with pytest.raises(inc.StructuredOutputInvalidError) as rejected:
+            validate_output(bad)
+        assert "actual solutions" in rejected.value.repair_context
+        # A genuinely premise-only section remains eligible for missing-answer generation.
+        validate_output(inc._MaterialItems(items=[{**shared, "context_only": True}], ignored_blocks=[1, 3, 4]))
+        parsed = inc._MaterialItems(items=[shared, {"number": "12(a)", "blocks": [3]},
+                                          {"number": "12(b)", "blocks": [4]}], ignored_blocks=[1])
+        validate_output(parsed)
+        return parsed, None
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(side_effect=parse))
+    generate = AsyncMock(side_effect=AssertionError("The teacher provided both answers"))
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    problems = await pipeline.run()
+    result, = problems.values()
+    assert result["material_provenance"]["reference_answer"]["authority"] == "uploaded_reference"
+    assert all(block in result["reference_answer"] for block in text.split("\n\n")[1:])
+    generate.assert_not_called()
+
+
+def test_addressed_material_rejects_unclassified_blocks_and_unknown_ids():
+    blocks = {1: "Do not round.", 2: "Return the signed result."}
+    for assignment in (
+        {"items": [{"number": "3", "blocks": [1]}]},
+        {"items": [{"number": "3", "blocks": [1, 3]}], "ignored_blocks": [2]},
+        {"items": [{"number": "3", "blocks": [1], "source_quote": "Paraphrased."}], "ignored_blocks": [2]},
+    ):
+        with pytest.raises(inc.StructuredOutputInvalidError):
+            inc._addressed_material(inc._MaterialItems(**assignment), blocks)
+
+
+@pytest.mark.asyncio
+async def test_repeated_example_headings_in_paginated_common_rubric_do_not_block_questions(monkeypatch):
+    pages = [dict(page_number=i, text=f"Question {n}\nExample only. {rule}") for i, (n, rule) in
+             enumerate([(4, "Check dimensions."), (7, "Accept equivalent units."), (4, "Allow equivalent notation.")], 1)]
+    source = "\n\n".join(page["text"] for page in pages)
+    _, _, _, pipeline = await material_setup(monkeypatch, [("rubric", source)])
+    async def read(draft, *, on_pages):
+        if draft[0].role == "rubric":
+            await on_pages(pages)
+        return draft
+    pipeline.read_source = read
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([
+        row(n, reference_answer="Provided.") for n in (4, 9)])))
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(inc._MaterialItems(whole_source_is_overall_rubric=True), None)))
+    result = await pipeline.run()
+    for q in result.values():
+        assert all(page["text"] in q["criterion"] for page in pages)
+        assert not any(i["code"] == "recognition_partial" for i in q["preparation_issues"])

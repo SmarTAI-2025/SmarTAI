@@ -259,8 +259,8 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
           storedFileId: source.storedFileId,
           libraryMaterialId: source.libraryMaterial?.material_id,
           inlineText: source.inlineText,
-          structureMode: source.structureMode,
-          extractionHint: source.structureMode === "extract_from_source"
+          structureMode: source.role === "reference_answer" || source.role === "rubric" ? "organized" : source.structureMode,
+          extractionHint: source.role === "problem" && source.structureMode === "extract_from_source"
             ? [source.extractionHint, source.recognitionPages?.trim() ? `页码: ${source.recognitionPages.trim()}` : "",
               source.recognitionTargets?.trim() ? `题号: ${parseQuestionRecognitionScope("", source.recognitionTargets).options?.targets?.join(", ")}` : ""].filter(Boolean).join("\n")
             : "",
@@ -717,6 +717,8 @@ function SourceEditor({
   const accepted = [...new Set([...advertised, ...IMAGE_SOURCE_EXTENSIONS])];
   const canSaveToLibrary = !source.fileName || canSaveSourceToLibrary(source.file?.name ?? source.fileName);
   const accept = accepted.join(",");
+  const isReference = source.role === "reference_answer";
+  const acceptsText = isReference || source.role === "rubric";
   const needsFileReselection = source.sourceMode === "upload" && Boolean(source.fileName) && !source.file && !source.storedFileId;
 
   function selectFile(file?: File) {
@@ -764,10 +766,10 @@ function SourceEditor({
         {needsFileReselection ? <p role="alert" className="mb-3 text-xs text-warning">{tx(locale, `“${source.fileName}” 仅保留了文件名，请重新选择文件，或从课程资料库选择。`, `Only the filename “${source.fileName}” is retained. Reselect the file or choose it from the course library.`)}</p> : null}
         {source.sourceMode === "upload" && source.storedFileId && referenceStatus === "ready" ? <p role="status" className="mb-3 text-xs text-muted-foreground">{tx(locale, "已上传文件可继续使用。", "Uploaded file is ready to use.")}</p> : null}
         {source.sourceMode === "library" && source.libraryMaterial && referenceStatus === "ready" ? <p role="status" className="mb-3 text-xs text-muted-foreground">{tx(locale, "资料库文件已就绪。", "Library file is ready to use.")}</p> : null}
-        <div className={cn("grid gap-2 rounded-[8px] bg-muted/60 p-1", source.role === "rubric" ? "grid-cols-3" : "grid-cols-2")}>
+        <div className={cn("grid gap-2 rounded-[8px] bg-muted/60 p-1", acceptsText ? "grid-cols-3" : "grid-cols-2")}>
           <ModeButton active={source.sourceMode === "upload"} disabled={disabled} onClick={() => onUpdate({ sourceMode: "upload", libraryMaterial: null })} icon={<UploadCloud className="h-4 w-4" />} label={tx(locale, "上传新文件", "Upload File")} />
-          {source.role === "rubric" ? (
-            <ModeButton active={source.sourceMode === "inline_text"} disabled={disabled} onClick={() => onUpdate({ sourceMode: "inline_text", file: null, libraryMaterial: null })} icon={<AlignLeft className="h-4 w-4" />} label={tx(locale, "自然语言描述", "Describe")} />
+          {acceptsText ? (
+            <ModeButton active={source.sourceMode === "inline_text"} disabled={disabled} onClick={() => onUpdate({ sourceMode: "inline_text", file: null, libraryMaterial: null })} icon={<AlignLeft className="h-4 w-4" />} label={isReference ? tx(locale, "填写标答", "Enter answers") : tx(locale, "自然语言描述", "Describe")} />
           ) : null}
           <ModeButton active={source.sourceMode === "library"} disabled={disabled} onClick={() => onUpdate({ sourceMode: "library", file: null })} icon={<BookOpen className="h-4 w-4" />} label={tx(locale, "课程资料库", "Course Library")} />
         </div>
@@ -809,16 +811,16 @@ function SourceEditor({
           </div>
         ) : source.sourceMode === "inline_text" ? (
           <label className="mt-3 block rounded-[9px] border bg-slate-50/70 p-3 dark:bg-slate-950/20">
-            <span className="text-xs font-semibold text-foreground">{tx(locale, "用自然语言描述评分标准", "Describe the grading rubric")}</span>
+            <span className="text-xs font-semibold text-foreground">{isReference ? tx(locale, "按题号填写标答", "Enter reference answers by question number") : tx(locale, "用自然语言描述评分标准", "Describe the grading rubric")}</span>
             <span className="mt-1 block text-[11px] leading-4 text-muted-foreground">
-              {tx(locale, "SmarTAI 会把描述整理为与标答步骤对应、可审核的评分标准。", "SmarTAI will align your description with the reference-answer steps for review.")}
+              {isReference ? tx(locale, "请保留原题号。", "Keep the original question numbers.") : tx(locale, "可填写通用规则，也可按题号列出各题的评分标准。", "Enter shared rules or list question-specific rules by number.")}
             </span>
             <textarea
               value={source.inlineText ?? ""}
               disabled={disabled}
               maxLength={12000}
               onChange={(event) => onUpdate({ inlineText: event.target.value })}
-              placeholder={tx(locale, "例如：推导过程占 60%，最终结果占 40%；允许等价表达。也可以按题号分别描述。", "Example: Reasoning is 60% and the final answer is 40%. Equivalent expressions are accepted; rules may also be described by question number.")}
+              placeholder={isReference ? undefined : tx(locale, "例如：推导过程占 60%，最终结果占 40%；允许等价表达。也可以按题号分别描述。", "Example: Reasoning is 60% and the final answer is 40%. Equivalent expressions are accepted; rules may also be described by question number.")}
               className="mt-2 min-h-[92px] w-full resize-y rounded-[7px] border bg-card px-3 py-2 text-sm font-normal leading-5 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
             />
           </label>
@@ -853,27 +855,23 @@ function SourceEditor({
               {tx(locale, "启用该资料的视觉 OCR", "Enable visual OCR for this material")}
             </label>
           ) : null}
-          <div>
-            <p className="text-xs font-semibold text-muted-foreground">
-              {source.sourceMode === "inline_text" ? tx(locale, "描述范围", "Description Scope") : tx(locale, "文件结构", "File Structure")}
-            </p>
-            <div className="mt-2 grid grid-cols-2 gap-2">
-              <StructureButton active={source.structureMode === "organized"} disabled={disabled} onClick={() => onUpdate({ structureMode: "organized" })}>{source.sourceMode === "inline_text" ? tx(locale, "按题描述", "Per Question") : tx(locale, "已按题整理", "Organized")}</StructureButton>
-              <StructureButton active={source.structureMode === "extract_from_source"} disabled={disabled} onClick={() => onUpdate({ structureMode: "extract_from_source" })}>{source.sourceMode === "inline_text" ? tx(locale, "整体规则", "Overall Rules") : tx(locale, "从原文提取", "Extract")}</StructureButton>
+          {source.role === "problem" && (<>
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground">
+                {tx(locale, "文件结构", "File Structure")}
+              </p>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <StructureButton active={source.structureMode === "organized"} disabled={disabled} onClick={() => onUpdate({ structureMode: "organized" })}>{tx(locale, "已按题整理", "Organized")}</StructureButton>
+                <StructureButton active={source.structureMode === "extract_from_source"} disabled={disabled} onClick={() => onUpdate({ structureMode: "extract_from_source" })}>{tx(locale, "从原文提取", "Extract")}</StructureButton>
+              </div>
             </div>
-          </div>
-          {source.sourceMode === "inline_text" ? (
-            <p className="self-end pb-1 text-xs leading-5 text-muted-foreground">
-              {source.structureMode === "organized"
-                ? tx(locale, "请在描述中写明题号；系统会分别匹配到对应题目。", "Include question numbers so each rule can be matched directly.")
-                : tx(locale, "整体规则会由 SmarTAI 结合每道题的标答生成对应评分步骤。", "SmarTAI combines the overall rules with each question's reference answer to generate matching grading steps.")}
-            </p>
-          ) : source.structureMode === "extract_from_source" ? (
-            <label className="grid gap-2 text-xs font-semibold text-muted-foreground">
-              {tx(locale, "补充说明（选填）", "Additional instructions (optional)")}
-              <textarea value={source.extractionHint} disabled={disabled} maxLength={source.role === "problem" ? 1200 : 2000} onChange={(event) => onUpdate({ extractionHint: event.target.value })} placeholder={tx(locale, "例如：第 3 章习题 1–8，保留完整题干和图表", "Example: Chapter 3, exercises 1–8, including complete conditions and diagrams")} className="min-h-[74px] resize-y rounded-[7px] border bg-card px-3 py-2 text-sm font-normal leading-5 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
-            </label>
-          ) : <p className="self-end pb-1 text-xs leading-5 text-muted-foreground">{tx(locale, "系统按明确题号匹配到同一道题。", "Content is matched by explicit question numbers.")}</p>}
+            {source.structureMode === "extract_from_source" ? (
+              <label className="grid gap-2 text-xs font-semibold text-muted-foreground">
+                {tx(locale, "补充说明（选填）", "Additional instructions (optional)")}
+                <textarea value={source.extractionHint} disabled={disabled} maxLength={1200} onChange={(event) => onUpdate({ extractionHint: event.target.value })} placeholder={tx(locale, "例如：第 3 章习题 1–8，保留完整题干和图表", "Example: Chapter 3, exercises 1–8, including complete conditions and diagrams")} className="min-h-[74px] resize-y rounded-[7px] border bg-card px-3 py-2 text-sm font-normal leading-5 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
+              </label>
+            ) : <p className="self-end pb-1 text-xs leading-5 text-muted-foreground">{tx(locale, "系统按明确题号匹配到同一道题。", "Content is matched by explicit question numbers.")}</p>}
+          </>)}
         </div>
 
         {source.sourceMode === "upload" ? (
@@ -968,20 +966,21 @@ function sourceHasValue(source: SourceDraft) {
 function sourceSummary(source: SourceDraft, locale: string) {
   if (source.sourceMode === "upload" && (source.file || source.fileName)) return source.file?.name || source.fileName;
   if (source.sourceMode === "library" && source.libraryMaterial) return source.libraryMaterial.filename;
-  if (source.sourceMode === "inline_text" && source.inlineText?.trim()) return tx(locale, "自然语言评分标准", "Natural-language rubric");
+  if (source.sourceMode === "inline_text" && source.inlineText?.trim()) return source.role === "reference_answer"
+    ? tx(locale, "标答文本", "Reference answer text") : tx(locale, "自然语言评分标准", "Natural-language rubric");
   return roleMeta(source.role, locale).sourceLabel;
 }
 
 function roleMeta(role: PreparationSourceRole, locale: string) {
   const zh = {
     problem: { title: "题目文件（必填）", shortTitle: "题目", sourceLabel: "题目来源", addLabel: "添加题目", description: "上传一份题目文件，或从课程资料库选择一份。" },
-    reference_answer: { title: "标答 / 解答（可选）", shortTitle: "标答", sourceLabel: "标答来源", addLabel: "添加标答", description: "上传一份标答文件，或从课程资料库选择一份。" },
+    reference_answer: { title: "标答 / 解答（可选）", shortTitle: "标答", sourceLabel: "标答来源", addLabel: "添加标答", description: "可上传文件、选择资料库文件或直接填写标答。系统按本次作业的题号匹配。" },
     rubric: { title: "评分标准（可选）", shortTitle: "评分标准", sourceLabel: "评分标准来源", addLabel: "添加评分标准", description: "上传一份文件、选择一份资料库文件，或直接描述评分标准。" },
     programming_tests: { title: "编程题测试资料（可选）", shortTitle: "测试样例", sourceLabel: "测试资料来源", addLabel: "添加测试资料", description: "仅编程题使用，最多一个来源。一份资料可包含多道题、多组测试用例。" },
   } as const;
   const en = {
     problem: { title: "Question File (Required)", shortTitle: "Questions", sourceLabel: "Question source", addLabel: "Add Question Source", description: "Upload one question file or choose one from the course library." },
-    reference_answer: { title: "Reference Answers / Solutions (Optional)", shortTitle: "Reference Answers", sourceLabel: "Reference answer source", addLabel: "Add Reference Answer Source", description: "Upload one reference-answer file or choose one from the course library." },
+    reference_answer: { title: "Reference Answers / Solutions (Optional)", shortTitle: "Reference Answers", sourceLabel: "Reference answer source", addLabel: "Add Reference Answer Source", description: "Upload a file, choose a library file, or enter answers. Answers are matched to the assigned question numbers." },
     rubric: { title: "Grading Rubric (Optional)", shortTitle: "Rubrics", sourceLabel: "Rubric source", addLabel: "Add Rubric Source", description: "Upload one file, choose one library file, or describe the grading rubric." },
     programming_tests: { title: "Programming Tests (Optional)", shortTitle: "Test Cases", sourceLabel: "Programming test source", addLabel: "Add Programming Tests", description: "For programming questions only. Choose one source containing cases for one or more questions." },
   } as const;

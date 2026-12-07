@@ -34,14 +34,14 @@ class SourceMatch:
     method: Literal["exact", "format"]
 
 
-def source_catalog(answer: str, problem: str, criterion: str) -> dict[str, tuple[str, int, int]]:
+def source_catalog(answer: str, problem: str, criterion: str, *, reference: str = "") -> dict[str, tuple[str, int, int]]:
     """Address original lines without asking a model to re-encode their TeX.
 
     IDs are local to this immutable answer/question, never model-supplied text.
     The full inputs remain available when this bounded index is incomplete.
     """
     result, remaining = {}, 40000
-    for prefix, source in (("student", answer), ("question", problem), ("rubric", criterion)):
+    for prefix, source in (("student", answer), ("question", problem), ("reference", reference), ("rubric", criterion)):
         offset = 0
         for number, line in enumerate(source.splitlines(keepends=True), 1):
             text = line.rstrip("\r\n")

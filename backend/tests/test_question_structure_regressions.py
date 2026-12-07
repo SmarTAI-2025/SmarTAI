@@ -89,3 +89,15 @@ def test_collapsing_subparts_preserves_first_uploaded_material_label(numbers):
     assert first["reference_answer"].startswith("(a)")
     summary = summarize_rubric_points(first["criterion"], 10, first["question_structure"])
     assert summary.is_valid and summary.total_points == "10"
+
+
+def test_selected_printed_parts_can_omit_intervening_or_initial_labels():
+    from backend.services.question_structure import build_major_question_structure
+    for stem, expected in [
+        ("Measure the following:\n(b) Width.\n(d) Height.", ["(b)", "(d)"]),
+        ("Differentiate the following:\n（3）$f(x)=x^2$.", ["(3)"]),
+        ("Evaluate f(a) and compare it to (3) times the input.", []),
+        ("Compare (a) width,\n(b) height,\n(c) depth.", ["(a)", "(b)", "(c)"]),
+    ]:
+        structure = build_major_question_structure({"number": "2", "stem": stem}, major_order=0)
+        assert [part.label for part in structure.subparts] == expected

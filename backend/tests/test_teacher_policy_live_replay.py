@@ -17,7 +17,19 @@ VERIFIED = json.loads((Path(__file__).parent / "fixtures/part_rubrics/"
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda c: c["case"])
 async def test_captured_generation_does_not_relax_teacher_source_checks(case):
-    provider = Provider([case["response"], case["response"]])
+    class Replay(Provider):
+        async def ainvoke(self, messages):
+            policies = json.loads(messages[1].content).get("policies_to_verify", [])
+            if policies:
+                self.calls.append(messages)
+                # The historical response contains no independent verdict. Never certify it by default.
+                from backend.llm.providers import LLMResponse
+                checks = [{"policy_id": p["policy_id"], "source_quote": p.get("source_quote"),
+                           "verdict": "uncertain", "reason": "No recorded audit for this policy."} for p in policies]
+                return LLMResponse(content=json.dumps({"checks": checks}), model="fixture", provider="fixture", duration_ms=1)
+            return await super().ainvoke(messages)
+
+    provider = Replay([case["response"], case["response"]])
     if case["status"] == "passed":
         draft = await compile_parts_draft(case["question"], provider)
         assert [s.total_pts for s in draft.plan.part_rubric.parts[0].steps] == [3, 7]

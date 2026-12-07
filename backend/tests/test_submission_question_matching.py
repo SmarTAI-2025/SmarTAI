@@ -198,6 +198,43 @@ async def test_real_saved_out_of_order_answers_keep_canonical_identity(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_heading,expected_groups", [
+    ("1.", [("q1", "q2", "q3")]),
+    ("Question 1:", [("q1",), ("q2",), ("q3",)]),
+])
+async def test_txt_recognition_splits_only_when_headings_cover_all_targets(monkeypatch, first_heading, expected_groups):
+    from backend.services import task_facade
+    from backend.tests.test_submission_incremental import _claim, _questions, _registry, _seed_task
+
+    owner, task = _seed_task()
+    lines = [f"{first_heading} First answer.", "Question 2(b) Second answer.", "Question 3: Third answer."]
+    for index in range(3):
+        number = str(index + 1)
+        add_reviewed_question(task, teacher_id=owner, q_id="q" + number, order_index=index,
+                             number=number, type="concept", stem="Exercise " + number, criterion="Correct.", max_score=10)
+
+    calls = []
+    async def invoke(messages):
+        requested = _questions(messages)
+        calls.append((tuple(sorted(q["q_id"] for q in requested)), messages[-1].content))
+        return SimpleNamespace(content=json.dumps(dict(stu_id="S1", stu_name="Alice", stu_ans=[
+            dict(q_id=q["q_id"], number=q["number"], type=q["type"], content=lines[int(q["number"]) - 1], flag=[])
+            for q in requested])))
+
+    queued = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner, filename="S1_Alice.txt",
+        content="\n".join(lines).encode(), content_type="text/plain", registry=_registry(monkeypatch, invoke))
+    await task_facade.run_durable_submission_recognition(_claim(owner, queued["job_id"]))
+    assert sorted(group for group, _ in calls) == expected_groups
+    for group, prompt in calls:
+        for index, line in enumerate(lines, 1):
+            assert (line in prompt) == (f"q{index}" in group)
+    after = task_facade.get_task(task_id=task, owner_id=owner)
+    assert after["status"] == "submissions_ready"
+    assert {a["q_id"]: a["content"] for a in after["student_data"]["S1"]["stu_ans"]} == {
+        f"q{index}": line for index, line in enumerate(lines, 1)}
+
+
+@pytest.mark.asyncio
 async def test_ocr_running_aliases_preserve_both_continuation_fragments():
     result = (await ingest_agent.parse_student_answer_sources_from_ocr_markdown(
         [source('1.2.1: First part.\n1: Continued part.')], problems()))[0]

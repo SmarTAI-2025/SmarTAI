@@ -125,8 +125,17 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
     await expect(missingPoints).toBeVisible();
     await expect(card.getByRole("complementary", { name: zh ? "待核对的评分项" : "Scoring details to review" })).toHaveCount(0);
     const scoring = card.locator("section").filter({ has: page.getByRole("heading", { name: zh ? "本题满分与评分标准" : "Maximum Score and Rubric", exact: true }) });
-    await expect(scoring).toContainText(recovered ? (zh ? "建立等式" : "Establish the equation") : criterion);
-    if (recovered) await expect(scoring).toContainText(zh ? "建立等式（3 分）" : "Establish the equation (3 pts)");
+    const draftItem = zh ? "建立等式（3 分）" : "Establish the equation (3 pts)";
+    await expect(scoring.getByRole("heading", { name: zh ? "解析草稿（待核对）" : "Parsed draft (needs review)" })).toBeVisible();
+    await expect(scoring).toContainText(draftItem);
+    const original = scoring.getByRole("button", { name: zh ? "查看评分标准原文" : "View original rubric" });
+    if (recovered) {
+      await expect(original).toHaveCount(0);
+    } else {
+      await expect(original).toHaveAttribute("aria-expanded", "false");
+      await original.click();
+      await expect(scoring.getByText(criterion, { exact: true })).toBeVisible();
+    }
     const confirm = card.getByRole("button", { name: zh ? "第 1 题 · 待确认" : "Question 1 · Confirm review" });
     await expect(confirm).toHaveClass(/border-red-200/);
     await confirm.click();
@@ -138,7 +147,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
     await page.screenshot({ path: testInfo.outputPath("rubric-review-after.png"), fullPage: true });
     await card.getByRole("button", { name: zh ? "修改第 1 题满分与评分标准" : "Edit score and rubric for question 1" }).click();
     const input = card.getByRole("textbox", { name: zh ? "第 1 题评分标准" : "Rubric for question 1" });
-    await expect(input).toHaveValue(recovered ? /Establish the equation|建立等式/ : criterion);
+    await expect(input).toHaveValue(`- ${draftItem}`);
     const corrected = zh ? "列式3分，计算结果7分。" : "Equation: 3 points. Result: 7 points.";
     await input.fill(corrected);
     // Leaving for model management uses the same durable draft protection.

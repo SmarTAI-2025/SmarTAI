@@ -1360,3 +1360,39 @@ def test_source_preview_decodes_source_text_and_preserves_raw_bytes(tmp_path, mo
     response = client.get(path, params={"as_text": "true"})
     assert response.status_code == 200 and response.content.decode("utf-8") == code
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_current_teacher_file_catalog_and_content_cover_all_material_roles(tmp_path, monkeypatch):
+    owner, task = "teacher-materials", "task-materials"
+    _seed_task(owner, task)
+    storage = LocalStorage(tmp_path / "storage")
+    original = _create_problem_selection(owner_id=owner, task_id=task, storage=storage)
+    client = _client(monkeypatch, owner_id=owner, storage=storage)
+    refs, bodies = [original.ref], [PDF]
+    for index, (role, name, body) in enumerate([
+        ("reference_answer", "solutions.md", "证明及通解".encode()),
+        ("rubric", "rubric.txt", b"Deduct 1 for each missing unit."),
+        ("programming_tests", "cases.json", b'{"input":"3","output":"6"}'),
+        ("programming_tests", "more.csv", b"in,out\n2,4"),
+        ("reference_answer", "solutions.tif", b"II*\x00" + bytes(64)),
+    ], 1):
+        stored = file_repository.save_file(storage=storage, owner_id=owner, assignment_id=task,
+            kind="problem_source", original_name=name, content=body, content_type="application/octet-stream")
+        source, _ = source_outcome_repository.register_source(owner_id=owner, assignment_id=task,
+            operation_id=original.source_operation.id, expected_attempt=1, order_index=index, stored_file_id=stored.id)
+        refs.append({**original.ref, "role": role, "source_id": source.id, "stored_file_id": stored.id, "display_name": name})
+        bodies.append(body)
+    refs.append({"role": "rubric", "source_kind": "inline_text", "display_name": "Typed rules"})
+    workflow_repository.update_operation(original.job.id, owner_id=owner, expected_attempt=1, payload={"source_refs": refs})
+    catalog = client.get(f"/tasks/{task}/source-files").json()
+    assert catalog["problem_source"]["file_id"] == original.stored.id
+    assert [(item["role"], item["file_id"]) for item in catalog["material_sources"]] == [
+        (ref["role"], ref["stored_file_id"]) for ref in refs[:-1]]
+    for item, body in zip(catalog["material_sources"], bodies, strict=True):
+        response = client.get(f"/tasks/{task}/source-files/{item['file_id']}/content")
+        assert response.status_code == 200 and response.content == body
+        if item["display_name"].endswith(".tif"):
+            assert item["preview_kind"] == "attachment"
+            assert response.headers["content-disposition"].startswith("attachment;")
+    workflow_repository.update_operation(original.job.id, owner_id=owner, expected_attempt=1, payload={"source_refs": [original.ref]})
+    assert client.get(f"/tasks/{task}/source-files/{refs[1]['stored_file_id']}/content").status_code == 404

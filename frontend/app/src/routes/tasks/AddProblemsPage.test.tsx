@@ -150,6 +150,7 @@ describe("AddProblemsPage source limits", () => {
     const user = userEvent.setup();
     renderPage();
     expect(screen.queryByRole("button", { name: /再添加一份题目|添加题目/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "已按题整理" })).toBeInTheDocument();
     for (const [tab, add, upload] of [
       [/3\. 标答/, "添加标答", "标答来源文件上传"],
       [/2\. 评分标准/, "添加评分标准", "评分标准来源文件上传"],
@@ -157,6 +158,13 @@ describe("AddProblemsPage source limits", () => {
     ] as const) {
       await user.click(screen.getByRole("button", { name: tab }));
       await user.click(screen.getByRole("button", { name: add }));
+      expect(screen.queryByRole("button", { name: "从原文提取" })).not.toBeInTheDocument();
+      if (add === "添加标答") {
+        await user.click(screen.getByRole("button", { name: "填写标答" }));
+        await user.type(screen.getByRole("textbox", { name: /按题号填写标答/ }), "Question 4. A literal answer.");
+        expect(screen.queryByRole("button", { name: "整体规则" })).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "上传新文件" }));
+      }
       expect(screen.queryByRole("button", { name: add })).not.toBeInTheDocument();
       expect(screen.getAllByLabelText(upload)).toHaveLength(1);
       await user.click(screen.getByRole("button", { name: "课程资料库" }));
