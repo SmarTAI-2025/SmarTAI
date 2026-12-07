@@ -180,6 +180,10 @@
             "body": "<p class=\"secondary\">Saved results open directly without calling a model or using model quota. Existing fields are retained; complete missing fields in the original review matrix.</p>"
           }
         ]
+      },
+      {
+        "title": "Write a rubric for written answers",
+        "body": "<p>You can upload a file or type the rubric. Specify which questions or parts it covers, what earns or loses credit, and how many points each item is worth. Write shared rules once and list exceptions by question. You can set each question’s maximum on the page. If individual parts have assigned marks, give the maximum for each.</p><ul><li><strong>Award points.</strong> For example, “This part is worth 5 points. Award 2 for a correct equation, 2 for a correct calculation, and 1 for the correct conclusion.” The awards should add up to the maximum for that part.</li><li><strong>Deduct from full marks.</strong> You can write “Deduct 1 point per independent error,” or distinguish errors by weight: “Deduct 0.5 for each independent arithmetic error and 1 for each incorrect formula. Count later results caused by the same error only once.” Deductions need not add up to the maximum. If you set a cap on deductions, a minimum score, or a special deduction for a blank answer, name the part and the amount.</li></ul><p>If the same rules apply to every valid method, say so. If another method has its own rules, specify when they apply and the points involved. “Deduct as appropriate” leaves the AI to supply an amount or condition. After preparation, check any yellow notices about AI additions. Rewording or shortening your instructions does not count as an addition.</p><p><strong>Say exactly when you need to review the work.</strong> For example, “Award 0 for a confirmed blank part. If an exponent is illegible and could change the score, flag it for review.” No deduction, a score of zero, and a pending decision have different meanings. SmarTAI may still display a score or miss a review flag. Check the original before releasing a disputed score.</p>"
       }
     ],
     "group": "manual"
