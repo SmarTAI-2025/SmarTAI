@@ -2,13 +2,15 @@
 
 GitHub Actions 继续使用现有的 `Deploy AWS backend`、部署 SSH 密钥和受限 SSH 命令。通过 CI 的 main 提交由 Lightsail 下载和部署。`smartai-deploy` 是服务器发布命令的维护源。镜像在 Lightsail 以现有 `smartai` 账号和 rootless Podman 构建，因此 GitHub 和 AWS 都无需配置镜像仓库。
 
+私有仓库下，Actions 用任务自带的 `GITHUB_TOKEN`（`contents: read`）核对 GitHub `main`。Lightsail 使用另一个仓库级只读 Deploy Key 拉取并打包通过 CI 的源码。服务器会再次核对 `main`，如果拉到的版本已经变化，就停止这次部署。原有 `AWS_BACKEND_DEPLOY_SSH_KEY` 仍用于 Actions 连接 Lightsail。
+
 每次发布先在目标版本验证镜像。在构建输入相同的情况下复用本机镜像。验证包括四项隔离检查、Python 函数返回、标准输入和请求校验。验证通过后，把不可变镜像 ID 写入该版本的 `.runner.env`，再切换 `/opt/smartai/current`。systemd 从这一目录读取镜像 ID。启动后同时检查两个服务的 `/ready` 和线上进程实际加载的镜像 ID。
 
 未执行数据库迁移时，启动或就绪失败会把后端和镜像一起切回上一次发布，并检查恢复结果。停服或备份阶段中断时，发布脚本会启动旧服务，并核对两个就绪接口和原镜像。Alembic 一旦开始，失败或中断均须管理员确认数据库版本，再决定恢复步骤。日志记录完整备份和候选发布目录的位置。已发布版本的镜像应与对应版本一同保留，供回滚使用。
 
 ## 首次启用
 
-1. 在 GitHub 审核这个目录下的发布工具和测试。保留现有 GitHub Actions Secrets 与 SSH 配置。
+1. 在 GitHub 审核这个目录下的发布工具和测试。保留现有 GitHub Actions Secrets 与 SSH 配置。为新建或重建的服务器在 `/etc/smartai/github-deploy/` 生成 Ed25519 密钥 `id_ed25519`，目录权限 `0700`，私钥权限 `0600`，仅 root 可访问。将公钥加入仓库 Settings → Deploy keys，保持 **Allow write access** 未勾选。把 [GitHub 官方 Ed25519 主机公钥](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) 写入同目录的 `known_hosts`。
 2. 合并前，把审核过的 `smartai-deploy`、`40-release-runner.conf` 和 `install-deploy-tool` 复制到 Lightsail 上的管理员暂存目录。用管理员账号运行以下一次性安装。校验值对应本次改造前审核过的服务器脚本。如果不符，先比对服务器版本再安装。
 
    ```bash

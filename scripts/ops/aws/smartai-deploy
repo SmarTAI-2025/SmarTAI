@@ -16,8 +16,8 @@ ADMIN_ENV_FILE="/etc/smartai/admin.env"
 NODE_BIN="/opt/node-v22.16.0/bin"
 
 REPO="SmarTAI-2025/SmarTAI"
-REPO_URL="https://github.com/${REPO}.git"
-TARBALL_BASE="https://codeload.github.com/${REPO}/tar.gz"
+REPO_URL="git@github.com:${REPO}.git"
+SOURCE_SSH_DIR="/etc/smartai/github-deploy"
 
 LOCK_FILE="/run/lock/smartai-deploy.lock"
 RUNNER_ENV=".runner.env"
@@ -44,16 +44,44 @@ require_command() {
 }
 
 
+source_git() {
+    GIT_SSH_COMMAND="ssh -F /dev/null -i $SOURCE_SSH_DIR/id_ed25519 \
+        -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+        -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 \
+        -o UserKnownHostsFile=$SOURCE_SSH_DIR/known_hosts \
+        -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10" git "$@"
+}
+
+
+archive_main() {
+    local source_dir="$1" expected_sha="$2"
+    local repo_dir="$source_dir/repo" fetched_sha
+
+    git init --quiet --bare --template= "$repo_dir" || return 1
+    source_git -C "$repo_dir" fetch --quiet --depth=1 --no-tags "$REPO_URL" refs/heads/main \
+        || die "Could not fetch GitHub main with the deployment key"
+    fetched_sha="$(git -C "$repo_dir" rev-parse --verify 'FETCH_HEAD^{commit}')" || return 1
+    [[ "$fetched_sha" == "$expected_sha" ]] \
+        || die "Refusing SHA $expected_sha; fetched GitHub main is $fetched_sha"
+
+    git -C "$repo_dir" archive --format=tar.gz --prefix=smartai/ \
+        -o "$source_dir/release.tar.gz" "$expected_sha"
+}
+
+
 self_check() {
     echo "=== SmarTAI deploy self-check ==="
 
     for cmd in \
-        git curl tar sha256sum flock runuser pg_dump \
+        git ssh curl tar sha256sum flock runuser pg_dump \
         systemctl logger find sort awk sed grep seq podman
     do
         require_command "$cmd"
         printf '%-12s OK\n' "$cmd"
     done
+
+    [[ -s "$SOURCE_SSH_DIR/id_ed25519" && -s "$SOURCE_SSH_DIR/known_hosts" ]] \
+        || die "GitHub deployment key or pinned host key is missing in $SOURCE_SSH_DIR"
 
     [[ -x "$CONDA" ]] || die "Conda missing: $CONDA"
     echo "conda        OK"
@@ -424,7 +452,7 @@ recover_release() {
 
 
 cleanup_on_exit() {
-    rm -f -- "${TARBALL:-}" 2>/dev/null || true
+    rm -rf -- "${SOURCE_DIR:-}" 2>/dev/null || true
     rm -rf -- "${ADMIN_BUILD_DIR:-}" 2>/dev/null || true
 
     if [[ "$DEPLOY_OK" -eq 0 ]]; then
@@ -488,9 +516,9 @@ flock -n 9 || die "Another deployment is already running"
 self_check >/dev/null
 
 REMOTE_MAIN="$(
-    git ls-remote "$REPO_URL" refs/heads/main |
+    source_git ls-remote --exit-code "$REPO_URL" refs/heads/main |
     awk 'NR == 1 {print $1}'
-)"
+)" || die "Could not resolve GitHub main with the deployment key"
 
 [[ -n "$REMOTE_MAIN" ]] || die "Could not resolve GitHub main"
 [[ "$REMOTE_MAIN" == "$SHA" ]] \
@@ -524,7 +552,7 @@ then
     exit 0
 fi
 
-TARBALL=""
+SOURCE_DIR=""
 TARGET_RELEASE_CREATED=0
 TARGET_ENV_CREATED=0
 DEPLOY_OK=0
@@ -552,13 +580,8 @@ fi
 if [[ ! -d "$RELEASE" ]]; then
     log "Downloading release $SHA"
 
-    TARBALL="$(mktemp /tmp/smartai-release.XXXXXX.tar.gz)"
-
-    curl -fL \
-        --retry 3 \
-        --retry-delay 2 \
-        "$TARBALL_BASE/$SHA" \
-        -o "$TARBALL"
+    SOURCE_DIR="$(mktemp -d /tmp/smartai-release.XXXXXX)"
+    archive_main "$SOURCE_DIR" "$SHA"
 
     install -d \
         -o root \
@@ -568,10 +591,12 @@ if [[ ! -d "$RELEASE" ]]; then
 
     TARGET_RELEASE_CREATED=1
 
-    tar -xzf "$TARBALL" \
+    tar -xzf "$SOURCE_DIR/release.tar.gz" \
         --strip-components=1 \
         -C "$RELEASE"
 
+    rm -rf -- "$SOURCE_DIR"
+    SOURCE_DIR=""
     chown -R root:smartai "$RELEASE"
     chmod -R g+rX,g-w,o-rwx "$RELEASE"
 else

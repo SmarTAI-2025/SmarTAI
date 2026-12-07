@@ -30,18 +30,14 @@ jobs:
         env:
           DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
           REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
 
-          latest="$(
-            git ls-remote \
-              "https://github.com/${REPOSITORY}.git" \
-              refs/heads/main |
-            awk '{print $1}'
-          )"
+          latest="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
 
-          if [[ -z "${latest}" ]]; then
+          if [[ ! "${latest}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Could not resolve current main SHA." >&2
             exit 1
           fi
