@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 QUESTION_HEADING = re.compile(
     r"(?im)^\s*(?:(?:#{1,6}\s+)(?:(?:question|problem|q|题目?|第)\s*)?"
     r"|(?:(?:question|problem|q)\s*|第\s*))"
-    r"(?P<number>\d+(?:\.\d+)*)\s*(?:题)?(?:\s*[.、):：-]\s*|\s+|$)"
+    r"(?P<number>\d+(?:\.\d+)*)\s*(?:题)?(?:\s*[.、):：-]\s*|\s+|(?=[（(])|$)"
     r"(?P<title>[^\n]*)$"
 )
 

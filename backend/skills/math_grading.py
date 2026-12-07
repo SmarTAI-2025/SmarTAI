@@ -822,7 +822,7 @@ def _proof_review_observations(decision, rules):
     part = next((p for p in rules.parts if p.id == decision.part_id), None)
     if (part is None or part.steps or not part.deductions or not decision.errors
             or not all(rule.exclusive_group for rule in part.deductions)
-            or decision.method not in {"reference", "minor_variant"}):
+            or (decision.method == "alternative" and not part.alternative.use_primary) or decision.method == "undetermined"):
         return decision.model_dump(mode="json", exclude_defaults=True)
     observations = []
     if decision.goal_findings:
@@ -1079,7 +1079,7 @@ def _part_proof_evidence(problem, rules=None):
             "was omitted. A claimed target, a circular citation, an impermissible method or a missing independent "
             "argument is still assessed under the frozen policy. Never invent a premise the student did not use. "
         )
-    return "On the alternative route, use these proof checks to support the decision and independent errors only. " + correspondence + (
+    return "On a separate alternative policy use these proof checks to support its independent errors. With use_primary=true map the proof to the same scored goals. " + correspondence + (
         "\nFor each scored proof obligation, check what follows from the cited student statements under "
         "the problem's hypotheses and definitions. A direct consequence of a definition, a substitution "
         "or a reversible algebraic equality may establish the goal without an extra sentence. "
@@ -1621,7 +1621,7 @@ class MathGradingSkill(GradingSkill):
             **({"required_decisions": [{
                 "part_id": part.id, "target_quote": f"part:{part.id}",
                 "step_ids": [step.id for step in part.steps], "deduction_ids": [rule.id for rule in part.deductions],
-                "alternative_error_id": "alternative",
+                **({} if part.alternative.use_primary else {"alternative_error_id": "alternative"}),
             } for part in plan.part_rubric.parts]} if plan.part_rubric else {}),
             "retrieved_material": context,
             **({"source_growth_order": growth, "growth_order_instruction": "Compare the submitted order to these ordered classes of the original expressions. Terms within the same group have equal asymptotic growth."} if growth else {}),
@@ -1703,15 +1703,15 @@ class MathGradingSkill(GradingSkill):
                        or flag.startswith(("recognition_failed_pages:", "recognition_unprocessed_pages:", "recognition_invalid_fields:"))
                        for flag in (answer.flag or [])):
                     raise ValueError("Unresolved recognition cannot be graded as blank.")
-                blank_steps = []
+                blank_score, blank_steps = 0, []
                 if plan.part_rubric:
-                    _, blank_steps = settle_parts(plan.part_rubric, [PartDecision(
+                    blank_score, blank_steps = settle_parts(plan.part_rubric, [PartDecision(
                         part_id=part.id, target_quote=f"part:{part.id}", student_quote="",
                         relevance="unanswered", method="reference", progress="空白作答 / Blank answer",
                     ) for part in plan.part_rubric.parts], "", problem.stem)
-                return ExpertResult(provider=self.provider.provider_id, score=0, max_score=problem.max_score,
+                return ExpertResult(provider=self.provider.provider_id, score=blank_score, max_score=problem.max_score,
                     confidence=1, comment=format_deterministic_feedback(self.grading_setup,
-                        zh_message="本题尚未作答，得0分。", en_message="No answer was submitted; this question receives 0 points.",
+                        zh_message=f"本题尚未作答，得{blank_score:g}分。", en_message=f"No answer was submitted; this question receives {blank_score:g} points.",
                         zh_suggestion="请补充作答。", en_suggestion="Add your answer to this question.",
                         legacy_message="空白作答 / Blank answer"), steps=blank_steps,
                     raw_output=_json({"version":TRACE_VERSION,"plan_id":plan.plan_id,"blank":True}))
@@ -1926,13 +1926,13 @@ class MathGradingSkill(GradingSkill):
                 "student_line_ids": list(source_catalog(answer.content or "", "", "")),
                 "parts": [{"part_id": p.id, "target_quote": f"part:{p.id}",
                            "step_ids": [step.id for step in p.steps],
-                           "deduction_rule_ids": [rule.id for rule in p.deductions], "alternative_error_id": "alternative"}
+                           "deduction_rule_ids": [rule.id for rule in p.deductions], **({} if p.alternative.use_primary else {"alternative_error_id": "alternative"})}
                           for p in plan.part_rubric.parts],
                 "instruction": "For student_quote return original line numbers. For step.evidence use line numbers or an exact excerpt, "
                                "e.g. [1,3] references student:1 and student:3. For two steps on one line quote separate original excerpts. Use [] for an absent step. Keep any "
                                "paraphrase in progress/reason. On the points route put lost credit in "
                                "the corresponding missed step. Charge only explicitly listed deduction rules. For actual "
-                               "deductions keep each independent error grounded at its source. For method=alternative, "
+                               "deductions keep each independent error grounded at its source. For a separate alternative policy, "
                                "leave steps empty and use only rule_id=alternative for any errors.",
             }
             prompt += "\nRepair the rejected decision from the original sources:\n" + _json(recovery)

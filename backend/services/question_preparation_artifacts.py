@@ -205,6 +205,7 @@ class _StrictModel(BaseModel):
 
 
 class _RubricGenerationPreferences(_StrictModel):
+    primary_scoring_mode: Literal["steps", "deductions"] | None = Field(default=None, exclude_if=lambda value: value is None)
     follow_through_strictness: int = Field(ge=0, le=100, strict=True)
 
 
@@ -215,6 +216,8 @@ class ArtifactProblemV1(ProblemInfo):
 
     q_id: str = Field(pattern=r"^q[1-9][0-9]{0,2}$", max_length=4)
     rubric_draft: dict[str, Any] | None = None
+    material_ignored: bool = Field(default=False, exclude_if=lambda v: not v)
+    teacher_reference_context: str | None = Field(default=None, max_length=400000, exclude_if=lambda v: v is None)
     rubric_generation_preferences: _RubricGenerationPreferences | None = Field(default=None, exclude_if=lambda value: value is None)
     source_display_number: str | None = Field(default=None, max_length=128)
     max_score_source: str | None = Field(default=None, max_length=128)

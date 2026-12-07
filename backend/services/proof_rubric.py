@@ -95,7 +95,7 @@ restating a proved result, or repeated/equivalent versions of the same inference
 theorem to prove. A short, genuinely indivisible proof may have one point item.
 A sound compressed argument, equivalent notation, or an immediate consequence under the stated
 hypotheses can satisfy the relevant items without separately writing every reference line.
-The existing independent alternative-method policy handles substantively different strategies;
+The frozen alternative-method policy determines whether a different strategy uses these goals or separate rules;
 do not encode its error rates, caps or reference-step requirements in these primary steps.
 """
 

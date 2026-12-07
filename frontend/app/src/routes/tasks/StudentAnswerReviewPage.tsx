@@ -40,7 +40,7 @@ import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
 import { useTaskFilterIntent, type TaskFilterController } from "@/hooks/useTaskFilterIntent";
 import { resolveSubmissionQuery, selectStudentAnswerQuestions } from "@/lib/taskPreparationFilter";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
-import { OriginalFilePreviewPanel } from "@/components/tasks/OriginalFilePreviewPanel";
+import { OriginalFilePreviewPanel, OriginalFileSelector } from "@/components/tasks/OriginalFilePreviewPanel";
 import { OriginalFilePreviewTrigger } from "@/components/tasks/OriginalFilePreviewTrigger";
 import { SourceComparisonWorkspace } from "@/components/tasks/SourceComparisonWorkspace";
 import { problemLabel } from "@/components/tasks/resultsModel";
@@ -169,7 +169,6 @@ function StudentAnswerReviewForm() {
   };
   const [selectedSource, setSelectedSource] = useState<{ student: string; source: string } | null>(null);
   const sourceChoices = student?.source_choices ?? [];
-  const sourceNames = sourceChoices.map(choice => choice.filename.split("/").pop() || choice.filename);
   const sourceCount = sourceChoices.length || (student?.source_filename ? 1 : 0);
   const sourceScope = `${taskId}:${studentId}`;
   const selectedSourceChoice = sourceChoices.find((choice) => selectedSource?.student === sourceScope
@@ -721,22 +720,9 @@ function StudentAnswerReviewForm() {
                 errorCode={sourcePreview.errorCode}
                 previewUrl={sourcePreview.previewUrl}
                 previewText={sourcePreview.previewText}
-                fileSelector={sourceChoices.length > 1 ? (
-                  <select
-                    aria-label={tx(locale, "选择原文件", "Select original file")}
-                    value={selectedSourceChoice?.source_id}
-                    title={selectedSourceChoice?.filename}
-                    onChange={(event) => setSelectedSource({ student: sourceScope, source: event.target.value })}
-                    className="mt-1 h-8 max-w-full rounded-md border bg-background px-2 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {sourceChoices.map((choice, index) => {
-                      const name = sourceNames[index];
-                      return <option key={choice.source_id} value={choice.source_id}>
-                        {sourceNames.indexOf(name) === sourceNames.lastIndexOf(name) ? name : choice.filename}
-                      </option>;
-                    })}
-                  </select>
-                ) : undefined}
+                fileSelector={sourceChoices.length > 1 ? <OriginalFileSelector choices={sourceChoices.map(c => ({ id: c.source_id, name: c.filename }))}
+                  value={selectedSourceChoice?.source_id} label={tx(locale, "选择原文件", "Select original file")}
+                  onChange={source => setSelectedSource({ student: sourceScope, source })} /> : undefined}
                 unavailableReason={sourcePreview.unavailableReason}
                 onClose={sourcePreview.closePreview}
                 onRetry={sourcePreview.retryPreview}

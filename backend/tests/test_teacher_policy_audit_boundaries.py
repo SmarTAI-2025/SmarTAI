@@ -63,7 +63,7 @@ async def test_failed_initial_audit_cannot_publish_candidate_or_reset_call_budge
     if allow_partial:
         assert await generate_missing_question_materials({"q1": row}, targets, 3, provider, **kwargs) == []
     else:
-        with pytest.raises(StructuredOutputInvalidError, match="complete original teacher rule"):
+        with pytest.raises(StructuredOutputInvalidError, match="excerpt from its assigned rule"):
             await generate_missing_question_materials({"q1": row}, targets, 3, provider, **kwargs)
     assert len(provider.calls) == 3
     assert published == []

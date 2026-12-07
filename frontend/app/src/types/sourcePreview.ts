@@ -1,6 +1,6 @@
 export type SourceFileStatus = "available" | "processing" | "cleanup_pending" | "unavailable";
 
-export type SourcePreviewKind = "pdf" | "image" | "text" | "unsupported";
+export type SourcePreviewKind = "pdf" | "image" | "text" | "attachment" | "unsupported";
 
 export type SourceUnavailableReason =
   | "unsupported_type"
@@ -55,6 +55,7 @@ export interface TaskSourceFiles {
   workflow_revision: number;
   source_storage?: SourceStorageUsageCore;
   source_cleanup?: SourceCleanupSummary;
+  material_sources?: Array<SourceFileDescriptor & { role: "problem" | "reference_answer" | "rubric" | "programming_tests" }>;
   problem_source: SourceFileDescriptor | null;
   submission_sources: Record<string, SourceFileDescriptor>;
 }

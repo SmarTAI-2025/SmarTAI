@@ -233,3 +233,37 @@ def test_valid_frozen_rubric_without_reference_is_still_allowed_to_proceed():
     assert saved_draft(problem_from_question(question)) is not None
     assert _question_review_blockers([question]) == []
     assert _serialize_problem(question)["reference_answer"] == ""
+
+def test_inherited_deduction_mode_keeps_ai_provenance_and_is_narrowly_scoped():
+    from backend.services.part_rubric import PartRubric, bind_parts
+    raw = PartRubric(id="q1", label="1", stem="Evaluate the expression.", total_pts=5,
+                     parts=[dict(id="p", total_pts=5, deductions=[
+                         dict(id="m", criterion="Wrong substitution", deduct_pts=2)],
+                         alternative=dict(deduct_per_error=1))])
+    problem = dict(number="1", type="计算题", stem=raw.stem, max_score=5, criterion="")
+    with pytest.raises(ValueError, match="AI-generated primary"):
+        bind_parts(raw, problem)
+    adopted = bind_parts(raw, {**problem, "rubric_generation_preferences": {"primary_scoring_mode": "deductions"}})
+    assert adopted.rubric_origin == "ai" and adopted.parts[0].deductions[0].deduct_pts == 2
+    with pytest.raises(ValueError, match="funded primary steps"):
+        bind_parts(raw, {**problem, "rubric_generation_preferences": {"primary_scoring_mode": "steps"}})
+
+
+@pytest.mark.parametrize("supplemented", [False, True])
+def test_only_substantive_teacher_rubric_additions_request_acceptance(supplemented):
+    from types import SimpleNamespace
+    from backend.services.task_facade import _math_rubric_advisory
+    from backend.services.part_rubric import PartRubric
+    plan = SimpleNamespace(input_fingerprint="current", advisories=[],
+        part_rubric=PartRubric(id="q", label="1", stem="Explain.", total_pts=4, teacher_rubric="Teacher rule",
+            supplemented_primary=supplemented, parts=[dict(id="p", total_pts=4,
+                steps=[dict(id="s", criterion="Justify.", total_pts=4, follow_through_pts=2)],
+                alternative=dict(deduct_per_error=1))]))
+    question = SimpleNamespace(q_id="q1", source={})
+    notices = _math_rubric_advisory(question, plan, "zh")
+    assert bool(notices) == supplemented
+    if notices:
+        assert notices[0]["severity"] == "warning"
+        assert notices[0]["details"]["reason"] == "supplemented_primary"
+        question.source = {"presentation": {"reviewed_rubric_advisory_fingerprint": "current"}}
+        assert not _math_rubric_advisory(question, plan, "zh")

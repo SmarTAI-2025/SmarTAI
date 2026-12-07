@@ -328,11 +328,10 @@ def test_library_clone_preview_uses_assignment_source_fences(monkeypatch):
     monkeypatch.setattr(source_files, "_problem_from_workflow_source", resolve)
     selected = dict(role="problem", source_kind="library", stored_file_id="clone", source_id="source",
                     source_operation_id="source-op", source_attempt=1, library_material_id="material")
-    operation = SimpleNamespace(payload=dict(source_refs=[selected]))
-    assert source_files._problem_from_question_preparation(storage=None, task_id="task", owner_id="owner",
-                                                           operation=operation, workflow=None) is resolved
+    assert source_files._preparation_original(storage=None, task_id="task", owner_id="owner",
+                                                           selected=selected) is resolved
     assert calls[0]["expected_operation_id"] == "source-op" and calls[0]["expected_operation_type"] == "problem_source"
     material.sha256 = "different"
     with pytest.raises(source_files.SourcePreviewNotFound):
-        source_files._problem_from_question_preparation(storage=None, task_id="task", owner_id="owner",
-                                                        operation=operation, workflow=None)
+        source_files._preparation_original(storage=None, task_id="task", owner_id="owner",
+                                                        selected=selected)

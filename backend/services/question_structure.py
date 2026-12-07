@@ -191,19 +191,22 @@ def _is_subpart_marker(stem: str, match: re.Match[str]) -> bool:
 
 
 def _select_subpart_matches(stem: str) -> list[re.Match[str]]:
-    """Return a conservative sequential marker run.
-
-    A lone parenthesised token is too easy to confuse with mathematics.  Two
-    or more unique labels beginning at 1/a/i are required before metadata is
-    emitted.  This never changes the authoritative stem.
-    """
-
+    """Prefer explicit line headings, otherwise require a consecutive inline run."""
     matches = [
         match for match in _PAREN_LABEL_RE.finditer(stem or "")
         if _is_subpart_marker(stem, match)
     ]
+    # Selected exercises need not contain every intervening label.
+    headings = [m for m in matches if not stem[stem.rfind("\n", 0, m.start()) + 1:m.start()].strip()]
+    labels = [_label_family_and_value(m.group("label")) for m in headings]
+    selected_headings = []
+    if headings and all(labels) and len({family for family, _ in labels}) == 1:
+        indices = [n for _, n in labels]
+        if indices == sorted(set(indices)) and (len(indices) > 1 or
+                stem[:headings[0].start()].rstrip().endswith((":", "："))):
+            selected_headings = headings
     if len(matches) < 2:
-        return []
+        return selected_headings
     for start in range(len(matches)):
         first = _label_family_and_value(matches[start].group("label"))
         if first is None or first[1] != 1:
@@ -218,9 +221,9 @@ def _select_subpart_matches(stem: str) -> list[re.Match[str]]:
                 expected += 1
             elif parsed and parsed[0] == family and parsed[1] == 1:
                 break
-        if len(selected) >= 2:
+        if len(selected) >= 2 and all(heading in selected for heading in selected_headings):
             return selected
-    return []
+    return selected_headings
 
 
 def build_major_question_structure(

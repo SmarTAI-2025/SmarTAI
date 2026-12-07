@@ -62,6 +62,7 @@ export async function loadSourcePreviewFile(
     // The server checks original size and hash before decoding the source encoding to UTF-8.
     return blob;
   }
+  if (descriptor.preview_kind === "attachment" && blob.type === "application/octet-stream" && blob.size === descriptor.size_bytes) return blob;
   const responseKind = inferSourcePreviewKind("", blob.type);
   if (responseKind === "unsupported") {
     throw new SourcePreviewResponseError("source_preview_unsupported_type");

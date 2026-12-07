@@ -1017,7 +1017,9 @@ def _math_rubric_advisory(question, plan, language: str) -> list[dict]:
         from backend.services.rubric_drafts import saved_draft
         draft = saved_draft(problem_from_question(question))
         plan = draft.plan if draft else None
-    if plan is None or not any(text.strip() for text in plan.advisories):
+    supplemented = bool(plan and plan.part_rubric and plan.part_rubric.teacher_rubric and (
+        plan.part_rubric.supplemented_primary or any(p.origin_overrides.get("criterion") == "ai" for p in plan.part_rubric.parts)))
+    if plan is None or not (supplemented or any(text.strip() for text in plan.advisories)):
         return []
     presentation = (question.source or {}).get("presentation") or {}
     if presentation.get("reviewed_rubric_advisory_fingerprint") == plan.input_fingerprint:
@@ -1031,11 +1033,14 @@ def _math_rubric_advisory(question, plan, language: str) -> list[dict]:
         if text == _FALLBACK_ADVISORY else text.strip()
         for text in plan.advisories if text.strip()
     ))
+    if supplemented:
+        advice.insert(0, "AI 补充了本题评分标准，请核对并确认是否采用。" if zh else
+                      "AI added scoring rules for this question. Review them and confirm whether to use them.")
     return [{
         "issue_id": f"math-rubric:{question.q_id}:{plan.input_fingerprint}",
         "q_id": question.q_id, "field": "rubric", "code": "math_rubric_advisory",
         "severity": "warning", "status": "open",
-        "details": {"message": "\n".join(advice), **({"reason": "teacher_rule_interpretation"} if plan.part_rubric else {})},
+        "details": {"message": "\n".join(advice), **({"reason": "supplemented_primary" if supplemented else "teacher_rule_interpretation"} if plan.part_rubric else {})},
     }]
 
 
@@ -1198,6 +1203,7 @@ def _serialize_problem(question, *, math_plan=None, feedback_language="zh") -> d
         **({"effective_criterion": programming_criterion if programming_criterion is not None else rubric_display(
                                                  math_plan.part_rubric, question.stem, feedback_language,
                                                  display_plan=display_plan, expected_truth=math_plan.expected_truth_by_part,
+                                                 include_source_fallback=False,
                                                  semantic_policy_checks=(presentation.get("rubric_draft") or {}).get("semantic_policy_checks", ())),
             "rubric_version": math_plan.part_rubric.rubric_version}
            if math_plan and math_plan.part_rubric else {}),

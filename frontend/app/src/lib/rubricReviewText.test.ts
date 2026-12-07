@@ -64,3 +64,11 @@ it("names a confirmed missing alternative rule and keeps concrete audit findings
   expect(detail).toContain("小问 (a) · 请写明内层循环执行次数。");
   expect(detail).toContain("请补填小问 (b) · 其他正确解法 · 每个独立错误的扣分额。");
 });
+
+it("shows the effective shared rule on a review draft", () => {
+  const shared = { ...issue, details: { rubric_review_draft: {
+    fields: [{ path: "part_rubric.parts[0].alternative", value: { use_primary: true } }],
+  } } };
+  expect(rubricReviewText([shared], "zh-CN")).toContain("沿用本问主评分标准");
+  expect(rubricReviewText([shared], "en-US")).toContain("primary rubric");
+});

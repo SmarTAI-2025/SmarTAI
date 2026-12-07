@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from fractions import Fraction
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 Points = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 Key = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[\w.():-]+$")]
@@ -60,6 +60,8 @@ class Amount(Frozen):
 
 
 class Alternative(Frozen):
+    use_primary: bool = Field(default=False, strict=True, exclude_if=lambda v: not v,
+        description="True when the provided primary scoring rules apply across valid methods. Use those same items and limits.")
     maximum: Amount = Field(default_factory=lambda: Amount(fraction="1/1"))
     minimum: Amount = Field(default_factory=lambda: Amount(points=0))
     deduct_per_error: Points | None = Field(default=None, gt=0)
@@ -76,15 +78,31 @@ class Alternative(Frozen):
     )
     inferred_method_cap: bool = Field(default=False, exclude_if=lambda v: not v)
 
+    @model_serializer(mode="wrap")
+    def serialize_policy(self, handler):
+        data = handler(self)
+        if self.use_primary:
+            return {k: v for k, v in data.items() if k == "use_primary" or (k == "source_quote" and v)}
+        return data
+
     def needs_rate(self, part_points) -> bool:
-        return self.deduct_per_error is None and self.minimum.resolve(part_points) < self.maximum.resolve(part_points)
+        return not self.use_primary and self.deduct_per_error is None and self.minimum.resolve(part_points) < self.maximum.resolve(part_points)
 
     @model_validator(mode="after")
     def check_deduction_cap(self):
+        if self.use_primary and (self.deduct_per_error is not None or self.max_deduction is not None or self.field_sources):
+            raise ValueError("For use_primary=true omit separate alternative amounts and field_sources.")
         fixed_zero = self.maximum.points == self.minimum.points == 0
         if self.max_deduction is not None and self.deduct_per_error is None and not fixed_zero:
             raise ValueError("Specify the per-error deduction for this cumulative deduction cap.")
         return self
+
+
+class MissingAlternativeRates(ValueError):
+    def __init__(self, part_ids):
+        self.part_ids = part_ids
+        super().__init__(f"{', '.join(part_ids)}: supply a positive alternative.deduct_per_error in points "
+                         "for each listed part. Preserve the main rubric and explicit teacher constraints.")
 
 
 class Criterion(Frozen):
@@ -143,6 +161,12 @@ class Penalty(Criterion):
         "a per-error rate does not imply a count limit."))
 
 
+class TeacherDeductionAmount(Frozen):
+    pts: Points
+    source_quote: str = Field(default="", max_length=12000, description=(
+        "Original supporting passage when localized. A document-level rule requires independent policy verification."))
+
+
 class RubricPart(Frozen):
     id: Key
     subpart_id: str | None = Field(default=None, pattern=r"^sp[1-9][0-9]*$", exclude_if=lambda v: v is None)
@@ -159,10 +183,23 @@ class RubricPart(Frozen):
     deductions: tuple[Penalty, ...] = Field(
         default=(), max_length=100, exclude_if=lambda v: not v
     )
+    max_primary_loss: TeacherDeductionAmount | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="Teacher's explicit cumulative maximum across all primary deductions in this part.")
+    unanswered_loss: TeacherDeductionAmount | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="Teacher's explicit loss for an entirely unanswered required part. Omit if unspecified.")
     alternative: Alternative = Field(default_factory=Alternative)
+
+    def unanswered_credit(self) -> float:
+        if self.unanswered_loss is None:
+            return 0
+        loss = min(self.unanswered_loss.pts, self.max_primary_loss.pts) if self.max_primary_loss else self.unanswered_loss.pts
+        return float(max(Decimal(0), Decimal(str(self.total_pts)) - Decimal(str(loss))))
 
     @model_validator(mode="after")
     def check_budget(self):
+        if self.alternative.use_primary and (self.alternative.minimum.resolve(self.total_pts) != 0 or
+                self.alternative.maximum.resolve(self.total_pts) != Fraction(str(self.total_pts))):
+            raise ValueError("For use_primary=true omit separate alternative amounts and field_sources.")
         if not self.steps and not self.deductions:
             raise ValueError(
                 f"{self.id}: supply funded steps or deduction rules."
@@ -242,6 +279,10 @@ class PartRubric(Frozen):
     # Teacher gaps describe source interpretation; low confidence also applies
     # to otherwise valid AI rubrics awaiting a teacher's review.
     teacher_gaps: tuple[str, ...] = Field(default=(), max_length=20)
+    supplemented_primary: bool = Field(default=False, exclude_if=lambda v: not v, description=(
+        "True only if new substantive primary scoring criteria, amounts, or conditions were supplied "
+        "to complete an existing teacher rubric. Transcription, formatting, deriving values directly "
+        "from teacher rules, and default follow-through or alternative policy do not count."))
     low_confidence: bool = False
 
     def missing_alternative_rates(self):
@@ -467,7 +508,7 @@ def read_alternative(text: str, *, maximum: float, fallback: Alternative | None 
 
 def _checked_alternative(policy, values, text, maximum):
     policy = Alternative.model_validate(
-        {**policy.model_dump(), **values, "source_quote": text}
+        {**policy.model_dump(), **values, **({"use_primary": False} if values else {}), "source_quote": text}
     )
     if (
         not 0
@@ -512,6 +553,50 @@ def ordinary_criterion(text):
     for clause in alternative_clauses(text):
         text = text.replace(clause, _main_clause(clause), 1)
     return text
+
+
+def _method_scope_check(teacher, rubric):
+    from backend.services.teacher_point_allocations import teacher_policy_issue
+    targets = [{"id": p.id, "label": canonical_label(p.label, rubric.label),
+                "total_pts": p.total_pts, "alternative": p.alternative.model_dump(mode="json")}
+               for p in sorted(rubric.parts, key=lambda part: part.id)]
+    return teacher_policy_issue("method_scope", teacher, targets)
+
+
+def _needs_method_interpretation(teacher, rubric):
+    """Only isolated, directly readable monetary instructions can bind without context."""
+    if not teacher:
+        return False
+    from backend.services.question_structure import _allocation_marker_pattern
+    if any(p.alternative.use_primary for p in rubric.parts):
+        return True
+    clauses = alternative_clauses(teacher)
+    for clause in clauses:
+        marker = _ALT.search(clause)
+        prefix = clause[:marker.start()].strip(" ：:\t")
+        if prefix and not any(p.label and re.fullmatch(_allocation_marker_pattern(p.label), prefix, re.I)
+                              for p in rubric.parts):
+            return True
+        try:
+            _alternative_fields(clause)
+        except UninterpretedAlternative:
+            return True
+    # A teacher can describe a distinct method without using a known method name.
+    return any(quote in teacher and not any(quote in clause for clause in clauses)
+               for p in rubric.parts for quote in p.alternative.field_sources.values())
+
+
+def primary_rule_text(teacher, rubric, *, interpreted_methods):
+    if not interpreted_methods:
+        return ordinary_criterion(teacher)
+    # Keep examples and contextual conditions. Only citations that actually fund
+    # a distinct alternative field are excluded from the primary allocations.
+    from backend.services.math_source_evidence import match_source_quote
+    quotes = {q for part in rubric.parts for q in part.alternative.field_sources.values()}
+    for quote in sorted(quotes, key=len, reverse=True):
+        if match := match_source_quote(teacher, quote):
+            teacher = teacher.replace(match.text, " ")
+    return teacher
 
 
 def _teacher_alternative_fields(text, proposed):
@@ -698,6 +783,25 @@ def parallel_part_budgets(problem):
     return {part["label"]: (base + (index < remainder)) / 100 for index, part in enumerate(parts)}
 
 
+def _ground_deduction_schedule(rubric, teacher):
+    """Only store literal citations; the independent verifier checks each field against the full document."""
+    from backend.services.math_source_evidence import match_source_quote
+
+    def ground(item):
+        if not item.source_quote:
+            return item
+        match = match_source_quote(teacher, item.source_quote)
+        return item.model_copy(update={"source_quote": match.text if match else ""})
+
+    parts = []
+    for part in rubric.parts:
+        fields = {key: ground(value) for key in ("max_primary_loss", "unanswered_loss")
+                  if (value := getattr(part, key)) is not None}
+        fields["deductions"] = tuple(ground(rule) for rule in part.deductions)
+        parts.append(part.model_copy(update=fields))
+    return rubric.model_copy(update={"parts": tuple(parts)})
+
+
 def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None = None, language="zh",
                verified_policy_ids=(), verified_policy_checks=()) -> PartRubric:
     """Bind the model proposal to known question scope and authoritative teacher text."""
@@ -709,15 +813,6 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
     structure = problem.get("question_structure") or {}
     parts = structure.get("subparts") or []
     labels = [p["label"] for p in parts] or [""]
-    proposed = {
-        canonical_label(p.label, problem.get("number")): p for p in rubric.parts
-    }
-    wanted = {canonical_label(label) for label in labels}
-    missing = wanted - proposed.keys()
-    if missing or proposed.keys() != wanted or len(proposed) != len(rubric.parts):
-        raise ValueError(
-            f"Missing subparts: {', '.join(sorted(missing)) or 'none'}. Required labels: {labels}."
-        )
     maximum = float(problem.get("max_score") or 10)
     total = sum(Decimal(str(p.total_pts)) for p in rubric.parts)
     if total != Decimal(str(maximum)) or rubric.total_pts != maximum:
@@ -731,13 +826,69 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
         and "criterion" not in (problem.get("ai_completion_provenance") or {})
         else ""
     )
-    ordinary = ordinary_criterion(teacher)
+    shared = (problem.get("shared_teacher_criterion") or
+              (problem.get("material_provenance") or {}).get("criterion", {}).get("scope") in {"overall", "group"})
+    has_part_policy = any(p.max_primary_loss or p.unanswered_loss for p in rubric.parts)
+    audited_source = ""
+    if teacher and all(p.deductions and not p.steps for p in rubric.parts):
+        grounded = _ground_deduction_schedule(rubric, teacher)
+        prior_audit = any(check.get("policy_type") == "shared_primary_deductions" for check in verified_policy_checks)
+        if shared or has_part_policy or prior_audit or grounded != rubric:
+            audited_source = teacher
+            rubric = grounded
+        # Keep the authoritative text available if a private allocation cannot be matched locally.
+        rubric = rubric.model_copy(update={"teacher_rubric": teacher})
+    proposed = {
+        canonical_label(p.label, problem.get("number")): p for p in rubric.parts
+    }
+    wanted = {canonical_label(label) for label in labels}
+    missing = wanted - proposed.keys()
+    if missing or proposed.keys() != wanted or len(proposed) != len(rubric.parts):
+        raise ValueError(
+            f"Missing subparts: {', '.join(sorted(missing)) or 'none'}. Required labels: {labels}."
+        )
+    if not teacher and any(p.alternative.use_primary for p in rubric.parts):
+        raise ValueError("Without a supplied teacher rubric use the independent alternative policy.")
+    interpret_methods = _needs_method_interpretation(teacher, rubric)
+    overrides = {(item["label"], item["stem"]): item.get("binding_text", item["text"])
+                 for item in (problem.get("alternative_rules") or {}).values()}
+    if interpret_methods:
+        bound = []
+        for index, label in enumerate(labels):
+            part = proposed[canonical_label(label)]
+            policy = part.alternative
+            override = overrides.get((label or None, parts[index]["stem"] if parts else None))
+            if any(not match_source_quote(teacher, quote) and not (override and match_source_quote(override, quote))
+                   for quote in (policy.source_quote, *policy.field_sources.values()) if quote):
+                raise ValueError("Cite the original teacher wording for the alternative policy.")
+            if override is not None:
+                try:
+                    fields = _teacher_alternative_fields(override, policy)
+                except UninterpretedAlternative:
+                    if not policy.use_primary:
+                        raise
+                    policy = Alternative(use_primary=True, source_quote=override)
+                else:
+                    policy = _checked_alternative(policy, fields, override, part.total_pts)
+            if not 0 <= policy.minimum.resolve(part.total_pts) <= policy.maximum.resolve(part.total_pts) <= Fraction(str(part.total_pts)):
+                raise ValueError("Alternative minimum, maximum and part budget conflict.")
+            part = part.model_copy(update={"alternative": policy})
+            proposed[canonical_label(label)] = part
+            bound.append(part)
+        rubric = rubric.model_copy(update={"parts": tuple(bound)})
+    ordinary = primary_rule_text(teacher, rubric, interpreted_methods=interpret_methods)
     expected = dict(problem.get("teacher_subpart_points") or {})
     parallel = parallel_part_budgets(problem)
     from backend.services.math_rubric_plan import _FLOOR_RULE, _source_clauses
     teacher_primary = any(not _FLOOR_RULE.fullmatch(clause) for clause in _source_clauses(ordinary))
     from backend.domain.question_types import normalize_question_type
-    if (not teacher_primary and normalize_question_type(problem.get("type") or "") != "推理题"
+    inherited_mode = (problem.get("rubric_generation_preferences") or {}).get("primary_scoring_mode")
+    if not teacher_primary and inherited_mode == "steps" and any(part.deductions for part in rubric.parts):
+        raise ValueError("Use funded primary steps to match the supplied assignment rubrics.")
+    inherited_deductions = inherited_mode == "deductions"
+    if not teacher_primary and inherited_deductions and any(part.steps or not part.deductions for part in rubric.parts):
+        raise ValueError("Use primary deduction rules for every part to match the supplied assignment rubrics.")
+    if (not teacher_primary and not inherited_deductions and normalize_question_type(problem.get("type") or "") != "推理题"
             and any(part.deductions for part in rubric.parts)):
         raise ValueError("For AI-generated primary rubrics use funded steps, not deductions. "
                          "Preserve teacher-specified modes; proof deduction ledgers are validated separately.")
@@ -768,13 +919,27 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
                     f"{label}: preserve ordered teacher step budgets {sequence[1]}."
                 )
     check_response_obligation(problem.get("stem", ""), teacher, rubric.parts)
-    from backend.services.teacher_point_allocations import validate_teacher_point_items
+    from backend.services.teacher_point_allocations import TeacherPolicyUnresolved, validate_teacher_point_items
     allocation_policies = []
-    anchors = validate_teacher_point_items(rubric, ordinary, allocation_policies=allocation_policies)
+    anchors = validate_teacher_point_items(rubric, ordinary, allocation_policies=allocation_policies,
+                                          shared_source=audited_source)
+    if teacher_primary:
+        for part in rubric.parts:
+            for item in (*part.steps, *part.deductions):
+                if item.source_quote and (part.id, item.id) not in anchors and not match_source_quote(teacher, item.source_quote):
+                    raise ValueError(f"{part.id}/{item.id}: quote one original teacher passage or cite its rubric line address.")
+    if interpret_methods:
+        allocation_policies.append(_method_scope_check(teacher, rubric))
     teacher_follow_through = set()
-    capped_rules = verify_teacher_numbers(teacher, rubric, maximum, anchors=anchors, allocation_policies=allocation_policies,
-                                         verified_policy_ids=verified_policy_ids,
-                                         follow_through_targets=teacher_follow_through, verified_policy_checks=verified_policy_checks)
+    # Collect ordinary binding errors before spending a model call on this candidate.
+    pending_policy = None
+    try:
+        capped_rules = verify_teacher_numbers(teacher, rubric, maximum, anchors=anchors, allocation_policies=allocation_policies,
+                                             verified_policy_ids=verified_policy_ids,
+                                             follow_through_targets=teacher_follow_through, verified_policy_checks=verified_policy_checks)
+    except TeacherPolicyUnresolved as exc:
+        pending_policy = exc
+        capped_rules = {}
     gaps = list(rubric.teacher_gaps) if teacher else []
     from backend.services.teacher_point_allocations import bind_step_conditions
     conditions, unresolved = bind_step_conditions(rubric.parts, ordinary, anchors)
@@ -795,8 +960,6 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
             "教师标准未明确涵盖的小问 / Parts without an explicit teacher rule: "
             + ", ".join(label for label in labels if label not in mentioned)
         )
-    overrides = {(item["label"], item["stem"]): item.get("binding_text", item["text"])
-                 for item in (problem.get("alternative_rules") or {}).values()}
     binary = is_decision_only(problem.get("stem", ""), teacher)
     shared_stem = structure.get("shared_stem", "") if parts else problem.get("stem", "")
     prior_parts = {part.id: part for part in previous.parts} if (
@@ -804,6 +967,7 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
         and previous.nonblank_floor.resolve(maximum) == rubric.nonblank_floor.resolve(maximum)
     ) else {}
     fixed = []
+    missing_rates = []
     for index, label in enumerate(labels):
         p = proposed[canonical_label(label)]
         if p.id in capped_rules:
@@ -828,9 +992,13 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
                                          r"\b(?:reasoning|derivation|explain|steps|and (?:show|give|compare))\b|"
                                          r"(?:不能|不可|不得|不要|禁止|勿)\s*(?:只|仅)|\bnot\s+(?:the\s+)?final",
                                          instruction, re.I))
-        policy = bind_alternative(p, label=label, stem=stem, structure=structure,
-            floor=rubric.nonblank_floor.resolve(maximum), question_points=maximum, teacher=teacher,
-            override=overrides.get((label or None, stem if parts else None)), binary=binary)
+        override = overrides.get((label or None, stem if parts else None))
+        if interpret_methods:
+            policy = p.alternative
+        else:
+            policy = bind_alternative(p, label=label, stem=stem, structure=structure,
+                floor=rubric.nonblank_floor.resolve(maximum), question_points=maximum, teacher=teacher,
+                override=override, binary=binary)
         prior = prior_parts.get(p.id)
         identity = parts[index].get("subpart_id") if parts else None
         same_part = prior and (
@@ -844,7 +1012,7 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
             canonical_label(item["label"]): item.get("subpart_id") for item in parts
             if re.search(_allocation_marker_pattern(item["label"]), instruction, re.I)
         }
-        if (same_part and same_references and scoring_stem(prior.stem) == scoring_stem(stem if parts else None)
+        if (not interpret_methods and same_part and same_references and scoring_stem(prior.stem) == scoring_stem(stem if parts else None)
                 and prior.total_pts == p.total_pts and prior.alternative.source_quote == policy.source_quote
                 and prior.alternative.inferred_method_cap == policy.inferred_method_cap):
             # A semantic edit of the main rubric is not an edit of the other
@@ -853,8 +1021,7 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
                 floor=rubric.nonblank_floor.resolve(maximum), question_points=maximum, teacher=teacher,
                 override=overrides.get((label or None, stem if parts else None)), binary=binary)
         if policy.needs_rate(p.total_pts):
-            raise ValueError(f"{p.id}: supply a positive alternative.deduct_per_error in points "
-                             "for this part. Preserve the main rubric and explicit teacher constraints.")
+            missing_rates.append(p.id)
         if anchors:
             def bind_item(item):
                 anchor = anchors.get((p.id, item.id))
@@ -881,12 +1048,6 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
                     ),
                 }
             )
-        for item in (*p.steps, *p.deductions):
-            if (item.source_quote and (p.id, item.id) not in anchors
-                    and not match_source_quote(teacher, item.source_quote)):
-                raise ValueError(
-                    "A supplied scoring rule must quote its teacher source exactly."
-                )
         # New snapshots materialize the conditional award before any student
         # work is seen. Immutable historic snapshots can still contain a rate.
         normalized_steps = []
@@ -920,6 +1081,10 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
                 }
             )
         )
+    if missing_rates:
+        raise MissingAlternativeRates(missing_rates)
+    if pending_policy:
+        raise pending_policy
     return rubric.model_copy(
         update={
             "id": problem.get("q_id") or rubric.id,
@@ -1020,14 +1185,26 @@ def validate_generated_step_granularity(rules):
         )
 
 
+def part_deduction_limits(part, zh):
+    lines = []
+    if part.max_primary_loss:
+        amount = part.max_primary_loss.pts
+        lines.append(f"本小问累计最多扣 {amount:g} 分。" if zh else f"Total primary deductions for this part are capped at {amount:g} points.")
+    if part.unanswered_loss:
+        amount = part.unanswered_loss.pts
+        lines.append(f"本小问整问漏答扣 {amount:g} 分。" if zh else f"Deduct {amount:g} points for an unanswered part.")
+    return lines
+
+
 def render_parts(rubric, language="zh", *, full_policy=False):
     zh = language == "zh"
     unit = "分" if zh else " points"
     lines = []
     if full_policy:
         floor = rubric.nonblank_floor.resolve(rubric.total_pts)
-        lines.append(f"本题满分 {rubric.total_pts:g} 分。整题未作答得 0 分。整题有书写时，保底分最低 {float(floor):g} 分。"
-                     if zh else f"Maximum {rubric.total_pts:g} points. Blank: 0. Nonblank minimum: {float(floor):g} points.")
+        blank_score = sum(part.unanswered_credit() for part in rubric.parts)
+        lines.append(f"本题满分 {rubric.total_pts:g} 分。整题未作答得 {blank_score:g} 分。整题有书写时，保底分最低 {float(floor):g} 分。"
+                     if zh else f"Maximum {rubric.total_pts:g} points. Blank: {blank_score:g}. Nonblank minimum: {float(floor):g} points.")
         lines.append(f"标答解法评分标准（配分单位 {rubric.base_unit_pts:g} 分）" if zh
                      else f"Reference method (allocation unit {rubric.base_unit_pts:g} points)")
     for part in rubric.parts:
@@ -1066,11 +1243,14 @@ def render_parts(rubric, language="zh", *, full_policy=False):
                 lines.append(
                     f"- {rule.criterion} ({'扣' if zh else 'deduct '}{rule.deduct_pts:g}{unit}{cap})"
                 )
+        lines.extend(part_deduction_limits(part, zh))
     return "\n".join(lines)
 
 
 def alternative_text(part, zh=True):
     policy = part.alternative
+    if policy.use_primary:
+        return "其他合法解法沿用本问主评分标准。" if zh else "Other valid methods use this part’s primary rubric."
 
     def number(value):
         # Editable/binding text must preserve the stored float exactly. The
@@ -1177,11 +1357,10 @@ Complete an incomplete teacher rubric in its existing
 mode; do not turn missing details into permission to mix points and deductions.
 For explicit conditions that withhold a step's award, include the exact source clauses in that
 step's required_conditions. Record ambiguous targets in teacher_gaps. Reference solutions can contain detailed
-unscored steps for either kind. Distinguish method-independent requested conclusions from a required technique. Scope main steps to the reference strategy and its minor variants. In a generated proof rubric, each
+unscored steps for either kind. Distinguish method-independent requested conclusions from a required technique. Scope each primary goal to the strategies covered by the supplied rubric. In a generated proof rubric, each
 criterion names the mathematical obligation and acceptable evidence. Put sample computations,
 chosen notation and examples in the reference answer. Equivalent notation within the same strategy
-must satisfy the same scoring goals. A substantively different strategy uses only the independent
-alternative policy, including for partially correct work.
+must satisfy the same scoring goals. A substantively different strategy follows the frozen method scope for that part.
 For a universally quantified claim, retain the original domain in the scored obligation. Do not append
 a new sufficient shortcut to the criterion. A proof on a proper subset is a case result; the remaining
 cases must be established for full credit. Preserve explicit source cases and teacher policies.
@@ -1203,9 +1382,26 @@ Extract explicit source rules with exact source_quote evidence. When an alternat
 teacher prose, use alternative.field_sources for each expressly stated field with its exact supporting
 quote (maximum, minimum, deduct_per_error or max_deduction). Never attribute an AI default to the teacher. Only fill missing ordinary
 rules using AI; report which teacher fields were unclear or missing in teacher_gaps.
+Use a single unnumbered part only if question_structure.subparts is empty; otherwise copy each source label exactly.
+Preserve a teacher-specified cumulative cap on independent primary errors in each applicable part's
+max_primary_loss, and an explicit loss for an entirely omitted part in unanswered_loss. Both fields
+require pts. Cite the applicable teacher passage or its line address when localized. A document-wide deduction policy is independently verified against the entire teacher text. Do not turn a cap into a
+separate error or a question floor. Apply a shared policy only to the category and conditions
+of this question as defined in the teacher material. Preserve exemptions, tier boundaries and
+distinct root causes in the criteria. Use independent_error unless the source explicitly counts
+separate answer targets; target_item requires part.answer_refs identifying actual answer_segments.
+Omit these fields if not specified by the teacher.
+Set supplemented_primary=true when you supply a missing substantive primary scoring rule, amount or condition.
+Merely structuring supplied rules or applying default follow-through or alternative policies does not count.
 Do not report the absence of alternative-method rules or the use of AI as a defect.
-Always propose the part's independent alternative.deduct_per_error (positive absolute points)
-when its maximum and minimum differ, including when the teacher gave only the main rubric.
+Decide method scope for each part from the complete teacher policy, question and reference.
+When the teacher's criteria evaluate outcomes, mathematical obligations or error severity across valid methods,
+set alternative={"use_primary":true,"deduct_per_error":null}. Use the same steps/deductions and caps once.
+An allowed equivalent method or an illustrative solution is not a separate numerical policy. A required
+technique can itself be a graded obligation under shared rules. Keep it in the primary criteria.
+When the teacher separately regulates another method, preserve that rule in alternative. When no teacher rubric
+exists, or its primary awards fund only reference-specific steps, use the independent alternative as before.
+For a separate variable alternative propose a positive alternative.deduct_per_error in absolute points.
 Choose a rate appropriate to this part before seeing student work. Use the default maximum
 and minimum unless constrained by the question or teacher. Do not invent a cumulative cap
 or source quotation. Never encode the reference steps in the alternative.
@@ -1228,15 +1424,21 @@ TEACHER_RULE_INSTRUCTION = """
 Interpret the supplied teacher rules before choosing the ledger. If they specify only error
 deductions, use deductions only: detailed reference calculations do not authorize additional
 funded steps. Include both steps and deductions only when the teacher authorizes both modes.
-For teacher-funded steps keep the teacher's target words in criterion; put the smallest complete
-allocation clause (target and amount) in source_quote, copied literally. Different allocations
-need their own quotes, not one paragraph shared by all steps. A nested subtotal funds its listed
-children; do not add the subtotal as another scored step. Follow-through belongs to its named
+Write criterion as a concise instruction teachers can review. Paraphrase freely while preserving
+the target, scope, exceptions and mathematical meaning. Score fields carry the amounts.
+Keep supporting evidence separate: put the smallest complete allocation (target and amount) in
+source_quote, as an exact excerpt or an available rubric line address. Different allocations
+need their own quotes, not one paragraph shared by all steps. When a shared deduction schedule
+combines several passages, omit the local quotation and preserve its full conditions in criterion.
+A nested subtotal funds its listed children; do not add the subtotal as another scored step. Follow-through belongs to its named
 step and uses that step's budget. Do not turn an ordinary correctness requirement into
 required_conditions: that field is only for exact teacher clauses explicitly withholding credit.
 Do not add origin to steps. Unstated alternative-method fields use AI defaults without teacher
 source attribution. For mutually exclusive loss tiers on one goal, use the same exclusive_group
-and limit=1 for each tier. Different goals require different groups. Preserve the full condition
+and limit=1 for each tier only when at most one tier may be charged for that goal in the whole part.
+Independent obligations must remain separately chargeable up to the applicable cap. For repeatable
+independent errors omit exclusive_group and limit unless the teacher explicitly limits occurrences.
+Propagation of one underlying error is counted once by error origin; it needs no part-wide exclusive group. Preserve the full condition
 and its amount together in source_quote, including sentences preceding a parenthesized loss.
 Check all these constraints before returning, including when repairing a reply.
 """
@@ -1314,13 +1516,17 @@ def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, allocation
     """Verify unambiguous teacher constraints within the part named by the source."""
     from backend.services.question_structure import _allocation_marker_pattern
 
-    ordinary = unicodedata.normalize("NFKC", ordinary_criterion(teacher))
+    interpreted_methods = (any(p["type"] == "method_scope" for p in allocation_policies) or
+                           any(c.get("policy_type") == "method_scope" for c in verified_policy_checks))
+    ordinary = unicodedata.normalize("NFKC", primary_rule_text(teacher, rubric, interpreted_methods=interpreted_methods))
     from backend.services.teacher_point_allocations import (
         _words, TeacherPolicyUnresolved, teacher_penalty_counts, teacher_policy_issue, validate_teacher_point_items,
     )
     from backend.services.math_source_evidence import match_source_quote
 
     pending = list(allocation_policies)
+    if interpreted_methods and not any(check["type"] == "method_scope" for check in pending):
+        pending.append(_method_scope_check(teacher, rubric))
     approved_scopes = set()
 
     def issue(kind, quote, candidates):
@@ -1351,7 +1557,21 @@ def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, allocation
 
 
     if anchors is None:
-        anchors = validate_teacher_point_items(rubric, ordinary, allocation_policies=pending)
+        anchors = validate_teacher_point_items(rubric, ordinary, allocation_policies=pending,
+                                              verified_policy_ids=verified_policy_ids, shared_source=(teacher if
+            any(c.get("policy_type") == "shared_primary_deductions" for c in verified_policy_checks) else ""))
+    schedule = next((check for check in pending if check["type"] == "shared_primary_deductions"), None)
+    for part in rubric.parts:
+        for field in ("max_primary_loss", "unanswered_loss"):
+            limit = getattr(part, field)
+            if limit is not None:
+                covered_by_document = schedule is not None and not limit.source_quote
+                if not teacher or not (covered_by_document or match_source_quote(teacher, limit.source_quote)):
+                    raise ValueError(f"{part.id}/{field}: cite the teacher's actual rule for this part.")
+                if not schedule:
+                    issue("part_deduction_amount", limit.source_quote, [
+                        {"part": part.id, "label": canonical_label(part.label, rubric.label), "field": field,
+                         "pts": limit.pts, "maximum": part.total_pts}])
     # Incomplete mode instructions may contain no numeric allocation to bind.
     # Detect a possible mismatch for semantic review, never infer authorization
     # from keywords (negations and per-part scope belong to the verifier).
@@ -1365,7 +1585,7 @@ def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, allocation
             part.deductions and not part.steps and mentions_steps
             and not any((part.id, rule.id) in anchors for rule in part.deductions)
         )
-        if mode_mismatch:
+        if mode_mismatch and not schedule:
             issue("scoring_mode", teacher, [{"part_id": part.id, "label": canonical_label(part.label, rubric.label) or None,
                 "total_pts": float(part.total_pts),
                 "steps": [{"id": step.id, "criterion": step.criterion, "total_pts": float(step.total_pts)} for step in part.steps],
@@ -1375,13 +1595,14 @@ def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, allocation
         if part.steps and part.deductions:
             if any((part.id, rule.id) not in anchors for rule in part.deductions):
                 raise ValueError(f"{part.id}: mixed parts need an explicit teacher allocation for each penalty.")
-    teacher_penalty_counts(rubric.parts, ordinary, anchors)
-    if re.search(r"同一目标只取一档|choose one loss for this goal", ordinary, re.I):
+    if not schedule:
+        teacher_penalty_counts(rubric.parts, ordinary, anchors)
+    if not schedule and re.search(r"同一目标只取一档|choose one loss for this goal", ordinary, re.I):
         tiered = []
         for part in rubric.parts:
             for rule in part.deductions:
                 condition, quote = anchors.get((part.id, rule.id), (rule.criterion, rule.source_quote))
-                if re.search(r"同一目标只取一档|choose one loss for this goal", quote, re.I):
+                if not schedule and re.search(r"同一目标只取一档|choose one loss for this goal", quote, re.I):
                     if not rule.exclusive_group or rule.limit != 1:
                         raise ValueError(f"{part.id}/{rule.id}: preserve the exclusive goal tier with exclusive_group and limit=1.")
                 tiered.append({"part_id": part.id, "id": rule.id, "criterion": condition,
@@ -1395,6 +1616,13 @@ def verify_teacher_numbers(teacher, rubric, maximum, *, anchors=None, allocation
     for quote in unresolved_floors:
         issue("nonblank_floor", quote, [{"target": "question", "total_pts": float(maximum),
                                         "nonblank_floor_pts": float(rubric.nonblank_floor.resolve(maximum))}])
+    if schedule:
+        # The independent verifier checks the actual schedule as a whole.
+        # Numbers in definitions, exempt examples and other question types
+        # cannot also be interpreted as unconditional rates on this part.
+        if missing := [item for item in pending if item["policy_id"] not in verified_policy_ids]:
+            raise TeacherPolicyUnresolved(missing)
+        return {}
     capped_rules = {}
     stated_rates = set()
     for m in re.finditer(

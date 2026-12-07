@@ -156,11 +156,11 @@ async def test_compilation_can_repair_a_missing_rate_without_changing_teacher_ca
     valid = {"part_rubric": draft.plan.part_rubric.model_dump(mode="json")}
     invalid = json.loads(json.dumps(valid))
     invalid["part_rubric"]["parts"][0]["alternative"]["deduct_per_error"] = None
-    provider = Provider([json.dumps(invalid), json.dumps(valid)])
+    provider = Provider([json.dumps(invalid), json.dumps({"deduct_per_error": {"p": 2}})])
     new = await compile_parts_draft(row, provider)
     assert new.plan.part_rubric == draft.plan.part_rubric
     assert len(provider.calls) == 2
-    assert "p: supply a positive alternative.deduct_per_error" in provider.calls[1][-1].content
+    assert json.loads(provider.calls[1][1].content)["missing_part_ids"] == ["p"]
 
 
 @pytest.mark.parametrize("teacher_rate,expected,warning", [

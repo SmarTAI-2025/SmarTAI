@@ -453,6 +453,32 @@ describe("QuestionPreparationDetailPage navigation", () => {
     expect(await screen.findByTitle("原文件 · geometry-problems.pdf")).toHaveAttribute("data", "blob:problem-source");
   });
 
+  it("switches among uploaded question, rubric, answer and test files without losing the scoring editor", async () => {
+    const originals = [
+      { ...problemSource, role: "problem" },
+      ...[["reference_answer", "solutions.md"], ["rubric", "rubric.md"], ["programming_tests", "examples.csv"]].map(
+        ([role, display_name]) => ({ ...problemSource, role, display_name, source_id: role, file_id: role,
+          preview_kind: "text", mime_type: "text/plain" })),
+    ];
+    sourcePreviewApi.getTaskSourceFiles.mockResolvedValue({ task_id: "task-1", workflow_revision: 7,
+      problem_source: problemSource, material_sources: originals, submission_sources: {} });
+    sourcePreviewApi.loadSourcePreviewFile.mockImplementation(async (_task, file) => file.preview_kind === "text"
+      ? { text: async () => "Contents of " + file.display_name } : new Blob(["pdf"]));
+    const user = userEvent.setup();
+    await renderPage();
+    await user.click(screen.getByRole("button", { name: "修改第 1 题满分与评分标准" }));
+    const editor = screen.getByRole("textbox", { name: "第 1 题评分标准" });
+    await user.type(editor, "（复核中）");
+    await user.click(await screen.findByRole("button", { name: "查看原文件" }));
+    const panel = within(await screen.findByTestId("source-preview-panel"));
+    const selector = panel.getByRole("combobox", { name: "选择原文件" });
+    for (const original of originals.slice(1)) {
+      await user.selectOptions(selector, original.role + ":" + original.source_id);
+      expect(await panel.findByLabelText(original.display_name)).toHaveTextContent("Contents of " + original.display_name);
+    }
+    expect((editor as HTMLTextAreaElement).value).toContain("复核中");
+  });
+
   it("refreshes the task and adopts only the catalog for the new workflow revision", async () => {
     const refreshedSource: SourceFileDescriptor = {
       ...problemSource,
@@ -601,14 +627,14 @@ describe("QuestionPreparationDetailPage navigation", () => {
     }
   });
 
-  it("shows the frozen allocation and edits the source wording", async () => {
+  it("opens the concise frozen rule for editing", async () => {
     const question = taskData.problem_data.Q2 as ProblemInfo;
     question.effective_criterion = "列式 4 分，结果 6 分。";
     try {
       await renderPage();
       expect(await screen.findByText(question.effective_criterion)).toBeVisible();
       await userEvent.click(screen.getByRole("button", { name: "修改第 2 题满分与评分标准" }));
-      expect(screen.getByRole("textbox", { name: "第 2 题评分标准" })).toHaveValue(question.criterion);
+      expect(screen.getByRole("textbox", { name: "第 2 题评分标准" })).toHaveValue(question.effective_criterion);
     } finally {
       delete question.effective_criterion;
     }
@@ -748,6 +774,25 @@ describe("QuestionPreparationDetailPage navigation", () => {
     await userEvent.click(within(input.closest("section")!).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ qId: "Q1", criterion: corrected, max_score: 10 })));
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "第 1 题评分标准" })).toBeNull());
+  });
+
+  it("shows the original on demand and opens the concise partial rule for editing", async () => {
+    const question = taskData.problem_data.Q1;
+    question.criterion = "按单位和有效数字的要求扣分。";
+    question.preparation_issues = [{ issue_id: "partial", field: "rubric", code: "generation_failed",
+      severity: "blocking", status: "open", details: { reason: "invalid_structured_rubric", rubric_review_draft: {
+        fields: [{ path: "part_rubric.parts[0].deductions[0].criterion", value: "遗漏单位" },
+          { path: "part_rubric.parts[0].deductions[0].deduct_pts", value: 0.5 },
+          { path: "part_rubric.parts[0].max_primary_loss", value: { pts: 2 } }],
+      } } }];
+    await renderPage();
+    expect(screen.getByText("解析草稿（待核对）")).toBeVisible();
+    expect(screen.getByText(/遗漏单位.*0.5 分/)).toBeVisible();
+    expect(screen.getByText(/本小问累计扣分上限 2 分/)).toBeVisible();
+    await userEvent.click(screen.getByText("查看评分标准原文"));
+    expect(screen.getByText(question.criterion)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "修改第 1 题满分与评分标准" }));
+    expect((screen.getByRole("textbox", { name: "第 1 题评分标准" }) as HTMLTextAreaElement).value).toContain("遗漏单位");
   });
 
   it("opens a failed question outside the current filter directly", async () => {

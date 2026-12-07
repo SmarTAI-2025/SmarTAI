@@ -96,13 +96,18 @@ export function useSourcePreview({
     };
   }, [catalogAttempt, requestedCatalogScopeKey, taskId, workflowRevision]);
 
+  const materialSources = catalog?.task_id === taskId && catalogScopeKey === requestedCatalogScopeKey
+    ? catalog?.material_sources : undefined;
+  const selectedMaterial = materialSources?.find(item => `${item.role}:${item.source_id ?? item.file_id}` === sourceId)
+    ?? materialSources?.find(item => item.role === "problem") ?? materialSources?.[0];
+  const multipleFiles = hasFileChoices || (sourceKind === "problem" && (materialSources?.length ?? 0) > 1);
   const descriptor = useMemo<SourceFileDescriptor | null>(() => {
     if (!catalog || catalog.task_id !== taskId || catalogScopeKey !== requestedCatalogScopeKey) return null;
-    if (sourceKind === "problem") return catalog.problem_source;
+    if (sourceKind === "problem") return selectedMaterial ?? catalog.problem_source;
     if (!sourceId) return null;
     const selected = catalog.submission_sources[sourceId] ?? null;
     return selected?.source_id === sourceId ? selected : null;
-  }, [catalog, catalogScopeKey, requestedCatalogScopeKey, sourceId, sourceKind, taskId]);
+  }, [catalog, catalogScopeKey, requestedCatalogScopeKey, sourceId, sourceKind, taskId, selectedMaterial]);
 
   useEffect(() => {
     if (descriptor?.status !== "processing" && descriptor?.status !== "cleanup_pending") return;
@@ -240,10 +245,10 @@ export function useSourcePreview({
   useEffect(() => () => releaseResource(), [releaseResource]);
 
   const openPreview = useCallback(() => {
-    if (!hasFileChoices && (triggerState === "unavailable" || triggerState === "cleanup_pending")) return;
+    if (!multipleFiles && (triggerState === "unavailable" || triggerState === "cleanup_pending")) return;
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setIsOpen(true);
-  }, [triggerState, hasFileChoices]);
+  }, [triggerState, multipleFiles]);
 
   const closePreview = useCallback(() => {
     setIsOpen(false);
@@ -264,7 +269,9 @@ export function useSourcePreview({
     descriptor,
     displayName: resolvedDisplayName,
     previewKind,
-    triggerState: hasFileChoices ? "ready" as const : triggerState,
+    materialSources,
+    materialChoiceId: selectedMaterial ? `${selectedMaterial.role}:${selectedMaterial.source_id ?? selectedMaterial.file_id}` : undefined,
+    triggerState: multipleFiles ? "ready" as const : triggerState,
     unavailableReason,
     isOpen,
     loadState: previewStateIsCurrent ? loadState : isOpen ? "loading" : "idle",

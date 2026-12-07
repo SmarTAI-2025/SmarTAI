@@ -47,8 +47,12 @@ async def test_unlabelled_material_is_not_attached_to_only_observed_question(mon
     with pytest.raises((ValidationError, RecognitionError)):
         await pipeline.run()
     _, rows = persisted(owner, operation)
+    if role == "rubric":
+        assert all(item["number"] and item[target] == literal for item in rows.values())
+        return
     assert not next(item for item in rows.values() if item["number"] == "1").get(target)
-    assert any(not item["number"] and item.get(target) == literal for item in rows.values())
+    assert all(item["number"] and any(issue["code"] == "ambiguous_question_match" and issue["source_ids"]
+               for issue in item["preparation_issues"]) for item in rows.values())
 
 
 @pytest.mark.asyncio
@@ -63,12 +67,15 @@ async def test_unnumbered_question_does_not_hide_unassigned_teacher_material(mon
         {**row("", stem="Explain the source proposition."), other: "Already supplied other field."}])))
     monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=parsed_material("", literal)))
     monkeypatch.setattr(inc, "generate_missing_question_materials", AsyncMock(return_value=[]))
-    with pytest.raises(ValidationError):
-        await pipeline.run()
+    await pipeline.run()
     _, rows = persisted(owner, operation)
-    assert any(item.get(target) == literal for item in rows.values())
-    assert any(item["stem"] == "Explain the source proposition." for item in rows.values())
-    assert all(not item["number"] for item in rows.values())
+    assert len(rows) == 1 and rows["q1"]["stem"] == "Explain the source proposition."
+    if role == "rubric":
+        assert rows["q1"][target] == literal
+        return
+    assert not rows["q1"].get(target)
+    assert any(issue["code"] == "ambiguous_question_match" and issue["source_ids"]
+               for issue in rows["q1"]["preparation_issues"])
 
 
 @pytest.mark.asyncio

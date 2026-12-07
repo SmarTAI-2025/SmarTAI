@@ -246,3 +246,34 @@ def test_follow_through_can_name_only_the_missed_step_with_one_matching_source()
             dict(step_ids=["double"], result="follow_through", evidence="student:2", error_step_id="sum",
                  reasoning="Correctly doubles the mistaken sum.")])]))
     assert settle_parts(rules, proof.part_decisions, source, rules.stem)[0] == 1
+
+
+def test_explicit_part_loss_cap_and_omission_deduction_survive_freeze_and_settlement():
+    from backend.services.part_rubric import bind_parts, render_parts
+    from backend.services.teacher_point_allocations import TeacherPolicyUnresolved, teacher_awards_match
+    from backend.services.rubric_display import rubric_display
+    source = "Deduct 2 points per independent arithmetic error. Total loss per part is capped at 3 points. Deduct 1.25 points for an entirely omitted part."
+    raw = rubric().model_dump()
+    raw["parts"][0].update(max_primary_loss={"pts": 3, "source_quote": "Total loss per part is capped at 3 points."},
+        unanswered_loss={"pts": 1.25, "source_quote": "Deduct 1.25 points for an entirely omitted part."})
+    candidate = PartRubric.model_validate(raw)
+    problem = dict(number="1", stem=candidate.stem, criterion=source, max_score=10, shared_teacher_criterion=True)
+    with pytest.raises(TeacherPolicyUnresolved) as unresolved:
+        bind_parts(candidate, problem)
+    check, = unresolved.value.issues
+    assert check["type"] == "shared_primary_deductions" and check["source_quote"] == source
+    checks = [dict(policy_id=check["policy_id"], policy_type=check["type"], source_quote=source, verdict="consistent", reason="Verified.")]
+    verified = dict(verified_policy_ids=[check["policy_id"]], verified_policy_checks=checks)
+    rules = bind_parts(candidate, problem, **verified)
+    assert teacher_awards_match(rules, **verified)
+    assert not teacher_awards_match(rules.model_copy(update={"parts": [rules.parts[0].model_copy(update={"unanswered_loss": None})]}), **verified)
+    events = decision(["2+2=5", "3+3=7"])
+    score, rows = settle_parts(rules, [events], "2+2=5; 3+3=7", rules.stem)
+    assert score == 7 and [d.points for d in rows[0].deductions] == [2, 1]
+    blank = PartDecision(part_id="p", target_quote="part:p", student_quote="", relevance="unanswered",
+                         method="reference", progress="No response.")
+    score, rows = settle_parts(rules, [blank], "", rules.stem)
+    assert score == 8.75 and [d.points for d in rows[0].deductions] == [1.25]
+    for display in (rubric_display(rules, rules.stem, "en"), render_parts(rules, "en", full_policy=True)):
+        assert "capped at 3 points" in display and "1.25 points for an unanswered part" in display
+    assert settle_parts(rubric(), [blank], "", rules.stem)[0] == 0

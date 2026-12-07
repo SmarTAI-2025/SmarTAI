@@ -2653,6 +2653,10 @@ async def generate_missing_question_materials(
                 problem.get("question_structure")
             ),
             "follow_through_strictness": follow_through_strictness if follow_through_strictness is not None else _question_input(problem).get("rubric_generation_preferences", {}).get("follow_through_strictness", 50),
+            **({"teacher_reference_context": problem["teacher_reference_context"]} if problem.get("teacher_reference_context") else {}),
+            **({"primary_scoring_mode": mode,
+                "scoring_instruction": "Match this primary scoring mode from the supplied assignment rubrics. When it is deductions, use only deductions instead of the default funded steps. Choose criteria and amounts for this question. Keep the alternative policy separate."}
+               if (mode := (problem.get("rubric_generation_preferences") or {}).get("primary_scoring_mode")) else {}),
             "teacher_subpart_points": dict(problem.get("teacher_subpart_points") or {}),
             **({"parallel_part_budgets": budgets} if (budgets := parallel_part_budgets(problem)) else {}),
             **code_output_rubric_context(problem),
@@ -2769,7 +2773,7 @@ async def generate_missing_question_materials(
                     '"alternative":{"deduct_per_error":1}}]}}}]}. '
                     "Return only requested entries. Use the source maximum, actual independent goals and "
                     "budgets; all numbers, including the alternative-method deduction, are illustrative. "
-                    "Include the independent alternative policy in every part; follow explicit teacher rules. "
+                    "Include alternative in every part. Set use_primary=true when the supplied rubric applies across methods; otherwise use the separate policy. "
                     "For alternative.maximum/minimum, fractions are of THIS PART's total_pts, not the whole question. "
                     "For example, if eight parts each have 1.25 points, full alternative credit is 1/1 of "
                     "1.25, never 1/8 of 1.25. Unless the source restricts other methods, leave the default "

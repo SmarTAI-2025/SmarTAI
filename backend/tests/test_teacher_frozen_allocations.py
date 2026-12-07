@@ -404,7 +404,8 @@ async def test_edit_compiler_uses_the_same_source_envelope_and_repair_reason_as_
     assert [s.total_pts for s in frozen.steps] == [3, 7]
     assert frozen.alternative.maximum.resolve(10) == 5 and frozen.alternative.deduct_per_error == 1
     initial = json.loads(provider.calls[0][-1].content)
-    assert "另" not in initial["teacher_ordinary_rules"] and len(initial["teacher_alternative_rules"]) == 1
+    assert initial["criterion"] == "[rubric:1] " + row["criterion"]
+    assert "teacher_alternative_rules" not in initial and "teacher_ordinary_rules" not in initial
     assert len(provider.calls)==2 and "parts" in provider.calls[1][-1].content
 
 
