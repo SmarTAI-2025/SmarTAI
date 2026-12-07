@@ -22,6 +22,43 @@ def run_deploy_functions(shell, *args, check=True):
     )
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_archive_only_the_requested_current_main(tmp_path, stale):
+    result = run_deploy_functions(
+        r"""
+repo="$1/source"
+output="$1/output"
+mkdir "$output"
+git init --quiet --initial-branch=main "$repo"
+git -C "$repo" config user.name 'Deploy test'
+git -C "$repo" config user.email 'test@example.invalid'
+printf 'old source\n' > "$repo/version.txt"
+git -C "$repo" add version.txt
+git -C "$repo" commit --quiet -m old
+expected="$(git -C "$repo" rev-parse HEAD)"
+printf 'current source\n' > "$repo/version.txt"
+git -C "$repo" commit --quiet -am current
+if [[ "$2" == False ]]; then
+    expected="$(git -C "$repo" rev-parse HEAD)"
+fi
+
+REPO_URL="file://$repo"
+archive_main "$output" "$expected"
+tar -xOzf "$output/release.tar.gz" smartai/version.txt
+""",
+        str(tmp_path),
+        str(stale),
+        check=False,
+    )
+    if stale:
+        assert result.returncode == 1
+        assert "fetched GitHub main" in result.stdout
+        assert not (tmp_path / "output" / "release.tar.gz").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "current source\n"
+
+
 @pytest.mark.parametrize("outcome", ["build", "reuse", "build_failure", "probe_failure", "smoke_failure"])
 def test_candidate_preflight(tmp_path, outcome):
     runner = tmp_path / "tools/runner_spike"
