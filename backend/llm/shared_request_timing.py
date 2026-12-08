@@ -1,11 +1,21 @@
 """Local timing evidence for one reserved shared-model generation request."""
 import logging
+import re
 from time import monotonic, time_ns
 
 from backend.services.execution_control import current_execution
 from backend.services.submission_work_budget import current_budget
 
 logger = logging.getLogger(__name__)
+_REJECTION_FIELDS = frozenset({
+    "input", "messages", "model", "reasoning", "reasoning_effort", "temperature", "top_p", "max_tokens",
+    "max_completion_tokens", "max_output_tokens", "response_format", "text", "store", "tools",
+})
+_REJECTION_CODES = frozenset({
+    "unsupported_parameter", "invalid_parameter", "unsupported_value", "invalid_value", "unknown_parameter",
+    "missing_required_parameter", "context_length_exceeded", "invalid_image", "invalid_image_url",
+    "invalid_image_format", "image_too_large", "content_policy_violation",
+})
 
 
 class SharedRequestTiming:
@@ -29,6 +39,16 @@ class SharedRequestTiming:
             status if status is not None else "-",
         )
         self.phase, self.last = phase, now
+
+    def rejection(self, status: int, body):
+        # Only fixed parameter roots and structured error codes can be logged.
+        error = body.get("error", body) if isinstance(body, dict) else {}
+        field = error.get("param") if isinstance(error, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        root = re.split(r"[.\[]", field, maxsplit=1)[0] if isinstance(field, str) else ""
+        logger.info("shared_model_rejection charge_id=%s job_id=%s http_status=%d field=%s code=%s",
+                    self.charge_id, self.job_id, status, root if root in _REJECTION_FIELDS else "-",
+                    code if isinstance(code, str) and code in _REJECTION_CODES else "-")
 
     async def trace(self, event: str, info: dict):
         # Proxy CONNECT uses the POST's trace extension too. Only the POST

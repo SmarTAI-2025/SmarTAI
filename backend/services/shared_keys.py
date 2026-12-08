@@ -59,7 +59,7 @@ class RouteChanged(Exception):
 
 
 def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=None):
-    from backend.services.shared_connections import active_offers, offer_config, public_model_id
+    from backend.services.shared_connections import active_offers, offer_config, prioritized_keys, public_model_id
 
     with session_scope() as session:
         if session.bind.dialect.name == "sqlite":
@@ -82,11 +82,12 @@ def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=No
                 raise ModelQuotaError("provider_quota_exceeded")
             raise ModelQuotaError("shared_pool_billing_unavailable")
         deferred = deferred or {}
-        ready_ids = [key_id for key_id in candidates if key_id not in deferred]
-        key_ids = ready_ids or [min(candidates, key=deferred.__getitem__)]
+        identity = public_model_id(config.display_name)
+        ordered_ids = prioritized_keys(pool, identity, candidates)
+        ready_ids = [key_id for key_id in ordered_ids if key_id not in deferred]
+        key_ids = ready_ids or [min(ordered_ids, key=deferred.__getitem__)]
         index = 0
-        if pool.mode == "round_robin":
-            identity = public_model_id(config.display_name)
+        if pool.mode == "round_robin" and identity not in (pool.model_key_orders or {}):
             last_used = pool.last_used_keys or {}
             previous = last_used.get(identity)
             if previous in key_ids:

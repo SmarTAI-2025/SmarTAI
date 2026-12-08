@@ -12,6 +12,7 @@ class SharedKeyPool(Base):
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="sequential")
     cursor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_used_keys: Mapped[dict | None] = mapped_column(JSON)
+    model_key_orders: Mapped[dict[str, list[str]] | None] = mapped_column(JSON)
     __table_args__ = (CheckConstraint("mode IN ('sequential','round_robin')", name="ck_shared_key_mode"),)
 
 

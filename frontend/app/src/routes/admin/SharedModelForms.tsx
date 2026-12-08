@@ -107,11 +107,15 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
   const nextTier = useRef(tiers.length);
   const [tierError, setTierError] = useState("");
   const catalog = row.catalog ?? [];
-  const efforts = catalog.find(entry => entry.id === model)?.reasoning_efforts ?? connection.manual_efforts[model] ?? [];
+  const modelId = model.trim();
+  const efforts = catalog.find(entry => entry.id === modelId)?.reasoning_efforts ?? connection.manual_efforts[modelId] ?? [];
   const canOfferChoices = connection.official && efforts.length > 0;
-  const effort = policy || (canOfferChoices ? "user" : "default");
+  const selectedPolicy = policy || (canOfferChoices ? "user" : "default");
+  const validPolicy = selectedPolicy === "default" || (selectedPolicy === "user" && canOfferChoices)
+    || efforts.some(level => level === selectedPolicy);
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!validPolicy) return;
     const fields = new FormData(e.currentTarget);
     const contextTiers = tiers.map(({ id }) => ({
       ...readRates(fields, `tier-${id}`),
@@ -137,9 +141,9 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
       served_model: String(fields.get("served_model")).trim() || null,
       context_tiers: contextTiers,
     };
-    submit({ action: "publish", connection_id: connection.id, key_id: row.id, model: model.trim(), public_name: String(fields.get("public_name")).trim(), offer_id: existing?.id,
-      allow_user_effort: effort === "user",
-      reasoning_effort: effort === "user" || effort === "default" ? null : effort as ReasoningEffort,
+    submit({ action: "publish", connection_id: connection.id, key_id: row.id, model: modelId, public_name: String(fields.get("public_name")).trim(), offer_id: existing?.id,
+      allow_user_effort: selectedPolicy === "user",
+      reasoning_effort: selectedPolicy === "user" || selectedPolicy === "default" ? null : selectedPolicy as ReasoningEffort,
       tariff });
   }
   return <Card><form className="grid max-w-xl gap-3" onSubmit={save}>
@@ -151,7 +155,8 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
     </label><datalist id="shared-catalog">{catalog.map(m => <option key={m.id} value={m.id}/>)}</datalist>
     <label>教师可见模型名称<Input required name="public_name" defaultValue={existing?.public_name} maxLength={200} placeholder="仅填模型名称，隐藏内部站点或部署别名" /></label>
     <p className="text-sm text-muted-foreground">不同 Key 上的同名模型在教师端只显示一次，可使用各自的模型 ID 和价格。</p>
-    <label>推理强度<select aria-label="推理强度" className={selectClass} value={effort} onChange={e => setPolicy(e.target.value)}>
+    <label>推理强度<select aria-label="推理强度" className={selectClass} value={validPolicy ? selectedPolicy : ""} required onChange={e => setPolicy(e.target.value)}>
+      {!validPolicy && <option value="" disabled>原档位不可用，请重新选择</option>}
       {canOfferChoices && <option value="user">由用户选择（不固定）</option>}
       <option value="default">固定为服务商默认</option>
       {efforts.map(level => <option key={level} value={level}>固定为 {level}</option>)}

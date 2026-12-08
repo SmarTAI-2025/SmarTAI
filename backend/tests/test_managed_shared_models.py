@@ -19,6 +19,7 @@ from backend.db.shared_image_repository import shared_image_fingerprint, shared_
 from backend.llm.managed_shared import ManagedSharedProvider, normalized_usage
 from backend.llm.providers import VisionImage
 from backend.llm.registry import ExpertRegistry, SharedPoolLimitError
+from backend.models import ProviderConfig
 from backend.services.shared_connections import public_model_id
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import actual_charge, weekly_usage
@@ -988,6 +989,7 @@ def test_teacher_effort_choices_are_only_from_unlocked_official_offers(admin, ke
     assert [model.provider_id for model in reg.list_available()] == [identity]
     actual_default = select_route(config=reg.get(identity).config)
     assert actual_default.id == relay_key and actual_default.config.reasoning_effort == "low"
+    write("reorder_model", public_name="Shared model", key_ids=[relay_key, official_key])
     actual_high = select_route(config=reg.get(level).config)
     assert actual_high.id == official_key and actual_high.config.reasoning_effort == "high"
     assert actual_high.tariff["output_rate"] == 2500
@@ -1003,10 +1005,233 @@ def test_teacher_effort_choices_are_only_from_unlocked_official_offers(admin, ke
     assert actual.id == official_key and actual.config.reasoning_effort is None
 
 
+def test_admin_model_priorities_are_independent_and_use_current_membership(admin, keys):
+    from backend.services.shared_keys import select_route
+
+    view, write = admin
+    connection, (first, second, new_key) = add(admin, count=3)
+    for key in (first, second):
+        publish(admin, connection, key, public="Preparation")
+        publish(admin, connection, key, public="Grading")
+    write("mode", mode="round_robin")
+    write("reorder_model", public_name="Preparation", key_ids=[second, first])
+    write("reorder_model", public_name="Grading", key_ids=[first, second])
+    publish(admin, connection, new_key, public="Preparation")
+    write("reorder", ids=[new_key, second, first])
+
+    def groups():
+        return {row["public_name"]: row for row in view()["published_models"]}
+
+    def order(name):
+        return [source["key_id"] for source in groups()[name]["sources"]]
+
+    def choose(name):
+        return select_route(config=registry().get(public_model_id(name)).config).id
+
+    assert order("Preparation") == [second, first, new_key]
+    assert order("Grading") == [first, second]
+    assert [choose("Preparation"), choose("Preparation"), choose("Grading")] == [second, second, first]
+    assert {row["display_name"] for row in options()} == {"Preparation", "Grading"}
+    assert change(keys, {"action": "reorder_model", "public_name": "Grading",
+                         "key_ids": [first, new_key]}, view()["version"]).status_code == 409
+    assert change(keys, {"action": "reorder_model", "public_name": "Grading",
+                         "key_ids": [first, first, second]}, view()["version"]).status_code == 409
+    write("set_enabled", id=second, enabled=False)
+    assert not groups()["Preparation"]["sources"][0]["available"]
+    assert choose("Preparation") == first
+    write("set_enabled", id=second, enabled=True)
+    assert choose("Preparation") == second
+    offer = next(model for model in key_models(view(), second) if model["public_name"] == "Preparation")
+    write("unpublish", id=offer["id"], key_id=second)
+    publish(admin, connection, second, public="Preparation")
+    assert order("Preparation") == [first, new_key, second]
+    write("reorder_model", public_name="Preparation", key_ids=None)
+    assert not groups()["Preparation"]["custom_order"]
+    assert [choose("Preparation"), choose("Preparation")] == [new_key, second]
+    assert order("Grading") == [first, second]
+
+
+@pytest.mark.parametrize(("model", "supports_none"), [
+    ("gpt-6-luna", True), ("gpt-6-sol", True), ("gpt-6.1-terra", True),
+    ("gpt-6-astra", False), ("gpt-6.1-sol", False), ("gpt-6.2-astra", False), ("gpt-6.2-sol", False),
+    ("gpt-5.6", True), ("gpt-5.6-sol", True), ("gpt-5.6-terra", True), ("gpt-5.6-luna", True),
+])
+def test_official_openai_picker_levels_use_responses(admin, model, supports_none):
+    conn, (key,) = add(admin)
+    publish(admin, conn, key, model, allow_user_effort=True)
+    reg = registry()
+    messages = [HumanMessage(content="hello")]
+    for effort in ["low", "medium", "high", "xhigh", "max", "none"]:
+        provider = reg.get(public_model_id("Shared model", effort))
+        if effort == "none" and not supports_none:
+            assert provider is None
+        else:
+            selected = ManagedSharedProvider(provider.config)
+            _, body = selected._request_parts(messages, max_output_tokens=1024)
+            assert selected._target_url == "https://api.openai.com/v1/responses"
+            assert body == {"model": model, "input": [{"role": "user", "content": "hello"}],
+                            "store": False, "reasoning": {"effort": effort}, "max_output_tokens": 1024}
+
+    default = ManagedSharedProvider(reg.get(public_model_id("Shared model")).config)
+    assert default._target_url.endswith("/chat/completions")
+    assert {"reasoning", "reasoning_effort"}.isdisjoint(default._request_parts(messages)[1])
+
+
+@pytest.mark.parametrize(("provider", "model", "effort", "fields"), [
+    ("openai", "gpt-5.4", "high", {"reasoning_effort": "high"}),
+    ("anthropic", "claude-opus-4-8", "xhigh", {
+        "output_config": {"effort": "xhigh"}, "thinking": {"type": "adaptive"},
+    }),
+    ("gemini", "gemini-2.5-flash-lite", "none", {"generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}}),
+    ("xai", "grok-4.3", "medium", {"reasoning_effort": "medium"}),
+    ("deepseek", "deepseek-v4-pro", "none", {"thinking": {"type": "disabled"}}),
+    ("deepseek", "deepseek-flash", "max", {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
+    ("zhipu", "glm-5.4", "max", {"reasoning_effort": "max"}),
+    ("moonshot", "kimi-k3.1-pro", "max", {"reasoning_effort": "max"}),
+    ("qwen", "qwen3.8-flash", "none", {"enable_thinking": False}),
+    ("minimax", "MiniMax-M3", "none", {"thinking": {"type": "disabled"}}),
+    ("doubao", "doubao-seed-2-1-pro-260915", "none", {"thinking": {"type": "disabled"}}),
+    ("tencent", "hy3", "none", {"reasoning_effort": "no_think"}),
+    ("tencent", "glm-5.2", "none", {"thinking": {"type": "disabled"}}),
+])
+def test_shared_official_effort_and_default_payloads(admin, provider, model, effort, fields):
+    conn, (key,) = add(admin, provider=provider)
+    identity = publish(admin, conn, key, model, allow_user_effort=True)
+    reg = registry()
+    messages = [HumanMessage(content="fixture")]
+    configured = ManagedSharedProvider(reg.get(public_model_id("Shared model", effort)).config)
+    _, body = configured._request_parts(messages)
+    default = ManagedSharedProvider(reg.get(identity).config)
+    _, default_body = default._request_parts(messages)
+    assert body == {**default_body, **fields}
+    assert "thinkingConfig" not in default_body.get("generationConfig", {})
+
+
+def test_shared_relay_with_official_spelling_keeps_its_own_payload():
+    relay = ManagedSharedProvider(ProviderConfig(
+        api_key="fixture", provider_type="openai", model="gpt-6.2-sol", reasoning_effort="high",
+        base_url="https://openrouter.ai/api/v1", wire_protocol="openai_chat_completions",
+    ))
+    _, body = relay._request_parts([HumanMessage(content="fixture")])
+    assert relay._target_url == "https://openrouter.ai/api/v1/chat/completions"
+    assert body["reasoning"] == {"effort": "high"}
+    assert "messages" in body and "input" not in body
+
+
+def test_admin_can_repair_a_saved_effort_no_longer_supported(admin, keys):
+    from backend.db.shared_key_models import SharedKey, SharedKeyModelOffer
+
+    view, write = admin
+    conn, (key,) = add(admin, provider="xai")
+    identity = publish(admin, conn, key, "grok-4.3", "medium")
+    model_id = key_models(view(), key)[0]["id"]
+    with session_scope() as session:
+        offer = session.get(SharedKeyModelOffer, model_id)
+        offer.reasoning_effort = "high"
+        row = session.get(SharedKey, key)
+        row.catalog_status = "ready"
+        row.models = [{"id": "grok-4.3", "reasoning_efforts": ["low", "medium", "high"]}]
+
+    saved = key_models(view(), key)[0]
+    assert saved["effort_unavailable"] and not saved["unavailable"]
+    assert view()["keys"][0]["catalog"][0]["reasoning_efforts"] == ["low", "medium"]
+    assert registry().get(identity) is None
+    write("set_offer", id=key, model_id=model_id, enabled=False)
+    assert change(keys, {"action": "set_offer", "id": key, "model_id": model_id, "enabled": True},
+                  view()["version"]).status_code == 422
+    write("publish", connection_id=conn, key_id=key, offer_id=model_id, model="grok-4.3",
+          public_name="Shared model", allow_user_effort=True, tariff=PRICE)
+    write("set_offer", id=key, model_id=model_id, enabled=True)
+    assert not key_models(view(), key)[0]["effort_unavailable"]
+    assert registry().get(identity) is not None
+    assert registry().get(public_model_id("Shared model", "medium")) is not None
+    assert registry().get(public_model_id("Shared model", "high")) is None
+
+
+@pytest.mark.parametrize("effort", ["none", "max"])
+@pytest.mark.asyncio
+async def test_luna_visual_request_uses_responses_and_retries_a_fresh_invocation(admin, scheduler, monkeypatch, caplog, effort):
+    from sqlalchemy import select
+    from backend.api import experts
+    from backend.llm.model_discovery import ModelCatalog
+    from backend.llm.providers import ProviderRequestError
+
+    view, write = admin
+    monkeypatch.setattr(settings, "custom_provider_endpoints_enabled", True)
+    monkeypatch.setattr(experts, "resolve_public_endpoint", lambda _: None)
+    monkeypatch.setattr(experts, "_discovery", lambda *_: ModelCatalog(
+        [{"id": "synthetic-relay-model", "reasoning_efforts": []}], "ready"))
+    state = write("create_connection", label="relay", provider_type="openai", base_url="https://relay.example/v1")
+    conn = next(row["id"] for row in state["connections"] if row["label"] == "relay")
+    state = write("add", connection_id=conn, label="relay", secret="synthetic-relay", limit_cents=None)
+    relay_key = next(key["id"] for key in state["keys"] if key["label"] == "relay")
+    write("refresh_models", connection_id=conn, key_id=relay_key)
+    publish(admin, conn, relay_key, "synthetic-relay-model", public="Luna")
+    official_conn, (official_key,) = add(admin, label="official")
+    publish(admin, official_conn, official_key, "gpt-6-luna", public="Luna", allow_user_effort=True)
+    write("reorder_model", public_name="Luna", key_ids=[relay_key, official_key])
+    calls = []
+    counts = []
+
+    async def upstream(request):
+        assert request.url.host == "api.openai.com"
+        assert request.headers["authorization"] == "Bearer synthetic-official0"
+        payload = json.loads(request.content)
+        assert payload["model"] == "gpt-6-luna"
+        assert payload["input"][0]["content"][1] == {
+            "type": "input_image", "image_url": "data:image/png;base64,AA==", "detail": "auto",
+        }
+        if request.url.path == "/v1/responses/input_tokens":
+            counts.append(payload["input"])
+            return httpx.Response(200, json={"input_tokens": 100})
+        assert request.url.path == "/v1/responses"
+        calls.append(payload)
+        assert payload == {"model": "gpt-6-luna", "input": counts[-1], "store": False,
+                           "reasoning": {"effort": effort}, "max_output_tokens": 4096}
+        if len(calls) == 1:
+            return httpx.Response(400, json={"error": {
+                "code": "invalid_value", "param": "input[0].PRIVATE_FIELD", "message": "PRIVATE_PROVIDER_ERROR",
+            }})
+        return httpx.Response(200, json={
+            "id": "resp_synthetic", "model": "gpt-6-luna", "status": "completed",
+            "output": [{"type": "reasoning", "summary": [{"text": "ignored"}]},
+                       {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "OK"}]}],
+            "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
+                      "input_tokens_details": {"cached_tokens": 10, "cache_write_tokens": 5},
+                      "output_tokens_details": {"reasoning_tokens": 9}},
+        })
+
+    caplog.set_level("INFO", logger="backend.llm.shared_request_timing")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        provider = registry().get(public_model_id("Luna", effort))
+        messages = [HumanMessage(content=[
+            {"type": "text", "text": "Read this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+        ])]
+        with pytest.raises(ProviderRequestError, match="provider_request_rejected"):
+            await provider.ainvoke(messages, max_output_tokens=4096)
+        result = await provider.ainvoke(messages, max_output_tokens=4096)
+    assert result.content == "OK" and result.model == "Luna" and result.finish_reason == "stop"
+    assert len(counts) == len(calls) == 2
+    assert "field=input code=invalid_value" in caplog.text
+    assert "PRIVATE_" not in caplog.text
+    with session_scope() as session:
+        charges = session.scalars(select(SharedModelChargeRecord).order_by(SharedModelChargeRecord.created_at)).all()
+        assert {row.shared_key_id for row in charges} == {official_key}
+        assert [row.state for row in charges] == ["released", "settled"]
+        assert charges[1].cost_nano_usd == 85 * 100 + 10 * 20 + 5 * 150 + 20 * 500
+        assert charges[1].usage["reasoning_tokens"] == 9
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,code,advances", [
     (429, "insufficient_quota", True), (429, "rate_limit_exceeded", True),
     (401, "invalid_api_key", True), (403, "team_model_access_denied", True),
+    (400, "unsupported_parameter", True), (400, "content_policy_violation", False),
     (503, "insufficient_quota", False),
 ])
 async def test_only_confirmed_rejection_uses_next_key(admin, scheduler, monkeypatch, status, code, advances):

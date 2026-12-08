@@ -1,8 +1,9 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { loadSharedKeys, changeSharedKeys, type KeyCommand, type KeyPool, type SharedKey, type Connection, type PlatformModel } from "@/api/adminSharedKeys";
+import { loadSharedKeys, changeSharedKeys, type KeyCommand, type KeyPool, type SharedKey, type Connection, type PlatformModel, type PublishedModel } from "@/api/adminSharedKeys";
 import { ConnectionForm, ModelForm } from "./SharedModelForms";
+import { ModelOrderEditor, SharedModelRouting } from "./SharedModelRouting";
 import { normalizeAPIError } from "@/api/client";
 import { Button } from "@/components/ui/Button";
 import { Card, SectionHeader } from "@/components/ui/Card";
@@ -12,7 +13,7 @@ import { useDraftProtection } from "@/hooks/useDraftProtection";
 const dollars = new Intl.NumberFormat("en-US", {
   style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 9,
 });
-type Editor = { version: number; row?: SharedKey; connection?: Connection; kind?: "connection" | "model" | "removeConnection"; model?: PlatformModel };
+type Editor = { version: number; row?: SharedKey; connection?: Connection; kind?: "connection" | "model" | "removeConnection" | "modelOrder"; model?: PlatformModel; publicModel?: PublishedModel };
 
 function KeyEditor({ editor, busy, save, cancel }: {
   editor: Editor; busy: boolean; save: (command: KeyCommand, version: number) => Promise<void>; cancel: () => void;
@@ -93,13 +94,18 @@ export function AdminSharedKeysPage() {
     {message && <p role="status" className="text-sm">{message}</p>}
     {pool && <>
       <Card><div className="flex flex-wrap items-center justify-between gap-3">
-        <label className="grid gap-2 text-sm font-semibold">调度方式<select className="rounded-md border bg-background p-2 font-normal" value={pool.mode} disabled={locked}
+        <label className="grid gap-2 text-sm font-semibold">默认调度方式<select className="rounded-md border bg-background p-2 font-normal" value={pool.mode} disabled={locked}
           onChange={e => void write({ action: "mode", mode: e.target.value as KeyPool["mode"] }, pool.version)}>
           <option value="sequential">按顺序使用</option><option value="round_robin">多 Key 轮询</option></select></label>
         <Button variant="secondary" disabled={locked} onClick={() => setEditor({ version: pool.version, kind: "connection" })}>添加连接</Button>
-      </div><p className="mt-3 text-sm text-muted-foreground">{pool.mode === "sequential" ? "同名模型优先使用排在前面的可用 Key，额度不足或繁忙时顺延。" : "同名模型的新请求在可用 Key 间依次分配。"}</p>
+      </div><p className="mt-3 text-sm text-muted-foreground">未单独排序的模型{pool.mode === "sequential" ? "按可用 Key 的全局顺序调度。" : "在各自可用的 Key 间轮询。"}</p>
       {!pool.pool_enabled && <p className="mt-2 text-sm">部署环境中的共享池开关已关闭。</p>}
       {pool.quota_mode !== "weekly_usd" && <p className="mt-2 text-sm">启用美元额度模式后可管理多把密钥。</p>}</Card>
+      <SharedModelRouting models={pool.published_models ?? []} locked={locked}
+        edit={publicModel => setEditor({ version: pool.version, kind: "modelOrder", publicModel })} />
+      {editor?.publicModel && <ModelOrderEditor key={editor.publicModel.id} model={editor.publicModel} busy={busy}
+        cancel={() => setEditor(null)}
+        save={key_ids => void write({ action: "reorder_model", public_name: editor.publicModel!.public_name, key_ids }, editor.version)} />}
       {!!pool.connections?.length && <Card className="grid gap-3"><label className="grid gap-1">供应商连接
         <select className="w-full rounded-md border bg-background p-2" value={selected?.id} disabled={locked} onChange={e => setSelectedId(e.target.value)}>
           {pool.connections.map(c => <option key={c.id} value={c.id}>{c.label} · {c.endpoint_identity}</option>)}
@@ -129,10 +135,10 @@ export function AdminSharedKeysPage() {
             : row.limit_cents != null && row.spent_usd + row.held_usd >= row.limit_cents / 100 ? "剩余额度已预留" : "已启用"} · 管理员配置</span></div>
         <p className="mt-2 break-all text-sm">{connection ? connection.label + " · " + connection.endpoint_identity : "旧部署凭据 · 尚未开放模型"}</p>
         {connection && <div className="my-3 grid gap-2"><h3 className="text-sm font-semibold">此 Key 的模型</h3>
-          {!row.models?.some(m => m.enabled && !m.unavailable) && <p className="text-sm text-muted-foreground">尚无开放组合，教师无法使用这把 Key。</p>}
+          {!row.models?.some(m => m.enabled && !m.unavailable && !m.effort_unavailable) && <p className="text-sm text-muted-foreground">尚无开放组合，教师无法使用这把 Key。</p>}
           {row.models?.map(m => <div key={m.id} className="grid gap-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <label><input type="checkbox" checked={m.enabled} disabled={locked || m.unavailable && !m.enabled} onChange={e => void write({action: "set_offer", id: row.id, model_id: m.id, enabled: e.target.checked}, pool.version)}/> {m.public_name} · {m.model} · {m.allow_user_effort ? "用户可选强度" : m.reasoning_effort || "固定默认"}{m.unavailable && "（目录已下架）"}</label>
+              <label><input type="checkbox" checked={m.enabled} disabled={locked || (m.unavailable || m.effort_unavailable) && !m.enabled} onChange={e => void write({action: "set_offer", id: row.id, model_id: m.id, enabled: e.target.checked}, pool.version)}/> {m.public_name} · {m.model} · {m.allow_user_effort ? "用户可选强度" : m.reasoning_effort || "固定默认"}{m.unavailable && "（目录已下架）"}{m.effort_unavailable && "（推理档位需更新）"}</label>
               <Button variant="ghost" disabled={locked || m.unavailable} onClick={() => setEditor({ version: pool.version, kind: "model", connection, row, model: m })}>编辑价格与档位</Button>
               <Button variant="ghost" disabled={locked} onClick={() => setPendingDelete({ row, model: m, version: pool.version })}>删除模型</Button>
             </div>

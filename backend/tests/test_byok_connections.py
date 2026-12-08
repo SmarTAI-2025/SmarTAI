@@ -122,7 +122,7 @@ def test_xai_refresh_updates_supported_model_routes(monkeypatch):
         "provider_type": "xai", "base_url": "https://api.x.ai/v1", "api_key": "grok-fixture-key",
     })
     assert created.status_code == 201
-    assert created.json()["models"] == [{"id": "grok-4.3", "reasoning_efforts": ["none", "high"]}]
+    assert created.json()["models"] == [{"id": "grok-4.3", "reasoning_efforts": ["none"]}]
     path = f"/experts/connections/{created.json()['id']}"
     assert client.post(f"{path}/refresh", headers=other).status_code == 404
     refreshed = client.post(f"{path}/refresh", headers=headers)
@@ -251,11 +251,13 @@ def test_grok_multi_agent_and_aliases_are_excluded_only_on_official_chat(monkeyp
          "aliases": ["grok-4.7-latest", "grok-test", "not an id"]},
         {"id": "grok-test", "capabilities": {"reasoning_effort": []}},
         {"id": "grok-4.3"},
+        {"id": "grok-4.5", "capabilities": {"reasoning_effort": ["low", "xhigh"]}, "aliases": ["grok-4.5-latest"]},
         {"id": "grok-imagine-image-2.0"},
         {"id": "audio-output", "output_modalities": ["audio"], "aliases": ["audio-alias"]},
     ]}, "/v1/language-models", "authorization", {
         "grok-4.7": ["low", "xhigh"], "grok-4.7-latest": ["low", "xhigh"], "grok-test": [],
-        "grok-4.3": ["none", "low", "medium", "high", "xhigh"],
+        "grok-4.3": ["none", "low", "medium"],
+        "grok-4.5": ["low"], "grok-4.5-latest": ["low"],
     }),
     ("xai", "https://relay.example.com/v1", "openai_chat_completions", {"data": [
         {"id": "custom/grok-4.7", "capabilities": {"reasoning_effort": ["xhigh"]}},
@@ -348,8 +350,8 @@ def test_gemini_effort_is_serializable_with_max_output_tokens():
 @pytest.mark.parametrize(("provider", "model", "choices"), [
     ("openai", "gpt-5.2", "none low medium high xhigh"),
     ("xai", "grok-4.7", "low medium high xhigh"),
-    ("xai", "grok-4.5-latest", "low medium high xhigh"),
-    ("xai", "grok-4.3", "none low medium high xhigh"),
+    ("xai", "grok-4.5-latest", "low medium high"),
+    ("xai", "grok-4.3", "none low medium"),
     ("xai", "grok-unknown", ""),
     ("openai", "gpt-5.4-nano-2026-03-17", "none low medium high xhigh"),
     ("openai", "gpt-5.6", "none low medium high xhigh max"),

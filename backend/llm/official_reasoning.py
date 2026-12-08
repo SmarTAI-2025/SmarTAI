@@ -13,6 +13,17 @@ _LOW_THROUGH_MAX = (*_LOW_MEDIUM_HIGH, "xhigh", "max")
 _MINIMAL_THROUGH_HIGH = ("minimal", *_LOW_MEDIUM_HIGH)
 _OFF_LOW_HIGH_MAX = ("none", *_LOW_HIGH_MAX)
 _HY_MODELS = ("hy3", "hy4", "hy4-flash", "hy4-preview")
+_ANTHROPIC_ADAPTIVE_OPT_IN = ("claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6")
+
+# Use the same exact IDs for the published capabilities and the Responses payload.
+OPENAI_RESPONSES_EFFORTS = {
+    **dict.fromkeys(("gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+                     "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"), ("none", *_LOW_THROUGH_MAX)),
+    **dict.fromkeys(("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"), _LOW_THROUGH_MAX),
+}
+
+_QWEN38_MODELS = ("qwen3.8-max", "qwen3.8-max-0902", "qwen3.8-flash", "qwen3.8-2.4t-a95b",
+                  "qwen3.8-27b", "qwen3.8-omni-flash")
 
 # Google documents these equivalent token budgets for reasoning_effort.
 # https://aistudio.google.com/docs/openai#thinking
@@ -28,9 +39,7 @@ OFFICIAL_MODEL_EFFORTS = {
         **dict.fromkeys(("gpt-5.2", "gpt-5.2-2025-12-11", "gpt-5.4", "gpt-5.4-2026-03-05",
                          "gpt-5.4-mini", "gpt-5.4-mini-2026-03-17", "gpt-5.4-nano",
                          "gpt-5.4-nano-2026-03-17", "gpt-5.5", "gpt-5.5-2026-04-23"), _OFF_THROUGH_XHIGH),
-        **dict.fromkeys(("gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-                         "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"), ("none", *_LOW_THROUGH_MAX)),
-        **dict.fromkeys(("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"), _LOW_THROUGH_MAX),
+        **OPENAI_RESPONSES_EFFORTS,
     },
     # https://aistudio.google.com/docs/deprecations and /docs/thinking?generate-content=true
     # On 2026-12-01 the 2.5 Pro and Flash IDs route to 3.8 Flash and 3.5 Flash-Lite.
@@ -48,11 +57,11 @@ OFFICIAL_MODEL_EFFORTS = {
     # https://docs.grok.com/developers/model-capabilities/text/reasoning
     "xai": {
         **dict.fromkeys(
-            ("grok-4.7", "grok-4.7-latest", "grok-4.6", "grok-4.6-latest",
-             "grok-4.5", "grok-4.5-latest", "grok-build-latest"),
+            ("grok-4.7", "grok-4.7-latest", "grok-4.6", "grok-4.6-latest", "grok-build-latest"),
             (*_LOW_MEDIUM_HIGH, "xhigh"),
         ),
-        **dict.fromkeys(("grok-4.3", "grok-4.3-latest"), _OFF_THROUGH_XHIGH),
+        **dict.fromkeys(("grok-4.5", "grok-4.5-latest"), _LOW_MEDIUM_HIGH),
+        **dict.fromkeys(("grok-4.3", "grok-4.3-latest"), ("none", "low", "medium")),
     },
     # https://api-docs.deepseek.com/api/list-models/ and /api/create-chat-completion/
     "deepseek": dict.fromkeys(("deepseek-flash", "deepseek-v4-pro"), _OFF_LOW_HIGH_MAX),
@@ -69,15 +78,14 @@ OFFICIAL_MODEL_EFFORTS = {
     # https://docs.z.ai/api-reference/llm/chat-completion (GLM-5.2 and GLM-5.3 series)
     "zhipu": {
         "glm-5.2": ("none", "high", "max"),
-        **dict.fromkeys(("glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"), _LOW_HIGH_MAX),
+        **dict.fromkeys(("glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"), _LOW_HIGH_MAX),
     },
     # https://platform.kimi.com/docs/guide/use-reasoning-effort
     "moonshot": dict.fromkeys(("kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"), _LOW_HIGH_MAX),
     # https://help.aliyun.com/en/model-studio/qwen-api-via-openai-chat-completions
     "qwen": {
         "qwen4-max": ("none", "low", "high", "xhigh"),
-        **dict.fromkeys(("qwen3.8-max", "qwen3.8-max-0902", "qwen3.8-flash", "qwen3.8-2.4t-a95b",
-                         "qwen3.8-27b", "qwen3.8-omni-flash"), ("none", "low", "medium", "xhigh")),
+        **dict.fromkeys(_QWEN38_MODELS, ("none", "low", "medium", "xhigh")),
         "kimi-k3.1-pro": ("none", *_LOW_MEDIUM_HIGH, "max"),
         "MiniMax/MiniMax-M3": ("none",),
         "MiniMax/MiniMax-M3.1-Flash": _LOW_THROUGH_MAX,
@@ -102,7 +110,7 @@ OFFICIAL_MODEL_EFFORTS = {
                          "doubao-seed-2-0-mini-260428", "doubao-seed-2-0-pro-260215",
                          "doubao-seed-character-260628"), ("none", *_LOW_MEDIUM_HIGH)),
         "glm-5-2-260617": ("none", "high", "max"),
-        **dict.fromkeys(("glm-5-3-flash-260828", "kimi-k3-1-pro-261024"), _LOW_HIGH_MAX),
+        **dict.fromkeys(("glm-5-4-261123", "glm-5-3-flash-260828", "kimi-k3-1-pro-261024"), _LOW_HIGH_MAX),
         **dict.fromkeys(("deepseek-v4-1-flash-261017", "deepseek-v4-1-flash-260910",
                          "deepseek-v4-1-flash-economy-261017", "deepseek-v4-pro-ga-260813",
                          "deepseek-v4-flash-ga-260731"), _OFF_LOW_HIGH_MAX),
@@ -124,16 +132,28 @@ def gemini_thinking_config(model: str, effort: str) -> dict:
     return {"thinking_level": effort.upper()}
 
 
+def anthropic_reasoning_fields(model: str, effort: str) -> dict:
+    fields = {"output_config": {"effort": effort}}
+    if model in _ANTHROPIC_ADAPTIVE_OPT_IN:
+        fields["thinking"] = {"type": "adaptive"}
+    return fields
+
+
 def compatible_reasoning_fields(provider_type: str, model: str, effort: str | None) -> dict:
     if effort is None:
         return {}
+    if provider_type == "deepseek" and effort != "none":
+        return {"thinking": {"type": "enabled"}, "reasoning_effort": effort}
     if effort == "none":
         if provider_type == "tencent" and model in _HY_MODELS:
             return {"reasoning_effort": "no_think"}
-        if (provider_type, model) in {("minimax", "MiniMax-M3"), ("qwen", "MiniMax/MiniMax-M3")}:
+        if provider_type in {"deepseek", "doubao"} or (provider_type, model) in {
+            ("tencent", "deepseek-v4-pro"), ("tencent", "glm-5.2"),
+            ("minimax", "MiniMax-M3"), ("qwen", "MiniMax/MiniMax-M3"),
+        }:
             return {"thinking": {"type": "disabled"}}
         if provider_type == "qwen" and model in {
-            "kimi-k3", "kimi-k3.1-pro", "glm-5.2", "glm-5.1", "glm-5", "deepseek-v4-pro",
+            "qwen4-max", *_QWEN38_MODELS, "kimi-k3", "kimi-k3.1-pro", "glm-5.2", "glm-5.1", "glm-5", "deepseek-v4-pro",
             "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "deepseek-v4.1-flash",
         }:
             return {"enable_thinking": False}
