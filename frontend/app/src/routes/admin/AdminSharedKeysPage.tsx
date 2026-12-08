@@ -63,13 +63,19 @@ export function AdminSharedKeysPage() {
     writing.current = true;
     setBusy(true); setError(""); setMessage("");
     try {
-      await changeSharedKeys(command, version);
-      setEditor(null); setPendingDelete(null); setMessage("配置已保存。");
+      const result = await changeSharedKeys(command, version);
+      setEditor(null); setPendingDelete(null);
+      if (command.action !== "refresh_models") setMessage("配置已保存。");
+      else if (result.catalog_status === "ready") setMessage("连接测试通过，已刷新模型目录。");
+      else if (result.catalog_status === "partial") setMessage("连接可用，已刷新可读取的模型目录。");
+      else if (result.catalog_status === "empty") setMessage("连接测试通过，本次目录未返回可用模型。");
+      else setError("本次连接测试未能读取模型目录，已有配置已保留。");
       await query.refetch();
     } catch (reason) {
       const problem = normalizeAPIError(reason);
       setError(problem.status === 409 ? "配置已变化。请取消当前编辑并刷新列表后重试。"
         : problem.status === 422 ? (typeof problem.payload?.detail === "string" ? problem.payload.detail : "请检查连接、模型、密钥和费用设置。")
+        : problem.status === 429 && command.action === "refresh_models" ? "连接测试暂时受限，请稍后再试。"
         : problem.status === 503 ? "服务端暂时无法保存密钥，请检查凭据加密配置。"
         : "无法确认操作结果。请刷新列表核对。");
     } finally { writing.current = false; setBusy(false); }
@@ -139,7 +145,7 @@ export function AdminSharedKeysPage() {
             </div>}
           </div>)}
           <p className="text-xs text-muted-foreground">此 Key 的模型目录 · {row.catalog?.length ?? 0} 项（{row.catalog_status ?? "unavailable"}）</p>
-          <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={locked || !row.enabled} onClick={() => void write({action:"refresh_models", connection_id:connection.id, key_id:row.id}, pool.version)}>获取模型目录</Button>
+          <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={locked} onClick={() => void write({action:"refresh_models", connection_id:connection.id, key_id:row.id}, pool.version)}>测试连接并获取目录</Button>
           <Button variant="secondary" disabled={locked} onClick={() => setEditor({version: pool.version, kind: "model", row, connection})}>添加模型</Button></div></div>}
         <dl className="my-4 grid gap-3 text-sm sm:grid-cols-3">{[["已结算", dollars.format(row.spent_usd)], ["已预留", dollars.format(row.held_usd)],
           ["累计上限", row.limit_cents == null ? "不限额" : dollars.format(row.limit_cents / 100)]].map(([title, value]) =>

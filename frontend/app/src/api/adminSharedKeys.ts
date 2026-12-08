@@ -70,7 +70,9 @@ export async function loadSharedKeys(signal?: AbortSignal) {
 }
 
 export async function changeSharedKeys(command: KeyCommand, version: number) {
-  await apiClient.post("/admin/platform-pool", { expected_version: version, command }, {
-    headers: { "Idempotency-Key": crypto.randomUUID() },
-  });
+  const response = await apiClient.post<{ version: number; catalog_status?: string }>(
+    "/admin/platform-pool", { expected_version: version, command },
+    { headers: { "Idempotency-Key": crypto.randomUUID() } },
+  );
+  return response.data;
 }

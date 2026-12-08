@@ -930,6 +930,33 @@ def test_relay_catalogs_are_scoped_to_each_key(admin, monkeypatch):
         assert payload["reasoning"] == {"effort": route.config.reasoning_effort}
 
 
+def test_admin_connection_probe_reports_failure_without_revoking_key(admin, keys, monkeypatch):
+    from backend.api import experts
+    from backend.llm.model_discovery import ModelCatalog
+
+    view, write = admin
+    connection, (key,) = add(admin)
+    identity = publish(admin, connection, key)
+    catalog = [{"id": "gpt-5.2", "reasoning_efforts": ["low", "high"]}]
+    discovery = ModelCatalog(catalog, "ready")
+    monkeypatch.setattr(experts, "_discovery", lambda *_: discovery)
+    command = {"action": "refresh_models", "connection_id": connection, "key_id": key}
+
+    ready = change(keys, command, view()["version"]).json()
+    assert ready["catalog_status"] == "ready"
+    previous = view()["keys"][0]["catalog"]
+    discovery = ModelCatalog([], "timeout")
+    assert change(keys, command, ready["version"]).json() == {"version": ready["version"], "catalog_status": "timeout"}
+    assert view()["keys"][0]["catalog"] == previous
+    assert options()[0]["provider_id"] == identity
+
+    write("set_enabled", id=key, enabled=False)
+    discovery = ModelCatalog(catalog, "ready")
+    assert change(keys, command, view()["version"]).json()["catalog_status"] == "ready"
+    assert not view()["keys"][0]["enabled"]
+    assert options() == []
+
+
 def test_teacher_effort_choices_are_only_from_unlocked_official_offers(admin, keys, monkeypatch):
     from backend.api import experts
     from backend.llm.model_discovery import ModelCatalog

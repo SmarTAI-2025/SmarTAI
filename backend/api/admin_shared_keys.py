@@ -215,11 +215,12 @@ def _apply(session, pool, rows, command, prepared):
             if not key or key.connection_id != connection.id:
                 raise HTTPException(422, "请选择此连接的密钥。")
         if isinstance(command, Refresh):
-            if prepared.status in {"ready", "partial"} or not key.models:
-                key.models = list(prepared.entries().values())
-                key.catalog_status = prepared.status
-            else:
-                raise HTTPException(422, "获取目录失败，已保留原目录。")
+            if prepared.status not in {"ready", "partial"} and key.models:
+                return False
+            models = list(prepared.entries().values())
+            if (key.models, key.catalog_status) == (models, prepared.status):
+                return False
+            key.models, key.catalog_status = models, prepared.status
         elif isinstance(command, RemoveConnection):
             if any(row.connection_id == connection.id for row in rows):
                 raise HTTPException(409, "请先删除此连接的密钥。")
@@ -307,6 +308,7 @@ def _apply(session, pool, rows, command, prepared):
                 _set_secret(row, command.secret, rows)
                 session.execute(update(SharedKeyModelOffer).where(SharedKeyModelOffer.key_id == row.id)
                                 .values(enabled=False))
+    return True
 
 
 @router.post("")
@@ -339,8 +341,8 @@ def change_keys(req: Change, current: User = Depends(require_admin),
             if isinstance(command, Refresh):
                 conn = _connection(session, command.connection_id)
                 key = session.get(SharedKey, command.key_id)
-                if not key or key.connection_id != conn.id or not key.enabled:
-                    raise HTTPException(422, "请先添加并启用此连接的密钥。")
+                if not key or key.connection_id != conn.id:
+                    raise HTTPException(422, "请选择此连接的密钥。")
                 args = (conn.provider_type, conn.base_url, conn.wire_protocol, credential(key))
         if isinstance(command, Refresh):
             prepared = _discovery(current.id, *args)
@@ -372,10 +374,12 @@ def change_keys(req: Change, current: User = Depends(require_admin),
                     "limit_cents": row.limit_cents}
 
         before = audit_state()
-        _apply(session, pool, rows, command, prepared)
-        pool.version += 1
+        if _apply(session, pool, rows, command, prepared):
+            pool.version += 1
         session.flush()
         result = {"version": pool.version}
+        if isinstance(command, Refresh):
+            result["catalog_status"] = prepared.status
         _audit(session, actor_id=current.id, target_user_id=None, action=action, reason=command.action,
                note="", idempotency_key=idem, request_hash=digest, before_state=before,
                after_state=({"label": command.label, "limit_cents": command.limit_cents} if isinstance(command, Add)
