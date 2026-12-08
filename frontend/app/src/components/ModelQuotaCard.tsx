@@ -32,7 +32,7 @@ export function ModelQuotaCard() {
       {w.remaining_usd < 0 && <p role="status" className="text-sm text-amber-700">{zh ? "本期结算余额" : "Balance after settlement"} · {new Intl.NumberFormat(locale, { style: "currency", currency: "USD", maximumFractionDigits: 9 }).format(w.remaining_usd)}</p>}
       {!w.available && <p role="status" className="text-sm">{zh ? "当前没有可用免费额度。" : "No free allowance is currently available."}</p>}
       {w.reserved_usd > 0 && <p className="text-sm">{zh ? "待结算预留" : "Reserved pending settlement"}：{dollars(w.reserved_usd)}</p>}
-      {w.unknown_requests > 0 && <p role="status" className="text-sm text-amber-700">{zh ? "部分调用用量尚未确认，预留金额暂未释放。" : "Some calls have unconfirmed usage; their reservations remain held."}</p>}
+      {w.unknown_requests > 0 && <p role="status" className="text-sm text-amber-700">{zh ? "部分调用用量尚未确认。确认后按实际用量结算。" : "Some calls have unconfirmed usage. They will be charged based on actual usage once confirmed."}</p>}
       {w.available && w.spent_usd >= w.limit_usd && <p role="status" className="text-sm text-amber-700">{zh ? "本期共享额度已用完，请等待重置或使用自己的 BYOK 模型。" : "Shared allowance exhausted. Wait for reset or use your own BYOK model."}</p>}
       <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">{zh ? "额度说明" : "Allowance details"}</summary><p className="mt-2 leading-5">{zh ? "费用按返回的用量和平台为该模型配置的单价计算。预留金额不是已消费金额，结算后释放未使用部分。个人 BYOK 独立。下次重置：" : "Cost uses reported usage and the configured model rates. Reservations are not spending; unused funds are released after settlement. Personal BYOK is separate. Next reset: "}{w.resets_at}</p></details>
     </>}

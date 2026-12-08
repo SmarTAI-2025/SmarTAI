@@ -84,6 +84,7 @@ class OutputBand:
     end: int
     input_and_fee: Fraction
     output_rate: Fraction
+    request_fee: int
 
 
 @dataclass(frozen=True)
@@ -97,13 +98,9 @@ class ReservationPrice:
 
     @property
     def minimum(self):
-        if not self.input_counted:
-            # The input-dependent tier is unknown, but its fixed fee must be covered.
-            return max(1, ceil(self.bands[0].input_and_fee))
-        return max(1, max(
-            ceil(band.input_and_fee + min(band.end, self.minimum_output) * band.output_rate)
-            for band in self.bands if band.start <= self.minimum_output
-        ))
+        # Token charges depend on cache and the actual response. Only the
+        # fixed fees for reachable tiers require guaranteed coverage.
+        return max(1, max(band.request_fee for band in self.bands))
 
     def affordable(self, funds):
         if not self.input_counted:
@@ -125,6 +122,11 @@ class ReservationPrice:
             hold = max(hold, ceil(band.input_and_fee + end * band.output_rate))
             if end < band.end:
                 break
+        if allowed < self.minimum_output:
+            # Permit the last funded request when the token estimate cannot
+            # cover a usable response. Reserve the remaining balance until
+            # actual usage settles, just as for uncounted inputs.
+            return self.bands[-1].end, funds
         return allowed, hold
 
 
@@ -132,8 +134,9 @@ def reservation_price(tariff, inputs, maximum):
     tiers = tariff.get("context_tiers", ())
     if inputs is None:
         prices = (*tiers, tariff)
-        band = OutputBand(0, maximum, exact_rate(maximum_request_fee(tariff)),
-                          max(exact_rate(r["output_rate"]) for r in prices))
+        fee = maximum_request_fee(tariff)
+        band = OutputBand(0, maximum, exact_rate(fee),
+                          max(exact_rate(r["output_rate"]) for r in prices), fee)
         return ReservationPrice((band,), input_counted=False)
 
     starts = sorted({0, *(limit + 1 for tier in tiers
@@ -143,6 +146,7 @@ def reservation_price(tariff, inputs, maximum):
         prices = rates_for(tariff, inputs, start)
         highest_input = max(prices["input_rate"], prices["cached_rate"], prices["write_rate"],
                             *prices.get("cache_write_rates", {}).values())
-        input_and_fee = inputs * exact_rate(highest_input) + prices.get("request_fee_nano_usd", 0)
-        bands.append(OutputBand(start, stop - 1, input_and_fee, exact_rate(prices["output_rate"])))
+        fee = prices.get("request_fee_nano_usd", 0)
+        input_and_fee = inputs * exact_rate(highest_input) + fee
+        bands.append(OutputBand(start, stop - 1, input_and_fee, exact_rate(prices["output_rate"]), fee))
     return ReservationPrice(tuple(bands), input_counted=True)

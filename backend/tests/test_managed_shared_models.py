@@ -833,7 +833,7 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, ca
         if request.url.path.endswith("/input_tokens"):
             return httpx.Response(200, json={"input_tokens": 2})
         sent.append(request.url.path)
-        return httpx.Response(200,json={"model":"gpt-5.2","choices":[{"message":{"content":"OK"}}]})
+        return httpx.Response(200,json={"id":"resp_missing_usage","model":"gpt-5.2","choices":[{"message":{"content":"OK"}}]})
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
         async def transport(self):
             return http
@@ -845,10 +845,70 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, ca
     with session_scope() as s:
         charge = s.scalars(select(SharedModelChargeRecord)).one()
         assert charge.state == "unknown" and charge.cost_nano_usd is None and charge.reserved_nano_usd > 0
+        assert charge.response_id == "resp_missing_usage"
         timing = [r.getMessage() for r in caplog.records if r.name == "backend.llm.shared_request_timing"]
         assert all(f"charge_id={charge.id} " in line for line in timing)
         assert "phase=response_received " in timing[-2] and "http_status=200" in timing[-2]
         assert "phase=failed " in timing[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_result", ["timeout", "missing_usage"])
+async def test_manual_retry_can_use_positive_balance_with_prior_unknown_charge(
+        admin, client, scheduler, monkeypatch, first_result):
+    from sqlalchemy import select
+
+    from backend.services.shared_weekly_budget import finish
+    from backend.tests.test_shared_weekly_budget import usage
+
+    _, write = admin
+    conn, (key,) = add(admin)
+    write("edit", id=key, label="one cent", limit_cents=1)
+    identity = publish(admin, conn, key)
+    assert save(client, {"shared_pool_weekly_limit_cents": 1}).status_code == 200
+    sent = []
+
+    async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            return httpx.Response(404)
+        sent.append(request.url.path)
+        if len(sent) == 1:
+            if first_result == "timeout":
+                raise httpx.ReadTimeout("fixture response timeout", request=request)
+            return httpx.Response(200, json={"id": "first", "model": "gpt-5.2",
+                "choices": [{"message": {"content": "first"}}]})
+        return httpx.Response(200, json={"id": "retry", "model": "gpt-5.2",
+            "choices": [{"message": {"content": "second"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                      "prompt_tokens_details": {"cached_tokens": 0}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        wrapper = registry().get(identity)
+        with pytest.raises(SharedPoolLimitError, match="shared_pool_usage_unavailable"):
+            await wrapper.ainvoke([HumanMessage(content="same question")])
+        assert len(sent) == 1
+        with session_scope() as session:
+            balance = weekly_usage(session, "teacher")
+            assert balance["remaining_usd"] == 0.01 and balance["reserved_usd"] == 0
+            assert balance["unknown_requests"] == 1
+            first = session.scalars(select(SharedModelChargeRecord)).one()
+            assert first.state == "unknown" and first.reserved_nano_usd == 10_000_000
+            assert first.response_id == ("first" if first_result == "missing_usage" else None)
+        retry = registry().get(identity)
+        assert (await retry.ainvoke([HumanMessage(content="same question")])).content == "second"
+        assert len(sent) == 2
+        finish("teacher", first.id, usage=usage(200_000, 10, 0, 0), response_id="first")
+        finish("teacher", first.id, usage=usage(200_000, 10, 0, 0), response_id="first")
+        with session_scope() as session:
+            balance = weekly_usage(session, "teacher")
+            assert balance["remaining_usd"] < 0 and not balance["available"]
+            assert balance["unknown_requests"] == 0
+        with pytest.raises(SharedPoolLimitError):
+            await retry.ainvoke([HumanMessage(content="same question")])
+        assert len(sent) == 2
 
 
 @pytest.mark.asyncio
@@ -1339,8 +1399,7 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
     from backend.db.shared_key_models import SharedKey
     from backend.services.shared_keys import available
 
-    # The native counter can refuse an unaffordable input before generation.
-    # DeepSeek and a model without a count operation can finish the final call.
+    # A known input count still leaves the final token charge uncertain.
     monkeypatch.setattr(settings, "custom_provider_verification_cooldown_seconds", 0)
     provider = "deepseek" if count_status is None else "openai"
     _, write = admin
@@ -1370,24 +1429,17 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
             return http
         monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
         if count_status == 200:
-            with pytest.raises(SharedPoolLimitError, match="weekly_limit_reached"):
-                await wrapper.ainvoke([HumanMessage(content="Q")])
-            assert paths == ["/v1/responses/input_tokens"]
-            # The same count above main's historic 922,000 threshold passes
-            # as soon as both monetary balances can afford it.
-            assert save(client, {"shared_pool_weekly_limit_cents":100}).status_code == 200
-            write("edit", id=key, label="fixture", limit_cents=100)
             assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"
-            return
-        from backend.api import experts
-        from backend.models import User
-        owner = User(id="teacher", username="teacher")
-        verify = experts.verify_provider_image if probe == "image" else experts.verify_provider
-        result = await verify(model_id, owner, registry())
-        assert result["provider_id"] == model_id
-        if probe == "image":
-            with session_scope() as session:
-                assert session.get(SharedProviderImageRecord, (owner.id, model_id)) is None
+        else:
+            from backend.api import experts
+            from backend.models import User
+            owner = User(id="teacher", username="teacher")
+            verify = experts.verify_provider_image if probe == "image" else experts.verify_provider
+            result = await verify(model_id, owner, registry())
+            assert result["provider_id"] == model_id
+            if probe == "image":
+                with session_scope() as session:
+                    assert session.get(SharedProviderImageRecord, (owner.id, model_id)) is None
         assert len(paths) == (1 if count_status is None else 2)
         with session_scope() as session:
             balance = weekly_usage(session, "teacher")

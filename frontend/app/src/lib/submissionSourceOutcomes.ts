@@ -123,6 +123,15 @@ export function truncatedTeacherPageCopy(locale: Locale, pages: number[] = []) {
   };
 }
 
+export function sharedUnconfirmedUsageCopy(locale: Locale) {
+  return {
+    title: tx(locale, "共享模型用量待确认", "Shared model usage is unconfirmed"),
+    description: tx(locale, "服务商未返回可结算的用量。", "The provider did not return usable billing data."),
+    nextStep: tx(locale, "余额足够时可重试失败项。若上次调用已计费，两次费用会分别结算。",
+      "Retry failed items if your balance allows it. If the first call incurred a charge, both calls are billed separately."),
+  };
+}
+
 export function truncatedSubmissionPageCopy(locale: Locale) {
   return {
     title: tx(locale, "作答页面识别输出被截断", "Submission page transcription was cut off"),
@@ -311,11 +320,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
     description: tx(locale, "其他调用暂时占用预留金额。", "Other calls temporarily hold reservations."),
     nextStep: tx(locale, "请稍后重试。", "Retry shortly."),
   }),
-  shared_pool_usage_unavailable: (locale) => ({
-    title: tx(locale, "调用用量待确认。", "Usage is unconfirmed."),
-    description: tx(locale, "预留金额暂未释放。", "The reservation remains held."),
-    nextStep: tx(locale, "请联系管理员或使用自己的 BYOK 模型。", "Contact an administrator or use your own BYOK model."),
-  }),
+  shared_pool_usage_unavailable: sharedUnconfirmedUsageCopy,
   shared_pool_billing_unavailable: (locale) => ({
     title: tx(locale, "共享计费暂不可用。", "Shared billing is unavailable."),
     description: tx(locale, "当前无法确认共享调用费用。", "Shared call costs cannot currently be confirmed."),

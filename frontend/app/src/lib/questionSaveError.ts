@@ -48,6 +48,7 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
     case "shared_pool_budget_pending":
       return tx(locale, "共享调用正在结算，请稍后再保存。", "Shared calls are settling. Please save again shortly.");
     case "shared_pool_usage_unavailable":
+      return tx(locale, "共享模型用量待确认。余额足够时可重新保存。", "Shared model usage is unconfirmed. Save again if your balance allows it.");
     case "shared_pool_billing_unavailable":
       return tx(locale, "共享模型计费暂不可用，请联系管理员或选择自己的 BYOK 模型。", "Shared billing is unavailable. Contact an administrator or select your own BYOK model.");
     case "shared_pool_request_too_large":

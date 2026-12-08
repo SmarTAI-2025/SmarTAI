@@ -128,19 +128,18 @@ def _totals(session, owner, window):
     # which charges count if an administrator changes the allowance period.
     first_week, _ = week_window(start)
     last_week, _ = week_window(end - timedelta(microseconds=1))
-    spent, pending, requests, unknown, unknown_amount = session.execute(select(
+    spent, pending, requests, unknown = session.execute(select(
         func.coalesce(func.sum(case((Charge.state == "settled", Charge.cost_nano_usd), else_=0)), 0),
-        func.coalesce(func.sum(case((Charge.state.in_(("reserved", "unknown")), Charge.reserved_nano_usd), else_=0)), 0),
+        func.coalesce(func.sum(case((Charge.state == "reserved", Charge.reserved_nano_usd), else_=0)), 0),
         func.count(Charge.id),
         func.coalesce(func.sum(case((Charge.state == "unknown", 1), else_=0)), 0),
-        func.coalesce(func.sum(case((Charge.state == "unknown", Charge.reserved_nano_usd), else_=0)), 0),
     ).where(
         Charge.owner_id == owner,
         Charge.week.between(first_week, last_week),
         Charge.created_at >= start.timestamp(),
         Charge.created_at < end.timestamp(),
     )).one()
-    return int(spent), int(pending), int(requests), int(unknown), int(unknown_amount)
+    return int(spent), int(pending), int(requests), int(unknown)
 
 
 def _limit(config, now=None):
@@ -171,14 +170,11 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
             limit = _limit(config, moment)
             if limit <= 0:
                 raise ModelQuotaError("shared_pool_weekly_limit_reached")
-            spent, pending, _, _, unknown_amount = _totals(session, owner, window)
+            spent, pending, _, _ = _totals(session, owner, window)
             remaining = limit - spent - pending
             if remaining < minimum:
-                if pending and limit - spent >= minimum:
-                    # Unknown holds stay reserved. Wait if ordinary in-flight
-                    # calls could free enough balance without touching them.
-                    can_wait = limit - spent - unknown_amount >= minimum
-                    raise ModelQuotaError("shared_pool_budget_pending" if can_wait else "shared_pool_usage_unavailable")
+                if limit - spent >= minimum:
+                    raise ModelQuotaError("shared_pool_budget_pending")
                 raise ModelQuotaError("shared_pool_weekly_limit_reached")
             maximum, hold = reserve_key(session, key_route, price, minimum, remaining)
             charge_id = uuid4().hex
@@ -273,13 +269,22 @@ def check_owner_dispatch(owner, charge_id, *, now=None):
             # Dispatch has not started. The normal route retry releases this hold
             # before making a fresh reservation in the current period.
             raise RouteChanged()
-        key = session.get(SharedKey, charge.shared_key_id)
-        if key is None:
+        # Read the Key and the unknown part of its hold from one snapshot.
+        # A concurrent settlement updates both underlying records together.
+        unknown_hold = select(func.coalesce(func.sum(Charge.reserved_nano_usd), 0)).where(
+            Charge.shared_key_id == SharedKey.id, Charge.state == "unknown",
+        ).correlate(SharedKey).scalar_subquery()
+        key_balance = session.execute(select(SharedKey, unknown_hold).where(
+            SharedKey.id == charge.shared_key_id,
+        )).one_or_none()
+        if key_balance is None:
             raise RouteChanged()
+        key, unknown = key_balance
         if key.limit_cents is not None:
             key_limit = key.limit_cents * (NANO_USD // 100)
             if key.spent_nano_usd >= key_limit or (
-                key.spent_nano_usd + key.held_nano_usd > key_limit and maximum_request_fee(charge.tariff or {})
+                key.spent_nano_usd + key.held_nano_usd - unknown > key_limit
+                and maximum_request_fee(charge.tariff or {})
             ):
                 # Another owner's settlement may invalidate this Key's holds.
                 raise RouteChanged()
@@ -296,7 +301,7 @@ def weekly_usage(session, owner, *, config=None, now=None):
     window = quota_window(period, moment)
     week, _ = week_window(moment)
     limit = _limit(config, moment)
-    spent, pending, requests, unknown, _ = _totals(session, owner, window)
+    spent, pending, requests, unknown = _totals(session, owner, window)
     from backend.services.shared_connections import active_offers
     balance = limit - spent - pending
     usable = bool(active_offers(session, remaining=balance))

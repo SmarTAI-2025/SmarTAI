@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from backend.config import settings
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
@@ -21,10 +21,18 @@ def inventory(session):
     return list(session.scalars(select(SharedKey).where(SharedKey.connection_id.is_not(None)).order_by(SharedKey.position, SharedKey.id)))
 
 
-def available(row):
+def available(row, *, unknown=0):
     if row.limit_cents is None:
         return None
-    return row.limit_cents * NANO_PER_CENT - row.spent_nano_usd - row.held_nano_usd
+    return row.limit_cents * NANO_PER_CENT - row.spent_nano_usd - (row.held_nano_usd - unknown)
+
+
+def key_hold_amounts(session, keys, state):
+    return dict(session.execute(
+        select(Charge.shared_key_id, func.sum(Charge.reserved_nano_usd))
+        .where(Charge.shared_key_id.in_(keys), Charge.state == state)
+        .group_by(Charge.shared_key_id)
+    ).all()) if keys else {}
 
 
 def usable(row):
@@ -129,13 +137,12 @@ def reserve_key(session, route, price, minimum, owner_remaining):
     row = session.get(SharedKey, route.id)
     if row is None or not usable(row):
         raise RouteChanged()
-    balance = available(row)
+    unknown = key_hold_amounts(session, [row.id], "unknown").get(row.id, 0) if row.limit_cents is not None else 0
+    balance = available(row, unknown=unknown)
     available_funds = owner_remaining if balance is None else min(owner_remaining, balance)
     if available_funds < minimum:
         raise RouteChanged(minimum)
     maximum, hold = price.affordable(available_funds)
-    if maximum < price.minimum_output:
-        raise RouteChanged(minimum)
     row.held_nano_usd += hold
     return maximum, hold
 

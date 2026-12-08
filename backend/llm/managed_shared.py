@@ -201,8 +201,15 @@ class ManagedSharedProvider(SafeRelayProvider):
 
     def _parse_response(self, payload, duration_ms):
         protocol = _OPENAI_RESPONSES if self._uses_responses else self.wire_protocol
-        usage = normalized_usage(protocol, payload, self.model, self.route.tariff)
-        finish(self.owner, self.charge_id, usage=usage, response_id=payload.get("id") or payload.get("responseId"))
+        response_id = (payload.get("id") or payload.get("responseId")) if isinstance(payload, dict) else None
+        try:
+            usage = normalized_usage(protocol, payload, self.model, self.route.tariff)
+        except ModelQuotaError:
+            # The upstream did reply. Keep its receipt ID for reconciliation
+            # even if the token counts are missing or inconsistent.
+            finish(self.owner, self.charge_id, response_id=response_id)
+            raise
+        finish(self.owner, self.charge_id, usage=usage, response_id=response_id)
         response = (self._parse_openai_response(payload, duration_ms) if self._uses_responses
                     else super()._parse_response(payload, duration_ms))
         response.model = self.config.display_name

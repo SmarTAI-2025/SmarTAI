@@ -31,7 +31,8 @@ SHARED_WEEKLY_FAILURES = {
         "Wait for running requests to finish, then retry, or use your own BYOK model."),
     "shared_pool_usage_unavailable": (
         "共享模型用量暂时无法结算。", "Shared model usage could not be settled.",
-        "请使用自己的 BYOK 模型。", "Use your own BYOK model."),
+        "余额足够时可手动重试，也可改用自己的 BYOK 模型。",
+        "Retry manually if your balance allows it, or switch to your own BYOK model."),
     "shared_pool_billing_unavailable": (
         "共享模型计费配置暂不可用。", "Shared model billing is unavailable.",
         "请使用自己的 BYOK 模型。", "Use your own BYOK model."),

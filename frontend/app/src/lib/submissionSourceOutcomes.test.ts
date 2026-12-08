@@ -25,6 +25,15 @@ function source(overrides: Partial<SubmissionSourceOutcome>): SubmissionSourceOu
 }
 
 describe("submission source reason copy", () => {
+  it.each(["zh-CN", "en-US"] as const)("allows retry after unconfirmed shared usage in %s", locale => {
+    const code = "shared_pool_usage_unavailable";
+    const copy = getSubmissionSourceReasonCopy(source({ reason_code: code }), locale);
+    expect(copy.nextStep).toContain(locale === "zh-CN" ? "余额足够时可重试" : "if your balance allows it");
+    const recovery = classifyRecoverableError(code, { locale });
+    expect(recovery).toMatchObject({ title: copy.title, actionKind: "retry" });
+    expect(recovery.description).toContain(copy.nextStep);
+  });
+
   it("keeps the empty-file reason visible during manual review", () => {
     const empty = source({ status: "manual_review", reason_code: "submission_source_empty", size_bytes: 0 });
     expect(getSubmissionSourceReasonCopy(empty, "zh-CN").title).toBe("文件为空，待补交");

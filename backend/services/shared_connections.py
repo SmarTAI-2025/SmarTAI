@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from typing import get_args
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from backend.config import settings
 from backend.db import byok_repository
@@ -44,7 +44,7 @@ def user_effort_allowed(offer, connection):
 def active_offers(session, *, remaining=None, public_name=None, effort=None, legacy=False, include_pending=False,
                   minimums=None, rejected_ids=frozenset()):
     """Return eligible offers in Key priority order, without selecting a Key."""
-    from backend.services.shared_keys import POOL_ID, available, inventory, usable
+    from backend.services.shared_keys import POOL_ID, available, inventory, key_hold_amounts, usable
 
     if (not settings.shared_pool_enabled or settings.shared_pool_quota_mode != "weekly_usd"
             or not settings.provider_encryption_key or (remaining is not None and remaining <= 0)):
@@ -59,17 +59,16 @@ def active_offers(session, *, remaining=None, public_name=None, effort=None, leg
         query = query.where(SharedKeyModelOffer.public_name == public_name)
     for offer in session.scalars(query.order_by(SharedKeyModelOffer.id)):
         offers_by_key.setdefault(offer.key_id, []).append(offer)
-    pending = {}
-    if include_pending:
-        from backend.db.model_quota_models import SharedModelChargeRecord as Charge
-        pending = dict(session.execute(select(Charge.shared_key_id, func.sum(Charge.reserved_nano_usd))
-                       .where(Charge.state == "reserved").group_by(Charge.shared_key_id)).all())
+    keys = inventory(session)
+    limited = [key.id for key in keys if key.limit_cents is not None]
+    unknown = key_hold_amounts(session, limited, "unknown")
+    pending = key_hold_amounts(session, limited, "reserved") if include_pending else {}
     result = []
-    for key in inventory(session):
+    for key in keys:
         connection = connections.get(key.connection_id)
         if connection is None or not usable(key) or key.id in rejected_ids:
             continue
-        balance = available(key)
+        balance = available(key, unknown=unknown.get(key.id, 0))
         if balance is not None:
             balance += pending.get(key.id, 0)
         catalog = catalog_for(key, connection)

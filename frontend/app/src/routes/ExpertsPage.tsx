@@ -1596,7 +1596,7 @@ function expertErrorMessage(code: string | null | undefined, locale: "zh-CN" | "
   const messages: Record<string, [string, string]> = {
     shared_pool_weekly_limit_reached: ["本期共享额度不足。请等待共享额度重置，或使用自己的 BYOK 模型。", "Insufficient shared allowance. Wait until the shared allowance resets or use your own BYOK model."],
     shared_pool_budget_pending: ["共享额度正在被其他请求占用。请等待正在运行的请求完成后重试，或使用自己的 BYOK 模型。", "Other requests are using the shared allowance. Wait for running requests to finish, then retry, or use your own BYOK model."],
-    shared_pool_usage_unavailable: ["共享模型用量暂时无法结算，请使用自己的 BYOK 模型。", "Shared model usage could not be settled. Use your own BYOK model."],
+    shared_pool_usage_unavailable: ["共享模型用量待确认。余额足够时可重试。", "Shared model usage is unconfirmed. Retry if your balance allows it."],
     shared_pool_billing_unavailable: ["共享模型计费配置暂不可用，请使用自己的 BYOK 模型。", "Shared model billing is unavailable. Use your own BYOK model."],
     shared_pool_request_too_large: ["本次请求超过共享模型单次限制。请减少输入，或使用自己的 BYOK 模型。", "This request exceeds the shared model limit. Reduce the input or use your own BYOK model."],
     provider_api_key_invalid: ["API key 含有无法用于请求的字符（如中文、全角符号、换行或隐藏字符），请重新复制完整密钥后保存。", "The API key contains characters that cannot be sent in a request, such as non-ASCII or hidden characters. Copy the full key again and save."],
@@ -1724,7 +1724,7 @@ function imageReasonLabel(reason: string, zh: boolean) {
     shared_pool_sol_daily_limit_reached: ["Sol 今日半额已用完，可选择 Luna、Terra 或自己的模型", "Sol's daily half-allowance is exhausted; choose Luna, Terra or your own model"],
     shared_pool_weekly_limit_reached: ["本期共享额度不足，请等待共享额度重置或使用自己的 BYOK 模型", "Insufficient shared allowance. Wait until the shared allowance resets or use your own BYOK model"],
     shared_pool_budget_pending: ["其他共享调用正在结算，请稍后重试", "Other shared calls are settling. Retry shortly"],
-    shared_pool_usage_unavailable: ["调用用量尚未确认，预留金额保留。请联系管理员或使用自己的 BYOK 模型", "Usage is unconfirmed and the reservation is held. Contact an administrator or use your own BYOK model"],
+    shared_pool_usage_unavailable: ["调用用量待确认。余额足够时可重试", "Usage is unconfirmed. Retry if your balance allows it"],
     shared_pool_billing_unavailable: ["共享模型计费暂不可用，请联系管理员或使用自己的 BYOK 模型", "Shared billing is unavailable. Contact an administrator or use your own BYOK model"],
     shared_pool_request_too_large: ["输入超出共享模型单次限制，请减少内容或使用自己的 BYOK 模型", "Input exceeds the shared request limit. Reduce it or use your own BYOK model"],
     shared_pool_disabled: ["平台共享模型当前关闭", "The shared model pool is disabled"],
