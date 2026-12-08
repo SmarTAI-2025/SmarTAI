@@ -490,6 +490,8 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         1 if latest_run and latest_run.released_at is not None else 0,
     )
     final_result_dirty = _final_result_is_dirty(runs, latest_run)
+    from backend.services.shared_connections import public_id_for_saved_selection
+
     payload: dict[str, Any] = {
         "task_id": assignment.id,
         "name": assignment.name,
@@ -511,8 +513,8 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         "pending_submission_file_name": workflow.pending_submission_file_name,
         "submission_identity_mode": workflow.submission_identity_mode,
         "submission_roster_name": workflow.submission_roster_name,
-        "question_recognition_provider_id": workflow.question_recognition_provider_id,
-        "submission_recognition_provider_id": workflow.submission_recognition_provider_id,
+        "question_recognition_provider_id": public_id_for_saved_selection(workflow.question_recognition_provider_id),
+        "submission_recognition_provider_id": public_id_for_saved_selection(workflow.submission_recognition_provider_id),
         "reference_file_name": workflow.reference_file_name,
         "test_cases_file_name": workflow.test_cases_file_name,
         "reference_parse_job_id": None,

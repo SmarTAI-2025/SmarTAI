@@ -134,14 +134,14 @@ def _shared_input_estimate(messages: List[Any], *, image_count: int = 0) -> int:
     return max(1, characters // 4) + image_count * _SHARED_IMAGE_INPUT_ESTIMATE
 
 
-def shared_provider_configs(*, frontier_demo: bool = False, owner=None) -> list[ProviderConfig]:
+def shared_provider_configs(*, frontier_demo: bool = False, owner=None, include_legacy=False) -> list[ProviderConfig]:
     if frontier_demo:
         if not settings.frontier_demo_enabled or not settings.gemini_api_key:
             return []
         return [ProviderConfig(provider_type="gemini", api_key=settings.gemini_api_key,
                                model=settings.gemini_model)]
     from backend.services.shared_connections import published_configs
-    return published_configs(owner)
+    return published_configs(owner, include_legacy=include_legacy)
 
 
 class _GuardedSharedProvider:
@@ -225,6 +225,7 @@ class ExpertRegistry:
         self._configs: Dict[str, ProviderConfig] = {}  # keyed by provider_id
         self._verification: Dict[str, Dict[str, object]] = {}
         self._shared_ids: set[str] = set()
+        self._legacy_shared_ids: set[str] = set()
         self._lock = Lock()
         self._shared_owner_id = shared_owner_id
         self._frontier_demo = bool(frontier_demo and settings.frontier_demo_enabled)
@@ -236,7 +237,8 @@ class ExpertRegistry:
 
     def _seed_from_settings(self) -> None:
         """Seed server-managed presets; owner records are registered separately."""
-        for config in shared_provider_configs(frontier_demo=self._frontier_demo, owner=self._shared_owner_id):
+        for config in shared_provider_configs(frontier_demo=self._frontier_demo, owner=self._shared_owner_id,
+                                              include_legacy=True):
             self._register_shared_setting(config)
 
     def _register_shared_setting(self, config: ProviderConfig) -> None:
@@ -261,6 +263,8 @@ class ExpertRegistry:
             )
             return
         provider_id = self.register(config, shared_pool=True, managed=bool(config.shared_model_id))
+        if config.shared_model_id and not config.shared_model_id.startswith("sg_"):
+            self._legacy_shared_ids.add(provider_id)
         if self._shared_owner_id and self._shared_owner_id != "anonymous":
             from backend.db.shared_image_repository import shared_text_evidence
             text = shared_text_evidence(self._shared_owner_id, config)
@@ -349,6 +353,7 @@ class ExpertRegistry:
             self._configs.pop(provider_id, None)
             self._verification.pop(provider_id, None)
             self._shared_ids.discard(provider_id)
+            self._legacy_shared_ids.discard(provider_id)
         if existed:
             logger.info(f"Unregistered expert: {provider_id}")
         return existed
@@ -376,11 +381,15 @@ class ExpertRegistry:
                 [
                     provider
                     for provider_id, provider in self._providers.items()
-                    if self._is_text_available_unlocked(provider_id)
+                    if self._is_default_candidate(provider_id) and self._is_text_available_unlocked(provider_id)
                 ],
                 key=lambda p: p.provider_id,
             )
         return [self._guard_shared(provider) for provider in available]
+
+    def _is_default_candidate(self, provider_id: str) -> bool:
+        group = self._configs[provider_id].shared_model_group_id
+        return group is None or provider_id == group
 
     def _is_text_available_unlocked(self, provider_id: str) -> bool:
         config = self._configs[provider_id]
@@ -464,14 +473,15 @@ class ExpertRegistry:
                 "anthropic_messages": "Anthropic Messages",
                 "gemini_generate_content": "Gemini generateContent",
             }
-            for provider_id, config in self._configs.items():
+            listed = {pid: c for pid, c in self._configs.items() if pid not in self._legacy_shared_ids}
+            for provider_id, config in listed.items():
                 entry = PROVIDER_CATALOG_BY_TYPE.get(config.provider_type)
                 provider_label = entry.display_name if entry else config.provider_type
                 label = (
                     (config.display_name or "").strip()
                     or f"{provider_label} · {config.model}"
                 )
-                if config.reasoning_effort:
+                if config.reasoning_effort and not config.shared_model_id:
                     label += f" · {config.reasoning_effort}"
                 base_labels[provider_id] = label
                 label_key = label.casefold()
@@ -498,7 +508,7 @@ class ExpertRegistry:
                     if label_counts[base_labels[provider_id].casefold()] == 1
                     else f"{base_labels[provider_id]} · {endpoint_descriptors[provider_id]}"
                 )
-                for provider_id in self._configs
+                for provider_id in listed
             }
             candidate_counts: dict[str, int] = {}
             for label in candidate_labels.values():
@@ -506,7 +516,7 @@ class ExpertRegistry:
                 candidate_counts[key] = candidate_counts.get(key, 0) + 1
 
             out: List[Dict[str, object]] = []
-            for pid, c in self._configs.items():
+            for pid, c in listed.items():
                 shared = pid in self._shared_ids
                 verification = self._verification.get(pid, {})
                 provider = self._providers.get(pid)
@@ -557,10 +567,10 @@ class ExpertRegistry:
                     ),
                 })
                 if c.shared_model_id:
-                    label = c.display_name + (f" · {c.reasoning_effort}" if c.reasoning_effort else "")
                     out[-1].update(provider_type="platform", model=c.display_name, base_url=None, endpoint_identity=None,
-                                   endpoint_descriptor=None, wire_protocol=None, display_name=label,
-                                   configured_display_name=c.display_name, resolved_display_name=label)
+                                   endpoint_descriptor=None, wire_protocol=None,
+                                   shared_model_group_id=c.shared_model_group_id,
+                                   display_name=c.display_name, resolved_display_name=c.display_name)
             return out
 
     def select(
@@ -579,7 +589,8 @@ class ExpertRegistry:
             raise ValueError("primary_provider_not_selected")
         configs = {str(item["provider_id"]): item for item in self.list_configs()}
         if any(
-            provider_id not in configs or not configs[provider_id].get("enabled")
+            not configs.get(provider_id, {}).get("enabled")
+            and (provider_id not in self._legacy_shared_ids or self.get(provider_id) is None)
             for provider_id in unique_ids
         ):
             raise ValueError("provider_not_enabled")
@@ -614,7 +625,7 @@ class ExpertRegistry:
                 (
                     (provider_id, config)
                     for provider_id, config in self._configs.items()
-                    if self._is_text_available_unlocked(provider_id)
+                    if self._is_default_candidate(provider_id) and self._is_text_available_unlocked(provider_id)
                 ),
                 key=lambda item: item[0],
             )
@@ -644,10 +655,7 @@ class ExpertRegistry:
         if preferred is not None:
             if can_attempt_images(preferred):
                 preferred_id = self._registry_id_for_provider(preferred)
-                if preferred_id is not None and any(
-                    self._registry_id_for_provider(provider) == preferred_id
-                    for provider in available
-                ):
+                if preferred_id is not None and self.get(preferred_id) is not None:
                     return preferred
             return None
         for p in available:

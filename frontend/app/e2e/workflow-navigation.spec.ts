@@ -51,6 +51,7 @@ async function fixture(page: Page, stage: Stage) {
     if (path === "/auth/me") return json({ id: "teacher", username: "test", role: "teacher", is_active: true });
     if (path === "/auth/activity") return json({ token: "synthetic-navigation-token" });
     if (path.endsWith("/content-language/default")) return json({ language: "zh" });
+    if (path === "/experts/connections") return json([]);
     if (path.startsWith("/experts")) return json([provider]);
     if (path === "/tags/") return json([]);
     if (path === "/tasks/") return json({ items: [task], total: 1, page: 1, page_size: 20,
@@ -279,7 +280,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) {
     await page.goto(`/tasks/navigation-task/${paths[stage]}`);
     if (stage !== "grading") {
       await page.locator('input[type="file"]').first().setInputFiles({ name: "synthetic.txt", mimeType: "text/plain", buffer: Buffer.from("1. What is 6 × 7?") });
-      await expect(page.getByLabel(stage === "problems" ? "题目准备模型" : "作答识别模型", { exact: true })).toHaveValue("test-provider");
+      await expect(page.locator(stage === "problems" ? "#question-recognition-provider" : "#submission-recognition-provider")).toHaveValue("test-provider");
     }
     await page.getByRole("button", { name: stage === "problems" ? "直接开始准备题目" : stage === "submissions" ? "开始识别作答" : "立即开始批改", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${stage}/progress$`));

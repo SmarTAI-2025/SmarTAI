@@ -34,6 +34,7 @@ for (const stage of ["questions", "submissions", "grading"] as const) {
         if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" } });
         if (path === "/auth/me") return json({ id: "teacher", username: "test", role: "teacher", is_active: true });
         if (path === "/auth/activity") return json({ token: "synthetic" });
+        if (path === "/experts/connections") return json([]);
         if (path.startsWith("/experts")) return json([{ provider_id: "provider", provider_type: "gemini", model: "synthetic", enabled: true }]);
         if (request.method() === "POST") {
           mutations.push(path);

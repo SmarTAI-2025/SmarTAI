@@ -32,7 +32,11 @@ const retryingUsage: KnowledgeStorageUsage = {
   reserved_count: 1,
 };
 
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 vi.mock("@/api/hooks", () => ({
   useCourseMaterials: () => ({
     isSuccess: true,
@@ -113,7 +117,7 @@ describe("KnowledgeBasePage storage quota", () => {
     render(<MemoryRouter><KnowledgeBasePage /></MemoryRouter>);
     await user.click(screen.getByRole("button", { name: "上传资料" }));
     const dialog = screen.getByRole("dialog", { name: "上传资料" });
-    const model = within(dialog).getByRole("combobox", { name: "视觉/OCR 模型" });
+    const model = within(dialog).getByRole("combobox", { name: "配置名称" });
     expect(within(model).getAllByRole("option").map(option => (option as HTMLOptionElement).value))
       .toEqual(["", "library-vision", "library-text"]);
     await user.selectOptions(model, "library-text");

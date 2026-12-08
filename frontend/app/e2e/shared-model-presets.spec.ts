@@ -7,7 +7,8 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     const zh = locale === "zh-CN";
     const errors: string[] = [];
     const models = ["Classroom A", "Classroom B", "Classroom C"].map((model, index) => ({
-      provider_id: "sm_" + String(index + 1).padStart(24, "0"), provider_type: "platform", model, display_name: model,
+      provider_id: "sg_" + String(index + 1).padStart(24, "0"),
+      shared_model_group_id: "sg_" + String(index + 1).padStart(24, "0"), provider_type: "platform", model, display_name: model,
       enabled: true, is_shared: true, scope: "shared", editable: false, rpm: 0, max_concurrent: 1,
       base_url: null, endpoint_descriptor: null,
       configured_display_name: null,
@@ -16,7 +17,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
       image_checked_at: null as string | null, image_reason: null as string | null,
     }));
     const all = [...models, { ...models[0]!, provider_id: "pc-own", display_name: "My personal model",
-      configured_display_name: "My personal model", provider_type: "openai",
+      configured_display_name: "My personal model", provider_type: "openai", shared_model_group_id: undefined,
       base_url: "https://api.openai.com/v1", endpoint_descriptor: "api.openai.com/v1",
       is_shared: false, scope: "owner", editable: true, is_default: true, verification_status: "unverified" }];
     let probes = 0;
@@ -43,7 +44,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
         shared_pool_enabled: true, resets_at: "2026-11-17T00:00:00Z",
         history: { requests: 0, request_limit: 10 },
       });
-      if (/^\/experts\/sm_[0-9a-f]{24}\/verify(-image)?$/.test(path)) {
+      if (/^\/experts\/sg_[0-9a-f]{24}\/verify(-image)?$/.test(path)) {
         probes++;
 
         const model = all.find(item => path.includes(item.provider_id))!;
@@ -121,12 +122,12 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await page.screenshot({ path: testInfo.outputPath("shared-models.png") });
     await quota.screenshot({ path: testInfo.outputPath("shared-allowance.png") });
     await page.goto("/settings/byok?imageRecovery=1&returnTo=%2Ftasks%2Fsynthetic%2Fupload%2Fproblems&providerId=" + models[0]!.provider_id);
-    const stageSelect = page.getByRole("combobox", { name: zh ? "继续识别所用模型" : "Model for continuing" });
+    const stageSelect = page.locator("#recovery-model");
     await expect(stageSelect).toHaveValue(models[0]!.provider_id);
     for (const model of models) {
-      await expect(stageSelect.locator(`option[value="${model.provider_id}"]`)).toHaveText(model.model);
+      await expect(stageSelect.locator(`option[value="${model.provider_id}"]`)).toHaveText(`${zh ? "平台共享" : "Platform shared"} · ${model.model}`);
     }
-    await expect(stageSelect.locator('option[value="pc-own"]')).toContainText("api.openai.com/v1");
+    await expect(stageSelect.locator('option[value="pc-own"]')).toHaveText("My personal model");
     await stageSelect.selectOption(models[1]!.provider_id);
     await expect(stageSelect).toHaveValue(models[1]!.provider_id);
     await stageSelect.scrollIntoViewIfNeeded();

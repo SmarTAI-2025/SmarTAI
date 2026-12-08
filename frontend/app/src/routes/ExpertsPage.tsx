@@ -51,7 +51,7 @@ import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { cn } from "@/lib/cn";
 import {
-  modelDisplayName,
+  modelChoices, modelDisplayName,
   modelSecondaryLabel,
   sortByProvider,
 } from "@/lib/modelPresentation";
@@ -151,7 +151,7 @@ export function ExpertsPage() {
     return { ...expert, image_capability_status: result?.image_capability_status,
       image_checked_at: result?.image_checked_at, image_reason: result?.image_reason };
   });
-  const experts = allExperts.filter(e => !e.byok_connection_id || e.byok_saved_preset !== false);
+  const experts = modelChoices(allExperts).filter(e => !e.byok_connection_id || e.byok_saved_preset !== false);
   const sharedModels = experts.filter(e => isSharedModel(e) && e.enabled);
   const standalonePersonalModels = experts.filter(e => !isSharedModel(e) && !e.byok_connection_id);
   const enabledCount = experts.filter((expert) => expert.enabled).length;

@@ -12,7 +12,7 @@ import { LocalDraftManager } from "@/components/ui/LocalDraftManager";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { Locale, MessageKey } from "@/i18n/messages";
 import { cn } from "@/lib/cn";
-import { modelDisplayName } from "@/lib/modelPresentation";
+import { modelChoices, modelDisplayName } from "@/lib/modelPresentation";
 import { formatTaskTime, getTaskDestination, isTaskPaused, isTaskProcessing } from "@/lib/taskFlow";
 import { TASK_STAGE_KEYS as STAGE_KEYS, TASK_ACTION_KEYS as ACTION_KEYS, taskStatusTone, selectTaskSnapshot } from "@/lib/taskPresentation";
 import type { ExpertConfig, TaskLite, TaskStatus } from "@/types";
@@ -71,7 +71,7 @@ export function DashboardPage() {
   const visibleTasks = useMemo(() => selectVisibleTasks(tasks), [tasks]);
   const counts = useMemo<DashboardCounts>(() => summarizeTasks(tasks), [tasks]);
   const experts = useMemo(
-    () => [...(expertsQuery.data ?? [])].sort(compareExperts),
+    () => modelChoices(expertsQuery.data ?? []).sort(compareExperts),
     [expertsQuery.data],
   );
   const enabledExperts = experts.filter((expert) => expert.enabled);

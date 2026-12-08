@@ -1,17 +1,17 @@
-"""Published models and contract prices for immutable platform connections."""
-from collections import defaultdict
+"""Eligible per-Key offers and the public models they serve."""
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+from typing import get_args
 
 from sqlalchemy import func, select
 
 from backend.config import settings
 from backend.db import byok_repository
 from backend.db.session import session_scope
-from backend.db.shared_key_models import SharedConnection, SharedKeyPool, SharedModel
+from backend.db.shared_key_models import SharedConnection, SharedKeyModelOffer, SharedKeyPool, SharedModel
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
-from backend.models import ProviderConfig
+from backend.models import ProviderConfig, ReasoningEffort
 
 
 @dataclass(frozen=True)
@@ -28,20 +28,37 @@ def catalog_for(key, connection):
                       key.models or [], key.catalog_status or "unavailable")
 
 
-def allowed(connection):
-    return settings.custom_provider_endpoints_available or not is_user_defined_provider_endpoint(
+def official_connection(connection):
+    return not is_user_defined_provider_endpoint(
         connection.provider_type, connection.base_url, connection.wire_protocol)
 
 
-def active_offers(session, *, remaining=None, include_pending=False, minimum=1, rejected_ids=frozenset(),
-                  retry_model_id=None):
-    """Ordered eligible (key, model, destination) tuples for display and admission."""
+def allowed(connection):
+    return settings.custom_provider_endpoints_available or official_connection(connection)
+
+
+def user_effort_allowed(offer, connection):
+    return offer.allow_user_effort and official_connection(connection)
+
+
+def active_offers(session, *, remaining=None, public_name=None, effort=None, legacy=False, include_pending=False,
+                  minimums=None, rejected_ids=frozenset()):
+    """Return eligible offers in Key priority order, without selecting a Key."""
     from backend.services.shared_keys import POOL_ID, available, inventory, usable
-    pool = session.get(SharedKeyPool, POOL_ID)
-    if not settings.shared_pool_enabled or not pool or settings.shared_pool_quota_mode != "weekly_usd":
+
+    if (not settings.shared_pool_enabled or settings.shared_pool_quota_mode != "weekly_usd"
+            or not settings.provider_encryption_key or (remaining is not None and remaining <= 0)):
         return []
-    models = {m.id: (m, c) for m, c in session.execute(select(SharedModel, SharedConnection).join(SharedConnection))
-              if allowed(c)}
+    pool = session.get(SharedKeyPool, POOL_ID)
+    if not pool:
+        return []
+    connections = {conn.id: conn for conn in session.scalars(select(SharedConnection)) if allowed(conn)}
+    offers_by_key = {}
+    query = select(SharedKeyModelOffer).where(SharedKeyModelOffer.enabled.is_(True))
+    if public_name is not None:
+        query = query.where(SharedKeyModelOffer.public_name == public_name)
+    for offer in session.scalars(query.order_by(SharedKeyModelOffer.id)):
+        offers_by_key.setdefault(offer.key_id, []).append(offer)
     pending = {}
     if include_pending:
         from backend.db.model_quota_models import SharedModelChargeRecord as Charge
@@ -49,45 +66,84 @@ def active_offers(session, *, remaining=None, include_pending=False, minimum=1, 
                        .where(Charge.state == "reserved").group_by(Charge.shared_key_id)).all())
     result = []
     for key in inventory(session):
-        if not usable(key) or key.id in rejected_ids or not settings.provider_encryption_key:
+        connection = connections.get(key.connection_id)
+        if connection is None or not usable(key) or key.id in rejected_ids:
             continue
         balance = available(key)
         if balance is not None:
             balance += pending.get(key.id, 0)
-        for identity, enabled in (key.offers or {}).items():
-            if not enabled or identity not in models or (retry_model_id and identity != retry_model_id):
-                continue
-            model, connection = models[identity]
-            if connection.id != key.connection_id or byok_repository.model_selection_error(
-                    catalog_for(key, connection), model.model, model.reasoning_effort):
-                continue
+        catalog = catalog_for(key, connection)
+        for offer in offers_by_key.get(key.id, ()):
+            minimum = (minimums or {}).get((pool.version, offer.id), 1)
             if balance is not None and balance < minimum:
                 continue
-            result.append((key, model, connection))
-        if result and pool.mode == "sequential":
-            break
-    return result if remaining is None or remaining > 0 else []
+            if effort is not None and not (
+                user_effort_allowed(offer, connection) or (legacy and offer.reasoning_effort == effort)
+            ):
+                continue
+            if not byok_repository.model_selection_error(catalog, offer.model, effort or offer.reasoning_effort):
+                result.append((key, offer, connection))
+    return result
 
 
-def published_configs(owner=None):
+def public_model_id(name, effort=None):
+    value = json.dumps([name, effort], ensure_ascii=False)
+    return "sg_" + sha256(value.encode()).hexdigest()[:24]
+
+
+def public_id_for_saved_selection(provider_id):
+    """Project a legacy selection onto the current picker without rewriting history."""
+    if provider_id and provider_id.startswith("sm_"):
+        with session_scope() as session:
+            model = session.get(SharedModel, provider_id)
+            if model is not None:
+                return public_model_id(model.public_name)
+    return provider_id
+
+
+def offer_config(model, connection, identity, effort=None):
+    return ProviderConfig(provider_type=connection.provider_type, base_url=connection.base_url,
+        endpoint_identity=connection.endpoint_identity, wire_protocol=connection.wire_protocol,
+        model=model.model, reasoning_effort=effort, shared_model_id=identity,
+        shared_model_group_id=public_model_id(model.public_name),
+        api_key="managed-route-" + identity, display_name=model.public_name)
+
+
+def published_configs(owner=None, *, include_legacy=False):
+    from backend.services.shared_keys import POOL_ID
     from backend.services.shared_weekly_budget import current_remaining
+
     with session_scope() as session:
         remaining = current_remaining(session, owner) if owner else None
-        from backend.services.shared_keys import POOL_ID
         pool = session.get(SharedKeyPool, POOL_ID)
-        offers = active_offers(session, remaining=remaining)
-        generations = defaultdict(list)
-        for key, model, _ in offers:
-            generations[model.id].append((key.id, key.ciphertext))
+        groups = {}
+        for key, model, connection in active_offers(session, remaining=remaining):
+            catalog = catalog_for(key, connection)
+            groups.setdefault((model.public_name, None), []).append((key, model, connection))
+            if user_effort_allowed(model, connection):
+                for effort in get_args(ReasoningEffort):
+                    if not byok_repository.model_selection_error(catalog, model.model, effort):
+                        groups.setdefault((model.public_name, effort), []).append((key, model, connection))
         configs = {}
-        for _, model, connection in offers:
-            if model.id in configs:
-                continue
-            # Verification binds to eligible credentials. Frozen jobs instead
-            # bind to the immutable destination/model so ordinary rotation can continue.
-            fingerprint = sha256(json.dumps([connection.id, model.id, sorted(generations[model.id])]).encode()).hexdigest()
-            configs[model.id] = ProviderConfig(provider_type=connection.provider_type, base_url=connection.base_url,
-                endpoint_identity=connection.endpoint_identity, wire_protocol=connection.wire_protocol,
-                model=model.model, reasoning_effort=model.reasoning_effort, shared_model_id=model.id,
-                api_key="managed-route-" + model.id, shared_evidence_revision=fingerprint, shared_pool_revision=pool.version, display_name=model.public_name)
-        return list(configs.values())
+        legacy = []
+        for (name, effort), offers in groups.items():
+            _, model, connection = offers[0]
+            identity = public_model_id(name, effort)
+            config = offer_config(model, connection, identity, effort)
+            # Verification remains scoped to the currently eligible sources.
+            generations = sorted((m.id, k.id, k.ciphertext) for k, m, _ in offers)
+            config.shared_evidence_revision = sha256(json.dumps(generations).encode()).hexdigest()
+            config.shared_pool_revision = pool.version
+            configs[name, effort] = config
+        if include_legacy and groups:
+            # Keep previously saved IDs and identity fingerprints resolvable.
+            # Legacy records supply no credential or price to dispatch.
+            for model, connection in session.execute(select(SharedModel, SharedConnection).join(SharedConnection)):
+                current = configs.get((model.public_name, None))
+                if current is None or not allowed(connection):
+                    continue
+                config = offer_config(model, connection, model.id, model.reasoning_effort)
+                config.shared_evidence_revision = current.shared_evidence_revision
+                config.shared_pool_revision = pool.version
+                legacy.append(config)
+        return [*configs.values(), *legacy]

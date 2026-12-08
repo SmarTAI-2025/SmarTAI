@@ -6,7 +6,7 @@ import { getAPIErrorCode } from "@/api/client";
 import { ByokModelSelect } from "@/components/models/ByokModelSelect";
 import { useByokConnections } from "@/api/hooks/byok";
 import { useStageProviders } from "@/api/hooks/experts";
-import { enabledStageProviders, modelDisplayName, sortByProvider } from "@/lib/modelPresentation";
+import { enabledStageProviders, sortByProvider } from "@/lib/modelPresentation";
 
 const MODEL_ERRORS = new Set([
   "no_provider_configured", "recognition_provider_not_enabled", "provider_not_enabled",
@@ -42,20 +42,12 @@ export function QuestionPreparationModelSelect({ locale, value, onChange, disabl
     } catch { /* The parent displays the actionable provider error and retains the selection. */ }
   }
   return <div className="flex min-w-0 flex-wrap items-center gap-2" id="question-model-control">
-    {connections?.length ? <div className="grid w-full min-w-0 gap-2">
+    <div className="grid w-full min-w-0 gap-2">
       <span className="text-sm font-medium">{zh ? "题目准备模型" : "Question preparation model"}</span>
       <ByokModelSelect onApplyingChange={setBinding} id="question-preparation-model" locale={zh ? "zh-CN" : "en-US"}
-        connections={connections} experts={models} value={choice} onChange={setCandidate}
+        connections={connections ?? []} experts={models} value={choice} onChange={setCandidate}
         disabled={disabled || providers.isPending} />
-    </div> : <>
-      <label htmlFor="question-preparation-model" className="text-sm font-medium">{zh ? "题目准备模型" : "Question preparation model"}</label>
-      <select id="question-preparation-model" value={choice} onChange={event => setCandidate(event.target.value)}
-        disabled={disabled || providers.isPending || !models.length}
-        className="h-10 max-w-full rounded-md border bg-background px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 sm:max-w-72">
-        {!models.some(model => model.provider_id === selected) ? <option value={selected} disabled>{zh ? "选择模型" : "Choose a model"}</option> : null}
-        {models.map(model => <option key={model.provider_id} value={model.provider_id}>{modelDisplayName(model)}</option>)}
-      </select>
-    </>}
+    </div>
     <ReviewSaveButton locale={locale} dirty={dirty} pending={draft.formalPending} disabled={disabled || binding || Boolean(draft.conflict)} onClick={() => void save()} />
     <Link to="/settings/byok" className="text-xs text-primary underline">{zh ? "管理模型" : "Manage models"}</Link>
     {providers.isError ? <button type="button" onClick={() => void providers.refetch()} className="text-xs text-primary underline">{zh ? "重新加载" : "Reload"}</button> : null}

@@ -1,10 +1,11 @@
+import type { ReasoningEffort } from "@/types";
 import { apiClient } from "./client";
 
 export interface SharedKey {
   id: string;
   connection_id?: string | null;
-  catalog_status?: string; catalog?: { id: string; reasoning_efforts: string[] }[]; unavailable?: string[];
-  offers?: Record<string, boolean>;
+  catalog_status?: string; catalog?: { id: string; reasoning_efforts: ReasoningEffort[] }[];
+  models?: PlatformModel[];
   label: string;
   enabled: boolean;
   upstream_exhausted: boolean;
@@ -29,11 +30,13 @@ export interface Tariff extends TariffRates {
   context_tiers?: TariffTier[];
 }
 export interface PlatformModel {
-  id: string; model: string; public_name: string; reasoning_effort: string | null; tariff: Tariff;
+  id: string; model: string; public_name: string; tariff: Tariff;
+  allow_user_effort: boolean; reasoning_effort: ReasoningEffort | null;
+  enabled: boolean; unavailable: boolean;
 }
 export interface Connection {
   id: string; label: string; provider_type: string; endpoint_identity: string; wire_protocol: WireProtocol;
-  manual_efforts: Record<string, string[]>; models: PlatformModel[];
+  official: boolean; manual_efforts: Record<string, ReasoningEffort[]>;
 }
 export interface PlatformProvider {
   provider_type: string; display_name: string; default_base_url: string; wire_protocol: WireProtocol; base_url_editable: boolean;
@@ -52,9 +55,9 @@ export type KeyCommand =
   | { action: "create_connection"; label: string; provider_type: string; base_url: string | null; wire_protocol: WireProtocol }
   | { action: "remove_connection"; connection_id: string }
   | { action: "refresh_models"; connection_id: string; key_id: string }
-  | { action: "publish"; connection_id: string; key_id: string; model: string; public_name: string; reasoning_effort: string | null; tariff: Tariff }
+  | { action: "publish"; connection_id: string; key_id: string; model: string; public_name: string; offer_id?: string; allow_user_effort: boolean; reasoning_effort: ReasoningEffort | null; tariff: Tariff }
   | { action: "set_offer"; id: string; model_id: string; enabled: boolean }
-  | { action: "unpublish"; id: string }
+  | { action: "unpublish"; id: string; key_id: string }
   | { action: "add"; connection_id: string; label: string; secret: string; limit_cents: number | null }
   | { action: "edit"; id: string; label: string; secret?: string; limit_cents: number | null }
   | { action: "set_enabled"; id: string; enabled: boolean }
@@ -67,7 +70,9 @@ export async function loadSharedKeys(signal?: AbortSignal) {
 }
 
 export async function changeSharedKeys(command: KeyCommand, version: number) {
-  await apiClient.post("/admin/platform-pool", { expected_version: version, command }, {
-    headers: { "Idempotency-Key": crypto.randomUUID() },
-  });
+  const response = await apiClient.post<{ version: number; catalog_status?: string }>(
+    "/admin/platform-pool", { expected_version: version, command },
+    { headers: { "Idempotency-Key": crypto.randomUUID() } },
+  );
+  return response.data;
 }

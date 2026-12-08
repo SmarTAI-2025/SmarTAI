@@ -30,6 +30,7 @@ export interface ExpertConfig {
   byok_saved_preset?: boolean;
   concurrency_limit?: number;
   reasoning_effort?: ReasoningEffort | null;
+  shared_model_group_id?: string | null;
   base_url?: string | null;
   endpoint_identity?: string | null;
   endpoint_descriptor?: string | null;

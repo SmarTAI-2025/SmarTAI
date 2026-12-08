@@ -4,7 +4,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { KnowledgeSearchPanel } from "./KnowledgeSearchPanel";
 
 const api = vi.hoisted(() => ({ postJSON: vi.fn() }));
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 vi.mock("@/api/client", () => api);
 vi.mock("@/api/hooks/experts", () => ({
   useStageProviders: () => ({ data: [
@@ -22,7 +26,7 @@ it("searches inside a settings form without submitting the settings", async () =
   api.postJSON.mockResolvedValue({ matches: [] });
   const saveSettings = vi.fn((event) => event.preventDefault());
   render(<form onSubmit={saveSettings}><KnowledgeSearchPanel documentIds={["book"]} /></form>);
-  await userEvent.type(screen.getByRole("textbox"), "even order{Enter}");
+  await userEvent.type(screen.getByRole("textbox", { name: "Search terms or question" }), "even order{Enter}");
   expect(await screen.findByRole("status")).toHaveTextContent("No matching passages");
   await userEvent.click(screen.getByRole("button", { name: "Search" }));
   expect(api.postJSON).toHaveBeenCalledTimes(2);
@@ -34,7 +38,7 @@ it("searches selected materials only on submission and reports an honest empty r
   api.postJSON.mockResolvedValue({ matches: [] });
   render(<KnowledgeSearchPanel documentIds={["book"]} />);
   expect(api.postJSON).not.toHaveBeenCalled();
-  await userEvent.type(screen.getByRole("textbox"), "group homomorphism");
+  await userEvent.type(screen.getByRole("textbox", { name: "Search terms or question" }), "group homomorphism");
   await userEvent.click(screen.getByRole("button", { name: "Search" }));
   expect(await screen.findByRole("status")).toHaveTextContent("No matching passages");
   expect(api.postJSON).toHaveBeenCalledWith("/knowledge/search", { query: "group homomorphism", document_ids: ["book"], limit: 5 }, { _authScope: "teacher" });
@@ -44,7 +48,7 @@ it("discards a response after the material selection changes", async () => {
   let resolve!: (value: unknown) => void;
   api.postJSON.mockReturnValue(new Promise((done) => { resolve = done; }));
   const view = render(<KnowledgeSearchPanel documentIds={["old"]} />);
-  await userEvent.type(screen.getByRole("textbox"), "algebra");
+  await userEvent.type(screen.getByRole("textbox", { name: "Search terms or question" }), "algebra");
   await userEvent.click(screen.getByRole("button", { name: "Search" }));
   view.rerender(<KnowledgeSearchPanel documentIds={["new"]} />);
   await act(async () => resolve({ matches: [{ content: "stale", citation: { citation_id: "old" } }] }));
@@ -57,12 +61,13 @@ it.each(["owner-model", "sm_classroom"])("requests the selected model %s and kee
     .mockResolvedValueOnce({ matches: [], query_plan: { status: "rewritten", provider_calls: 1 } })
     .mockResolvedValueOnce({ matches: [], query_plan: { status: "rewritten", provider_calls: 0, cached: true } });
   render(<KnowledgeSearchPanel documentIds={["book"]} />);
-  const options = screen.getAllByRole("option").map(option => (option as HTMLOptionElement).value);
+  const preset = screen.getByRole<HTMLSelectElement>("combobox", { name: "Preset name" });
+  const options = Array.from(preset.options, option => option.value);
   expect(options).toEqual(["", "owner-model", "sm_classroom"]);
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Search mode" }), model);
+  await userEvent.selectOptions(preset, model);
   expect(api.postJSON).not.toHaveBeenCalled();
   expect(screen.getByText(/Only your query is sent/)).toBeInTheDocument();
-  await userEvent.type(screen.getByRole("textbox"), "中文查询");
+  await userEvent.type(screen.getByRole("textbox", { name: "Search terms or question" }), "中文查询");
   await userEvent.click(screen.getByRole("button", { name: "Search" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("showing local search results");
   expect(screen.getByText(/Model calls this search: 1/)).not.toHaveTextContent("Reused query");

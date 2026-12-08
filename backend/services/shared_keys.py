@@ -2,12 +2,14 @@
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-from sqlalchemy import func, select, text
+from sqlalchemy import select, text
 
 from backend.config import settings
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.session import session_scope
-from backend.db.shared_key_models import ClosedAccountKeyHold, SharedConnection, SharedKey, SharedKeyPool, SharedModel
+from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyModelOffer, SharedKeyPool
+from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
+from backend.models import ProviderConfig
 from backend.security.secrets import EncryptedSecret, decrypt_secret
 from backend.services.model_quota import ModelQuotaError
 
@@ -46,7 +48,8 @@ class KeyRoute:
     secret: str = field(repr=False)
     tariff: dict
     model_id: str
-    rejected_ids: frozenset[str] = frozenset()
+    config: ProviderConfig = field(repr=False)
+    avoid_route_wait: bool = False
 
 
 class RouteChanged(Exception):
@@ -55,46 +58,48 @@ class RouteChanged(Exception):
         self.minimum = minimum
 
 
-def select_route(minimum=1, *, config, rejected_ids=frozenset()):
+def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=None):
+    from backend.services.shared_connections import active_offers, offer_config, public_model_id
+
     with session_scope() as session:
         if session.bind.dialect.name == "sqlite":
             session.execute(text("BEGIN IMMEDIATE"))
         pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
-        from backend.services.shared_connections import active_offers, allowed
-        if not pool or not config.shared_model_id:
+        if not pool or not config.shared_model_id or not config.display_name:
             raise ModelQuotaError("shared_pool_billing_unavailable")
-        model = session.get(SharedModel, config.shared_model_id)
-        connection = session.get(SharedConnection, model.connection_id) if model else None
-        if (not connection or not allowed(connection) or
-                (model.model, model.reasoning_effort, connection.provider_type, connection.base_url, connection.wire_protocol)
-                != (config.model, config.reasoning_effort, config.provider_type, config.base_url, config.wire_protocol)):
+        effort = config.reasoning_effort
+        eligibility = dict(public_name=config.display_name, effort=effort, legacy=not config.shared_model_id.startswith("sg_"),
+                           minimums=minimums, rejected_ids=rejected_ids)
+        # One Key gets one position in the rotation even if it publishes
+        # multiple upstream presets under the same name.
+        candidates = {}
+        for key, offer, connection in active_offers(session, **eligibility):
+            candidates.setdefault(key.id, (key, offer, connection))
+        if not candidates:
+            if active_offers(session, include_pending=True, **eligibility):
+                raise ModelQuotaError("shared_pool_budget_pending")
+            if rejected_ids:
+                raise ModelQuotaError("provider_quota_exceeded")
             raise ModelQuotaError("shared_pool_billing_unavailable")
-        tariff, rotation = model.tariff, connection
-        eligibility = dict(minimum=minimum, rejected_ids=rejected_ids, retry_model_id=model.id if rejected_ids else None)
-        rows = [k for k, m, _ in active_offers(session, **eligibility) if m.id == model.id]
-        if not rows and any(m.id == model.id for _, m, _ in active_offers(session, include_pending=True, **eligibility)):
-            raise ModelQuotaError("shared_pool_budget_pending")
-        if rejected_ids and not rows:
-            raise ModelQuotaError("provider_quota_exceeded")
-        if pool.mode == "round_robin" and rows:
-            start = rotation.cursor % len(rows)
-            rows = rows[start:] + rows[:start]
-        for index, row in enumerate(rows):
-            balance = available(row)
-            if balance is not None and balance < minimum:
-                continue
-            if pool.mode == "round_robin":
-                rotation.cursor = (rotation.cursor + index + 1) % len(rows)
-            return KeyRoute(row.id, pool.version, credential(row), tariff, model.id, frozenset(rejected_ids))
-        # A concurrent generation may release unused funds. Unknown usage never
-        # grants new capacity and must not make callers wait indefinitely.
-        for row in rows:
-            if row.held_nano_usd:
-                inflight = session.scalar(select(func.sum(Charge.reserved_nano_usd)).where(
-                    Charge.shared_key_id == row.id, Charge.state == "reserved")) or 0
-                if available(row) + inflight >= minimum:
-                    raise ModelQuotaError("shared_pool_budget_pending")
-        raise ModelQuotaError("shared_pool_billing_unavailable")
+        deferred = deferred or {}
+        ready_ids = [key_id for key_id in candidates if key_id not in deferred]
+        key_ids = ready_ids or [min(candidates, key=deferred.__getitem__)]
+        index = 0
+        if pool.mode == "round_robin":
+            identity = public_model_id(config.display_name)
+            last_used = pool.last_used_keys or {}
+            previous = last_used.get(identity)
+            if previous in key_ids:
+                index = (key_ids.index(previous) + 1) % len(key_ids)
+            pool.last_used_keys = {**last_used, identity: key_ids[index]}
+        row, offer, connection = candidates[key_ids[index]]
+        selected = offer_config(offer, connection, config.shared_model_id, effort or offer.reasoning_effort).model_copy(
+            update={"scheduling_owner": config.scheduling_owner},
+        )
+        # If all sources are busy, queue on the one with the shortest known
+        # wait. The usual admission checks still decide when it may send.
+        return KeyRoute(row.id, pool.version, credential(row), offer.tariff, offer.id, selected,
+                        avoid_route_wait=bool(ready_ids and len(candidates) > 1))
 
 
 def check_dispatch_route(route):
@@ -106,17 +111,20 @@ def check_dispatch_route(route):
             raise ModelQuotaError("shared_pool_disabled")
         if (pool.version if pool else None) != (route.version if route else None):
             raise RouteChanged()
+        if route and not settings.custom_provider_endpoints_available and is_user_defined_provider_endpoint(
+            route.config.provider_type, route.config.base_url, route.config.wire_protocol,
+        ):
+            raise RouteChanged()
 
 
 def reserve_key(session, route, price, minimum, owner_remaining):
     pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
     if route is None or pool is None or pool.version != route.version:
         raise RouteChanged()
-    from backend.services.shared_connections import active_offers
-    if not any(k.id == route.id and m.id == route.model_id and m.tariff == route.tariff
-               for k, m, _ in active_offers(session, minimum=minimum, rejected_ids=route.rejected_ids,
-                                            retry_model_id=route.model_id if route.rejected_ids else None)):
-        raise RouteChanged(minimum)
+    offer = session.get(SharedKeyModelOffer, route.model_id)
+    if (not offer or not offer.enabled or offer.key_id != route.id
+            or offer.tariff != route.tariff):
+        raise RouteChanged()
     row = session.get(SharedKey, route.id)
     if row is None or not usable(row):
         raise RouteChanged()

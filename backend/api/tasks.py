@@ -945,7 +945,7 @@ def save_grading_setup(
         workflow = workflow_repository.get_live_workflow(
             task_id, owner_id=current.id
         )
-        setup = TaskGradingSetup.model_validate(request.grading_setup)
+        setup = _project_saved_model_ids(TaskGradingSetup.model_validate(request.grading_setup))
         _validate_grading_setup(setup, registry, current.id)
         body = setup.model_dump(mode="json")
         fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -980,6 +980,17 @@ def save_grading_setup(
                             detail={"code": "invalid_grading_setup"}) from exc
     except DomainError as exc:
         return domain_error_response(exc)
+
+
+def _project_saved_model_ids(setup: TaskGradingSetup) -> TaskGradingSetup:
+    from backend.services.shared_connections import public_id_for_saved_selection
+
+    aliases = {pid: public_id_for_saved_selection(pid) for pid in setup.selected_provider_ids}
+    return setup.model_copy(update={
+        "selected_provider_ids": [aliases[pid] for pid in setup.selected_provider_ids],
+        "primary_provider_id": aliases.get(setup.primary_provider_id, setup.primary_provider_id),
+        "expert_weights": {aliases.get(pid, pid): weight for pid, weight in (setup.expert_weights or {}).items()},
+    })
 
 
 def _validate_grading_setup(
@@ -1021,7 +1032,7 @@ def _grading_setup_payload(task_id: str, owner_id: str, registry: ExpertRegistry
                 "provider_id", "provider_type", "model", "display_name", "enabled",
                 "scope", "is_shared", "editable", "max_concurrent", "rpm",
                 "verification_status", "base_url", "provider_kind",
-                "credential_id", "supports_vision", "byok_connection_id", "byok_saved_preset", "reasoning_effort",
+                "credential_id", "supports_vision", "byok_connection_id", "byok_saved_preset", "reasoning_effort", "shared_model_group_id",
                 "image_capability_status", "image_checked_at", "image_reason",
             )
         })
@@ -1054,7 +1065,7 @@ def _grading_setup_payload(task_id: str, owner_id: str, registry: ExpertRegistry
     saved_setup = None
     if workflow.grading_setup:
         try:
-            saved_setup = TaskGradingSetup.model_validate(workflow.grading_setup)
+            saved_setup = _project_saved_model_ids(TaskGradingSetup.model_validate(workflow.grading_setup))
             _validate_grading_setup(saved_setup, registry, owner_id)
             if any(
                 baidu_ocr_credential_id(provider_id) is not None

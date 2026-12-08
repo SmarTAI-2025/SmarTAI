@@ -57,7 +57,7 @@ def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkey
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0046_grading_execution_attempts"]
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0047_key_model_offers"]
     assert {
         "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
         "user_storage_configuration", "byok_connections", "shared_keys",
@@ -284,11 +284,55 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0046_grading_execution_attempts"
+        "0047_key_model_offers"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")
     command.upgrade(cfg, "head")
+
+
+def test_shared_offer_upgrade_copies_only_configured_key_models(tmp_path, monkeypatch):
+    from sqlalchemy import MetaData, Table, create_engine, select
+
+    db_url = f"sqlite:///{tmp_path / 'shared-offers.db'}"
+    cfg = _alembic_config(db_url, monkeypatch)
+    command.upgrade(cfg, "0046_grading_execution_attempts")
+    engine = create_engine(db_url)
+    metadata = MetaData()
+    connections = Table("shared_connections", metadata, autoload_with=engine)
+    keys = Table("shared_keys", metadata, autoload_with=engine)
+    models = Table("shared_models", metadata, autoload_with=engine)
+    price = {"input_rate": 11, "cached_rate": 0, "write_rate": 0, "output_rate": 30,
+             "context_tiers": [{"max_input_tokens": 10, "request_fee_nano_usd": 42}]}
+    with engine.begin() as db:
+        db.execute(connections.insert().values(
+            id="connection", label="Existing", provider_type="openai", endpoint_identity="https://api.openai.com/v1",
+            wire_protocol="openai_chat_completions", cursor=0,
+        ))
+        db.execute(models.insert().values(
+            id="old-model", connection_id="connection", model="gpt-5.2", public_name="Existing model", tariff=price,
+        ))
+        for position, (key, offers) in enumerate([
+            ("enabled-a", {"old-model": True}), ("enabled-b", {"old-model": True}),
+            ("disabled", {"old-model": False}), ("unconfigured", {}),
+        ]):
+            db.execute(keys.insert().values(id=key, connection_id="connection", label=key, position=position,
+                                           enabled=True, spent_nano_usd=17, held_nano_usd=3, offers=offers))
+
+    command.upgrade(cfg, "head")
+    offers = Table("shared_key_model_offers", metadata, autoload_with=engine)
+    with engine.begin() as db:
+        rows = {row.key_id: row for row in db.execute(select(offers))}
+        assert {key: row.enabled for key, row in rows.items()} == {
+            "enabled-a": True, "enabled-b": True, "disabled": False,
+        }
+        assert len({row.id for row in rows.values()}) == 3
+        assert all(row.tariff == price for row in rows.values())
+        assert all(tuple(row) == (17, 3) for row in db.execute(select(keys.c.spent_nano_usd, keys.c.held_nano_usd)))
+        db.execute(offers.update().where(offers.c.key_id == "enabled-a").values(tariff={**price, "output_rate": 40}))
+        assert db.scalar(select(offers.c.tariff).where(offers.c.key_id == "enabled-b")) == price
+        assert db.scalar(select(models.c.tariff).where(models.c.id == "old-model")) == price
+    engine.dispose()
 
 
 def test_source_file_lifecycle_schema_and_backfill_at_head(tmp_path, monkeypatch):

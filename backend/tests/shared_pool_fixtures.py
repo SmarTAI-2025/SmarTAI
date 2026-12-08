@@ -3,9 +3,10 @@ from uuid import uuid4
 
 from backend.config import settings
 from backend.db.session import session_scope
-from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyPool, SharedModel
+from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyModelOffer, SharedKeyPool
 from backend.llm.registry import ExpertRegistry
 from backend.security import encrypt_secret
+from backend.services.shared_connections import public_model_id
 from backend.services.shared_keys import POOL_ID, select_route
 
 
@@ -25,10 +26,11 @@ def seed_model(monkeypatch, *, model="fixture", public="Published model", price=
             wire_protocol="openai_chat_completions")
         s.add(connection)
         s.flush()
-        s.add(SharedModel(id=identity, model=model, public_name=public, connection_id=connection.id, tariff=price))
         encrypted = encrypt_secret(secret, master_key=settings.provider_encryption_key, associated_data=f"shared-key/{key_id}")
-        s.add(SharedKey(id=key_id, position=0, label="fixture", connection_id=connection.id, offers={identity: True},
+        s.add(SharedKey(id=key_id, position=0, label="fixture", connection_id=connection.id,
                         ciphertext=encrypted.ciphertext, nonce=encrypted.nonce, limit_cents=limit))
+        s.flush()
+        s.add(SharedKeyModelOffer(id=identity, key_id=key_id, model=model, public_name=public, tariff=price, enabled=True))
     registry = ExpertRegistry(shared_owner_id="teacher")
-    config = registry.get(identity).config
+    config = registry.get(public_model_id(public)).config
     return config, select_route(config=config)

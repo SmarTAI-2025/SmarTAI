@@ -1,4 +1,4 @@
-import { enabledStageProviders } from "@/lib/modelPresentation";
+import { enabledStageProviders, modelChoices } from "@/lib/modelPresentation";
 import { canSaveSourceToLibrary, IMAGE_SOURCE_EXTENSIONS, librarySourceFormatHint, MAX_SOURCE_UPLOAD_BYTES, sourceUploadExtensions, sourceUploadFormatHint, sourceUploadValidationError } from "@/lib/sourceUploadPolicy";
 import { ManualReviewButton } from "@/components/tasks/ManualReviewButton";
 import { DemoSourceUpload } from "@/components/tasks/DemoSourceUpload";
@@ -117,6 +117,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   const activeSources = sources.filter((source) => source.role === activeRole);
   const configuredSources = sources.filter(sourceHasValue);
   const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");
+  const enabledModelCount = modelChoices(enabledExperts).length;
   const [applyingModel, setApplyingModel] = useState(false);
   const isBusy = applyingModel || preflight.isPending || startPreparation.isPending;
   const hasExistingProblems = Boolean(taskQuery.data?.problem_file_name || taskQuery.data?.problem_count);
@@ -517,13 +518,13 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
           <div className="min-w-0">
             <p className="text-sm font-semibold text-foreground">{tx(locale, "一次识别并准备全部题目资料", "Prepare all question materials in one step")}</p>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              {enabledExperts.length
+              {enabledModelCount
                 ? tx(
                   locale,
-                  `已启用 ${enabledExperts.length} 个模型；未上传的标答和评分标准会由 AI 生成。`,
-                  enabledExperts.length === 1
+                  `已启用 ${enabledModelCount} 个模型；未上传的标答和评分标准会由 AI 生成。`,
+                  enabledModelCount === 1
                     ? "1 model is enabled. Missing reference answers and rubrics will be generated."
-                    : `${enabledExperts.length} models are enabled. Missing reference answers and rubrics will be generated.`,
+                    : `${enabledModelCount} models are enabled. Missing reference answers and rubrics will be generated.`,
                 )
                 : tx(locale, "尚未启用模型；点击主按钮可查看原因并前往 BYOK。", "No model is enabled. Use the main button to open BYOK guidance.")}
             </p>

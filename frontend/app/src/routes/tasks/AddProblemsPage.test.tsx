@@ -114,7 +114,7 @@ async function uploadProblemFile(user: ReturnType<typeof userEvent.setup>) {
     type: "application/pdf",
   });
   await user.upload(screen.getByLabelText("选择文件"), file);
-  if (providerState.enabled) await waitFor(() => expect(screen.getByLabelText("题目准备模型")).toHaveValue("mock:test"));
+  if (providerState.enabled) await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("mock:test"));
 }
 
 beforeEach(() => { vi.spyOn(window, "alert").mockImplementation(() => {}); });
@@ -486,7 +486,7 @@ describe("page draft navigation", () => {
   });
 });
 
-async function saveDraft() { if (providerState.enabled) await waitFor(() => expect(screen.getByLabelText("题目准备模型")).toHaveValue("mock:test")); await waitFor(() => expect(screen.getByRole("button", { name: "暂存" })).toBeEnabled()); fireEvent.click(screen.getByRole("button", { name: "暂存" })); await waitFor(() => expect(screen.getByText(/已暂存 ·/)).toBeInTheDocument()); }
+async function saveDraft() { if (providerState.enabled) await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("mock:test")); await waitFor(() => expect(screen.getByRole("button", { name: "暂存" })).toBeEnabled()); fireEvent.click(screen.getByRole("button", { name: "暂存" })); await waitFor(() => expect(screen.getByText(/已暂存 ·/)).toBeInTheDocument()); }
 
 
 describe("image failure recovery uses explicit drafts", () => {
@@ -505,7 +505,7 @@ describe("image failure recovery uses explicit drafts", () => {
     expect(preflightMutateAsync).toHaveBeenCalledTimes(1);
     rememberImageReturn("draft-teacher", "/tasks/task-1/upload/problems", "new:model");
     await act(async () => { await router.navigate("/tasks/task-1/upload/problems", { state: { imageRecoveryModel: "new:model" } }); });
-    await waitFor(() => expect(screen.getByLabelText("题目准备模型")).toHaveValue("new:model"));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("new:model"));
     expect(screen.getAllByText("questions.pdf").length).toBeGreaterThan(0);
     expect(screen.getByLabelText("页码（选填）")).toHaveValue("3-5");
     expect(screen.getByLabelText("补充说明（选填）")).toHaveValue("保留这段说明");
@@ -550,7 +550,7 @@ it("browser back keeps the latest explicit choice over old history state and sav
   await screen.findByText("BYOK configuration");
   rememberImageReturn("draft-teacher", "/tasks/task-1/upload/problems", "new:model");
   await act(async () => { await router.navigate(-1); });
-  await waitFor(() => expect(screen.getByLabelText("题目准备模型")).toHaveValue("new:model"));
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("new:model"));
   expect(screen.getAllByText("questions.pdf").length).toBeGreaterThan(0);
   expect(preflightMutateAsync).toHaveBeenCalledTimes(1);
 });
@@ -563,7 +563,7 @@ it("restores formally submitted files, scope, hints and policy without an explic
   ] };
   const router = renderPage();
   await screen.findAllByText("saved.pdf");
-  await waitFor(() => expect(screen.getByLabelText("题目准备模型")).toHaveValue("mock:test"));
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("mock:test"));
   expect(screen.getByLabelText("页码（选填）")).toHaveValue("3, 4, 5");
   expect(screen.getByLabelText("目标题号（选填）")).toHaveValue("1.1.5");
   expect(screen.getByLabelText("补充说明（选填）")).toHaveValue("保留图表");
@@ -587,7 +587,7 @@ it("explains a filename-only source after switching from the library and accepts
   ] };
   const user = userEvent.setup();
   renderPage();
-  await waitFor(() => expect(screen.getByLabelText("题目准备模型")).toHaveValue("mock:test"));
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("mock:test"));
   await user.click(screen.getByRole("button", { name: "上传新文件" }));
   const start = screen.getByRole("button", { name: /^(直接)?开始准备题目$/ });
   expect(start).toBeDisabled();

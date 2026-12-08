@@ -63,6 +63,12 @@ export function modelSecondaryLabel(expert: ModelPresentationSource): string {
   return endpoint ? `${identity} · ${endpoint}` : identity;
 }
 
+export function modelChoices<T extends { provider_id: string; shared_model_group_id?: string | null }>(
+  models: readonly T[],
+): T[] {
+  return models.filter(model => !model.shared_model_group_id || model.provider_id === model.shared_model_group_id);
+}
+
 // Model availability comes from the user's registry. Only recognition stages can use dedicated OCR.
 export function enabledStageProviders<T extends { enabled: boolean; provider_kind?: string }>(
   providers: readonly T[] | undefined, stage: "recognition" | "llm",

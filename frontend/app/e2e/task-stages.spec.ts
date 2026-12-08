@@ -41,6 +41,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
       } });
       if (path === "/auth/me") return json({ id: "stage-teacher", username: "Test teacher", role: "teacher", is_active: true, auth_scope: "user" });
       if (path === "/auth/activity") return json({ token: "synthetic-teacher-token" });
+      if (path === "/experts/connections") return json([]);
       if (path.startsWith("/experts")) return json([expert]);
       if (path === "/tags/") return json([]);
       if (path === "/course-materials/") return json({ items: [] });

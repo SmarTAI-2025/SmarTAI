@@ -3,7 +3,11 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { APIError } from "@/api/client";
 import { ProblemRecognitionProgressPage } from "./ProblemRecognitionProgressPage";
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 
 vi.mock("@/api/hooks/experts", () => ({ useProviderCatalog: () => ({ data: [] }) }));
 
@@ -182,7 +186,7 @@ describe("ProblemRecognitionProgressPage recovery", () => {
       <Route path="/tasks/:taskId/questions" element={<div>Persisted question matrix</div>} />
     </Routes></MemoryRouter>);
     expect(screen.getByRole("heading", { name: "此旧整理任务已停用" })).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "题目准备模型" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "配置名称" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "重试失败项" })).not.toBeInTheDocument();
     expect(manualMutateAsync).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "人工继续处理" })).not.toBeInTheDocument();
@@ -219,7 +223,7 @@ describe("ProblemRecognitionProgressPage recovery", () => {
       </MemoryRouter>,
     );
 
-    const select = screen.getByRole("combobox", { name: "题目准备模型" });
+    const select = screen.getByRole("combobox", { name: "配置名称" });
     expect(select).toHaveValue("provider-old");
     expect(select).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "重试失败项" }));
@@ -252,7 +256,8 @@ describe("ProblemRecognitionProgressPage recovery", () => {
     render(<MemoryRouter initialEntries={["/tasks/question-task/problems/progress"]}><Routes><Route path="/tasks/:taskId/problems/progress" element={<ProblemRecognitionProgressPage />} /></Routes></MemoryRouter>);
     expect(screen.getByRole("link", { name: "返回修改配置" })).toHaveAttribute("href", "/tasks/question-task/upload/problems");
     const retry = screen.getByRole("button", { name: "重试失败项" });
-    fireEvent.change(screen.getByRole("combobox", { name: "题目准备模型" }), { target: { value: "provider-new" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "配置名称" }), { target: { value: "provider-new" } });
+    await waitFor(() => expect(retry).toBeEnabled());
     expect(retryMutateAsync).not.toHaveBeenCalled();
     fireEvent.click(retry); fireEvent.click(retry);
     await waitFor(() => expect(retryMutateAsync).toHaveBeenCalledTimes(1));

@@ -6,7 +6,11 @@ import { KnowledgeIngestionStatus } from "./KnowledgeIngestionStatus";
 const api = vi.hoisted(() => ({ getJSON: vi.fn(), postJSON: vi.fn(), postMultipart: vi.fn() }));
 const models = vi.hoisted(() => ({ listStageProviders: vi.fn() }));
 vi.mock("@/api/experts", () => models);
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 vi.mock("@/api/client", async (importOriginal) => ({ ...await importOriginal<typeof import("@/api/client")>(), ...api }));
 beforeEach(() => { api.getJSON.mockReset(); api.postJSON.mockReset(); api.postMultipart.mockReset(); models.listStageProviders.mockReset().mockResolvedValue([]); });
 
@@ -76,7 +80,7 @@ it.each([true, false])("only lists gaps in a long book and sends the selected re
   render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh={zh} />);
   expect(models.listStageProviders).not.toHaveBeenCalled();
   await userEvent.click(screen.getByText(zh ? "部分可检索 · 100/100" : "Partial coverage · 100/100"));
-  const select = await screen.findByRole("combobox", { name: /重试模型|Retry model/ });
+  const select = await screen.findByRole("combobox", { name: zh ? "配置名称" : "Preset name" });
   await screen.findByRole("option", { name: /glm-test/ });
   expect(screen.queryByRole("option", { name: /disabled-model/ })).not.toBeInTheDocument();
   expect(screen.queryByText(/^1:|^2:|^3:/)).not.toBeInTheDocument();

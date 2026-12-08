@@ -5,7 +5,11 @@ import { APIError } from "@/api/client";
 import { GradingProgressPage } from "./GradingProgressPage";
 
 let taskStatus = "grading";
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 
 vi.mock("@/api/tasks", async importOriginal => ({ ...await importOriginal<typeof import("@/api/tasks")>(), continueTaskRun: vi.fn() }));
 const { continueTaskRun } = await import("@/api/tasks");
@@ -267,7 +271,8 @@ describe("GradingProgressPage completion routing", () => {
       progress: null, percent: 0,
     } as unknown as ReturnType<typeof useTaskProgress>);
     renderProgress();
-    expect(screen.getByRole("combobox", { name: "Grading retry model" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Grading retry model" })).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Preset name" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Retry failed items" })).toBeEnabled();
   });
 

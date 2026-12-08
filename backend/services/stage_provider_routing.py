@@ -112,6 +112,8 @@ def stage_provider_configuration_fingerprint(
                 ).hexdigest(),
                 "scope": "llm",
             }
+            if config.shared_model_id and config.shared_model_id.startswith("sg_"):
+                row = {"route_id": route.route_id, "public_name": config.display_name, "scope": "shared"}
             if config.byok_connection_id is not None:
                 row.update(connection_id=config.byok_connection_id, reasoning_effort=config.reasoning_effort)
         else:
@@ -263,7 +265,7 @@ def resolve_stage_provider_route(
     }
     getter = getattr(registry, "get", None)
     provider = getter(route_id) if callable(getter) else None
-    if route_id not in enabled_ids or provider is None:
+    if provider is None or (route_id not in enabled_ids and not getattr(provider, "is_shared_pool", False)):
         raise ValidationError(
             "The selected recognition provider is not enabled.",
             code="recognition_provider_not_enabled",

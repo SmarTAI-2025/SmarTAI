@@ -6,7 +6,11 @@ import { APIError } from "@/api/client";
 import { KnowledgeSection } from "./GradingSetupPage";
 
 const attachMaterial = vi.fn();
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 vi.mock("@/api/hooks/experts", () => ({ useStageProviders: () => ({ data: [] }) }));
 vi.mock("@/i18n/I18nProvider", () => ({ useI18n: () => ({ locale: "zh-CN", t: (key: string) => key }) }));
 
