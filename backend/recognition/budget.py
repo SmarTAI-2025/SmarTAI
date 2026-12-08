@@ -162,8 +162,12 @@ class RecognitionBudget:
         *,
         clock: Callable[[], float] = time.monotonic,
         elapsed_seconds: float = 0,
+        output_budget: int | None = None,
     ):
         self._source, self._policy, self._capabilities = _copy_context(source, policy, capabilities)
+        # New teacher operations pin a page-scaled allowance alongside the
+        # durable policy. Older operations keep their original aggregate cap.
+        self._output_budget = output_budget if output_budget is not None else policy.max_output_tokens
         self._bounded_output = bool(self._capabilities and self._capabilities.bounded_output_tokens)
         self._clock = clock
         self._lock = threading.Lock()
@@ -252,7 +256,7 @@ class RecognitionBudget:
         with self._lock:
             if not self._bounded_output:
                 return requested
-            remaining = self._policy.max_output_tokens - self._charged_output()
+            remaining = self._output_budget - self._charged_output()
             if self._output_overrun or remaining <= 0:
                 raise RecognitionError("recognition_budget_exhausted")
             return min(requested, remaining)
@@ -336,7 +340,7 @@ class RecognitionBudget:
             raise RecognitionError("recognition_input_unsupported")
         counts = self._logical_counts()
         if self._bounded_output and (
-            self._output_overrun or self._charged_output() + max_output_tokens > self._policy.max_output_tokens
+            self._output_overrun or self._charged_output() + max_output_tokens > self._output_budget
         ):
             raise RecognitionError("recognition_budget_exhausted")
         if kind == "locator":

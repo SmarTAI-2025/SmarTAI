@@ -153,6 +153,13 @@ def public_progress(progress, *, terminal=False):
     failure = progress.get("recognition_failure")
     if isinstance(failure, dict):
         result["recognition_failure"] = {key: [int(v) for v in rows(failure.get(key)) if number(v)] for key in ("failed_pages", "processed_pages")}
+        diagnostics = mapping(failure.get("page_diagnostics"))
+        pending = [r.get("page") for r in rows(diagnostics.get("page_errors"))
+                   if isinstance(r, dict) and r.get("error_code") == "teacher_page_recovery_budget_exhausted"]
+        pending.extend(rows(failure.get("recovery_budget_pages")))
+        unfunded = sorted({n for n in pending if type(n) is int and n in result["recognition_failure"]["failed_pages"]})
+        if unfunded:
+            result["recognition_failure"]["recovery_budget_pages"] = unfunded
     return result
 
 

@@ -236,3 +236,12 @@ async def test_code_fidelity_prompt_only_for_submissions_with_programming_questi
         prompt = provider.ainvoke_vision.await_args.args[0]
         assert (marker in prompt) is expected
     assert programming.capabilities.fingerprint != ordinary.capabilities.fingerprint
+
+
+def test_page_output_ceiling_uses_exact_upstream_model_profile():
+    from backend.skills.recognition_reader import _model_output_ceiling
+    def limit(family, model):
+        return _model_output_ceiling(SimpleNamespace(config=SimpleNamespace(provider_type=family, model=model)))
+    assert limit("openai", "gpt-4-turbo") == 4096
+    assert limit("openai", "custom-alias") == 32768
+    assert limit("zhipu", "gpt-4-turbo") == 32768

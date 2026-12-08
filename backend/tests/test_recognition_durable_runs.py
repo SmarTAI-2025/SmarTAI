@@ -591,3 +591,171 @@ async def test_source_read_after_an_unconfirmed_recheck(tmp_path, purpose, prima
         assert retry.status == 'already_done' and retry.current_usage.total_calls == 0
         assert retry.assembly.document == result.assembly.document
     assert len(engine.reads) == len(engine.repairs) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort, clipped, expected_recovered", [
+    ("high", set(), set()),
+    ("high", {1, 2, 3, 5}, {1, 2, 3, 5}),
+    ("max", {1, 2, 5}, {1, 2, 5}),
+])
+async def test_teacher_multi_page_first_reads_and_independent_recovery(tmp_path, effort, clipped, expected_recovered):
+    from types import SimpleNamespace
+    from backend.tests.test_recognition_response_deadlines import new_runner
+    from backend.services.question_source_batches import read_with_truncation_recovery
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=5)
+    req = req.model_copy(update={"policy": req.policy.model_copy(update={"max_patches": 0})})
+    engine.provider = SimpleNamespace(config=SimpleNamespace(reasoning_effort=effort))
+    first = 16384 if effort == "max" else 8192
+    calls = []
+
+    async def respond(scope, unit):
+        calls.append((unit.page_number, unit.max_output_tokens))
+        bad = unit.page_number in clipped and unit.max_output_tokens == first
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=20,
+            output_tokens=first if bad else 4010, status="empty" if bad else "ok",
+            text="" if bad else f"Q{unit.page_number}. Verified text", finish_reason="length" if bad else "stop")
+
+    engine.response = respond
+    opts = dict(engine=engine, authorized_owner_id=req.source.owner_id, prompt_version="faithful-reader-v1")
+    result = await read_with_truncation_recovery(service, req, data, **opts)
+    assert result.status == "completed", (result.safe_error_code, calls)
+    assert calls == [(n, first) for n in range(1, 6)] + [(n, first * 2) for n in sorted(expected_recovered)]
+    assert result.assembly.document.coverage.processed_pages == [1, 2, 3, 4, 5]
+    assert result.operation_usage.output_tokens == len(clipped) * first + 5 * 4010
+    replay = await read_with_truncation_recovery(service, req, data, **opts)
+    assert replay.current_usage.total_calls == 0 and replay.operation_id == result.operation_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("again_clipped", [False, True])
+@pytest.mark.parametrize("policy_limit", [{"max_calls": 4}, {"max_output_tokens": 32760}])
+async def test_teacher_partial_recovery_retains_page_evidence_and_reason(tmp_path, again_clipped, policy_limit):
+    from backend.services.question_source_batches import read_with_truncation_recovery, teacher_output_diagnostics
+    from backend.tests.test_recognition_response_deadlines import new_runner
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=3)
+    # Only one larger read fits the remaining call or token allowance.
+    req = req.model_copy(update={"policy": req.policy.model_copy(update={**policy_limit, "max_patches": 0})})
+    calls = []
+
+    async def respond(scope, unit):
+        calls.append((unit.page_number, unit.max_output_tokens))
+        bad = unit.page_number < 3 and (unit.max_output_tokens == 8192 or again_clipped)
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=5,
+            output_tokens=unit.max_output_tokens - 10 if bad else 9, status="empty" if bad else "ok",
+            text="" if bad else f"Q{unit.page_number}. Read completely", finish_reason="length" if bad else "stop")
+
+    engine.response = respond
+    opts = dict(engine=engine, authorized_owner_id=req.source.owner_id, prompt_version="faithful-reader-v1")
+    for attempt in range(2):
+        result = await read_with_truncation_recovery(service, req, data, **opts)
+        assert calls == [(1, 8192), (2, 8192), (3, 8192), (1, 16384)]
+        assert result.assembly.document.coverage.processed_pages == ([3] if again_clipped else [1, 3])
+        code, errors = teacher_output_diagnostics(result)
+        assert code == "teacher_page_output_truncated"
+        assert {e["page"]: e["error_code"] for e in errors} == {
+            **({1: "teacher_page_output_truncated"} if again_clipped else {}), 2: "teacher_page_recovery_budget_exhausted"}
+        from backend.progress.recognition_activity import public_progress
+        projected = public_progress({"recognition_failure": {"failed_pages": result.assembly.document.coverage.failed_pages,
+                                                             "page_diagnostics": {"page_errors": errors}}})
+        assert public_progress(projected)["recognition_failure"]["recovery_budget_pages"] == [2]
+        assert result.current_usage.total_calls == (4 if attempt == 0 else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_clipped", [False, True])
+async def test_legacy_batch_with_reduced_last_page_cap_recovers_without_rereading_siblings(tmp_path, last_clipped):
+    from backend.recognition.cache_identity import final_cache_identity
+    from backend.services.question_source_batches import read_with_truncation_recovery
+    from backend.tests.test_recognition_response_deadlines import new_runner
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=5)
+    req = req.model_copy(update={"policy": req.policy.model_copy(update={"max_patches": 0})})
+    opts = dict(engine=engine, authorized_owner_id=req.source.owner_id, prompt_version="faithful-reader-v1")
+    identity = final_cache_identity(req, capabilities=engine.capabilities, prompt_version=opts["prompt_version"],
+                                    workflow_version=2)
+    service.repository.create_operation(assignment_id=req.source.business_id, owner_id=req.source.owner_id,
+        operation_type=OPERATION_TYPE, input_hash=identity.key, retry_existing=False,
+        payload={"identity_key": identity.key, "full_page_read_limit": 8192,
+                 "binding": {"link": "assignment", "business_id": req.source.business_id}})
+    calls = []
+
+    async def respond(scope, unit):
+        calls.append((unit.page_number, unit.max_output_tokens))
+        clipped = (unit.page_number, unit.max_output_tokens) == (1, 8192) or (
+            last_clipped and (unit.page_number, unit.max_output_tokens) == (5, 3576))
+        output = unit.max_output_tokens if clipped else min(7000, unit.max_output_tokens)
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=5,
+            output_tokens=output, status="empty" if clipped else "ok", text="" if clipped else f"Q{unit.page_number}. Text",
+            finish_reason="length" if clipped else "stop")
+
+    engine.response = respond
+    before = await service.run(req, data, **opts)
+    assert before.operation_usage.output_tokens == 32768
+    assert calls[-1] == (5, 3576)
+    result = await read_with_truncation_recovery(service, req, data, **opts)
+    assert calls[5:] == [(1, 16384)] + ([(5, 8192)] if last_clipped else [])
+    assert result.assembly.document.coverage.processed_pages == [1, 2, 3, 4, 5]
+    assert result.current_usage.total_calls == 1 + int(last_clipped)
+
+
+@pytest.mark.asyncio
+async def test_confirmed_truncation_at_model_ceiling_has_no_second_charge(tmp_path):
+    from backend.services.question_source_batches import read_with_truncation_recovery, teacher_output_diagnostics
+    from backend.tests.test_recognition_response_deadlines import new_runner
+    service, req, data, engine = new_runner(tmp_path)
+    engine.page_output_ceiling = 4096
+
+    async def respond(scope, unit):
+        assert unit.max_output_tokens == 4096
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", status="empty", input_tokens=25,
+                                      output_tokens=4096, finish_reason="length")
+
+    engine.response = respond
+    result = await read_with_truncation_recovery(service, req, data, engine=engine,
+                authorized_owner_id=req.source.owner_id, prompt_version="faithful-reader-v1")
+    assert result.status == "needs_review" and teacher_output_diagnostics(result)[0] == "teacher_page_output_truncated"
+    assert engine.sends == [("recognize", 1)]
+
+
+@pytest.mark.asyncio
+async def test_teacher_truncation_followed_by_uncertain_send_stops_recovery(tmp_path):
+    from backend.services.question_source_batches import read_with_truncation_recovery
+    from backend.tests.test_recognition_response_deadlines import new_runner
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=2)
+
+    async def respond(scope, unit):
+        if unit.page_number == 2:
+            raise RecognitionError("provider_submit_uncertain", submission_may_exist=True)
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", status="empty",
+                                      input_tokens=15, output_tokens=unit.max_output_tokens, finish_reason="length")
+
+    engine.response = respond
+    opts = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id)
+    for _ in range(2):
+        result = await read_with_truncation_recovery(service, req, data, **opts)
+        assert result.safe_error_code == "provider_submit_uncertain"
+        assert engine.sends == [("recognize", 1), ("recognize", 2)]
+
+
+@pytest.mark.asyncio
+async def test_teacher_recovers_settled_truncation_alongside_a_refused_page(tmp_path):
+    from backend.services.question_source_batches import read_with_truncation_recovery
+    from backend.tests.test_recognition_response_deadlines import new_runner
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=2)
+    async def respond(scope, unit):
+        refusal = unit.page_number == 2
+        clipped = not refusal and unit.max_output_tokens == 8192
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=15,
+            status="empty" if clipped or refusal else "ok", text="" if clipped or refusal else "Q1. Complete",
+            output_tokens=8192 if clipped else 25, finish_reason="refused" if refusal else "length" if clipped else "stop")
+    engine.response = respond
+    result = await read_with_truncation_recovery(service, req, data, engine=engine,
+                  authorized_owner_id=req.source.owner_id, prompt_version="faithful-reader-v1")
+    assert engine.sends == [("recognize", 1), ("recognize", 2), ("recognize", 1)]
+    assert result.assembly.document.coverage.processed_pages == [1]
+    assert result.assembly.document.coverage.failed_pages == [2]
+    assert result.safe_error_code == "provider_content_blocked"
+    assert result.deferred_page_errors == ((2, "provider_content_blocked"),)

@@ -70,7 +70,9 @@ async def read_with_truncation_recovery(service, request, content, *, reserve_re
 
 async def _read_with_truncation_recovery(service, request, content, *, reserve_recovery=None, **options):
     """Recover a confirmed truncated teacher material read once, preserving the original usage and evidence."""
-    from backend.services.recognition_runs import TEACHER_OCR_PURPOSES, TRUNCATED_READ_RETRY, truncated_visual_read_limits
+    from backend.services.recognition_runs import (
+        TEACHER_OCR_PURPOSES, TRUNCATED_READ_RETRY, teacher_page_error, teacher_recovery_limits, _larger_visual_read,
+    )
 
     run = await service.run(request, content, reuse_retained_source=True, **options)
     if getattr(run, "retained_source_after_optional_read", False):
@@ -79,42 +81,35 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
     fresh_retry = bool(options.get("fresh_failed_retry") and options.get("retry_key"))
     if (request.purpose not in TEACHER_OCR_PURPOSES or (options.get("retry_key") and not fresh_retry)
             or not request.policy.enable_repair
-            or run.status != "needs_review" or run.safe_error_code or not run.assembly
+            or run.status != "needs_review" or not run.assembly
+            or run.safe_error_code not in {None, "provider_content_blocked", "provider_recitation_blocked"}
             or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
         return run
 
     document = run.assembly.document
     if document is None or not document.coverage.failed_pages:
         return run
-    usage = run.operation_usage
-    if usage.output_tokens is None:
-        return run
-    remaining = max(0, request.policy.max_output_tokens - usage.output_tokens)
-    limits = truncated_visual_read_limits(run.assembly, remaining_output=remaining)
+    limits = teacher_recovery_limits(run, request, options.get("engine"))
     keys = limits.keys()
     batch = run.assembly.raw.read_batch
-    if not keys or not batch:
+    if not batch or not run.operation_usage.usage_complete or any(unit.submission_may_exist for unit in batch.units):
         return run
-    # A refusal, uncertain dispatch or missing source is a different failure.
-    # Keep its existing recovery contract rather than submitting it again.
-    failed_pages = set(document.coverage.failed_pages)
-    explained = set()
+    if keys and request.policy.timeout_mode != "response_only" and reserve_recovery:
+        if not await reserve_recovery("empty_recovery", len(keys)):
+            keys = ()
+    ceiling = getattr(options.get("engine"), "page_output_ceiling", 32768)
+    deferred = {}
     for unit, record in zip(batch.units, batch.provenance, strict=True):
-        if not failed_pages.intersection(unit.page_numbers):
-            continue
         if record.identity.key in keys:
-            explained.update(unit.page_numbers)
-        elif (
-            unit.submission_may_exist or unit.candidate.status != "ok" or unit.candidate.finish_reason != "stop"
-        ):
-            return run
-    if not failed_pages.issubset(explained):
-        return run
-    if (len(keys) > request.policy.max_empty_recoveries - usage.empty_recovery_calls
-            or len(keys) + usage.total_calls > request.policy.max_calls):
-        return run
-    if reserve_recovery and not await reserve_recovery("empty_recovery", len(keys)):
-        return run
+            continue
+        reason = teacher_page_error(unit)
+        if record.artifact_id and _larger_visual_read(unit, ceiling):
+            reason = "teacher_page_recovery_budget_exhausted"
+        if reason:
+            deferred.update((page, reason) for page in unit.page_numbers if page in document.coverage.failed_pages)
+    if not keys:
+        unfunded = tuple((page, code) for page, code in deferred.items() if code == "teacher_page_recovery_budget_exhausted")
+        return replace(run, deferred_page_errors=unfunded) if unfunded else run
 
     async def skip_additional_patches(_kind):
         # This automatic retry is already the repair. Reuse good evidence and
@@ -126,9 +121,27 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
         "repair_admission": skip_additional_patches,
         **({"recover_retry_truncation": True} if fresh_retry else {}),
     })
-    return replace(retried, current_usage=RecognitionUsageV1(**_usage([run, retried], "current_usage")),
+    prior_code = run.safe_error_code if run.safe_error_code in deferred.values() else None
+    return replace(retried, deferred_page_errors=tuple(deferred.items()), safe_error_code=retried.safe_error_code or prior_code,
+                   current_usage=RecognitionUsageV1(**_usage([run, retried], "current_usage")),
                    operation_usage=RecognitionUsageV1(**_usage([run, retried], "operation_usage")),
                    artifact_ids=tuple(dict.fromkeys((*run.artifact_ids, *retried.artifact_ids))))
+
+
+def teacher_output_diagnostics(run):
+    """Keep the cause of an unfunded read even when a sibling was recovered."""
+    coverage = run.assembly.document.coverage
+    failed = set(coverage.failed_pages)
+    batch = getattr(getattr(run.assembly, "raw", None), "read_batch", None)
+    reasons = {page: "teacher_page_output_truncated" for unit in getattr(batch, "units", ())
+               if not getattr(unit, "submission_may_exist", False) and getattr(unit.candidate, "finish_reason", None) == "length"
+               for page in unit.page_numbers if page in failed}
+    reasons.update((page, cause) for page, cause in getattr(run, "deferred_page_errors", ()) if page in failed)
+    only_clipped = (failed and reasons.keys() == failed and not coverage.unprocessed_pages and not run.safe_error_code
+                    and all(cause in {"teacher_page_output_truncated", "teacher_page_recovery_budget_exhausted"}
+                            for cause in reasons.values()))
+    return ("teacher_page_output_truncated" if only_clipped else None,
+            [dict(page=page, error_code=reason, status_code=None) for page, reason in sorted(reasons.items())])
 
 
 def _truncated_submission_page(run, request):
@@ -240,6 +253,10 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             await on_pages(ready)
         failed_pages.update(document.coverage.failed_pages)
         code = image_quality_failure(run.safe_error_code or "question_source_incomplete", document)
+        if scoped.purpose != "submissions":
+            output_code, details = teacher_output_diagnostics(run)
+            code = output_code or code
+            page_errors.extend(details)
         if _truncated_submission_page(run, scoped):
             code = "submission_page_output_truncated"
         if run.safe_error_code or document.coverage.failed_pages:
@@ -340,6 +357,8 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     incomplete = bool(failed_pages or unprocessed_pages or failure_codes)
     error_code = ("provider_submit_uncertain" if "provider_submit_uncertain" in failure_codes
                   else failure_codes[0] if failure_codes else "question_source_incomplete") if incomplete else None
+    if error_code == "teacher_page_output_truncated" and (unprocessed_pages or len(set(failure_codes)) > 1):
+        error_code = "question_source_incomplete"
     diagnostics = dict(total_pages=total_pages, processed_pages=sorted(pages), failed_pages=sorted(failed_pages),
                        unprocessed_pages=sorted(unprocessed_pages), page_errors=page_errors)
     if not text.strip() or (incomplete and not (allow_partial or allow_native_partial)):
