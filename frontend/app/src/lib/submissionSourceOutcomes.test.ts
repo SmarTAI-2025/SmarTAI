@@ -62,6 +62,13 @@ describe("submission source reason copy", () => {
     expect(getSubmissionSourceReasonCopy({ ...item, page_diagnostics: { ...pages, failed_pages: [2] } }, locale).description).not.toContain("1.1.5");
   });
 
+  it.each(["zh-CN", "en-US"] as const)("uses the same teacher page truncation reason on the file and retry card in %s", locale => {
+    const code = "teacher_page_output_truncated";
+    const copy = getSubmissionSourceReasonCopy(source({ reason_code: code }), locale);
+    expect(copy.title).toBe(locale === "zh-CN" ? "资料识别输出达到上限" : "Source transcription reached its output limit");
+    expect(classifyRecoverableError(code, { locale })).toMatchObject({ ...copy, actionKind: "retry" });
+  });
+
   it.each([
     ["pdf_render_limit_exceeded", "PDF 页面转图超出限制", "PDF page rendering exceeded its limit"],
     ["pdf_structure_limit_exceeded", "PDF 页面结构无法完整读取", "The PDF page structure could not be read"],

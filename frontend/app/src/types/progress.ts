@@ -72,7 +72,7 @@ export interface JobProgress {
   error_detail?: string | null;
   provider_failures?: ProviderFailure[];
   model_waits?: Array<{ model: string; reason: "provider_rate_limited"; attempt: number; max_attempts: number; retry_at: number }>;
-  recognition_failure?: { failed_pages?: number[]; processed_pages?: number[] };
+  recognition_failure?: { failed_pages?: number[]; processed_pages?: number[]; recovery_budget_pages?: number[] };
   started_at?: number | null;
   workflow?: string | null;
   stage_sequence?: string[];

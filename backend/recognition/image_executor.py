@@ -93,6 +93,9 @@ async def read_image_plan(
                 )
                 if call_session is not None:
                     request = call_session.initial_request(request, policy=plan.policy, capabilities=plan.engine_capabilities, budget=budget)
+                    if request is None:
+                        failed.add(1)
+                        continue
                 if progress:
                     await progress.set_current_step("recognition_read", message="Reading source evidence")
                 outcome = await run_initial_read(

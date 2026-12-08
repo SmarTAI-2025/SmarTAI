@@ -1,4 +1,4 @@
-import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy } from "@/lib/submissionSourceOutcomes";
+import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy, truncatedTeacherPageCopy } from "@/lib/submissionSourceOutcomes";
 import { isTaskAwaitingGrading } from "@/lib/taskFlow";
 import { pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
 import { getAPIErrorCode, getAPIErrorDetail, normalizeAPIError } from "@/api/client";
@@ -968,6 +968,17 @@ export function classifyRecoverableError(
       description: tx(locale, "本次 PDF 本地读取未完成，不是模型服务报错。请稍后重试失败项；原文件和已保存结果会保留，无需重新打包。", "Local PDF reading did not complete. This is not a model-service error. Retry failed files later; originals and saved results are retained, with no need to repack."),
       actionLabel: tx(locale, "重试失败项", "Retry failed files"),
       actionKind: "retry", tone: "warning", technicalDetails,
+    };
+  }
+
+  if (code === "teacher_page_output_truncated") {
+    const pages = safeFailurePages(detail?.failed_pages);
+    const unfunded = safeFailurePages(detail?.recovery_budget_pages).filter(page => pages.includes(page));
+    const budgetHint = unfunded.length ? tx(locale, `本轮剩余的识别额度不足以重读第 ${unfunded.join("、")} 页。`, ` This run had insufficient allowance to reread pages ${unfunded.join(", ")}.`) : "";
+    const { title, description } = truncatedTeacherPageCopy(locale, pages);
+    return {
+      title, description: description + budgetHint,
+      actionLabel: tx(locale, "重试未完成项", "Retry incomplete items"), actionKind: "retry", tone: "warning", technicalDetails,
     };
   }
 

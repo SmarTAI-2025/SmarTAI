@@ -498,3 +498,50 @@ async def test_submission_image_retries_confirmed_truncation_with_longer_budget(
         assert read.recognition["coverage"]["processed_pages"] == [1]
         assert len(read.recognition["operation_ids"]) == 2
         assert read.recognition["usage"]["initial_calls"] == (2 if fresh else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("always_truncated", [False, True])
+async def test_teacher_targeted_pdf_read_preserves_page_diagnostics(tmp_path, monkeypatch, always_truncated):
+    from contextlib import asynccontextmanager
+    from backend.llm.request_timeouts import current_response_scope
+    from backend.recognition.models import RecognitionCandidateV1
+
+    agent, req, data, results = setup(tmp_path, pdf=True, pages=5)
+    calls = []
+
+    async def recognize(unit):
+        async def respond():
+            calls.append((unit.page_number, unit.max_output_tokens))
+            clipped = unit.page_number in {2, 5} and (always_truncated or unit.max_output_tokens == 8192)
+            return RecognitionCandidateV1(kind="vision", provider_route_id="selected",
+                status="empty" if clipped else "ok", text="" if clipped else f"Q{unit.page_number}. Complete",
+                input_tokens=25, output_tokens=unit.max_output_tokens if clipped else 7000,
+                finish_reason="length" if clipped else "stop")
+        return await current_response_scope().run_response(respond)
+
+    @asynccontextmanager
+    async def engine(**_):
+        yield agent.engine
+
+    agent.engine.recognize = recognize
+    monkeypatch.setattr(question_sources, "recognition_engine", engine)
+    monkeypatch.setattr(question_sources, "get_storage", lambda: results.store.storage)
+    args = dict(owner_id=req.source.owner_id, task_id=req.source.business_id, content=data, filename="exercises.pdf",
+                stored_file_id=req.source.stored_file_id, registry=None, options={"targets": ["1", "2", "3", "4", "5"],
+                "pages": [1, 2, 3, 4, 5]}, allow_partial=True, on_pages=AsyncMock(),
+                route=StageProviderRoute(route_id="selected", kind="llm", provider=None))
+    # This fixture has clean text. Force the visual planning decision, leaving
+    # the real target locator, source reader, checkpoint and assembly in use.
+    original = question_sources.RecognitionPolicyV1
+    monkeypatch.setattr(question_sources, "RecognitionPolicyV1", lambda **kw: original(force_visual=True, **kw))
+    result = await question_sources.read_question_source(**args)
+    assert calls == [(n, 8192) for n in range(1, 6)] + [(2, 16384), (5, 16384)]
+    assert result.recognition["coverage"]["failed_pages"] == ([2, 5] if always_truncated else [])
+    if always_truncated:
+        assert result.recognition["error_code"] == "teacher_page_output_truncated"
+        assert [e["page"] for e in result.recognition["page_diagnostics"]["page_errors"]
+                if e["error_code"] == "teacher_page_output_truncated"] == [2, 5]
+    else:
+        assert result.recognition["coverage"]["processed_pages"] == [1, 2, 3, 4, 5]
+        assert not question_sources.recognition_has_failure(result.recognition)

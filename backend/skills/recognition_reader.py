@@ -182,12 +182,30 @@ _BAIDU_IDENTITY = ("_api_key", "_secret_key", "_http_client", "_download_client"
                    "_request_timeout_seconds", "_overall_timeout_seconds", "_query_max_attempts")
 
 
+def _model_output_ceiling(provider):
+    # Use the exact upstream model's profile bundled with our pinned adapters.
+    # A compatible endpoint or an arbitrary model alias alone proves no limit.
+    config = getattr(provider, "config", None)
+    family = getattr(config, "provider_type", None)
+    if family == "openai":
+        from langchain_openai.data._profiles import _PROFILES
+    elif family == "anthropic":
+        from langchain_anthropic.data._profiles import _PROFILES
+    elif family == "gemini":
+        from langchain_google_genai.data._profiles import _PROFILES
+    else:
+        return 32768
+    limit = _PROFILES.get(getattr(config, "model", None), {}).get("max_output_tokens")
+    return min(limit, 32768) if type(limit) is int and limit > 0 else 32768
+
+
 class LLMRecognitionEngine:
     def __init__(self, provider: BaseProvider, *, route_id: str, fingerprint: str, max_locator_images: int = 1,
                  programming_questions: dict[str, str] | None = None):
         if not can_attempt_images(provider):
             raise RecognitionError("provider_vision_not_supported")
         self.provider = provider
+        self.page_output_ceiling = _model_output_ceiling(provider)
         self._provider_id = provider.provider_id
         self._identity = _private_identity(provider, _LLM_IDENTITY)
         self._programming_questions = json.dumps(programming_questions, sort_keys=True, ensure_ascii=False) if programming_questions else ""

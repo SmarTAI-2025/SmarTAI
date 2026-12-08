@@ -118,6 +118,17 @@ describe("ProblemRecognitionProgressPage generation failure", () => {
     expect(screen.getByRole("button", { name: "重试失败项" })).toBeDisabled();
   });
 
+  it("identifies the teacher pages whose transcription reached the output limit", () => {
+    failureCode = "teacher_page_output_truncated";
+    failedPages = [2, 5];
+    generationProgress = { recognition_failure: { failed_pages: failedPages, recovery_budget_pages: [5] } };
+    render(<MemoryRouter initialEntries={["/tasks/task-1/problems/progress"]}>
+      <Routes><Route path="/tasks/:taskId/problems/progress" element={<ProblemRecognitionProgressPage />} /></Routes>
+    </MemoryRouter>);
+    expect(screen.getByRole("heading", { name: "资料识别输出达到上限" })).toBeInTheDocument();
+    expect(screen.getByText(/第 2、5 页的识别结果不完整/)).toHaveTextContent("剩余的识别额度不足以重读第 5 页");
+  });
+
   it("offers a fresh retry or a corrected page range after a truncated page search", () => {
     failureCode = "scan_response_truncated";
     generationProgress = {};

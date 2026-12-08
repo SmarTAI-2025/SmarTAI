@@ -23,6 +23,9 @@ class RecognitionCallSessionV2:
             raise RecognitionError("recognition_source_mismatch")
         self.service, self._records, self._pending = service, [], None
         self.truncated_read_limits = dict(truncated_read_limits or {})
+        self.page_output_ceiling = getattr(service, "page_output_ceiling", 32768)
+        self.recovery_inputs = getattr(service, "recovery_inputs", {})
+        self.skipped_read_keys = getattr(service, "skipped_read_keys", ())
         self.full_page_output_tokens = full_page_output_tokens
 
     def initial_request(self, request, *, policy, capabilities, budget):
@@ -33,15 +36,27 @@ class RecognitionCallSessionV2:
         if (self.full_page_output_tokens is not None and request.purpose != "knowledge" and request.input_mode == "page_image"
                 and request.region.as_tuple() == (0, 0, 1, 1)):
             request = request.model_copy(update={"max_output_tokens": budget.output_limit(self.full_page_output_tokens)})
-        if not self.truncated_read_limits or request.max_output_tokens not in {4096, 8192}:
+        if request.max_output_tokens > self.page_output_ceiling:
+            request = request.model_copy(update={"max_output_tokens": self.page_output_ceiling})
+        if not self.truncated_read_limits:
             return request
         from backend.skills.recognition_reader import PROMPT_VERSION
+        from backend.recognition.runtime import region_budget_key
+        original = self.recovery_inputs.get(region_budget_key(request.page_number, request.region))
+        if self.recovery_inputs and original is None:
+            return None  # An unobserved region has no receipt authorizing a paid retry.
+        if original:
+            request = request.model_copy(update={"max_output_tokens": original[1]})
         identity = model_cache_identity(self.source, request, capabilities=capabilities, policy=policy,
                                         prompt_version=PROMPT_VERSION)
+        if original and original[0] != identity.key:
+            raise RecognitionError("recognition_plan_changed")
+        if identity.key in self.skipped_read_keys:
+            return None
         if identity.key not in self.truncated_read_limits:
             return request
         limit = self.truncated_read_limits[identity.key] or 2 * request.max_output_tokens
-        return request.model_copy(update={"max_output_tokens": budget.output_limit(limit)})
+        return request.model_copy(update={"max_output_tokens": budget.output_limit(min(limit, self.page_output_ceiling))})
 
     def records(self, kind):
         return [record.model_copy(deep=True) for record in self._records if record.kind == kind]

@@ -222,7 +222,7 @@ class RecognitionAgent:
                  progress: ProgressReporter | None = None, clock: Callable[[], float] = time.monotonic,
                  local_reader: RecognitionLocalEvidenceReader | None = None,
                  call_service=None, elapsed_seconds: float = 0, repair_admission=None,
-                 truncated_locator_key: str | None = None, truncated_read_limits=None, full_page_output_tokens=None):
+                 truncated_locator_key: str | None = None, truncated_read_limits=None, full_page_output_tokens=None, output_budget=None):
         self.engine, self.capacity, self.progress, self.clock = engine, capacity, progress, clock
         self.local_reader = local_reader
         self.call_service = call_service
@@ -230,6 +230,7 @@ class RecognitionAgent:
         self.repair_admission = repair_admission
         self.truncated_locator_key = truncated_locator_key
         self.truncated_read_limits = dict(truncated_read_limits or {})
+        self.output_budget = output_budget
         self.full_page_output_tokens = full_page_output_tokens
 
     async def read(self, request: RecognitionReadRequestV1, source_bytes: bytes, *, authorized_owner_id: str) -> RecognitionWorkflowReadV1:
@@ -256,7 +257,8 @@ class RecognitionAgent:
             self.progress = bounded_recognition_progress(self.progress)
         if request.scope == "targets":
             policy.max_detail_pages = min(policy.max_detail_pages, 2 * len(request.targets) + 4)
-        budget = RecognitionBudget(source, policy, capabilities, clock=self.clock, elapsed_seconds=self.elapsed_seconds)
+        budget = RecognitionBudget(source, policy, capabilities, clock=self.clock, elapsed_seconds=self.elapsed_seconds,
+                                   output_budget=self.output_budget)
         call_session = None
         if self.call_service is not None:
             from backend.services.recognition_session import RecognitionCallSessionV2

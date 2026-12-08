@@ -55,6 +55,7 @@ class RecognitionRunResultV1:
     safe_error_code: str | None = None
     retained_source_after_optional_read: bool = False
     restored_at: float | None = None  # Completion time of a historical result.
+    deferred_page_errors: tuple[tuple[int, str], ...] = ()
 
     def __post_init__(self):
         # Keep immutable assembly artifacts unchanged, including older ones.
@@ -118,34 +119,92 @@ def _retry_hash(key, retry_key):
     return hashlib.sha256(f"{key}:explicit-retry:{retry_key}".encode()).hexdigest()
 
 
-def _larger_visual_read(unit):
-    if (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
+def _teacher_output_budget(request, first_read):
+    # Ordinary product reads get room for the bounded plan and one larger
+    # reread per initial unit. Explicit tighter policies remain authoritative.
+    policy = request.policy
+    if (request.purpose not in TEACHER_OCR_PURPOSES or policy.timeout_mode != "response_only"
+            or policy.max_output_tokens != 32768):
+        return policy.max_output_tokens
+    pages = len(request.pages) if request.pages else policy.max_detail_pages
+    if request.source.content_type.startswith("image/"):
+        pages = 1
+    units = min(pages, policy.max_initial_calls, policy.max_calls)
+    return policy.max_output_tokens + units * (first_read + min(32768, 2 * first_read))
+
+
+def _confirmed_page_truncation(unit):
+    return (unit.input_mode == "page_image" and unit.output_mapping == "single_region"
             and not unit.submission_may_exist and unit.candidate.status in {"ok", "empty"}
-            and not unit.candidate.safe_error_code and unit.candidate.finish_reason == "length"
-            and unit.requested_output_tokens in {4096, 8192}):
-        return 2 * unit.requested_output_tokens
+            and not unit.candidate.safe_error_code and unit.candidate.finish_reason == "length")
+
+
+def teacher_page_error(unit):
+    candidate = unit.candidate
+    if unit.submission_may_exist:
+        return "provider_submit_uncertain"
+    if candidate.safe_error_code or candidate.status == "error":
+        return candidate.safe_error_code or "recognition_response_invalid"
+    if _confirmed_page_truncation(unit):
+        return "teacher_page_output_truncated"
+    if candidate.finish_reason == "refused" or "provider_refused" in candidate.warning_codes:
+        return "provider_content_blocked"
+    if candidate.status == "empty":
+        return "ocr_empty_result"
     return None
 
 
-def truncated_visual_read_limits(assembly, *, remaining_output=None):
+def _larger_visual_read(unit, ceiling=32768):
+    if _confirmed_page_truncation(unit) and unit.requested_output_tokens < ceiling:
+        return min(ceiling, max(8192, 2 * unit.requested_output_tokens))
+    return None
+
+
+def truncated_visual_read_limits(assembly, *, remaining_output=None, available_calls=None, ceiling=32768):
     batch = assembly.raw.read_batch if assembly is not None else None
     if batch is None:
         return {}
-    limits = {
-        record.identity.key: limit
-        for unit, record in zip(batch.units, batch.provenance, strict=True)
-        if record.artifact_id and (limit := _larger_visual_read(unit))
-    }
-    desired = sum(limits.values())
-    if remaining_output is None or desired <= remaining_output:
+    by_page = {}
+    limits = {}
+    for unit, record in zip(batch.units, batch.provenance, strict=True):
+        if available_calls is not None and unit.page_numbers[0] not in assembly.document.coverage.failed_pages:
+            continue
+        if assembly.raw.request.purpose not in TEACHER_OCR_PURPOSES and unit.requested_output_tokens not in {4096, 8192}:
+            continue
+        limit = _larger_visual_read(unit, ceiling)
+        if record.artifact_id and limit:
+            limits[record.identity.key] = limit
+            by_page.setdefault(unit.page_numbers[0], []).append((record.identity.key, unit.requested_output_tokens))
+    if remaining_output is None and available_calls is None:
         return limits
-    if len(limits) < 2:
+    remaining = remaining_output if remaining_output is not None else sum(limits.values())
+    slots = len(limits) if available_calls is None else available_calls
+    admitted = {}
+    for group in by_page.values():
+        if len(group) > slots:
+            continue
+        desired = sum(limits[key] for key, _ in group)
+        if len(group) == 1 and remaining < desired:
+            continue
+        fitted = {key: limits[key] * min(remaining, desired) // desired for key, _ in group}
+        if not all(fitted[key] > old for key, old in group):
+            continue
+        admitted.update(fitted)
+        remaining -= sum(fitted.values())
+        slots -= len(group)
+    return admitted
+
+
+def teacher_recovery_limits(run, request, engine):
+    usage = run.operation_usage
+    if not run.assembly or not run.assembly.document or not usage.usage_complete or usage.output_tokens is None:
         return {}
-    # A full page and its corroborating crop can both be truncated. Share
-    # the remaining output in their original proportions. Each new read
-    # must have more room than the one that stopped at its limit.
-    fitted = {key: limit * remaining_output // desired for key, limit in limits.items()}
-    return fitted if all(fitted[key] > limit // 2 for key, limit in limits.items()) else {}
+    budget = _teacher_output_budget(request, _full_page_read_limit(request, engine=engine))
+    slots = request.policy.max_calls - usage.total_calls
+    if request.policy.timeout_mode != "response_only":
+        slots = min(slots, request.policy.max_empty_recoveries - usage.empty_recovery_calls)
+    return truncated_visual_read_limits(run.assembly, remaining_output=max(0, budget - usage.output_tokens),
+                                        available_calls=slots, ceiling=getattr(engine, "page_output_ceiling", 32768))
 
 
 def _stored_read_limits(payload):
@@ -155,9 +214,13 @@ def _stored_read_limits(payload):
     return dict.fromkeys(payload.get("truncated_read_keys") or ())
 
 
-def _full_page_read_limit(request, stored=None):
+def _full_page_read_limit(request, stored=None, *, engine=None):
     longer = request.purpose == "submissions" and request.policy.version == "submission-truncated-page-v1"
     if stored is None:
+        config = getattr(getattr(engine, "provider", None), "config", None)
+        if request.purpose in TEACHER_OCR_PURPOSES:
+            first = 16384 if getattr(config, "reasoning_effort", None) in {"xhigh", "max"} else 8192
+            return min(first, getattr(engine, "page_output_ceiling", 32768))
         return 32768 if longer else 8192
     if "full_page_read_limit" in stored:
         return stored["full_page_read_limit"]
@@ -310,6 +373,9 @@ class _RecognitionLeaseHeartbeat:
 class _GuardedCalls(RecognitionCallService):
     def __init__(self, context, *, fresh_failed_retry=False, completed_page_reads=(), retry_receipts=()):
         self.context = context
+        self.page_output_ceiling = (context.row.payload or {}).get("page_output_ceiling", 32768)
+        self.recovery_inputs = (context.row.payload or {}).get("recovery_inputs", {})
+        self.skipped_read_keys = (context.row.payload or {}).get("skipped_read_keys", ())
         self.fresh_failed_retry = fresh_failed_retry
         self.completed_page_reads = frozenset(completed_page_reads)
         self.retry_receipts = frozenset(retry_receipts)
@@ -346,6 +412,13 @@ class _GuardedCalls(RecognitionCallService):
         ctx = self.context
         if source != ctx.request.source or options["policy"] != ctx.policy or options["capabilities"] != ctx.capabilities:
             raise RecognitionError("recognition_plan_changed")
+        if self.recovery_inputs:
+            # A missing cache leaf is never permission to re-send an unrelated
+            # page, locator, or patch during a confirmed-truncation recovery.
+            original = self.recovery_inputs.get(region_keys[0]) if len(region_keys) == 1 else None
+            allowed = _stored_read_limits(ctx.row.payload)
+            if options["kind"] != "initial" or not original or allowed.get(original[0]) != request.max_output_tokens:
+                raise RecognitionError("recognition_artifact_unavailable")
         if not await ctx.active():
             raise RecognitionError("recognition_source_unavailable")
         identity = model_cache_identity(source, request, capabilities=ctx.capabilities, policy=ctx.policy,
@@ -353,7 +426,8 @@ class _GuardedCalls(RecognitionCallService):
         checkpoint = authorize_dispatch(
             ctx.checkpoint, kind=options["kind"], identity_key=identity.key, region_keys=region_keys,
             max_output_tokens=request.max_output_tokens, policy=ctx.policy,
-            capabilities=ctx.capabilities, now=ctx.clock(), math_crop=getattr(request, "math_read", None) == "crop",
+            capabilities=ctx.capabilities, now=ctx.clock(), output_budget=(ctx.row.payload or {}).get("output_budget"),
+            math_crop=getattr(request, "math_read", None) == "crop",
         )
         # A failed or cancelled checkpoint write never reaches provider dispatch.
         await ctx.write(checkpoint)
@@ -392,7 +466,7 @@ class RecognitionRunService:
         limits = {}
         options = dict(source=request.source, binding=binding, authorized_owner_id=row.owner_id)
         for call in checkpoint.calls:
-            if call.kind != "initial" or call.state != "stored" or call.requested_output_tokens not in {4096, 8192}:
+            if call.kind != "initial" or call.state != "stored" or call.requested_output_tokens >= 32768:
                 continue
             try:
                 leaf = await self.store.load_checkpoint_read(call, **options)
@@ -438,7 +512,8 @@ class RecognitionRunService:
             recovered = rows.get(automatic.get(key))
             if recovered is not None:
                 counts.setdefault("truncated_pages", []).extend(request.pages or [])
-                counts["empty_recovery"] += len(_stored_read_limits(recovered.payload or {}))
+                if request.policy.timeout_mode != "response_only":
+                    counts["empty_recovery"] += len(_stored_read_limits(recovered.payload or {}))
             if not row.checkpoint:
                 continue
             checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
@@ -514,6 +589,8 @@ class RecognitionRunService:
             caps = None if engine is None else EngineCapabilitiesV1.model_validate(engine.capabilities.model_dump(warnings=False))
         except (ValidationError, ValueError, TypeError, AttributeError):
             raise RecognitionError("recognition_request_invalid") from None
+        first_read = _full_page_read_limit(request, engine=engine)
+        ceiling = getattr(engine, "page_output_ceiling", 32768) if request.purpose in TEACHER_OCR_PURPOSES else 32768
         source = request.source
         response_only = request.policy.timeout_mode == "response_only"
         progress = bounded_recognition_progress(self.progress) if response_only else self.progress
@@ -541,7 +618,8 @@ class RecognitionRunService:
         else:
             row, _ = await _storage_step(run_in_threadpool(
                 self.repository.create_operation, **scope, input_hash=identity.key, retry_existing=False,
-                payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_read_limit=_full_page_read_limit(request)),
+                payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_read_limit=first_read,
+                             output_budget=_teacher_output_budget(request, first_read), page_output_ceiling=ceiling),
             ), response_only=response_only)
         if retry_key is not None and row is not None and row.status == "completed":
             restored = await self._restored(row, request, identity, status="already_done")
@@ -569,7 +647,9 @@ class RecognitionRunService:
                         completed_page_reads = tuple(call.artifact_id for call in recorded.calls
                             if call.kind == "initial" and call.state == "stored" and not call.math_crop)
             retry_payload["full_page_read_limit"] = _full_page_read_limit(
-                request, None if fresh_failed_retry else (row.payload or {}))
+                request, None if fresh_failed_retry else (row.payload or {}), engine=engine)
+            retry_payload["page_output_ceiling"] = ceiling
+            retry_payload["output_budget"] = _teacher_output_budget(request, first_read)
             truncated_key = None if fresh_failed_retry else _truncated_locator_key(row)
             if request.purpose == "problems" and truncated_key:
                 retry_payload["truncated_locator_key"] = truncated_key
@@ -580,13 +660,24 @@ class RecognitionRunService:
                 restored = await self._restored(row, request, identity, status="needs_review")
                 if reuse_retained_source and restored.retained_source_after_optional_read:
                     return restored
-                remaining = None
-                if retry_key == TRUNCATED_READ_RETRY or recover_retry_truncation:
-                    spent = restored.operation_usage.output_tokens
-                    remaining = 0 if spent is None else max(0, request.policy.max_output_tokens - spent)
-                limits = truncated_visual_read_limits(restored.assembly, remaining_output=remaining) if bounded else {}
-                if (retry_key == TRUNCATED_READ_RETRY or recover_retry_truncation) and not limits:
-                    return restored
+                automatic = retry_key == TRUNCATED_READ_RETRY or recover_retry_truncation
+                if automatic:
+                    limits = teacher_recovery_limits(restored, request, engine) if bounded else {}
+                    if not limits:
+                        return restored
+                else:
+                    limits = truncated_visual_read_limits(restored.assembly, ceiling=ceiling) if bounded else {}
+                if automatic:
+                    from backend.recognition.runtime import region_budget_key
+                    batch = restored.assembly.raw.read_batch
+                    retry_payload["recovery_inputs"] = {
+                        region_budget_key(unit.page_numbers[0], unit.region): [record.identity.key, unit.requested_output_tokens]
+                        for unit, record in zip(batch.units, batch.provenance, strict=True)
+                    }
+                    retry_payload["skipped_read_keys"] = [
+                        record.identity.key for unit, record in zip(batch.units, batch.provenance, strict=True)
+                        if record.identity.key not in limits and teacher_page_error(unit)
+                    ]
                 if recover_retry_truncation:
                     raw = restored.assembly.raw
                     # Carry forward what this attempt actually used, including
@@ -700,6 +791,7 @@ class RecognitionRunService:
             async with asyncio.timeout(remaining):
                 assembly = await RecognitionAgent(engine, capacity=self.capacity, progress=progress,
                                                    local_reader=local, call_service=calls,
+                                                   output_budget=(row.payload or {}).get("output_budget"),
                                                    full_page_output_tokens=_full_page_read_limit(request, row.payload or {}),
                                                    truncated_locator_key=(row.payload or {}).get("truncated_locator_key"),
                                                    truncated_read_limits=_stored_read_limits(row.payload or {}),

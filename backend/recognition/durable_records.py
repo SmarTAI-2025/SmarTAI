@@ -87,7 +87,7 @@ def _elapsed(checkpoint, now):
 
 
 def authorize_dispatch(checkpoint, *, kind, identity_key, region_keys, max_output_tokens,
-                       policy, capabilities, now, math_crop=False):
+                       policy, capabilities, now, math_crop=False, output_budget=None):
     checkpoint = _copy(checkpoint)
     try:
         policy = RecognitionPolicyV1.model_validate(policy.model_dump(warnings=False))
@@ -116,7 +116,7 @@ def authorize_dispatch(checkpoint, *, kind, identity_key, region_keys, max_outpu
     if caps.bounded_output_tokens:
         charged = sum(item.output_tokens if item.output_tokens is not None else item.requested_output_tokens
                       for item in checkpoint.calls)
-        if charged + max_output_tokens > policy.max_output_tokens:
+        if charged + max_output_tokens > (policy.max_output_tokens if output_budget is None else output_budget):
             raise RecognitionError("recognition_budget_exhausted")
     checkpoint.calls.append(call)
     return _copy(checkpoint)

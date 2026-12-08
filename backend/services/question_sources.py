@@ -277,7 +277,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
             return QuestionSourceRead(text, summary, stored_file_id)
         timed_request = apply_source_timeout_profile(request, engine=engine, timeout_profile=timeout_profile,
                                                      total_pages=total_pages)
-        from backend.services.question_source_batches import read_with_truncation_recovery
+        from backend.services.question_source_batches import read_with_truncation_recovery, teacher_output_diagnostics
         run = await read_with_truncation_recovery(
             service, timed_request, content, engine=engine, prompt_version=PROMPT_VERSION, authorized_owner_id=owner_id, binding=binding,
             retry_key=retry_key, acknowledge_pending_retry=acknowledge_pending_retry,
@@ -312,19 +312,25 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
         if ready:
             await on_pages(ready)
     incomplete = bool(coverage.failed_pages or coverage.unprocessed_pages or coverage.missing_targets)
+    failure_code = run.safe_error_code or assembly.safe_error_code
+    diagnostics = recognition_page_diagnostics(assembly)
+    if purpose != "submissions":
+        output_code, details = teacher_output_diagnostics(run)
+        failure_code = failure_code or output_code
+        diagnostics["page_errors"].extend(details)
     if incomplete and not (allow_partial and text.strip()):
         raise RecognitionError(
-            run.safe_error_code or assembly.safe_error_code or "question_source_incomplete",
+            failure_code or "question_source_incomplete",
             failed_pages=sorted(set(coverage.failed_pages) | set(coverage.unprocessed_pages)),
             processed_pages=coverage.processed_pages,
-            page_diagnostics=recognition_page_diagnostics(assembly),
+            page_diagnostics=diagnostics,
         )
     if not text.strip():
         if not allow_vision and run.safe_error_code == "visual_capability_unavailable":
             raise RecognitionError("material_ocr_confirmation_required")
         if run.safe_error_code == "visual_capability_unavailable" and route.provider is not None:
             raise RecognitionError("provider_vision_not_supported" if not can_attempt_images(route.provider) else "image_recognition_unconfirmed")
-        failure_code = run.safe_error_code or assembly.safe_error_code or "ocr_empty_result"
+        failure_code = failure_code or "ocr_empty_result"
         failure_code = image_quality_failure(failure_code, document)
         raise RecognitionError(failure_code)
     summary = dict(
@@ -333,8 +339,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
         confidence=document.confidence, warning_codes=document.warning_codes,
         **printed_formula_summary(document.pages),
         confidence_reasons=document.confidence_reasons,
-        error_code=(run.safe_error_code or assembly.safe_error_code or "question_source_incomplete") if incomplete else run.safe_error_code,
-        page_diagnostics=recognition_page_diagnostics(assembly),
+        error_code=(failure_code or "question_source_incomplete") if incomplete else run.safe_error_code,
+        page_diagnostics=diagnostics,
         usage=run.current_usage.model_dump(mode="json"), operation_usage=run.operation_usage.model_dump(mode="json"),
         requires_review=True,
     )
