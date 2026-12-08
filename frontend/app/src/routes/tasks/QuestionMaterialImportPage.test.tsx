@@ -3,7 +3,11 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QuestionMaterialImportPage } from "./QuestionMaterialImportPage";
 
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({data: []}) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 
 const preflight = vi.hoisted(() => vi.fn());
 const start = vi.hoisted(() => vi.fn());

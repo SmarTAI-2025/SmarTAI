@@ -11,7 +11,11 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
 }));
 
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 vi.mock("@/api/hooks", () => ({
   useCreateCourseMaterialGroup: () => ({ isPending: false, mutateAsync: vi.fn() }),
   useDeleteCourseMaterial: () => ({ isPending: false, mutateAsync: mocks.deleteMaterial }),
@@ -123,7 +127,7 @@ describe("course material deletion", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("图片没有可直接提取的文字");
     expect(mocks.upload).not.toHaveBeenCalled();
     await user.click(checkbox);
-    await user.selectOptions(screen.getByRole("combobox", {name:"视觉/OCR 模型"}), "vision-model");
+    await user.selectOptions(screen.getByRole("combobox", {name:"配置名称"}), "vision-model");
     await user.click(screen.getByRole("button", {name:"上传资料"}));
     expect(mocks.upload).toHaveBeenCalledWith(expect.objectContaining({file, nativeOnly:false, recognitionRouteId:"vision-model"}));
   });

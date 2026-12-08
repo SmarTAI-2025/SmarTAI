@@ -534,7 +534,7 @@ class BaseProvider(ABC):
                                        max(1, int(settings.max_concurrent_llm_per_provider))),
                     memory=request_memory(messages),
                     ready=lambda: not self._endpoint_breaker().is_open,
-                    avoid_route_wait=self._avoid_route_wait,
+                    avoid_route_wait=getattr(self, "_avoid_route_wait", False),
                 )
                 from backend.services.submission_work_budget import local_slot
                 timing = getattr(self, "_shared_request_timing", None)

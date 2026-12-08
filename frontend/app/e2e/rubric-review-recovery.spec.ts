@@ -111,6 +111,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
       if (path === "/experts/quota") return json({ resets_at: "2026-11-19T00:00:00Z", shared_pool_enabled: false,
         shared: { requests: 0, request_limit: 100, estimated_input_tokens: 0, estimated_token_limit: 100000 },
         history: { requests: 0, request_limit: 100 } });
+      if (path === "/experts/connections") return json([]);
       if (path.startsWith("/experts")) return json([{ provider_id: "retry-model", provider_type: "openai", model: "New model", enabled: true, max_concurrent: 1, rpm: 10 }]);
       if (path === "/tasks/review-recovery") return json(task);
       if (path.endsWith("/source-files")) return json({ task_id: task.task_id, workflow_revision: 1, problem_source: null, submission_sources: {} });
@@ -174,7 +175,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: testInfo.outputPath("rubric-save-guidance-after.png"), fullPage: true });
     await page.getByRole("alertdialog").getByRole("button", { name: zh ? "更换模型" : "Change model" }).click();
-    const picker = page.getByRole("combobox", { name: zh ? "题目准备模型" : "Question preparation model" });
+    const picker = page.locator("#question-preparation-model");
     await expect(picker).toBeFocused();
     await expect(picker).toHaveValue("old-model");
     await picker.selectOption("retry-model");

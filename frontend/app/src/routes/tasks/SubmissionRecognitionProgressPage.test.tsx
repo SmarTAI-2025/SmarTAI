@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/i18n/I18nProvider";
@@ -11,7 +11,11 @@ let snapshot: Partial<TaskStateSnapshot> | undefined;
 let progress: Partial<JobProgress> | null;
 const manuallyComplete = vi.fn();
 const retryRecognition = vi.fn();
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 
 vi.mock("@/api/hooks/tasks", () => ({
   useTask: () => ({ data: detail, refetch: vi.fn() }),
@@ -133,7 +137,7 @@ describe("submission recognition completion", () => {
     snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: "saved_text_recovery_retired" };
     show();
     expect(screen.getByRole("heading", { name: "此旧整理任务已停用" })).toBeVisible();
-    const models = screen.getByRole("combobox", { name: "作答识别模型" });
+    const models = screen.getByRole("combobox", { name: "配置名称" });
     fireEvent.change(models, { target: { value: "replacement" } });
     expect(models).toHaveValue("replacement");
     expect(screen.queryByRole("button", { name: "重试失败项" })).not.toBeInTheDocument();
@@ -202,7 +206,7 @@ describe("submission recognition completion", () => {
       submission_recognition_provider_id: "test-provider", submission_sources: [archiveFailure(reason)] };
     show();
     expect(screen.queryByRole("button", { name: "重试失败项" })).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "作答识别模型" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "配置名称" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "人工继续处理" })).toBeEnabled();
     fireEvent.click(screen.getByRole("link", { name: "返回修改配置" }));
     expect(await screen.findByRole("heading", { name: "作答上传页面" })).toBeVisible();
@@ -240,7 +244,7 @@ describe("submission recognition completion", () => {
     const retryLabel = locale === "zh-CN" ? "重试失败项" : "Retry failed items";
     fireEvent.click(screen.getByRole("button", { name: retryLabel }));
     expect(await screen.findByText(locale === "zh-CN" ? /剩余失败项需要重新整理文件/ : /The remaining failures require corrected files/)).toBeVisible();
-    const models = screen.getByRole("combobox", { name: locale === "zh-CN" ? "作答识别模型" : "Submission recognition model" });
+    const models = screen.getByRole("combobox", { name: locale === "zh-CN" ? "配置名称" : "Preset name" });
     fireEvent.change(models, { target: { value: "replacement" } });
     expect(models).toHaveValue("replacement");
     expect(screen.queryByRole("button", { name: retryLabel })).not.toBeInTheDocument();
@@ -248,8 +252,12 @@ describe("submission recognition completion", () => {
     expect(retryRecognition).toHaveBeenCalledOnce();
     snapshot = { ...snapshot, last_failed_job_id: "another-job" };
     pollAgain();
-    fireEvent.click(screen.getByRole("button", { name: retryLabel }));
-    expect(retryRecognition).toHaveBeenLastCalledWith(expect.objectContaining({ jobId: "another-job" }));
+    const retry = screen.getByRole("button", { name: retryLabel });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    expect(retryRecognition).toHaveBeenLastCalledWith(expect.objectContaining({
+      jobId: "another-job", recognitionProviderId: "replacement",
+    }));
   });
   it("keeps pending sibling recovery available instead of inferring failure from the archive error alone", () => {
     snapshot = { ...detail, status: "submissions_paused", last_failed_job_id: "new-job", error: "operation_cancelled",
@@ -268,7 +276,7 @@ describe("submission recognition completion", () => {
       ] };
     show();
     expect(screen.queryByRole("button", { name: "重试失败项" })).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "作答识别模型" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "配置名称" })).toBeEnabled();
     expect(screen.getByRole("link", { name: "返回修改配置" })).toHaveAttribute("href", "/tasks/T/submissions/upload");
     fireEvent.click(screen.getByRole("button", { name: "人工继续处理" }));
     expect(await screen.findByRole("heading", { name: "作答校对页面" })).toBeVisible();

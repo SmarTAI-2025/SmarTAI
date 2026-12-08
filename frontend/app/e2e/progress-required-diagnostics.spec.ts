@@ -44,6 +44,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) {
         if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" } });
         if (path === "/auth/me") return json({ id: "teacher", username: "test", role: "teacher", is_active: true });
         if (path === "/auth/activity") return json({ token: "synthetic" });
+        if (path === "/experts/connections") return json([]);
         if (path.startsWith("/experts")) return json([provider]);
         if (path.endsWith("/state")) return json({ ...task, progress });
         if (path === "/tasks/required") return json(task);

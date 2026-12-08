@@ -72,6 +72,7 @@ async function setup(page: Page, locale: keyof typeof copy, uploadReceiver: Uplo
     const json = (value: unknown) => route.fulfill({ json: value });
     if (path === "/auth/me") return json({ id: "teacher", username: "Local teacher", role: "teacher", is_active: true, auth_scope: "user" });
     if (path === "/auth/activity") return json({ token: "synthetic-teacher-token" });
+    if (path === "/experts/connections") return json([]);
     if (path.startsWith("/experts")) return json([{ provider_id: "test-provider", provider_type: "gemini", model: "synthetic", enabled: true, is_default: true, image_capability_status: "verified" }]);
     if (request.method() === "POST" && path === "/tasks/roster-audit/parse_submissions") {
       task.status = "parsing_submissions";

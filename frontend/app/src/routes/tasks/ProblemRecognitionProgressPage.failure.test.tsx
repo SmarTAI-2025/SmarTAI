@@ -9,7 +9,11 @@ let failedPages: number[] = [];
 let generationProgress: Partial<JobProgress> = {};
 beforeEach(() => { failureCode = "provider_timeout"; failedPages = []; generationProgress = {}; });
 
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 
 vi.mock("@/api/hooks", () => ({
   useStageProviders: () => ({ data: [], isError: false, isLoading: false }),

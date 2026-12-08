@@ -140,9 +140,9 @@ interface Props {
 }
 
 type Selection = ModelChoice & { mode:"key"|"preset"; connectionId:string; presetId:string };
-function initialSelection(selected?:ExpertConfig):Selection {
+function initialSelection(selected?:ExpertConfig, fallbackId = ""):Selection {
   return {mode:selected?.byok_saved_preset === false ? "key" : "preset",
-    connectionId:selected?.byok_connection_id ?? "", presetId:selected?.provider_id ?? "",
+    connectionId:selected?.byok_connection_id ?? "", presetId:selected?.provider_id ?? fallbackId,
     model:selected?.model ?? "", effort:selected?.reasoning_effort ?? ""};
 }
 
@@ -157,7 +157,7 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
   const hasKeys = sharedModels.length > 0 || connections.length > 0;
   const defaultMode = presets.length || !hasKeys ? "preset" : "key";
   const [draft,setDraft] = useState<Selection>(() => selected ? initialSelection(selected)
-    : {...initialSelection(), mode:defaultMode});
+    : {...initialSelection(undefined, value), mode:value ? "preset" : defaultMode});
   const [error,setError] = useState<string|null>(null);
   const [saving,setSaving] = useState(false);
   const version = useRef(0);
@@ -175,7 +175,7 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     version.current++;
     applied.current = value;
     changed.current = false;
-    setDraft(initialSelection(selected)); setSaving(false); setError(null); pending.current?.(false);
+    setDraft(initialSelection(selected, value)); setSaving(false); setError(null); pending.current?.(false);
   },[value, selected?.provider_id]);
   useEffect(() => {
     if (value || changed.current) return;
@@ -243,7 +243,8 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
         </select>
       </label>
       <label className="grid min-w-0 gap-1 text-xs">{draft.mode === "key" ? (zh ? "密钥名称" : "Key name") : (zh ? "配置名称" : "Preset name")}
-        <select id={id} className={selectStyle} value={draft.mode === "key" ? draft.connectionId : (fixed?.shared_model_group_id ?? draft.presetId)}
+        <select id={id} className={selectStyle} disabled={draft.mode === "preset" && !presets.length && !draft.presetId}
+          value={draft.mode === "key" ? draft.connectionId : (fixed?.shared_model_group_id ?? draft.presetId)}
           onChange={e => {const v=e.target.value;
             if (!v) {change({...initialSelection(),mode:draft.mode},Boolean(allowEmpty),"");return;}
             if (draft.mode==="key") {change({...initialSelection(),mode:"key",connectionId:v});return;}
@@ -251,6 +252,9 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
             if (item) change({...initialSelection(item),mode:"preset"},true,v);
           }}>
           <option value="" disabled={!allowEmpty}>{placeholder ?? (zh ? "请选择" : "Choose")}</option>
+          {draft.mode === "preset" && draft.presetId && !fixed && <option value={draft.presetId} disabled>
+            {zh ? "原模型不可用，请重新选择" : "Previous model unavailable; choose again"}
+          </option>}
           {draft.mode === "key" ? <>
             {sharedModels.length > 0 && <option value={PLATFORM_SHARED_KEY}>{zh ? "平台共享" : "Platform shared"}</option>}
             {connections.map(c => <option key={c.id} value={c.id} disabled={c.enabled === false}>

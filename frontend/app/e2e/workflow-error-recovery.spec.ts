@@ -2,17 +2,23 @@ import { test, expect, type Page } from "@playwright/test";
 import type { ProviderFailure } from "../src/types/progress";
 
 // Synthetic API responses only. Never use a user's task, key or paid endpoint.
-async function fixture(page: Page, stage: "problems" | "submissions" | "grading", code = "provider_request_rejected", startSucceeds = false, diagnostic?: ProviderFailure, locale = "zh-CN", unreadable = false) {
+async function fixture(page: Page, stage: "problems" | "submissions" | "grading", code = "provider_request_rejected", startSucceeds = false, diagnostic?: ProviderFailure, locale = "zh-CN", unreadable = false, sharedOnly = false) {
   const calls: Array<{ path: string; body: string }> = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const providers = ["old", "new"].map((id) => ({ provider_id: id, provider_type: "openai", model: `synthetic-${id}`, enabled: true, is_default: id === "old", is_shared: false, scope: "owner", editable: true, max_concurrent: 1, rpm: 10, image_capability_status: "unverified" }));
+  const savedModel = sharedOnly ? "sg_" + "1".repeat(24) : "old";
+  const replacement = sharedOnly ? "sg_" + "2".repeat(24) : "new";
+  const providers = [savedModel, replacement].map((id, index) => ({
+    provider_id: id, provider_type: sharedOnly ? "platform" : "openai", model: `synthetic-${index === 0 ? "old" : "new"}`, enabled: true,
+    is_default: index === 0, is_shared: sharedOnly, scope: sharedOnly ? "shared" : "owner", editable: !sharedOnly,
+    shared_model_group_id: sharedOnly ? id : undefined, max_concurrent: 1, rpm: 10, image_capability_status: "unverified",
+  }));
   const task = { task_id: "recovery-task", name: "Synthetic recovery task", status: "error", workflow_revision: 7,
     last_failed_job_id: `${stage}-job`, extract_job_id: "problems-job", parse_job_id: stage !== "problems" ? "submissions-job" : null, grading_job_id: stage === "grading" ? "grading-job" : null,
     error: code, problem_count: stage === "problems" ? 0 : 1, student_count: stage === "grading" ? 1 : 0,
     problem_file_name: "saved.pdf", pending_submission_file_name: stage !== "problems" ? "saved.zip" : null,
-    question_recognition_provider_id: "old", submission_recognition_provider_id: "old", grading_setup_configured: stage === "grading", problem_data: {}, submission_source_summary: null, submission_sources: [] };
-  const setup = { schema_version: 1, selected_provider_ids: ["old"], primary_provider_id: "old", aggregation_method: "single", multi_sample_n: 1, knowledge_scope: "none", feedback_tone: "neutral", feedback_length: "medium", feedback_language: "zh", suggest_corrections: true, low_confidence_threshold: 0.6,  };
+    question_recognition_provider_id: savedModel, submission_recognition_provider_id: savedModel, grading_setup_configured: stage === "grading", problem_data: {}, submission_source_summary: null, submission_sources: [] };
+  const setup = { schema_version: 1, selected_provider_ids: [savedModel], primary_provider_id: savedModel, aggregation_method: "single", multi_sample_n: 1, knowledge_scope: "none", feedback_tone: "neutral", feedback_length: "medium", feedback_language: "zh", suggest_corrections: true, low_confidence_threshold: 0.6,  };
   const setupResponse = { task_id: task.task_id, task_status: task.status, workflow_revision: 7, configured: true, grading_setup: setup, suggested_setup: null, grading_setup_fingerprint: "synthetic", grading_setup_updated_at: 1,
     available_experts: providers, knowledge: { scope_options: ["none", "all_task_docs"], task_doc_count: 0, task_docs: [] }, readiness: { ready: true, blocking_issues: [], warnings: [] } };
   await page.addInitScript((language) => { localStorage.setItem("smartai_token", "synthetic-recovery-token"); localStorage.setItem("smartai_locale", language); }, locale);
@@ -36,6 +42,7 @@ async function fixture(page: Page, stage: "problems" | "submissions" | "grading"
       return json({ detail: { code } }, 422);
     }
     if (path === "/auth/me") return json({ id: "synthetic-teacher", username: "test", email: "synthetic@example.test", role: "teacher", is_active: true, created_at: 0 });
+    if (path === "/experts/connections") return json([]);
     if (path.startsWith("/experts/")) return json(providers);
     if (path.endsWith("/question-preparation/input")) return json({ task_id: task.task_id, workflow_revision: 7, input: { job_id: "problems-job", recognition_provider_id: "old", score_policy: { mode: "uniform", uniform_max_score: 15 }, sources: [
       { source_token: "old-source", role: "problem", source_kind: "upload", filename: "saved.pdf", stored_file_id: "stored-pdf", library_material_id: null, inline_text: "", structure_mode: "extract_from_source", extraction_hint: "保留图表\n页码: 3-5\n题号: 1.1.5", recognition_options: { pages: [3, 4, 5], targets: ["1.1.5"] }, enable_material_ocr: false, save_to_library: false, available: true },
@@ -53,7 +60,7 @@ async function fixture(page: Page, stage: "problems" | "submissions" | "grading"
     return json({ items: [], total: 0 });
   });
   page.on("dialog", (dialog) => void dialog.accept());
-  return { calls, errors };
+  return { calls, errors, replacement };
 }
 
 for (const locale of ["zh-CN", "en-US"]) {
@@ -227,10 +234,10 @@ test("question failure → model change → restored original form → manual co
   await page.goto("/tasks/recovery-task/problems/progress");
   await expect(page.getByRole("button", { name: "重试失败项", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "检查 BYOK 配置" })).toBeVisible();
-  await page.getByRole("combobox", { name: "题目准备模型" }).selectOption("new");
+  await page.locator("#question-retry-provider").selectOption("new");
   await page.screenshot({ path: "output/playwright/workflow-question-error.png", fullPage: true });
   await page.getByRole("link", { name: "返回修改配置" }).click();
-  await expect(page.getByLabel("题目准备模型")).toHaveValue("new");
+  await expect(page.locator("#question-recognition-provider")).toHaveValue("new");
   await expect(page.getByLabel("页码（选填）")).toHaveValue("3, 4, 5");
   await expect(page.getByLabel("目标题号（选填）")).toHaveValue("1.1.5");
   await expect(page.getByLabel("补充说明（选填）")).toHaveValue("保留图表");
@@ -251,9 +258,9 @@ test("manual previous-step navigation restores submission archive, roster and op
   const { calls, errors } = await fixture(page, "submissions", "provider_auth_failed");
   await page.goto("/tasks/recovery-task/submissions/progress");
   await expect(page.getByRole("button", { name: "重试失败项", exact: true })).toBeVisible();
-  await page.getByRole("combobox", { name: "作答识别模型" }).selectOption("new");
+  await page.locator("#submission-retry-provider").selectOption("new");
   await page.getByRole("link", { name: "上传作答", exact: true }).click();
-  await expect(page.getByLabel("作答识别模型")).toHaveValue("new");
+  await expect(page.locator("#submission-recognition-provider")).toHaveValue("new");
   await expect(page.getByText("saved.zip", { exact: true })).toBeVisible();
   await expect(page.getByText("saved-roster.csv (2)", { exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: "导入名单" })).toHaveAttribute("aria-checked", "true");
@@ -264,6 +271,7 @@ test("manual previous-step navigation restores submission archive, roster and op
   expect(calls).toHaveLength(1);
   expect(calls[0].body).toContain("stored-zip");
   expect(calls[0].body).toContain("submissions-job");
+  expect(calls[0].body).toContain("new");
   expect(errors).toEqual([]);
 });
 
@@ -284,28 +292,40 @@ test("grading error keeps retry and configuration recovery with saved model and 
   expect(errors).toEqual([]);
 });
 
-for (const [stage, label, code] of [
-  ["problems", "题目准备模型", "unknown_failure"],
-  ["submissions", "作答识别模型", "provider_timeout"],
-  ["grading", "重试批改模型", "shared_pool_usage_unavailable"],
+for (const [stage, picker, code] of [
+  ["problems", "#question-retry-provider", "unknown_failure"],
+  ["submissions", "#submission-retry-provider", "provider_timeout"],
+  ["grading", "#grading-retry-provider", "shared_pool_usage_unavailable"],
 ] as const) {
   test(`model selection remains visible when ${stage} state cannot be read`, async ({ page }) => {
     const { calls } = await fixture(page, stage, undefined, false, undefined, "zh-CN", true);
     await page.goto(`/tasks/recovery-task/${stage}/progress`);
-    const model = page.getByRole("combobox", { name: label, exact: true });
+    const model = page.locator(picker);
     await model.selectOption("new");
     await expect(model).toHaveValue("new");
     await expect(page.getByRole("button", { name: "刷新状态", exact: true })).toBeVisible();
     expect(calls).toHaveLength(0);
   });
 
-  test(`chooses a BYOK model and retries only failed work in ${stage}`, async ({ page }, testInfo) => {
+  for (const sharedOnly of [true, false]) test(`chooses a ${sharedOnly ? "shared" : "BYOK"} model and retries only failed work in ${stage}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: stage === "grading" ? 390 : 1440, height: 900 });
-    const { calls, errors } = await fixture(page, stage, code, true);
+    const { calls, errors, replacement } = await fixture(page, stage, code, true, undefined, "zh-CN", false, sharedOnly);
     await page.goto(`/tasks/recovery-task/${stage}/progress`);
-    const model = page.getByRole("combobox", { name: label, exact: true });
-    await model.selectOption("new");
-    await expect(model).toHaveValue("new");
+    const model = page.locator(picker);
+    await expect(model).toHaveAccessibleName("配置名称");
+    await expect(page.getByLabel("选择方式")).toHaveValue("preset");
+    if (sharedOnly) {
+      await page.getByLabel("选择方式").selectOption("key");
+      await model.selectOption({ label: "平台共享" });
+      const modelId = page.getByRole("combobox", { name: "模型 ID" });
+      await modelId.selectOption({ label: "synthetic-new" });
+      await expect(modelId).toHaveValue(replacement);
+    } else {
+      await model.selectOption(replacement);
+      await expect(model).toHaveValue(replacement);
+      await expect(page.getByRole("textbox", { name: "模型 ID" })).toHaveValue("synthetic-new");
+    }
+    await expect(page.getByLabel("推理强度")).toBeVisible();
     expect(calls).toHaveLength(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("retry-model.png") });
@@ -313,10 +333,10 @@ for (const [stage, label, code] of [
     await expect.poll(() => calls.length).toBe(1);
     if (stage === "grading") {
       expect(calls[0].path).toBe("/tasks/recovery-task/grade");
-      expect(JSON.parse(calls[0].body)).toMatchObject({ retry_scope: "failed_only", retry_provider_id: "new", expected_workflow_revision: 7 });
+      expect(JSON.parse(calls[0].body)).toMatchObject({ retry_scope: "failed_only", retry_provider_id: replacement, expected_workflow_revision: 7 });
     } else {
       expect(calls[0].path).toContain(`/${stage}-job/retry`);
-      expect(JSON.parse(calls[0].body)).toMatchObject({ recognition_provider_id: "new", expected_workflow_revision: 7 });
+      expect(JSON.parse(calls[0].body)).toMatchObject({ recognition_provider_id: replacement, expected_workflow_revision: 7 });
     }
     expect(errors).toEqual([]);
   });

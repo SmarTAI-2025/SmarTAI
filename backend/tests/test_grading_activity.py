@@ -251,13 +251,15 @@ async def test_retry_does_not_complete_or_recount_assessment_and_cancellation_is
 
 
 @pytest.mark.asyncio
-async def test_capacity_reports_admission_separately_from_response(monkeypatch):
+@pytest.mark.parametrize("cancel_at", [None, "queued", "responding"])
+async def test_capacity_reports_admission_separately_from_response(monkeypatch, cancel_at):
     from contextlib import asynccontextmanager
     from backend.llm.providers import BaseProvider
     from backend.llm import providers
     p = provider("Gemini")
     p._endpoint_breaker = lambda: Obj(is_open=False)
     entered, admit = asyncio.Event(), asyncio.Event()
+    responding, complete = asyncio.Event(), asyncio.Event()
 
     from backend.llm.concurrency import ModelScheduler
     from backend.tests.test_automatic_model_scheduling import FakeHost
@@ -278,14 +280,35 @@ async def test_capacity_reports_admission_separately_from_response(monkeypatch):
         async with observe_expert(reporter, p, [(p, 0)]) as unit:
             async with BaseProvider._call_capacity(p, []):
                 assert events[-1]["grading_activity"]["code"] == "responding"
+                responding.set()
+                await complete.wait()
             unit["successful"] = True
 
     task = asyncio.create_task(call())
-    await asyncio.wait_for(entered.wait(), 2)
-    assert events[-1]["grading_activity"]["code"] == "queued"
-    admit.set()
-    await task
-    assert events[-1]["model_progress"][0]["succeeded"] == 1
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert events[-1]["grading_activity"]["code"] == "queued"
+        assert not responding.is_set()
+        if cancel_at != "queued":
+            admit.set()
+            await asyncio.wait_for(responding.wait(), 2)
+        if cancel_at:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            complete.set()
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    model = events[-1]["model_progress"][0]
+    assert model["succeeded"] == int(cancel_at is None)
+    assert model["cancelled"] == int(cancel_at is not None)
+    assert model["queued"] == model["responding"] == 0
+    codes = [event["grading_activity"]["code"] for event in events if "grading_activity" in event]
+    assert ("responding" in codes) == (cancel_at != "queued")
     count = len(events)
     await report_provider_state(p, "responding")  # no grading scope
     assert len(events) == count

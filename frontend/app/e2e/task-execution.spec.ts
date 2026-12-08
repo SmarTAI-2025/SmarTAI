@@ -1,9 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
 
 const stages = {
-  problems: { active: "extracting_problems", paused: "problems_paused", operation: "question_preparation", label: "题目准备暂停", action: "继续准备题目", picker: "题目准备模型" },
-  submissions: { active: "parsing_submissions", paused: "submissions_paused", operation: "submission_recognition", label: "作答识别暂停", action: "继续识别", picker: "作答识别模型" },
-  grading: { active: "grading", paused: "grading_paused", operation: "grading", label: "批改暂停", action: "继续批改", picker: "重试批改模型" },
+  problems: { active: "extracting_problems", paused: "problems_paused", operation: "question_preparation", label: "题目准备暂停", action: "继续准备题目", picker: "#question-retry-provider" },
+  submissions: { active: "parsing_submissions", paused: "submissions_paused", operation: "submission_recognition", label: "作答识别暂停", action: "继续识别", picker: "#submission-retry-provider" },
+  grading: { active: "grading", paused: "grading_paused", operation: "grading", label: "批改暂停", action: "继续批改", picker: "#grading-retry-provider" },
 } as const;
 
 async function fixture(page: Page, reason: "user_busy" | "server_busy" | "rate_limited", stage: keyof typeof stages) {
@@ -28,6 +28,7 @@ async function fixture(page: Page, reason: "user_busy" | "server_busy" | "rate_l
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" } });
     if (path === "/auth/me") return json({ id: "teacher", username: "test", role: "teacher", is_active: true });
     if (path === "/auth/activity") return json({ token: "synthetic-execution-token" });
+    if (path === "/experts/connections") return json([]);
     if (path.startsWith("/experts")) return json(["saved-provider", "replacement-byok"].map((id) => ({
       provider_id: id, provider_type: "openai", model: id, enabled: true, is_default: id === "saved-provider",
       is_shared: false, scope: "owner", editable: true, max_concurrent: 1, rpm: 10,
@@ -93,7 +94,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) for (const 
       await expect(page.getByRole("heading", { name: spec.label, exact: true })).toBeVisible();
     }
     const replacement = reason === "rate_limited" ? "replacement-byok" : null;
-    const picker = page.getByRole("combobox", { name: spec.picker, exact: true });
+    const picker = page.locator(spec.picker);
     await expect(picker).toBeVisible();
     if (replacement) {
       await picker.selectOption(replacement);

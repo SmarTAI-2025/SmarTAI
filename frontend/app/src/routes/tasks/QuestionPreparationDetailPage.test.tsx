@@ -17,7 +17,11 @@ import { QuestionPreparationDetailPage } from "./QuestionPreparationDetailPage";
 // waitFor assertion deadlines or changing any production timeout.
 vi.setConfig({ testTimeout: 20_000 });
 
-vi.mock("@/api/hooks/byok", () => ({ useByokConnections: () => ({ data: [] }) }));
+vi.mock("@/api/hooks/byok", () => ({
+  useByokConnections: () => ({ data: [] }),
+  useBindByokModel: () => ({ mutateAsync: vi.fn() }),
+  useRefreshByokConnection: () => ({ mutate: vi.fn() }),
+}));
 vi.mock("@/api/hooks/experts", () => ({ useStageProviders: () => ({
   data: [{ provider_id: "retry-model", provider_type: "openai", model: "Retry model", enabled: true, max_concurrent: 1, rpm: 10 }],
   isPending: false, isError: false,
@@ -731,7 +735,7 @@ describe("QuestionPreparationDetailPage navigation", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("请更换可用模型");
     await userEvent.click(within(dialog).getByRole("button", { name: "更换模型" }));
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "题目准备模型" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveFocus());
   });
 
   it("keeps saved scoring text when confirmation fails without a second readonly scoring panel", async () => {
@@ -1067,7 +1071,7 @@ it("retries the preserved rubric with an explicitly selected model", async () =>
   const save = within(rubric.closest("section")!).getByRole("button", { name: "保存" });
   await userEvent.click(save);
   await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "更换模型" }));
-  const model = screen.getByRole("combobox", { name: "题目准备模型" });
+  const model = screen.getByRole("combobox", { name: "配置名称" });
   expect(model).toHaveValue("");
   expect(rubric).toHaveValue(text);
   await userEvent.selectOptions(model, "retry-model");

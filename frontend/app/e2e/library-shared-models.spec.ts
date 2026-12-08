@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 const backend = process.env.SMARTAI_E2E_BACKEND_URL ?? "http://127.0.0.1:8000";
-const shared = { provider_id: "sm_" + "1".repeat(24), model: "Classroom", provider_type: "platform",
+const publicId = "sg_" + "1".repeat(24);
+const shared = { provider_id: publicId, shared_model_group_id: publicId, model: "Classroom", provider_type: "platform",
   is_shared: true, scope: "shared", enabled: true, max_concurrent: 1, rpm: 0 };
 const ocr = { provider_id: "ocr:fixture", model: "OCR", provider_type: "baidu_unlimited_ocr",
   provider_kind: "ocr", enabled: true, max_concurrent: 1, rpm: 0 };
@@ -61,10 +62,10 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
     await page.goto("/knowledge-base");
     const search = page.getByRole("region", { name: "Search material content" });
     await expect(search).toBeVisible();
-    if (withKey) await expect(search.getByLabel("Key name")).toBeVisible();
+    await expect(search.getByLabel("Select by")).toBeVisible();
     releaseModels();
-    const model = search.getByRole("combobox", { name: withKey ? "Preset name" : "Search mode" });
-    await expect(model.locator('option[value="' + shared.provider_id + '"]')).toHaveText("Classroom");
+    const model = search.getByRole("combobox", { name: "Preset name" });
+    await expect(model.locator('option[value="' + shared.provider_id + '"]')).toHaveText("Platform shared · Classroom");
     await expect(model.locator('option[value="' + ocr.provider_id + '"]')).toHaveCount(0);
     await model.selectOption(shared.provider_id);
     expect(searches).toHaveLength(0);
@@ -81,7 +82,7 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
 
     await page.getByRole("button", { name: "Upload", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    const uploadModel = dialog.getByRole("combobox", { name: withKey ? "Preset name" : "Vision/OCR model" });
+    const uploadModel = dialog.getByRole("combobox", { name: "Preset name" });
     await expect(uploadModel.locator('option[value="' + ocr.provider_id + '"]')).toHaveCount(1);
     await uploadModel.selectOption(shared.provider_id);
     await dialog.locator('input[type="file"]').setInputFiles({ name: "diagram.png", mimeType: "image/png",
@@ -89,13 +90,15 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
     await dialog.getByRole("button", { name: "Upload", exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(uploadBody).toContain('name="recognition_route_id"\r\n\r\n' + shared.provider_id);
-    if (withKey) {
+    {
       const details = page.getByRole("row", { name: /Algebra\.txt/ }).locator("details");
       await details.locator("summary").click();
       const retry = details.getByRole("button", { name: "Retry gaps" });
       await expect(retry).toBeEnabled();
       const mode = details.getByLabel("Select by");
       await mode.selectOption("key");
+      await expect(details.getByLabel("Key name").getByRole("option", { name: "Platform shared" })).toHaveCount(1);
+      await expect(details.getByLabel("Key name").getByRole("option", { name: "Personal key" })).toHaveCount(withKey ? 1 : 0);
       await expect(retry).toBeDisabled();
       await mode.selectOption("preset");
       await expect(details.getByLabel("Preset name").locator("option:checked")).toHaveText("Current default model");
