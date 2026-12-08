@@ -1035,14 +1035,20 @@ def _math_rubric_advisory(question, plan, language: str) -> list[dict]:
         if text == _FALLBACK_ADVISORY else text.strip()
         for text in plan.advisories if text.strip()
     ))
+    details = {}
     if supplemented:
+        details["reason"] = "supplemented_primary"
         advice.insert(0, "AI 补充了本题评分标准，请核对并确认是否采用。" if zh else
                       "AI added scoring rules for this question. Review them and confirm whether to use them.")
+    elif plan.part_rubric and plan.part_rubric.teacher_rubric:
+        details["reason"] = "teacher_rule_interpretation"
+    elif plan.part_rubric and plan.part_rubric.low_confidence:
+        details["reason"] = "rubric_low_confidence"
     return [{
         "issue_id": f"math-rubric:{question.q_id}:{plan.input_fingerprint}",
         "q_id": question.q_id, "field": "rubric", "code": "math_rubric_advisory",
         "severity": "warning", "status": "open",
-        "details": {"message": "\n".join(advice), **({"reason": "supplemented_primary" if supplemented else "teacher_rule_interpretation"} if plan.part_rubric else {})},
+        "details": {**details, "message": "\n".join(advice)},
     }]
 
 

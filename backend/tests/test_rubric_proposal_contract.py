@@ -28,7 +28,9 @@ async def test_misplaced_source_metadata_keeps_scores_without_regeneration(parti
     assert [s["total_pts"] for s in rules["parts"][0]["steps"]] == [2, 1, 2]
     assert raw == before
     sent = json.loads(provider.calls[0][0].content.split("Rubric definition schema:\n")[1])
-    expected = written_proposal_schema()
+    expected = written_proposal_schema(teacher_rubric=False)
+    assert "use_primary" not in sent["$defs"]["Alternative"]["properties"]
+    assert "use_primary" in written_proposal_schema()["$defs"]["Alternative"]["properties"]
     expected["$defs"]["PartRubric"]["properties"]["parts"].update(minItems=1, maxItems=1)
     assert sent == expected
     for name, fields in {"PartRubric": ["rubric_origin", "teacher_rubric", "id", "stem"],

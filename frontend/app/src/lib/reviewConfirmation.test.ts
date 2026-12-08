@@ -232,6 +232,22 @@ describe("review hard failures", () => {
     expect(questionReviewNextBlocked(question({ preparation_issues: [marker] }))).toBe(true);
   });
 
+  it.each(["rubric_low_confidence", "teacher_rule_interpretation"])(
+    "uses the same saved advisory in the queue and detail, including older records (%s)", reason => {
+      const message = "评分标准置信度较低，请核对评分依据与配分。";
+      const marker = issue({ code: "math_rubric_advisory", field: "rubric", severity: "warning", details: { reason, message } });
+      const row = question({ preparation_issues: [marker] });
+      for (const view of ["overview", "detail"] as const) {
+        expect(questionReviewNotes(row, "zh-CN", code => code, { view })).toContainEqual({ label: message, severity: "advisory" });
+      }
+    },
+  );
+
+  it("does not infer teacher input from a legacy advisory with no saved explanation", () => {
+    const marker = issue({ code: "math_rubric_advisory", field: "rubric", details: { reason: "teacher_rule_interpretation" } });
+    expect(recognitionIssueLabel(marker, "zh-CN")).toBe("本题评分标准有待核对的内容。");
+  });
+
   it("shows a short localized rubric hint without reopening the confirmation gate", () => {
     const warning = issue({
       code: "math_rubric_advisory", field: "rubric",
