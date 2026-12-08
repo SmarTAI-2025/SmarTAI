@@ -1,10 +1,11 @@
 """Meter a selected platform deployment using its upstream request format."""
 import asyncio
 from datetime import date
-import re
 
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
-from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
+from backend.llm.official_reasoning import (
+    OPENAI_RESPONSES_EFFORTS, anthropic_reasoning_fields, compatible_reasoning_fields, gemini_thinking_config,
+)
 from backend.llm.shared_request_timing import SharedRequestTiming
 from backend.llm.shared_token_count import responses_input
 from backend.llm.providers import (
@@ -18,7 +19,6 @@ from backend.services.shared_weekly_budget import check_owner_dispatch, finish
 
 
 _OPENAI_RESPONSES = "openai_responses"
-_OFFICIAL_GPT6 = re.compile(r"gpt-6(?:\.\d+)?-(?:astra|sol|terra|luna)(?:-\d{4}-\d{2}-\d{2})?")
 
 
 def _integer(value):
@@ -141,8 +141,8 @@ class ManagedSharedProvider(SafeRelayProvider):
         super().__init__(config)
         self._alternative_transports = {}
         self._uses_responses = (
-            self.provider_type == "openai" and _OFFICIAL_GPT6.fullmatch(self.model) is not None
-            and config.reasoning_effort not in (None, "none")
+            self.provider_type == "openai"
+            and config.reasoning_effort in OPENAI_RESPONSES_EFFORTS.get(self.model, ())
             and not is_user_defined_provider_endpoint(self.provider_type, config.base_url, self.wire_protocol)
         )
         if self._uses_responses:
@@ -171,9 +171,8 @@ class ManagedSharedProvider(SafeRelayProvider):
         headers, payload = super()._request_parts(messages, max_output_tokens=max_output_tokens)
         effort = self.config.reasoning_effort
         if self._uses_responses:
-            request = {"model": self.model, "input": responses_input(payload["messages"]), "store": False}
-            if effort is not None:
-                request["reasoning"] = {"effort": effort}
+            request = {"model": self.model, "input": responses_input(payload["messages"]), "store": False,
+                       "reasoning": {"effort": effort}}
             if max_output_tokens is not None:
                 request["max_output_tokens"] = max_output_tokens
             return headers, request
@@ -183,6 +182,8 @@ class ManagedSharedProvider(SafeRelayProvider):
                 payload["generationConfig"]["thinkingConfig"] = {
                     "thinkingLevel" if k == "thinking_level" else "thinkingBudget": v for k, v in thinking.items()
                 }
+            elif self.provider_type == "anthropic":
+                payload.update(anthropic_reasoning_fields(self.model, effort))
             elif self.wire_protocol == "openai_chat_completions":
                 payload.pop("reasoning_effort", None)
                 payload.update(compatible_reasoning_fields(self.provider_type, self.model, effort))

@@ -32,7 +32,7 @@ export interface Tariff extends TariffRates {
 export interface PlatformModel {
   id: string; model: string; public_name: string; tariff: Tariff;
   allow_user_effort: boolean; reasoning_effort: ReasoningEffort | null;
-  enabled: boolean; unavailable: boolean;
+  enabled: boolean; unavailable: boolean; effort_unavailable?: boolean;
 }
 export interface Connection {
   id: string; label: string; provider_type: string; endpoint_identity: string; wire_protocol: WireProtocol;

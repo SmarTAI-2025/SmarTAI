@@ -36,7 +36,7 @@ from backend.llm.concurrency import (
     AdmissionRouteBusy, HARD_LIMIT, get_scheduler, initial_concurrency, quota_key, request_memory,
 )
 from backend.llm.model_discovery import official_model_error, relay_reasoning_fields
-from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
+from backend.llm.official_reasoning import anthropic_reasoning_fields, compatible_reasoning_fields, gemini_thinking_config
 from backend.llm.endpoint_policy import (
     build_safe_provider_clients,
     effective_provider_base_url,
@@ -983,15 +983,16 @@ class AnthropicProvider(BaseProvider):
     def _build_client_sync(self) -> Any:
         from langchain_anthropic import ChatAnthropic
         effort = self.config.reasoning_effort
+        fields = anthropic_reasoning_fields(self.model, effort) if effort is not None else {}
         client = ChatAnthropic(
             model=self.model,
             # Recent Claude models reject non-default sampling parameters.
             temperature=None,
-            output_config={"effort": effort} if effort is not None else None,
             timeout=settings.llm_timeout,
             max_retries=0,
             api_key=self.config.api_key,
             anthropic_proxy=_configured_proxy_url(),
+            **fields,
         )
         protect_client(client._async_client._client)
         return client

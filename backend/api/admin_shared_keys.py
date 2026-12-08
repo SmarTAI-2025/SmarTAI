@@ -177,15 +177,20 @@ def _view(pool, rows, session):
         if key.connection_id not in connections:
             return {}
         source = catalog_for(key, connections[key.connection_id])
-        return {
-            "catalog_status": source.catalog_status,
-            "catalog": current_catalog(source),
-            "models": [{
+        def model_view(model):
+            error = model_selection_error(source, model.model, model.reasoning_effort)
+            return {
                 "id": model.id, "model": model.model, "public_name": model.public_name,
                 "tariff": model.tariff, "allow_user_effort": model.allow_user_effort,
                 "reasoning_effort": model.reasoning_effort, "enabled": model.enabled,
-                "unavailable": bool(model_selection_error(source, model.model, model.reasoning_effort)),
-            } for model in models_by_key.get(key.id, ())],
+                "unavailable": bool(error and error != "byok_effort_unsupported"),
+                "effort_unavailable": error == "byok_effort_unsupported",
+            }
+
+        return {
+            "catalog_status": source.catalog_status,
+            "catalog": current_catalog(source),
+            "models": [model_view(model) for model in models_by_key.get(key.id, ())],
         }
 
     return {

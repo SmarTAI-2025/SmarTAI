@@ -19,6 +19,7 @@ from backend.db.shared_image_repository import shared_image_fingerprint, shared_
 from backend.llm.managed_shared import ManagedSharedProvider, normalized_usage
 from backend.llm.providers import VisionImage
 from backend.llm.registry import ExpertRegistry, SharedPoolLimitError
+from backend.models import ProviderConfig
 from backend.services.shared_connections import public_model_id
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import actual_charge, weekly_usage
@@ -1050,8 +1051,106 @@ def test_admin_model_priorities_are_independent_and_use_current_membership(admin
     assert order("Grading") == [first, second]
 
 
+@pytest.mark.parametrize(("model", "supports_none"), [
+    ("gpt-6-luna", True), ("gpt-6-sol", True), ("gpt-6.1-terra", True),
+    ("gpt-6-astra", False), ("gpt-6.1-sol", False), ("gpt-6.2-astra", False), ("gpt-6.2-sol", False),
+    ("gpt-5.6", True), ("gpt-5.6-sol", True), ("gpt-5.6-terra", True), ("gpt-5.6-luna", True),
+])
+def test_official_openai_picker_levels_use_responses(admin, model, supports_none):
+    conn, (key,) = add(admin)
+    publish(admin, conn, key, model, allow_user_effort=True)
+    reg = registry()
+    messages = [HumanMessage(content="hello")]
+    for effort in ["low", "medium", "high", "xhigh", "max", "none"]:
+        provider = reg.get(public_model_id("Shared model", effort))
+        if effort == "none" and not supports_none:
+            assert provider is None
+        else:
+            selected = ManagedSharedProvider(provider.config)
+            _, body = selected._request_parts(messages, max_output_tokens=1024)
+            assert selected._target_url == "https://api.openai.com/v1/responses"
+            assert body == {"model": model, "input": [{"role": "user", "content": "hello"}],
+                            "store": False, "reasoning": {"effort": effort}, "max_output_tokens": 1024}
+
+    default = ManagedSharedProvider(reg.get(public_model_id("Shared model")).config)
+    assert default._target_url.endswith("/chat/completions")
+    assert {"reasoning", "reasoning_effort"}.isdisjoint(default._request_parts(messages)[1])
+
+
+@pytest.mark.parametrize(("provider", "model", "effort", "fields"), [
+    ("openai", "gpt-5.4", "high", {"reasoning_effort": "high"}),
+    ("anthropic", "claude-opus-4-8", "xhigh", {
+        "output_config": {"effort": "xhigh"}, "thinking": {"type": "adaptive"},
+    }),
+    ("gemini", "gemini-2.5-flash-lite", "none", {"generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}}),
+    ("xai", "grok-4.3", "medium", {"reasoning_effort": "medium"}),
+    ("deepseek", "deepseek-v4-pro", "none", {"thinking": {"type": "disabled"}}),
+    ("deepseek", "deepseek-flash", "max", {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
+    ("zhipu", "glm-5.4", "max", {"reasoning_effort": "max"}),
+    ("moonshot", "kimi-k3.1-pro", "max", {"reasoning_effort": "max"}),
+    ("qwen", "qwen3.8-flash", "none", {"enable_thinking": False}),
+    ("minimax", "MiniMax-M3", "none", {"thinking": {"type": "disabled"}}),
+    ("doubao", "doubao-seed-2-1-pro-260915", "none", {"thinking": {"type": "disabled"}}),
+    ("tencent", "hy3", "none", {"reasoning_effort": "no_think"}),
+    ("tencent", "glm-5.2", "none", {"thinking": {"type": "disabled"}}),
+])
+def test_shared_official_effort_and_default_payloads(admin, provider, model, effort, fields):
+    conn, (key,) = add(admin, provider=provider)
+    identity = publish(admin, conn, key, model, allow_user_effort=True)
+    reg = registry()
+    messages = [HumanMessage(content="fixture")]
+    configured = ManagedSharedProvider(reg.get(public_model_id("Shared model", effort)).config)
+    _, body = configured._request_parts(messages)
+    default = ManagedSharedProvider(reg.get(identity).config)
+    _, default_body = default._request_parts(messages)
+    assert body == {**default_body, **fields}
+    assert "thinkingConfig" not in default_body.get("generationConfig", {})
+
+
+def test_shared_relay_with_official_spelling_keeps_its_own_payload():
+    relay = ManagedSharedProvider(ProviderConfig(
+        api_key="fixture", provider_type="openai", model="gpt-6.2-sol", reasoning_effort="high",
+        base_url="https://openrouter.ai/api/v1", wire_protocol="openai_chat_completions",
+    ))
+    _, body = relay._request_parts([HumanMessage(content="fixture")])
+    assert relay._target_url == "https://openrouter.ai/api/v1/chat/completions"
+    assert body["reasoning"] == {"effort": "high"}
+    assert "messages" in body and "input" not in body
+
+
+def test_admin_can_repair_a_saved_effort_no_longer_supported(admin, keys):
+    from backend.db.shared_key_models import SharedKey, SharedKeyModelOffer
+
+    view, write = admin
+    conn, (key,) = add(admin, provider="xai")
+    identity = publish(admin, conn, key, "grok-4.3", "medium")
+    model_id = key_models(view(), key)[0]["id"]
+    with session_scope() as session:
+        offer = session.get(SharedKeyModelOffer, model_id)
+        offer.reasoning_effort = "high"
+        row = session.get(SharedKey, key)
+        row.catalog_status = "ready"
+        row.models = [{"id": "grok-4.3", "reasoning_efforts": ["low", "medium", "high"]}]
+
+    saved = key_models(view(), key)[0]
+    assert saved["effort_unavailable"] and not saved["unavailable"]
+    assert view()["keys"][0]["catalog"][0]["reasoning_efforts"] == ["low", "medium"]
+    assert registry().get(identity) is None
+    write("set_offer", id=key, model_id=model_id, enabled=False)
+    assert change(keys, {"action": "set_offer", "id": key, "model_id": model_id, "enabled": True},
+                  view()["version"]).status_code == 422
+    write("publish", connection_id=conn, key_id=key, offer_id=model_id, model="grok-4.3",
+          public_name="Shared model", allow_user_effort=True, tariff=PRICE)
+    write("set_offer", id=key, model_id=model_id, enabled=True)
+    assert not key_models(view(), key)[0]["effort_unavailable"]
+    assert registry().get(identity) is not None
+    assert registry().get(public_model_id("Shared model", "medium")) is not None
+    assert registry().get(public_model_id("Shared model", "high")) is None
+
+
+@pytest.mark.parametrize("effort", ["none", "max"])
 @pytest.mark.asyncio
-async def test_luna_max_visual_request_uses_responses_and_retries_a_fresh_invocation(admin, scheduler, monkeypatch, caplog):
+async def test_luna_visual_request_uses_responses_and_retries_a_fresh_invocation(admin, scheduler, monkeypatch, caplog, effort):
     from sqlalchemy import select
     from backend.api import experts
     from backend.llm.model_discovery import ModelCatalog
@@ -1088,7 +1187,7 @@ async def test_luna_max_visual_request_uses_responses_and_retries_a_fresh_invoca
         assert request.url.path == "/v1/responses"
         calls.append(payload)
         assert payload == {"model": "gpt-6-luna", "input": counts[-1], "store": False,
-                           "reasoning": {"effort": "max"}, "max_output_tokens": 4096}
+                           "reasoning": {"effort": effort}, "max_output_tokens": 4096}
         if len(calls) == 1:
             return httpx.Response(400, json={"error": {
                 "code": "invalid_value", "param": "input[0].PRIVATE_FIELD", "message": "PRIVATE_PROVIDER_ERROR",
@@ -1108,7 +1207,7 @@ async def test_luna_max_visual_request_uses_responses_and_retries_a_fresh_invoca
             return http
 
         monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
-        provider = registry().get(public_model_id("Luna", "max"))
+        provider = registry().get(public_model_id("Luna", effort))
         messages = [HumanMessage(content=[
             {"type": "text", "text": "Read this"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},

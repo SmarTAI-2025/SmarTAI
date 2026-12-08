@@ -135,10 +135,10 @@ export function AdminSharedKeysPage() {
             : row.limit_cents != null && row.spent_usd + row.held_usd >= row.limit_cents / 100 ? "剩余额度已预留" : "已启用"} · 管理员配置</span></div>
         <p className="mt-2 break-all text-sm">{connection ? connection.label + " · " + connection.endpoint_identity : "旧部署凭据 · 尚未开放模型"}</p>
         {connection && <div className="my-3 grid gap-2"><h3 className="text-sm font-semibold">此 Key 的模型</h3>
-          {!row.models?.some(m => m.enabled && !m.unavailable) && <p className="text-sm text-muted-foreground">尚无开放组合，教师无法使用这把 Key。</p>}
+          {!row.models?.some(m => m.enabled && !m.unavailable && !m.effort_unavailable) && <p className="text-sm text-muted-foreground">尚无开放组合，教师无法使用这把 Key。</p>}
           {row.models?.map(m => <div key={m.id} className="grid gap-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <label><input type="checkbox" checked={m.enabled} disabled={locked || m.unavailable && !m.enabled} onChange={e => void write({action: "set_offer", id: row.id, model_id: m.id, enabled: e.target.checked}, pool.version)}/> {m.public_name} · {m.model} · {m.allow_user_effort ? "用户可选强度" : m.reasoning_effort || "固定默认"}{m.unavailable && "（目录已下架）"}</label>
+              <label><input type="checkbox" checked={m.enabled} disabled={locked || (m.unavailable || m.effort_unavailable) && !m.enabled} onChange={e => void write({action: "set_offer", id: row.id, model_id: m.id, enabled: e.target.checked}, pool.version)}/> {m.public_name} · {m.model} · {m.allow_user_effort ? "用户可选强度" : m.reasoning_effort || "固定默认"}{m.unavailable && "（目录已下架）"}{m.effort_unavailable && "（推理档位需更新）"}</label>
               <Button variant="ghost" disabled={locked || m.unavailable} onClick={() => setEditor({ version: pool.version, kind: "model", connection, row, model: m })}>编辑价格与档位</Button>
               <Button variant="ghost" disabled={locked} onClick={() => setPendingDelete({ row, model: m, version: pool.version })}>删除模型</Button>
             </div>

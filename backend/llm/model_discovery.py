@@ -177,9 +177,11 @@ def legacy_model_error(provider_type: str, model: str, base_url: str | None, pro
 
 def current_model_efforts(provider_type: str, model: str, cached: list[str], *, official: bool) -> list[str]:
     """Refresh static tables on read while preserving per-account directory restrictions."""
-    if not official or provider_type in {"anthropic", "xai"}:
+    if not official or provider_type == "anthropic":
         return cached
     known = OFFICIAL_MODEL_EFFORTS.get(provider_type, {}).get(model, ())
+    if provider_type == "xai":
+        return [level for level in cached if level in known] if known else cached
     if provider_type == "deepseek":
         # supported_levels describes thinking-on efforts. The Chat API also
         # accepts none on these documented IDs, independently of this list.
@@ -275,7 +277,9 @@ def _catalog_page(payload: dict, provider_type: str, protocol: str, *, official:
                 excluded.add(alias)
                 continue
             known = OFFICIAL_MODEL_EFFORTS["xai"].get(alias, models[model]["reasoning_efforts"])
-            models[alias] = {"id": alias, "reasoning_efforts": list(known) if confirmed is None else confirmed}
+            models[alias] = {"id": alias, "reasoning_efforts": current_model_efforts(
+                "xai", alias, list(known) if confirmed is None else confirmed, official=True,
+            )}
     status = "partial" if incomplete else "ready" if models else "empty"
     return ModelCatalog(list(models.values()), status, sorted(excluded))
 
