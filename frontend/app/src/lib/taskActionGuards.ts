@@ -1,4 +1,4 @@
-import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy } from "@/lib/submissionSourceOutcomes";
+import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy, truncatedTeacherPageCopy } from "@/lib/submissionSourceOutcomes";
 import { isTaskAwaitingGrading } from "@/lib/taskFlow";
 import { pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
 import { getAPIErrorCode, getAPIErrorDetail, normalizeAPIError } from "@/api/client";
@@ -975,10 +975,9 @@ export function classifyRecoverableError(
     const pages = safeFailurePages(detail?.failed_pages);
     const unfunded = safeFailurePages(detail?.recovery_budget_pages).filter(page => pages.includes(page));
     const budgetHint = unfunded.length ? tx(locale, `本轮剩余的识别额度不足以重读第 ${unfunded.join("、")} 页。`, ` This run had insufficient allowance to reread pages ${unfunded.join(", ")}.`) : "";
-    const affected = pages.length ? tx(locale, `第 ${pages.join("、")} 页`, `Pages ${pages.join(", ")}`) : tx(locale, "部分页面", "Some pages");
+    const { title, description } = truncatedTeacherPageCopy(locale, pages);
     return {
-      title: tx(locale, "资料识别输出达到上限", "Source transcription reached its output limit"),
-      description: tx(locale, `${affected}的识别结果不完整。已读完整的页面已保存，可重试未完成项。`, `${affected} could not be fully transcribed. Completed pages are saved. Retry the incomplete items.`) + budgetHint,
+      title, description: description + budgetHint,
       actionLabel: tx(locale, "重试未完成项", "Retry incomplete items"), actionKind: "retry", tone: "warning", technicalDetails,
     };
   }

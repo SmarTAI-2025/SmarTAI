@@ -115,6 +115,14 @@ export function invalidSubmissionCopy(locale: Locale, source?: SubmissionSourceO
   };
 }
 
+export function truncatedTeacherPageCopy(locale: Locale, pages: number[] = []) {
+  const affected = pages.length ? tx(locale, `第 ${pages.join("、")} 页`, `Pages ${pages.join(", ")}`) : tx(locale, "部分页面", "Some pages");
+  return {
+    title: tx(locale, "资料识别输出达到上限", "Source transcription reached its output limit"),
+    description: tx(locale, `${affected}的识别结果不完整。已读完整的页面已保存，可重试未完成项。`, `${affected} could not be fully transcribed. Completed pages are saved. Retry the incomplete items.`),
+  };
+}
+
 export function truncatedSubmissionPageCopy(locale: Locale) {
   return {
     title: tx(locale, "作答页面识别输出被截断", "Submission page transcription was cut off"),
@@ -386,6 +394,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   }),
   target_location_needs_hint: recognitionScopeCopy,
   scan_response_truncated: truncatedLocatorCopy,
+  teacher_page_output_truncated: (locale) => truncatedTeacherPageCopy(locale),
   submission_page_output_truncated: truncatedSubmissionPageCopy,
   target_selection_limit_exceeded: recognitionScopeCopy,
   visual_capability_unavailable: recognitionProviderCopy,
