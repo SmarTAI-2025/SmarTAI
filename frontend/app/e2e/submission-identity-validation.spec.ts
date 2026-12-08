@@ -39,12 +39,12 @@ const copy = {
   "en-US": {
     title: "Upload Student Submissions", roster: "Import Roster", manual_review: "Manual Review", filename: "Match IDs from filenames",
     start: "Start Submission Recognition", required: "No roster is selected. Choose a roster file first.",
-    save: "Save draft", saved: /Draft saved ·/, model: "Submission recognition model", deleteDraft: "Delete page draft",
+    save: "Save draft", saved: /Draft saved ·/, deleteDraft: "Delete page draft",
   },
   "zh-CN": {
     title: "上传学生作答", roster: "导入名单", manual_review: "手动校正", filename: "按文件名识别学号",
     start: "开始识别作答", required: "尚未选择学生名单，请先选择名单文件。",
-    save: "暂存", saved: /已暂存 ·/, model: "作答识别模型", deleteDraft: "删除本页草稿",
+    save: "暂存", saved: /已暂存 ·/, deleteDraft: "删除本页草稿",
   },
 } as const;
 
@@ -90,7 +90,7 @@ async function setup(page: Page, locale: keyof typeof copy, uploadReceiver: Uplo
   await page.goto(uploadPath);
   await expect(page).toHaveTitle("SmarTAI");
   await expect(page.getByRole("heading", { name: copy[locale].title, exact: true })).toBeVisible();
-  await expect(page.getByLabel(copy[locale].model)).toHaveValue("test-provider");
+  await expect(page.locator("#submission-recognition-provider")).toHaveValue("test-provider");
   return { requests, errors, alerts };
 }
 
@@ -182,7 +182,7 @@ for (const locale of ["en-US", "zh-CN"] as const) {
       await expect(page.getByText(text.required, { exact: true })).toHaveCount(0);
       await expect(page.locator('[aria-describedby="submission-roster-required"]')).toHaveCount(0);
       await expect(page.getByText(file.name, { exact: true })).toBeVisible();
-      await expect(page.getByLabel(text.model)).toHaveValue("test-provider");
+      await expect(page.locator("#submission-recognition-provider")).toHaveValue("test-provider");
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
       await page.screenshot({ path: info.outputPath("roster-error-cleared.png"), fullPage: true, animations: "disabled" });
       await chooseMode("roster");

@@ -185,7 +185,7 @@ for (const width of [1280, 390]) {
     await expect(page).toHaveURL(/questions\/q1\/content/);
     await expect(page.getByRole("button", { name: "恢复保留的内容" })).toHaveCount(0);
     const model = page.locator("#question-model-control");
-    await model.getByRole("combobox").selectOption("luna");
+    await model.locator("#question-preparation-model").selectOption("luna");
     await model.getByRole("button", { name: "保存", exact: true }).click();
     await expect(model.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
 
