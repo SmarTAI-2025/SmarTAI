@@ -16,7 +16,9 @@ from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyM
 from backend.db.byok_repository import current_catalog, model_selection_error
 from backend.llm.model_discovery import valid_model_id
 from backend.llm.official_reasoning import manual_model_efforts
-from backend.services.shared_connections import catalog_for, official_connection
+from backend.services.shared_connections import (
+    active_offers, catalog_for, offer_efforts, official_connection, prioritized_keys, public_model_id,
+)
 from backend.services.shared_tariffs import ModelTariff
 from backend.models import ProviderType, ReasoningEffort, User, WireProtocol
 from backend.security import encrypt_secret
@@ -73,6 +75,12 @@ class Reorder(Command):
     ids: list[str]
 
 
+class ReorderModel(Command):
+    action: Literal["reorder_model"]
+    public_name: str = Field(min_length=1, max_length=200)
+    key_ids: list[str] | None
+
+
 class Mode(Command):
     action: Literal["mode"]
     mode: Literal["sequential", "round_robin"]
@@ -126,7 +134,36 @@ class Unpublish(Command):
 class Change(Command):
     expected_version: int = Field(ge=0, strict=True)
     command: Annotated[Add | Edit | SetEnabled | Remove | Reorder | Mode | CreateConnection | RemoveConnection |
-                       Refresh | Publish | Unpublish | SetOffer, Field(discriminator="action")]
+                       Refresh | Publish | Unpublish | SetOffer | ReorderModel, Field(discriminator="action")]
+
+
+def _published_models(session, pool, rows, connections, models_by_key):
+    active = {offer.id for _, offer, _ in active_offers(session)}
+    groups = {}
+    for key in rows:
+        connection = connections[key.connection_id]
+        for offer in models_by_key.get(key.id, ()):
+            group = groups.setdefault(offer.public_name, {})
+            source = group.setdefault(key.id, {
+                "key_id": key.id, "label": key.label, "connection_label": connection.label,
+                "models": set(), "available": False, "efforts": set(),
+            })
+            source["models"].add(offer.model)
+            if offer.id in active:
+                source["available"] = True
+                source["efforts"].update(offer_efforts(key, offer, connection))
+    result = []
+    for name, sources in sorted(groups.items()):
+        identity = public_model_id(name)
+        order = prioritized_keys(pool, identity, sources)
+        result.append({
+            "id": identity, "public_name": name,
+            "visible": any(source["available"] for source in sources.values()),
+            "custom_order": identity in (pool.model_key_orders or {}),
+            "sources": [{**sources[key], "models": sorted(sources[key]["models"]),
+                         "efforts": sorted(sources[key]["efforts"])} for key in order],
+        })
+    return result
 
 
 def _view(pool, rows, session):
@@ -154,6 +191,7 @@ def _view(pool, rows, session):
     return {
         "version": pool.version if pool else 0, "mode": pool.mode if pool else "sequential",
         "pool_enabled": settings.shared_pool_enabled, "quota_mode": settings.shared_pool_quota_mode,
+        "published_models": _published_models(session, pool, rows, connections, models_by_key) if pool else [],
         "providers": provider_catalog(None),
         "connections": [{"id": c.id, "label": c.label, "provider_type": c.provider_type,
             "endpoint_identity": c.endpoint_identity, "wire_protocol": c.wire_protocol,
@@ -200,6 +238,20 @@ def _connection(session, identity):
     if not row:
         raise HTTPException(404, "连接已删除。")
     return row
+
+
+def _remove_departed_priorities(session, pool):
+    if not pool.model_key_orders:
+        return
+    current = {}
+    for name, key_id in session.execute(select(SharedKeyModelOffer.public_name, SharedKeyModelOffer.key_id).distinct()):
+        current.setdefault(public_model_id(name), set()).add(key_id)
+    orders = {}
+    for identity, ids in pool.model_key_orders.items():
+        kept = [key for key in ids if key in current.get(identity, ())]
+        if kept:
+            orders[identity] = kept
+    pool.model_key_orders = orders
 
 
 def _apply(session, pool, rows, command, prepared):
@@ -272,6 +324,24 @@ def _apply(session, pool, rows, command, prepared):
         session.delete(model)
     elif isinstance(command, Mode):
         pool.mode, pool.last_used_keys = command.mode, None
+    elif isinstance(command, ReorderModel):
+        identity = public_model_id(command.public_name)
+        saved = dict(pool.model_key_orders or {})
+        if command.key_ids is None:
+            if identity not in saved:
+                return False
+            del saved[identity]
+        else:
+            ids = set(session.scalars(select(SharedKeyModelOffer.key_id).where(
+                SharedKeyModelOffer.public_name == command.public_name)))
+            if not ids or set(command.key_ids) != ids or len(command.key_ids) != len(ids):
+                raise HTTPException(409, "模型来源已变化，请刷新后重新排序。")
+            if saved.get(identity) == command.key_ids:
+                return False
+            saved[identity] = command.key_ids
+        pool.model_key_orders = saved
+        if pool.last_used_keys and identity in pool.last_used_keys:
+            pool.last_used_keys = {key: value for key, value in pool.last_used_keys.items() if key != identity}
     elif isinstance(command, Reorder):
         if len(command.ids) != len(rows) or set(command.ids) != set(by_id):
             raise HTTPException(409, "请重新载入完整密钥列表。")
@@ -366,6 +436,9 @@ def change_keys(req: Change, current: User = Depends(require_admin),
                 return {"mode": pool.mode}
             if isinstance(command, Reorder):
                 return {"order": [row.label for row in ordered]}
+            if isinstance(command, ReorderModel):
+                return {"public_name": command.public_name, "key_ids":
+                        (pool.model_key_orders or {}).get(public_model_id(command.public_name))}
             identity = getattr(command, "id", None)
             row = next((item for item in ordered if item.id == identity), None)
             if not row:
@@ -377,6 +450,8 @@ def change_keys(req: Change, current: User = Depends(require_admin),
         if _apply(session, pool, rows, command, prepared):
             pool.version += 1
         session.flush()
+        if isinstance(command, (Publish, Unpublish, Remove)):
+            _remove_departed_priorities(session, pool)
         result = {"version": pool.version}
         if isinstance(command, Refresh):
             result["catalog_status"] = prepared.status

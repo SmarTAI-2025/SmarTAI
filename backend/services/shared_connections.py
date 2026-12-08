@@ -91,6 +91,21 @@ def public_model_id(name, effort=None):
     return "sg_" + sha256(value.encode()).hexdigest()[:24]
 
 
+def prioritized_keys(pool, identity, key_ids):
+    """Keep a model's custom order, appending new sources in default Key order."""
+    preferred = (pool.model_key_orders or {}).get(identity, ())
+    available = dict.fromkeys(key_ids)
+    return [*[key for key in preferred if key in available], *[key for key in available if key not in preferred]]
+
+
+def offer_efforts(key, offer, connection):
+    if not user_effort_allowed(offer, connection):
+        return []
+    catalog = catalog_for(key, connection)
+    return [effort for effort in get_args(ReasoningEffort)
+            if not byok_repository.model_selection_error(catalog, offer.model, effort)]
+
+
 def public_id_for_saved_selection(provider_id):
     """Project a legacy selection onto the current picker without rewriting history."""
     if provider_id and provider_id.startswith("sm_"):
@@ -118,16 +133,14 @@ def published_configs(owner=None, *, include_legacy=False):
         pool = session.get(SharedKeyPool, POOL_ID)
         groups = {}
         for key, model, connection in active_offers(session, remaining=remaining):
-            catalog = catalog_for(key, connection)
             groups.setdefault((model.public_name, None), []).append((key, model, connection))
-            if user_effort_allowed(model, connection):
-                for effort in get_args(ReasoningEffort):
-                    if not byok_repository.model_selection_error(catalog, model.model, effort):
-                        groups.setdefault((model.public_name, effort), []).append((key, model, connection))
+            for effort in offer_efforts(key, model, connection):
+                groups.setdefault((model.public_name, effort), []).append((key, model, connection))
         configs = {}
         legacy = []
         for (name, effort), offers in groups.items():
-            _, model, connection = offers[0]
+            first_key = prioritized_keys(pool, public_model_id(name), (key.id for key, _, _ in offers))[0]
+            _, model, connection = next(offer for offer in offers if offer[0].id == first_key)
             identity = public_model_id(name, effort)
             config = offer_config(model, connection, identity, effort)
             # Verification remains scoped to the currently eligible sources.

@@ -42,6 +42,14 @@ export interface PlatformProvider {
   provider_type: string; display_name: string; default_base_url: string; wire_protocol: WireProtocol; base_url_editable: boolean;
 }
 export type KeyMode = "sequential" | "round_robin";
+export interface PublishedModel {
+  id: string;
+  public_name: string;
+  visible: boolean;
+  custom_order: boolean;
+  sources: { key_id: string; label: string; connection_label: string; models: string[];
+    available: boolean; efforts: ReasoningEffort[] }[];
+}
 export interface KeyPool {
   version: number;
   mode: KeyMode;
@@ -50,6 +58,7 @@ export interface KeyPool {
   keys: SharedKey[];
   connections?: Connection[];
   providers?: PlatformProvider[];
+  published_models?: PublishedModel[];
 }
 export type KeyCommand =
   | { action: "create_connection"; label: string; provider_type: string; base_url: string | null; wire_protocol: WireProtocol }
@@ -63,6 +72,7 @@ export type KeyCommand =
   | { action: "set_enabled"; id: string; enabled: boolean }
   | { action: "remove"; id: string }
   | { action: "mode"; mode: KeyMode }
+  | { action: "reorder_model"; public_name: string; key_ids: string[] | null }
   | { action: "reorder"; ids: string[] };
 
 export async function loadSharedKeys(signal?: AbortSignal) {

@@ -1494,41 +1494,32 @@ class SafeRelayProvider(BaseProvider):
             code = _response_error_code(response.status_code)
             from backend.llm.provider_errors import structured_error_code
             try:
-                code = structured_error_code(response.json(), self.provider_type) or code
+                body = response.json()
             except ValueError:
-                pass
+                body = None
+            code = structured_error_code(body, self.provider_type) or code
+            if timing is not None and response.status_code in {400, 413, 415, 422}:
+                timing.rejection(response.status_code, body)
             if response.status_code == 402 and self.provider_type == "deepseek":
                 code = "provider_quota_exceeded"
             if response.status_code == 403 and code == "provider_auth_failed":
                 # Classify only the upstream's explicit team/model access rejection.
                 # Neither the raw message nor arbitrary upstream codes leave this layer.
-                try:
-                    body = response.json()
-                    error = body.get("error") if isinstance(body, dict) else None
-                    if isinstance(error, dict) and error.get("type") == "team_model_access_denied":
-                        code = "provider_model_access_denied"
-                except ValueError:
-                    pass
+                error = body.get("error") if isinstance(body, dict) else None
+                if isinstance(error, dict) and error.get("type") == "team_model_access_denied":
+                    code = "provider_model_access_denied"
             from backend.llm.provider_limits import exhausted_quota_code
             if response.status_code == 429 and code == "provider_rate_limited":
                 code = exhausted_quota_code(response.text) or code
             has_images = any(isinstance(m.content, list) and any(
                 isinstance(block, dict) and block.get("type") == "image_url"
                 for block in m.content) for m in messages)
-            if has_images:
-                try:
-                    if explicitly_rejects_images(response.status_code, response.json()):
-                        code = "provider_vision_not_supported"
-                except ValueError:
-                    pass
+            if has_images and explicitly_rejects_images(response.status_code, body):
+                code = "provider_vision_not_supported"
             if self.provider_type == "zhipu" and response.status_code == 429:
-                try:
-                    body = response.json()
-                    detail = body.get("error", body) if isinstance(body, dict) else {}
-                    if isinstance(detail, dict) and str(detail.get("code")) == "1305":
-                        code = "provider_overloaded"
-                except ValueError:
-                    pass
+                detail = body.get("error", body) if isinstance(body, dict) else {}
+                if isinstance(detail, dict) and str(detail.get("code")) == "1305":
+                    code = "provider_overloaded"
             raise ProviderRequestError(
                 code,
                 status_code=response.status_code,

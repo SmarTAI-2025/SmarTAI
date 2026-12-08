@@ -9,7 +9,7 @@ from backend.llm.request_timeouts import current_response_scope, response_timeou
 from backend.services.shared_keys import check_dispatch_route
 
 
-def _responses_input(messages):
+def responses_input(messages):
     items = []
     for message in messages:
         content = message["content"]
@@ -34,8 +34,12 @@ async def count_free_input(provider, messages, route):
     url = provider._target_url
     field = "input_tokens"
     if kind == "openai":
-        url = url.removesuffix("/chat/completions") + "/responses/input_tokens"
-        payload = {"model": provider.model, "input": _responses_input(payload["messages"])}
+        if "input" in payload:
+            payload = {"model": provider.model, "input": payload["input"]}
+        else:
+            url = url.removesuffix("/chat/completions") + "/responses"
+            payload = {"model": provider.model, "input": responses_input(payload["messages"])}
+        url += "/input_tokens"
     elif kind == "anthropic":
         url += "/count_tokens"
         payload = {k: v for k, v in payload.items() if k in {"model", "system", "messages", "thinking"}}

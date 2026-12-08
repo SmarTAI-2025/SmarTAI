@@ -1,17 +1,24 @@
-"""Meter a selected platform deployment using the same three BYOK wire formats."""
+"""Meter a selected platform deployment using its upstream request format."""
 import asyncio
 from datetime import date
+import re
 
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
 from backend.llm.shared_request_timing import SharedRequestTiming
+from backend.llm.shared_token_count import responses_input
 from backend.llm.providers import (
-    SafeRelayProvider, _build_httpx_clients, _configured_proxy_url, _request_definitely_rejected,
+    LLMResponse, ProviderRequestError, SafeRelayProvider, _build_httpx_clients, _configured_proxy_url,
+    _request_definitely_rejected,
 )
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_keys import check_dispatch_route
 from backend.services.shared_tariffs import CACHE_WRITE_LIFETIMES, rates_for
 from backend.services.shared_weekly_budget import check_owner_dispatch, finish
+
+
+_OPENAI_RESPONSES = "openai_responses"
+_OFFICIAL_GPT6 = re.compile(r"gpt-6(?:\.\d+)?-(?:astra|sol|terra|luna)(?:-\d{4}-\d{2}-\d{2})?")
 
 
 def _integer(value):
@@ -70,7 +77,7 @@ def _matches_billed_model(protocol, returned_model, requested_model, served_mode
     # its rolling name. Keep explicit tariff identities and pinned snapshots exact.
     prefix = requested_model + "-"
     return (
-        protocol == "openai_chat_completions"
+        protocol in {"openai_chat_completions", _OPENAI_RESPONSES}
         and isinstance(returned_model, str)
         and requested_model.startswith("gpt-")
         and not _snapshot_date(requested_model[-10:])
@@ -103,10 +110,12 @@ def normalized_usage(protocol, body, model, tariff):
         outputs = _integer(usage.get("candidatesTokenCount")) + thoughts
         total = _integer(usage.get("totalTokenCount"))
     else:
-        inputs = _integer(usage.get("prompt_tokens"))
-        outputs = _integer(usage.get("completion_tokens"))
+        input_field, output_field = ("input_tokens", "output_tokens") if protocol == _OPENAI_RESPONSES else (
+            "prompt_tokens", "completion_tokens")
+        inputs = _integer(usage.get(input_field))
+        outputs = _integer(usage.get(output_field))
         total = _integer(usage.get("total_tokens"))
-        detail = _details(usage, "prompt_tokens_details")
+        detail = _details(usage, input_field + "_details")
         rates = rates_for(tariff, inputs, outputs)
         if rates["cached_rate"] != rates["input_rate"] and not (
                 "cached_tokens" in detail or "prompt_cache_hit_tokens" in usage):
@@ -117,7 +126,7 @@ def normalized_usage(protocol, body, model, tariff):
             raise ModelQuotaError("shared_pool_usage_unavailable")
         # Some Chat-compatible providers expose both aliases for one count.
         written, write_split = _cache_writes(detail, ("cache_write_tokens", "cache_creation_input_tokens"))
-        thoughts = _integer(_details(usage, "completion_tokens_details").get("reasoning_tokens", 0))
+        thoughts = _integer(_details(usage, output_field + "_details").get("reasoning_tokens", 0))
     input_details = {"cached_tokens": cached, "cache_write_tokens": written}
     if write_split is not None:
         input_details["cache_write_tokens_details"] = write_split
@@ -131,6 +140,13 @@ class ManagedSharedProvider(SafeRelayProvider):
     def __init__(self, config):
         super().__init__(config)
         self._alternative_transports = {}
+        self._uses_responses = (
+            self.provider_type == "openai" and _OFFICIAL_GPT6.fullmatch(self.model) is not None
+            and config.reasoning_effort not in (None, "none")
+            and not is_user_defined_provider_endpoint(self.provider_type, config.base_url, self.wire_protocol)
+        )
+        if self._uses_responses:
+            self._target_url = self._target_url.removesuffix("/chat/completions") + "/responses"
 
     def transport_for(self, route_config, selected):
         if (self.provider_type, self.wire_protocol, self._target_url) == (
@@ -154,6 +170,13 @@ class ManagedSharedProvider(SafeRelayProvider):
     def _request_parts(self, messages, *, max_output_tokens=None):
         headers, payload = super()._request_parts(messages, max_output_tokens=max_output_tokens)
         effort = self.config.reasoning_effort
+        if self._uses_responses:
+            request = {"model": self.model, "input": responses_input(payload["messages"]), "store": False}
+            if effort is not None:
+                request["reasoning"] = {"effort": effort}
+            if max_output_tokens is not None:
+                request["max_output_tokens"] = max_output_tokens
+            return headers, request
         if effort and not is_user_defined_provider_endpoint(self.provider_type, self.config.base_url, self.wire_protocol):
             if self.provider_type == "gemini":
                 thinking = gemini_thinking_config(self.model, effort)
@@ -176,12 +199,42 @@ class ManagedSharedProvider(SafeRelayProvider):
         return await super()._invoke_response(send, validate_dispatch=validate, **kwargs)
 
     def _parse_response(self, payload, duration_ms):
-        usage = normalized_usage(self.wire_protocol, payload, self.model, self.route.tariff)
+        protocol = _OPENAI_RESPONSES if self._uses_responses else self.wire_protocol
+        usage = normalized_usage(protocol, payload, self.model, self.route.tariff)
         finish(self.owner, self.charge_id, usage=usage, response_id=payload.get("id") or payload.get("responseId"))
-        response = super()._parse_response(payload, duration_ms)
+        response = (self._parse_openai_response(payload, duration_ms) if self._uses_responses
+                    else super()._parse_response(payload, duration_ms))
         response.model = self.config.display_name
         response.input_tokens, response.output_tokens = usage["input_tokens"], usage["output_tokens"]
         return response
+
+    def _parse_openai_response(self, payload, duration_ms):
+        status = payload.get("status")
+        details = payload.get("incomplete_details") or {}
+        output = payload.get("output")
+        if status not in ("completed", "incomplete") or not isinstance(output, list) or not isinstance(details, dict):
+            raise ProviderRequestError("provider_response_invalid")
+        parts = []
+        refused = details.get("reason") == "content_filter"
+        for item in output:
+            if not isinstance(item, dict) or item.get("type") != "message" or item.get("role") != "assistant":
+                continue
+            content = item.get("content")
+            if not isinstance(content, list):
+                raise ProviderRequestError("provider_response_invalid")
+            for part in content:
+                if not isinstance(part, dict):
+                    raise ProviderRequestError("provider_response_invalid")
+                if part.get("type") == "refusal":
+                    refused = True
+                elif part.get("type") == "output_text":
+                    if not isinstance(part.get("text"), str):
+                        raise ProviderRequestError("provider_response_invalid")
+                    parts.append(part["text"])
+        reason = "refused" if refused else "length" if status == "incomplete" else "stop"
+        return LLMResponse(content="" if refused else "".join(parts), provider=self.provider_id, model=self.model,
+                           duration_ms=duration_ms, finish_reason=reason,
+                           refusal_code="provider_content_blocked" if refused else None)
 
 
 async def invoke_managed(selected, transport, owner, messages, requested_output, route):
@@ -189,7 +242,7 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
     from backend.llm.concurrency import AdmissionRouteBusy
     from backend.llm.provider_errors import configuration_failure_code
     from backend.llm.provider_limits import LIMIT_CODES, quota_error_code
-    from backend.llm.providers import ProviderRequestError, is_preconnection_error
+    from backend.llm.providers import is_preconnection_error
     from backend.services.submission_work_budget import wait_for_admission
 
     from backend.llm.shared_token_count import count_free_input
@@ -226,7 +279,8 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
         finish(owner, charge_id, rejected=rejected)
         if isinstance(exc, ProviderRequestError) and rejected and (
                 is_preconnection_error(exc) or configuration_failure_code(exc) or quota_error_code(exc) in LIMIT_CODES
-                or exc.code in {"provider_overloaded", "provider_vision_not_supported"}):
+                or exc.code in {"provider_overloaded", "provider_vision_not_supported"}
+                or (exc.code == "provider_request_rejected" and exc.status_code in {400, 413, 415, 422})):
             raise _UpstreamRouteRejected(exc.code, status_code=exc.status_code) from exc
         if isinstance(exc, asyncio.CancelledError):
             raise
