@@ -33,7 +33,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from backend.config import settings
 from backend.llm.concurrency import (
-    HARD_LIMIT, get_scheduler, initial_concurrency, quota_key, request_memory,
+    AdmissionRouteBusy, HARD_LIMIT, get_scheduler, initial_concurrency, quota_key, request_memory,
 )
 from backend.llm.model_discovery import official_model_error, relay_reasoning_fields
 from backend.llm.official_reasoning import compatible_reasoning_fields, gemini_thinking_config
@@ -362,7 +362,11 @@ class _EndpointBreaker:
 
     @property
     def is_open(self) -> bool:
-        return time.monotonic() < self._open_until
+        return self.cooldown_remaining > 0
+
+    @property
+    def cooldown_remaining(self) -> float:
+        return max(0.0, self._open_until - time.monotonic())
 
     def record_success(self) -> None:
         if self._consecutive_trips:
@@ -459,6 +463,7 @@ class BaseProvider(ABC):
         self._client_initialization = None
         self._adaptive_binding = None
         self._adaptive_source = None
+        self._avoid_route_wait = False
 
     @property
     def provider_id(self) -> str:
@@ -529,6 +534,7 @@ class BaseProvider(ABC):
                                        max(1, int(settings.max_concurrent_llm_per_provider))),
                     memory=request_memory(messages),
                     ready=lambda: not self._endpoint_breaker().is_open,
+                    avoid_route_wait=self._avoid_route_wait,
                 )
                 from backend.services.submission_work_budget import local_slot
                 timing = getattr(self, "_shared_request_timing", None)
@@ -1551,8 +1557,11 @@ class SafeRelayProvider(BaseProvider):
         await _wait_provider_local(self._relay_client())
         breaker = self._endpoint_breaker()
         timing = getattr(self, "_shared_request_timing", None)
-        if timing is not None and breaker.is_open:
-            timing.mark("endpoint_cooldown")
+        if breaker.is_open:
+            if self._avoid_route_wait:
+                raise AdmissionRouteBusy(breaker.cooldown_remaining)
+            if timing is not None:
+                timing.mark("endpoint_cooldown")
         await breaker.before_call()
         async with self._call_capacity(messages, response_timeout=self._response_timeout_override()):
             try:

@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
+import type { ReasoningEffort } from "@/types";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
@@ -99,15 +100,16 @@ function RateInputs({ prefix, existing, wire }: { prefix: string; existing?: Tar
 
 export function ModelForm({ connection, row, existing, busy, submit, cancel }: Actions & { connection: Connection; row: SharedKey; existing?: PlatformModel }) {
   const [model, setModel] = useState(existing?.model ?? "");
-  const [effort, setEffort] = useState(existing?.reasoning_effort ?? "");
+  const [policy, setPolicy] = useState(existing ? (existing.allow_user_effort ? "user" : existing.reasoning_effort ?? "default") : "");
   const [tiers, setTiers] = useState<{ id: number; existing?: TariffTier }[]>(() =>
     (existing?.tariff.context_tiers ?? []).map((tier, id) => ({ id, existing: tier })),
   );
   const nextTier = useRef(tiers.length);
   const [tierError, setTierError] = useState("");
   const catalog = row.catalog ?? [];
-  const listed = catalog.find(m => m.id === model);
-  const efforts = listed?.reasoning_efforts ?? connection.manual_efforts[model] ?? [];
+  const efforts = catalog.find(entry => entry.id === model)?.reasoning_efforts ?? connection.manual_efforts[model] ?? [];
+  const canOfferChoices = connection.official && efforts.length > 0;
+  const effort = policy || (canOfferChoices ? "user" : "default");
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fields = new FormData(e.currentTarget);
@@ -135,20 +137,27 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
       served_model: String(fields.get("served_model")).trim() || null,
       context_tiers: contextTiers,
     };
-    submit({ action: "publish", connection_id: connection.id, key_id: row.id, model: model.trim(), public_name: String(fields.get("public_name")).trim(), reasoning_effort: effort || null, tariff });
+    submit({ action: "publish", connection_id: connection.id, key_id: row.id, model: model.trim(), public_name: String(fields.get("public_name")).trim(), offer_id: existing?.id,
+      allow_user_effort: effort === "user",
+      reasoning_effort: effort === "user" || effort === "default" ? null : effort as ReasoningEffort,
+      tariff });
   }
   return <Card><form className="grid max-w-xl gap-3" onSubmit={save}>
     <h2 className="font-semibold">{row.label} · 开放模型</h2>
     <label>模型 ID{row.catalog_status === "ready"
-      ? <select className={selectClass} required value={model} disabled={!!existing} onChange={e => { setModel(e.target.value); setEffort(""); }}>
+      ? <select className={selectClass} aria-label="模型 ID" required value={model} disabled={!!existing} onChange={e => { setModel(e.target.value); setPolicy(""); }}>
         <option value="">选择模型</option>{catalog.map(m => <option key={m.id}>{m.id}</option>)}</select>
-      : <Input list="shared-catalog" required value={model} disabled={!!existing} maxLength={200} onChange={e => { setModel(e.target.value); setEffort(""); }} />}
+      : <Input list="shared-catalog" required value={model} disabled={!!existing} maxLength={200} onChange={e => { setModel(e.target.value); setPolicy(""); }} />}
     </label><datalist id="shared-catalog">{catalog.map(m => <option key={m.id} value={m.id}/>)}</datalist>
     <label>教师可见模型名称<Input required name="public_name" defaultValue={existing?.public_name} maxLength={200} placeholder="仅填模型名称，隐藏内部站点或部署别名" /></label>
-    <label>思考强度<select aria-label="思考强度" className={selectClass} value={effort} disabled={!!existing} onChange={e => setEffort(e.target.value)}>
-      <option value="">厂商默认</option>{efforts.map(level => <option key={level}>{level}</option>)}</select></label>
+    <p className="text-sm text-muted-foreground">不同 Key 上的同名模型在教师端只显示一次，可使用各自的模型 ID 和价格。</p>
+    <label>推理强度<select aria-label="推理强度" className={selectClass} value={effort} onChange={e => setPolicy(e.target.value)}>
+      {canOfferChoices && <option value="user">由用户选择（不固定）</option>}
+      <option value="default">固定为服务商默认</option>
+      {efforts.map(level => <option key={level} value={level}>固定为 {level}</option>)}
+    </select></label>
     <label>上游返回的模型 ID（与请求一致可留空）<Input name="served_model" defaultValue={existing?.tariff.served_model ?? ""} maxLength={200} /></label>
-    <p className="text-sm text-muted-foreground">按此连接的实际计费合同填写美元价格。分档按顺序匹配，命中档位的费率用于整次调用。</p>
+    <p className="text-sm text-muted-foreground">按这把 Key 的实际计费合同填写美元价格。分档按顺序匹配，命中档位的费率用于整次调用。</p>
     {tiers.map(({ id, existing: tier }, index) => <fieldset className="grid gap-3 rounded-md border p-3" key={id}>
       <legend className="px-1 font-medium">第 {index + 1} 档</legend>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -177,6 +186,6 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
         setTiers(prev => [...prev, { id }]);
       }}>添加 token 计费档位</Button>
     {tierError && <p role="alert" className="text-sm text-danger">{tierError}</p>}
-    <div className="flex gap-2"><Button type="submit" disabled={busy}>保存并开放</Button><Button variant="secondary" disabled={busy} onClick={cancel}>取消</Button></div>
+    <div className="flex gap-2"><Button type="submit" disabled={busy}>{existing ? "保存" : "保存并开放"}</Button><Button variant="secondary" disabled={busy} onClick={cancel}>取消</Button></div>
   </form></Card>;
 }

@@ -182,7 +182,8 @@ def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch, 
     from backend.config import settings
     from backend.db.models import UserRecord
     from backend.db.session import session_scope
-    from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyPool, SharedModel
+    from backend.db.shared_key_models import SharedConnection, SharedKey, SharedKeyModelOffer, SharedKeyPool
+    from backend.services.shared_connections import offer_config
     from backend.services.shared_keys import KeyRoute, detach_unsettled_key_holds
     from backend.services.model_quota import ModelQuotaError
     from backend.services.shared_weekly_budget import reserve, finish
@@ -197,12 +198,16 @@ def test_long_published_model_tariff_survives_closure(pg_database, monkeypatch, 
         s.add(SharedConnection(id="c",label="fixture",provider_type="openai",endpoint_identity="https://api.openai.com/v1",
                                wire_protocol="openai_chat_completions"))
         s.flush()
-        s.add(SharedModel(id="long",connection_id="c",model=name,public_name="model",tariff=price))
-        s.add(SharedKey(id="k",connection_id="c",offers={"long":True},label="key",position=0,ciphertext="unused"))
-    charge, _ = reserve("pg-owner", name, 1000, key_route=KeyRoute("k",1,"unused",price,"long"),max_output_tokens=256)
+        s.add(SharedKey(id="k", connection_id="c", label="key", position=0, ciphertext="unused"))
+        s.flush()
+        offer = SharedKeyModelOffer(id="long", key_id="k", model=name, public_name="model", tariff=price, enabled=True)
+        s.add(offer)
+        config = offer_config(offer, s.get(SharedConnection, "c"), "long")
+    route = KeyRoute("k", 1, "unused", price, "long", config)
+    charge, _ = reserve("pg-owner", name, 1000, key_route=route, max_output_tokens=256)
     with session_scope() as s:
         detach_unsettled_key_holds(s, "pg-owner")
-        s.get(SharedModel,"long").tariff = {**price,"output_rate":900}
+        s.get(SharedKeyModelOffer, "long").tariff = {**price,"output_rate":900}
         s.delete(s.get(UserRecord,"pg-owner"))
     for _ in range(2):
         with pytest.raises(ModelQuotaError,match="owner_unavailable"):

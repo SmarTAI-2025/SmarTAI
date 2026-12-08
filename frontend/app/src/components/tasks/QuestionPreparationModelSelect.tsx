@@ -42,10 +42,10 @@ export function QuestionPreparationModelSelect({ locale, value, onChange, disabl
     } catch { /* The parent displays the actionable provider error and retains the selection. */ }
   }
   return <div className="flex min-w-0 flex-wrap items-center gap-2" id="question-model-control">
-    {connections?.length ? <div className="grid w-full min-w-0 gap-2">
+    {connections?.length || models.some(model => model.shared_model_group_id || (model.scope === "owner" && model.editable)) ? <div className="grid w-full min-w-0 gap-2">
       <span className="text-sm font-medium">{zh ? "题目准备模型" : "Question preparation model"}</span>
       <ByokModelSelect onApplyingChange={setBinding} id="question-preparation-model" locale={zh ? "zh-CN" : "en-US"}
-        connections={connections} experts={models} value={choice} onChange={setCandidate}
+        connections={connections ?? []} experts={models} value={choice} onChange={setCandidate}
         disabled={disabled || providers.isPending} />
     </div> : <>
       <label htmlFor="question-preparation-model" className="text-sm font-medium">{zh ? "题目准备模型" : "Question preparation model"}</label>

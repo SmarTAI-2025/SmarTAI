@@ -19,6 +19,7 @@ from backend.db.shared_image_repository import shared_image_fingerprint, shared_
 from backend.llm.managed_shared import ManagedSharedProvider, normalized_usage
 from backend.llm.providers import VisionImage
 from backend.llm.registry import ExpertRegistry, SharedPoolLimitError
+from backend.services.shared_connections import public_model_id
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import actual_charge, weekly_usage
 from backend.tests.test_admin_business_config import client, headers, save
@@ -52,12 +53,15 @@ def add(admin, provider="openai", label="private", count=1):
     return conn["id"], ids
 
 
-def publish(admin, conn, key, model="gpt-5.2", effort=None, public="Shared model", *, tariff=PRICE):
-    view, write = admin
-    state = write("publish", connection_id=conn, key_id=key, model=model,
-                  public_name=public, reasoning_effort=effort, tariff=tariff)
-    return next(m["id"] for c in state["connections"] if c["id"] == conn for m in c["models"]
-                if m["model"] == model and m["reasoning_effort"] == effort)
+def publish(admin, conn, key, model="gpt-5.2", effort=None, public="Shared model", *, tariff=PRICE, allow_user_effort=False):
+    _, write = admin
+    write("publish", connection_id=conn, key_id=key, model=model,
+          public_name=public, reasoning_effort=effort, tariff=tariff, allow_user_effort=allow_user_effort)
+    return public_model_id(public)
+
+
+def key_models(state, key_id):
+    return next(key["models"] for key in state["keys"] if key["id"] == key_id)
 
 
 def registry():
@@ -65,7 +69,7 @@ def registry():
 
 
 def options():
-    return registry().list_configs()
+    return [item for item in registry().list_configs() if item["provider_id"] == item["shared_model_group_id"]]
 
 
 def test_four_decimal_tariff_is_saved_reserved_and_settled(admin, keys):
@@ -81,9 +85,9 @@ def test_four_decimal_tariff_is_saved_reserved_and_settled(admin, keys):
                    public_name="Shared model", tariff=tariff)
     bad = change(keys, {**command, "tariff": {**tariff, "write_rate": 112.55}}, view()["version"])
     assert bad.status_code == 422
-    published = write(**command)["connections"][0]["models"][0]
+    published = key_models(write(**command), key)[0]
     assert published["tariff"] == {**tariff, "served_model": None}
-    route = select_route(config=registry().get(published["id"]).config)
+    route = select_route(config=registry().get(public_model_id(published["public_name"])).config)
 
     with session_scope() as session:
         row = session.get(SharedKey, key)
@@ -123,9 +127,9 @@ def test_tiered_tariff_is_saved_and_constrains_output_using_the_frozen_price(adm
     for unmatched in (PRICE, low):
         bad = change(keys, {**command, "tariff": {**fee, "context_tiers": [low, unmatched]}}, view()["version"])
         assert bad.status_code == 422
-    published = write(**command, tariff=fee)["connections"][0]["models"][0]
+    published = key_models(write(**command, tariff=fee), key)[0]
     assert published["tariff"] == {**fee, "served_model": None}
-    route = select_route(config=registry().get(published["id"]).config)
+    route = select_route(config=registry().get(public_model_id(published["public_name"])).config)
     with session_scope() as session:
         row = session.get(SharedKey, key)
         row.limit_cents = 1
@@ -138,6 +142,7 @@ def test_tiered_tariff_is_saved_and_constrains_output_using_the_frozen_price(adm
     write(**command, tariff={**fee, "context_tiers": [{**low, "request_fee_nano_usd": 9999}]})
     measured = usage(inputs=2, outputs=16, cached=0, written=2)
     measured["input_tokens_details"]["cache_write_tokens_details"] = {"ttl_30m_tokens": 1, "ttl_12h_tokens": 1}
+    write("unpublish", id=published["id"], key_id=key)
     finish("teacher", charge, usage=measured)
     with session_scope() as session:
         row = session.get(SharedModelChargeRecord, charge)
@@ -224,26 +229,44 @@ def test_gemini_tier_includes_cached_prompt_and_reasoning_in_the_thresholds():
     assert actual_charge("m", measured, tariff)[0] == 38540
 
 
-def test_exact_key_offers_and_privacy(admin):
+def test_exact_key_offers_and_privacy(admin, keys):
     view, write = admin
     conn, (first, second) = add(admin, count=2)
     assert options() == []
-    a = publish(admin, conn, first)
-    b = publish(admin, conn, second, effort="high")
-    assert [r["provider_id"] for r in options()] == [a]
+    identity = publish(admin, conn, first)
+    first_offer, = key_models(view(), first)
+    assert key_models(view(), second) == []
+    foreign_edit = change(keys, {"action": "set_offer", "id": second,
+                                "model_id": first_offer["id"], "enabled": True}, view()["version"])
+    assert foreign_edit.status_code == 422
+    foreign_remove = change(keys, {"action": "unpublish", "id": first_offer["id"],
+                                  "key_id": second}, view()["version"])
+    assert foreign_remove.status_code == 404
+
+    second_price = {**PRICE, "output_rate": 2000, "request_fee_nano_usd": 500}
+    assert publish(admin, conn, second, tariff=second_price) == identity
+    second_offer, = key_models(view(), second)
+    assert first_offer["id"] != second_offer["id"]
+    first_price = {**PRICE, "output_rate": 900, "served_model": "receipt-a"}
+    publish(admin, conn, first, tariff=first_price)
+    assert key_models(view(), second) == [second_offer]
+    assert key_models(view(), first)[0]["tariff"] == first_price
+
+    unique = publish(admin, conn, second, model="gpt-4.1", public="Second only")
+    assert key_models(view(), first)[0]["model"] == "gpt-5.2"
+    assert len(key_models(view(), first)) == 1
+    assert {row["provider_id"] for row in options()} == {identity, unique}
     public = json.dumps(options())
-    for secret in ("synthetic-", "private", "api.openai.com", "gpt-5.2", "openai_chat", conn):
+    for secret in ("synthetic-", "private", "api.openai.com", "gpt-5.2", "gpt-4.1", "openai_chat", conn):
         assert secret not in public
-    write("mode", mode="round_robin")
-    assert {r["provider_id"] for r in options()} == {a, b}
-    other, (third,) = add(admin, label="elsewhere")
-    c = publish(admin, other, third)
-    reg = registry()
-    assert len({shared_text_evidence("teacher", reg.get(i).config).provider_type for i in (a,b,c)}) == 3
-    write("set_offer", id=first, model_id=a, enabled=False)
-    write("set_enabled", id=third, enabled=False)
-    assert [r["provider_id"] for r in options()] == [b]
-    write("remove", id=second)
+
+    write("set_offer", id=first, model_id=first_offer["id"], enabled=False)
+    assert {row["provider_id"] for row in options()} == {identity, unique}
+    publish(admin, conn, first, tariff=PRICE)
+    assert not key_models(view(), first)[0]["enabled"]
+    write("edit", id=second, label="Rotated", secret="replacement", limit_cents=None)
+    assert not any(offer["enabled"] for offer in key_models(view(), second))
+    assert len(key_models(view(), second)) == 2
     assert options() == []
     with session_scope() as session:
         w = weekly_usage(session, "teacher")
@@ -253,12 +276,12 @@ def test_exact_key_offers_and_privacy(admin):
 def test_multiple_models_on_one_key_and_dispatch_kill_switch(admin, monkeypatch):
     from backend.services.shared_keys import check_dispatch_route, select_route
 
-    _, write = admin
+    view, write = admin
     connection, (key,) = add(admin)
     first = publish(admin, connection, key, public="First")
     second = publish(admin, connection, key, model="gpt-4.1", public="Second")
     assert {o["provider_id"] for o in options()} == {first, second}
-    write("set_offer", id=key, model_id=second, enabled=False)
+    write("set_offer", id=key, model_id=next(m["id"] for m in key_models(view(), key) if m["public_name"] == "Second"), enabled=False)
     assert [o["provider_id"] for o in options()] == [first]
     route = select_route(config=registry().get(first).config)
     monkeypatch.setattr(settings, "shared_pool_enabled", False)
@@ -297,7 +320,7 @@ async def test_real_protocol_rotation_and_settlement(admin, monkeypatch, schedul
     view, write = admin
     conn, (a,b) = add(admin, provider=provider, count=2)
     identity = publish(admin,conn,a,model,effort)
-    write("set_offer", id=b, model_id=identity, enabled=True)
+    publish(admin, conn, b, model, effort, tariff={k: v * 2 for k, v in PRICE.items()})
     write("mode", mode="round_robin")
     calls, counts = [], []
     async def upstream(request):
@@ -335,13 +358,205 @@ async def test_real_protocol_rotation_and_settlement(admin, monkeypatch, schedul
             assert "max_completion_tokens" not in payload
         with session_scope() as session:
             charges = session.scalars(select(SharedModelChargeRecord)).all()
-            assert {r.cost_nano_usd for r in charges} == {expected}
-            assert {r.shared_key_id for r in charges} == {a,b}
-        write("set_offer", id=b, model_id=identity, enabled=False)
+            assert {r.shared_key_id: r.cost_nano_usd for r in charges} == {a: expected, b: expected * 2}
+        write("set_offer", id=b, model_id=key_models(view(), b)[0]["id"], enabled=False)
         write("remove", id=a)
         with pytest.raises(SharedPoolLimitError):
             await p.ainvoke([HumanMessage(content="stale")])
         assert len(counts) == len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["round_robin", "key_budget", "upstream_quota", "connection_failure"])
+async def test_same_public_model_across_endpoints_routes_and_bills_each_offer(
+        admin, monkeypatch, scheduler, scenario):
+    from sqlalchemy import select
+    from backend.db.shared_key_models import SharedKey
+    from backend.services.grading_input_security import provider_configuration_fingerprint
+
+    view, write = admin
+    first_conn, (first,) = add(admin, label="primary")
+    second_conn, (second,) = add(admin, provider="anthropic", label="backup")
+    first_price = {**PRICE, "request_fee_nano_usd": 50_000_000}
+    second_price = {**PRICE, "input_rate": 300, "output_rate": 700, "served_model": "verified-backup"}
+    identity = publish(admin, first_conn, first, "gpt-5.2", "medium", tariff=first_price)
+    assert publish(admin, second_conn, second, "claude-sonnet-5", "high", tariff=second_price) == identity
+    assert [(row["provider_id"], row["display_name"], row["reasoning_effort"]) for row in options()] == [
+        (identity, "Shared model", None),
+    ]
+    if scenario == "key_budget":
+        write("edit", id=first, label="primary", limit_cents=1)
+        write("edit", id=second, label="backup", limit_cents=1)
+    if scenario == "round_robin":
+        distinct = publish(admin, second_conn, second, "claude-sonnet-5", "low", public="Separate model")
+        assert {row["provider_id"] for row in options()} == {identity, distinct}
+        write("mode", mode="round_robin")
+    selected = registry().get(identity)
+    fingerprint = provider_configuration_fingerprint(owner_id="teacher", selected_provider_ids=[identity])
+    calls = []
+
+    async def upstream(request):
+        payload = json.loads(request.content)
+        if request.url.host == "api.openai.com":
+            assert request.headers["authorization"] == "Bearer synthetic-primary0"
+            assert payload["model"] == "gpt-5.2"
+            if request.url.path.endswith("/input_tokens"):
+                return httpx.Response(200, json={"input_tokens": 2})
+            assert payload["reasoning_effort"] == "medium"
+            calls.append(first)
+            if scenario == "upstream_quota":
+                return httpx.Response(429, json={"error": {"code": "insufficient_quota"}})
+            if scenario == "connection_failure":
+                raise httpx.ConnectError("controlled unavailable destination", request=request)
+            return httpx.Response(200, json={
+                "model": "gpt-5.2", "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3,
+                          "prompt_tokens_details": {"cached_tokens": 0}},
+            })
+        assert request.url.host == "api.anthropic.com"
+        assert request.headers["x-api-key"] == "synthetic-backup0"
+        assert "authorization" not in request.headers
+        assert payload["model"] == "claude-sonnet-5"
+        if request.url.path.endswith("/count_tokens"):
+            return httpx.Response(200, json={"input_tokens": 3})
+        assert payload["output_config"] == {"effort": "high"}
+        calls.append(second)
+        return httpx.Response(200, json={
+            "model": "verified-backup", "content": [{"type": "text", "text": "OK"}],
+            "stop_reason": "end_turn", "usage": {"input_tokens": 3, "output_tokens": 2},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        messages = [HumanMessage(content="hello")]
+        if scenario == "round_robin":
+            responses = await asyncio.gather(selected.ainvoke(messages), selected.ainvoke(messages))
+            assert sorted(calls) == sorted([first, second])
+        else:
+            responses = [await selected.ainvoke(messages)]
+            assert calls[-1] == second
+            assert (first in calls) == (scenario != "key_budget")
+        assert all(response.model == "Shared model" and response.content == "OK" for response in responses)
+
+    with session_scope() as session:
+        charges = {charge.shared_key_id: charge for charge in session.scalars(select(SharedModelChargeRecord))}
+        assert charges[second].model == "claude-sonnet-5"
+        assert charges[second].tariff["served_model"] == "verified-backup"
+        assert charges[second].cost_nano_usd == 3 * 300 + 2 * 700
+        if scenario == "round_robin":
+            assert charges[first].cost_nano_usd == 50_000_000 + 2 * 100 + 500
+        elif scenario == "key_budget":
+            assert first not in charges
+        else:
+            assert charges[first].state == "released"
+        assert all(session.get(SharedKey, key).held_nano_usd == 0 for key in (first, second))
+    write("unpublish", id=key_models(view(), first)[0]["id"], key_id=first)
+    assert key_models(view(), first) == []
+    assert any(model["public_name"] == "Shared model" for model in key_models(view(), second))
+    assert identity in {row["provider_id"] for row in options()}
+    assert provider_configuration_fingerprint(owner_id="teacher", selected_provider_ids=[identity]) == fingerprint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["rpm", "concurrency", "cooldown"])
+async def test_sequential_shared_keys_serve_two_users_when_primary_is_busy(admin, monkeypatch, scheduler, limit):
+    from sqlalchemy import select
+    from backend.llm.concurrency import quota_key
+    from backend.llm.providers import endpoint_key
+    from backend.services.shared_keys import select_route
+
+    conn, (first, second) = add(admin, count=2)
+    identity = publish(admin, conn, first)
+    publish(admin, conn, second, "gpt-4.1")
+    selected = registry().get(identity)
+    other_user = ExpertRegistry(shared_owner_id="other").get(identity)
+    first_route = select_route(config=selected.config)
+    first_config = first_route.config.model_copy(update={"api_key": first_route.secret})
+    first_quota_key = quota_key(first_config, endpoint_key(first_config))
+    first_started = asyncio.Event()
+    finish_first = asyncio.Event()
+    seen = []
+    counts = []
+
+    if limit == "rpm":
+        monkeypatch.setattr(scheduler.host_capacity, "try_start",
+                            lambda key, *args, **kwargs: key != first_quota_key or not first_started.is_set(),
+                            raising=False)
+    elif limit == "concurrency":
+        scheduler.budget(first_quota_key, 0).ceiling = 1
+
+    async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            counts.append(json.loads(request.content)["model"])
+            return httpx.Response(200, json={"input_tokens": 2})
+        model = json.loads(request.content)["model"]
+        seen.append(model)
+        if model == "gpt-5.2":
+            first_started.set()
+            await finish_first.wait()
+        return httpx.Response(200, json={
+            "model": model, "choices": [{"message": {"content": "OK"}}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3,
+                      "prompt_tokens_details": {"cached_tokens": 0}},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        messages = [HumanMessage(content="question")]
+        primary_call = asyncio.create_task(selected.ainvoke(messages))
+        try:
+            await asyncio.wait_for(first_started.wait(), 3)
+            if limit == "cooldown":
+                await scheduler.record_rate_limit(first_quota_key, 0, 60)
+            result = await asyncio.wait_for(other_user.ainvoke(messages), 3)
+            assert result.model == "Shared model"
+            assert not primary_call.done()
+        finally:
+            finish_first.set()
+            await asyncio.wait_for(primary_call, 3)
+    assert seen == ["gpt-5.2", "gpt-4.1"]
+    if limit == "cooldown":
+        assert counts == seen
+    with session_scope() as session:
+        settled = session.scalars(select(SharedModelChargeRecord).where(SharedModelChargeRecord.state == "settled"))
+        assert {(charge.owner_id, charge.shared_key_id) for charge in settled} == {("teacher", first), ("other", second)}
+    assert scheduler.active == 0 and not scheduler.queue
+
+
+def test_old_saved_model_id_remains_selectable_without_becoming_a_second_option(admin):
+    import hashlib
+
+    from backend.api.tasks import _project_saved_model_ids
+    from backend.db.shared_key_models import SharedModel
+    from backend.models import TaskGradingSetup
+    from backend.services.grading_input_security import _shared_provider_row
+    from backend.services.stage_provider_routing import resolve_stage_provider_route
+
+    connection, (key,) = add(admin)
+    identity = publish(admin, connection, key)
+    legacy_id = "sm_" + "1" * 24
+    with session_scope() as session:
+        session.add(SharedModel(id=legacy_id, connection_id=connection, model="gpt-5.2", public_name="Shared model",
+                                tariff={**PRICE, "output_rate": 9999}))
+    reg = registry()
+    assert [option["provider_id"] for option in reg.list_configs()] == [identity]
+    assert reg.select([legacy_id], primary_provider_id=legacy_id).pick_default_id() == legacy_id
+    original_setup = TaskGradingSetup(selected_provider_ids=[legacy_id], primary_provider_id=legacy_id)
+    projected = _project_saved_model_ids(original_setup)
+    assert projected.primary_provider_id == identity and projected.selected_provider_ids == [identity]
+    assert original_setup.primary_provider_id == legacy_id
+    assert resolve_stage_provider_route(owner_id="teacher", registry=reg, requested_route_id=legacy_id).provider
+    assert _shared_provider_row(legacy_id)["secret_digest"] == hashlib.sha256(
+        ("managed-route-" + legacy_id).encode()).hexdigest()
+    from backend.services.shared_keys import select_route
+
+    assert select_route(config=reg.get(legacy_id).config).tariff["output_rate"] == PRICE["output_rate"]
 
 
 @pytest.mark.parametrize("usage", [{}, {"prompt_tokens":False,"completion_tokens":3,"total_tokens":3},
@@ -611,7 +826,7 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, ca
     view, write = admin
     conn, (key, spare) = add(admin, count=2)
     identity = publish(admin, conn, key)
-    write("set_offer", id=spare, model_id=identity, enabled=True)
+    publish(admin, conn, spare)
     sent = []
     async def upstream(request):
         if request.url.path.endswith("/input_tokens"):
@@ -639,12 +854,8 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, ca
 async def test_shared_vision_does_not_treat_image_bytes_as_input_tokens(admin, scheduler, monkeypatch):
     from sqlalchemy import select
 
-    _, write = admin
     conn, (key,) = add(admin)
-    tariff = PRICE
-    state = write("publish", connection_id=conn, key_id=key, model="gpt-5.2",
-                  public_name="Shared vision", reasoning_effort=None, tariff=tariff)
-    model_id = state["connections"][0]["models"][0]["id"]
+    model_id = publish(admin, conn, key, public="Shared vision")
     image = Image.frombytes("RGB", (512, 512), Random(4).randbytes(512 * 512 * 3))
     jpeg = BytesIO()
     image.save(jpeg, "JPEG", quality=85)
@@ -705,32 +916,85 @@ def test_relay_catalogs_are_scoped_to_each_key(admin, monkeypatch):
         key = next(k["id"] for k in state["keys"] if k["label"]==secret)
         state = write("refresh_models",connection_id=conn,key_id=key)
         assert next(k for k in state["keys"] if k["id"]==key)["catalog"] == catalogs[secret]
-        publish(admin,conn,key,"duplicate",catalogs[secret][0]["reasoning_efforts"][0])
+        publish(admin, conn, key, "duplicate", catalogs[secret][0]["reasoning_efforts"][0], public=secret)
     write("mode",mode="round_robin")
     ps = registry().list_available()
     assert len(ps)==2
     for p in ps:
         assert is_user_defined_provider_endpoint(p.config.provider_type,p.config.base_url,p.config.wire_protocol)
         route = select_route(config=p.config)
-        assert catalogs[route.secret][0]["reasoning_efforts"] == [p.config.reasoning_effort]
-        _, payload = p._provider._request_parts([HumanMessage(content="OK")], max_output_tokens=256)
-        assert payload["reasoning"] == {"effort":p.config.reasoning_effort}
+        assert p.config.reasoning_effort is None
+        assert catalogs[route.secret][0]["reasoning_efforts"] == [route.config.reasoning_effort]
+        selected = ManagedSharedProvider(route.config.model_copy(update={"api_key": route.secret}))
+        _, payload = selected._request_parts([HumanMessage(content="OK")], max_output_tokens=256)
+        assert payload["reasoning"] == {"effort": route.config.reasoning_effort}
+
+
+def test_teacher_effort_choices_are_only_from_unlocked_official_offers(admin, keys, monkeypatch):
+    from backend.api import experts
+    from backend.llm.model_discovery import ModelCatalog
+    from backend.services.shared_keys import select_route
+
+    view, write = admin
+    monkeypatch.setattr(settings, "custom_provider_endpoints_enabled", True)
+    monkeypatch.setattr(experts, "resolve_public_endpoint", lambda _: None)
+    monkeypatch.setattr(experts, "_discovery", lambda *_: ModelCatalog(
+        [{"id": "relay-model", "reasoning_efforts": ["low", "high"]}], "ready",
+    ))
+    state = write("create_connection", provider_type="openai", label="relay", base_url="https://openrouter.ai/api/v1")
+    relay_conn = next(conn["id"] for conn in state["connections"] if conn["label"] == "relay")
+    state = write("add", connection_id=relay_conn, label="relay", secret="synthetic-relay", limit_cents=None)
+    relay_key = next(key["id"] for key in state["keys"] if key["label"] == "relay")
+    write("refresh_models", connection_id=relay_conn, key_id=relay_key)
+    identity = publish(admin, relay_conn, relay_key, model="relay-model", effort="low")
+    rejected = change(keys, {
+        "action": "publish", "connection_id": relay_conn, "key_id": relay_key, "model": "relay-model",
+        "public_name": "Shared model", "allow_user_effort": True, "tariff": PRICE,
+    }, view()["version"])
+    assert rejected.status_code == 422
+
+    official_conn, (official_key,) = add(admin, label="official")
+    publish(admin, official_conn, official_key, allow_user_effort=True, tariff={**PRICE, "output_rate": 2500})
+    level = public_model_id("Shared model", "high")
+    reg = registry()
+    assert reg.pick_default_id() == identity
+    assert [model.provider_id for model in reg.list_available()] == [identity]
+    actual_default = select_route(config=reg.get(identity).config)
+    assert actual_default.id == relay_key and actual_default.config.reasoning_effort == "low"
+    actual_high = select_route(config=reg.get(level).config)
+    assert actual_high.id == official_key and actual_high.config.reasoning_effort == "high"
+    assert actual_high.tariff["output_rate"] == 2500
+
+    for effort_policy in ("high", None):
+        write("publish", connection_id=official_conn, key_id=official_key, model="gpt-5.2",
+              public_name="Shared model", reasoning_effort=effort_policy, tariff=PRICE,
+              offer_id=key_models(view(), official_key)[0]["id"], allow_user_effort=False)
+        assert [row["provider_id"] for row in registry().list_configs()] == [identity]
+        assert registry().get(level) is None
+    write("set_enabled", id=relay_key, enabled=False)
+    actual = select_route(config=registry().get(identity).config)
+    assert actual.id == official_key and actual.config.reasoning_effort is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,code,advances", [
-    (429, "insufficient_quota", True), (429, "rate_limit_exceeded", False),
-    (401, "invalid_api_key", False), (503, "insufficient_quota", False),
+    (429, "insufficient_quota", True), (429, "rate_limit_exceeded", True),
+    (401, "invalid_api_key", True), (403, "team_model_access_denied", True),
+    (503, "insufficient_quota", False),
 ])
-async def test_only_confirmed_credit_exhaustion_uses_next_key(admin, scheduler, monkeypatch, status, code, advances):
+async def test_only_confirmed_rejection_uses_next_key(admin, scheduler, monkeypatch, status, code, advances):
     from backend.llm.providers import ProviderRequestError
+    from backend.tests.test_automatic_model_scheduling import FakeClock
     from sqlalchemy import select
+
+    clock = FakeClock()
+    scheduler.clock = clock
 
     view, write = admin
     conn, (first, other, spare) = add(admin, count=3)
     model_id = publish(admin, conn, first)
     publish(admin, conn, other, model="gpt-5.2", effort="low", public="Other reasoning preset")
-    write("set_offer", id=spare, model_id=model_id, enabled=True)
+    publish(admin, conn, spare)
     keys = []
 
     async def upstream(request):
@@ -748,10 +1012,28 @@ async def test_only_confirmed_credit_exhaustion_uses_next_key(admin, scheduler, 
         monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
         call = registry().get(model_id).ainvoke([HumanMessage(content="Q")])
         if advances:
-            assert (await call).content == "OK"
+            assert (await asyncio.wait_for(call, 5)).content == "OK"
             assert len(set(keys)) == 2
-            assert (await registry().get(model_id).ainvoke([HumanMessage(content="Q")])).content == "OK"
-            assert keys[2] == keys[0]
+            if code == "rate_limit_exceeded":
+                next_call = asyncio.create_task(registry().get(model_id).ainvoke([HumanMessage(content="Q")]))
+                try:
+                    async with asyncio.timeout(3):
+                        while not any(not waiter.avoid_route_wait for waiter in scheduler.queue):
+                            await asyncio.sleep(.01)
+                    clock.advance(2, scheduler)
+                    assert (await asyncio.wait_for(next_call, 3)).content == "OK"
+                    assert keys[2] == keys[1]
+                finally:
+                    if not next_call.done():
+                        next_call.cancel()
+                        await asyncio.gather(next_call, return_exceptions=True)
+                clock.advance(120, scheduler)
+                assert (await asyncio.wait_for(registry().get(model_id).ainvoke([HumanMessage(content="Q")]), 5)).content == "OK"
+                assert keys[3] == keys[0]
+            else:
+                clock.advance(2, scheduler)
+                assert (await asyncio.wait_for(registry().get(model_id).ainvoke([HumanMessage(content="Q")]), 5)).content == "OK"
+                assert keys[2] == keys[0]
         else:
             with pytest.raises((ProviderRequestError, SharedPoolLimitError)):
                 await call
@@ -876,9 +1158,7 @@ def test_inflight_uncounted_call_rechecks_shared_key_after_another_owner_overdra
     _, write = admin
     conn, (key,) = add(admin)
     write("edit", id=key, label="shared", limit_cents=key_limit_cents)
-    published = write("publish", connection_id=conn, key_id=key, model="gpt-5.2",
-                      public_name="Shared model", tariff={**PRICE, "request_fee_nano_usd": fixed_fee})
-    identity = published["connections"][0]["models"][0]["id"]
+    identity = publish(admin, conn, key, tariff={**PRICE, "request_fee_nano_usd": fixed_fee})
     route = select_route(config=registry().get(identity).config)
     first, _ = reserve("teacher", "gpt-5.2", None, max_output_tokens=32, key_route=route)
     second, _ = reserve("other", "gpt-5.2", None, max_output_tokens=32, key_route=route)
@@ -914,8 +1194,7 @@ async def test_uncounted_call_requires_funds_for_fixed_fee(
         tariff = {**free, "context_tiers": [{**free, "max_input_tokens": 2, "request_fee_nano_usd": fixed_fee}]}
     else:
         tariff = {**free, "request_fee_nano_usd": fixed_fee}
-    state = write("publish", connection_id=conn, key_id=key, model=model, public_name="Shared model", tariff=tariff)
-    identity = state["connections"][0]["models"][0]["id"]
+    identity = publish(admin, conn, key, model, tariff=tariff)
     assert save(client, {"shared_pool_weekly_limit_cents": owner_cents}).status_code == 200
     wrapper = registry().get(identity)
     holds_at_send = []

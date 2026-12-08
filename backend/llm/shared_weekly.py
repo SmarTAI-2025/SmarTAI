@@ -1,6 +1,8 @@
 """Admission and rotation for explicitly published platform models."""
 import asyncio
+from time import monotonic
 
+from backend.llm.concurrency import AdmissionRouteBusy
 from backend.llm.providers import ProviderRequestError
 from backend.llm.request_timeouts import current_response_scope, provider_local_step
 from backend.progress.recognition_activity import report_provider_state
@@ -27,20 +29,22 @@ async def _reserve_when_available(provider, owner, inputs, maximum, route):
             await asyncio.sleep(0.1)
 
 
-class _UpstreamCreditExhausted(ProviderRequestError):
+class _UpstreamRouteRejected(ProviderRequestError):
     pass
 
 
 async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
     if not getattr(provider.config, "shared_model_id", None):
         raise ModelQuotaError("shared_pool_billing_unavailable")
-    minimum = 1
+    minimums = {}
     waiting_for_key = False
     rejected_ids = set()
+    deferred = {}
     last_rejection = None
     while True:
         try:
-            route = select_route(minimum, rejected_ids=rejected_ids, config=provider.config)
+            route = select_route(config=provider.config, minimums=minimums, rejected_ids=rejected_ids,
+                                 deferred=deferred)
         except ModelQuotaError as exc:
             if str(exc) == "provider_quota_exceeded" and last_rejection is not None:
                 raise last_rejection from None
@@ -57,16 +61,19 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
             continue
         from backend.llm.registry import build_configured_provider
         from backend.llm.managed_shared import invoke_managed
-        selected = build_configured_provider(provider.config.model_copy(update={"api_key": route.secret}),
+        selected = build_configured_provider(route.config.model_copy(update={"api_key": route.secret}),
                                              stored=None, shared_pool=True)
         try:
             return await invoke_managed(selected, provider, owner, messages, max_output_tokens, route)
         except RouteChanged as exc:
             # Only local admission can request reselection, before paid generation.
-            minimum = exc.minimum
-        except _UpstreamCreditExhausted as exc:
+            if exc.minimum > 1:
+                minimums[route.version, route.model_id] = exc.minimum
+        except AdmissionRouteBusy as exc:
+            deferred[route.id] = monotonic() + exc.retry_after
+        except _UpstreamRouteRejected as exc:
+            last_rejection = exc.__cause__ or exc
             scope = current_response_scope()
             if scope and (scope.submission_may_exist or scope.had_uncertain_attempt):
-                raise
+                raise last_rejection from None
             rejected_ids.add(route.id)
-            last_rejection = exc

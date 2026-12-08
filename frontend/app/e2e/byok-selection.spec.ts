@@ -304,3 +304,71 @@ for (const width of [1280, 390]) {
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   });
 }
+
+test("platform models use the same selector as personal API keys", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("smartai_token", "synthetic-shared-token");
+    localStorage.setItem("smartai_locale", "en-US");
+  });
+  const read = {
+    provider_id: "shared-reading", shared_model_group_id: "shared-reading", model: "Reading",
+    provider_type: "platform", is_shared: true, enabled: true, is_default: true,
+    scope: "shared", editable: false, rpm: 0, max_concurrent: 1,
+  };
+  const high = { ...read, provider_id: "shared-reading-high", reasoning_effort: "high", is_default: false };
+  const fixed = { ...read, provider_id: "shared-fixed", shared_model_group_id: "shared-fixed", model: "Fixed", is_default: false };
+  const experts = [read, high, fixed];
+  const task = {
+    task_id: "platform-model-fixture", name: "Shared model selection", status: "draft", workflow_revision: 1,
+    initial_content_language: "en", problem_data: {}, student_data: {}, kb_docs: {},
+  };
+  const unexpectedBindings: unknown[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await page.route(`${backend}/**`, async route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: {
+      "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*",
+    } });
+    if (path === "/auth/me") return route.fulfill({ json: {
+      id: "teacher", username: "Teacher", role: "teacher", is_active: true,
+    } });
+    if (path === "/auth/activity") return route.fulfill({ json: { token: "synthetic-shared-token" } });
+    if (path === "/experts/stage-options" || path === "/experts/available") return route.fulfill({ json: experts });
+    if (path === "/tasks/platform-model-fixture") return route.fulfill({ json: task });
+    if (path === "/tasks/platform-model-fixture/content-language/default") return route.fulfill({ json: { language: "en" } });
+    if (path === "/tasks/platform-model-fixture/question-preparation/capabilities") {
+      return route.fulfill({ json: { source_roles: {}, limits: {}, score_policy: {} } });
+    }
+    if (path.endsWith("/model")) unexpectedBindings.push(request.postDataJSON());
+    return route.fulfill({ json: [] });
+  });
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/tasks/platform-model-fixture/upload/problems");
+    const picker = page.getByRole("heading", { name: "Question preparation model", exact: true }).locator("xpath=ancestor::section[1]");
+    const preset = picker.getByRole("combobox", { name: "Preset name" });
+    await expect(preset).toHaveValue(read.provider_id);
+    await expect(page.getByText(/^2 models are enabled\./)).toBeVisible();
+    await expect(preset.getByRole("option", { name: "Platform shared · Reading" })).toHaveCount(1);
+    await expect(picker.getByRole("textbox", { name: "Model ID" })).toHaveValue("Reading");
+    await picker.getByRole("combobox", { name: "Select by" }).selectOption("key");
+    await picker.getByRole("combobox", { name: "Key name" }).selectOption("platform-shared");
+    const model = picker.getByRole("combobox", { name: "Model ID" });
+    await expect(model.locator("option")).toHaveText(["Choose a model", "Reading", "Fixed"]);
+    const effort = picker.getByRole("combobox", { name: "Reasoning effort" });
+    await model.selectOption(fixed.provider_id);
+    await expect(effort).toBeDisabled();
+    await expect(effort.locator("option")).toHaveText(["Default"]);
+    await model.selectOption(read.provider_id);
+    await expect(effort.locator("option")).toHaveText(["Default", "High"]);
+    await effort.selectOption(high.provider_id);
+    await expect(effort).toHaveValue(high.provider_id);
+    await expect(model).toHaveValue(read.provider_id);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await picker.screenshot({ path: testInfo.outputPath(`shared-model-selector-${width}.png`) });
+  }
+  expect(unexpectedBindings).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

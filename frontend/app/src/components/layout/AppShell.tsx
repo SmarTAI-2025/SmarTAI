@@ -1,3 +1,4 @@
+import { modelChoices } from "@/lib/modelPresentation";
 import { DraftActions, useDraftLeave } from "@/hooks/useDraftLeave";
 import { Menu, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -94,7 +95,7 @@ export function AppShell() {
     }
   }
 
-  const experts = expertsQuery.data ?? [];
+  const experts = modelChoices(expertsQuery.data ?? []);
   const enabledCount = experts.reduce(
     (count, expert) => count + (expert.enabled ? 1 : 0),
     0,

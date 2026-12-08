@@ -1,8 +1,8 @@
 import { useByokConnections } from "@/api/hooks/byok";
-import { ByokModelSelect } from "@/components/models/ByokModelSelect";
+import { ByokModelSelect, SharedReasoningSelect } from "@/components/models/ByokModelSelect";
 import { ProviderIcon } from "@/components/models/ProviderIcon";
 import { cn } from "@/lib/cn";
-import { enabledStageProviders, modelDisplayName, modelSecondaryLabel, sortByProvider } from "@/lib/modelPresentation";
+import { enabledStageProviders, modelChoices, modelDisplayName, modelSecondaryLabel, sortByProvider } from "@/lib/modelPresentation";
 import type { ExpertConfig } from "@/types";
 
 function FixedStageProviderSelect({
@@ -46,7 +46,7 @@ function FixedStageProviderSelect({
           {selected ? <ProviderIcon providerType={selected.provider_type || "unknown"} /> : null}
           <select
             id={id}
-            value={value}
+            value={selected?.shared_model_group_id ?? value}
             disabled={disabled || experts.length === 0}
             onChange={(event) => onChange(event.target.value)}
             className="h-10 min-w-0 flex-1 rounded-[7px] border bg-background px-3 text-sm font-semibold text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
@@ -56,7 +56,7 @@ function FixedStageProviderSelect({
             {experts.length === 0 ? (
               <option value="">{allowEmpty && placeholder ? placeholder : (zh ? "暂无已启用模型" : "No enabled model")}</option>
             ) : null}
-            {sortByProvider(experts).map((expert) => (
+            {sortByProvider(modelChoices(experts)).map((expert) => (
               <option key={expert.provider_id} value={expert.provider_id}>
                 {safeModelDisplayName(expert)}{!expert.is_shared ? ` · ${safeModelSecondaryLabel(expert)}` : ""}
                 {expert.provider_kind === "ocr" ? " · OCR" : ""}
@@ -64,6 +64,7 @@ function FixedStageProviderSelect({
               </option>
             ))}
           </select>
+          <SharedReasoningSelect selected={selected} experts={experts} locale={locale} disabled={disabled} onChange={onChange} />
         </div>
       </div>
     </section>
@@ -96,8 +97,10 @@ export function StageProviderSelect({ experts, ...props }: StageProviderSelectPr
 
 function StageConnectionSelect(props: StageProviderSelectProps) {
   const byok = useByokConnections();
-  const connections = byok.data?.filter((connection) => connection.enabled !== false);
-  if (!connections?.length) return <FixedStageProviderSelect {...props} />;
+  const connections = byok.data?.filter((connection) => connection.enabled !== false) ?? [];
+  if (!connections.length && !props.experts.some(expert => expert.shared_model_group_id || (expert.scope === "owner" && expert.editable))) {
+    return <FixedStageProviderSelect {...props} />;
+  }
   return <section className={cn("grid min-w-0 gap-3 rounded-[10px] border bg-card px-4 py-3", props.className)}>
     <div className="min-w-0">
       <h3 className="text-lg font-semibold">{props.label}</h3>

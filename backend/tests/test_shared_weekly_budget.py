@@ -184,7 +184,7 @@ async def test_shared_dispatch_across_period_reset(current_route, client, monkey
             return http
 
         monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
-        provider = ExpertRegistry(shared_owner_id="teacher").get(current_route.model_id)
+        provider = ExpertRegistry(shared_owner_id="teacher").get(current_route.config.shared_model_id)
         with response_timeout_scope(30, response_only=True) as scope:
             if stage == "exhausted":
                 with pytest.raises(SharedPoolLimitError, match="shared_pool_weekly_limit_reached"):

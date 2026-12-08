@@ -128,6 +128,21 @@ def normalized_usage(protocol, body, model, tariff):
 
 class ManagedSharedProvider(SafeRelayProvider):
     """Use the saved destination for transport, but use only a leased key to send."""
+    def __init__(self, config):
+        super().__init__(config)
+        self._alternative_transports = {}
+
+    def transport_for(self, route_config, selected):
+        if (self.provider_type, self.wire_protocol, self._target_url) == (
+                selected.provider_type, selected.wire_protocol, selected._target_url):
+            return self
+        # Custom relay clients are scoped to an exact generation URL. Never
+        # use the representative model's client to send another offer there.
+        identity = (selected.provider_type, selected.wire_protocol, selected._target_url)
+        if identity not in self._alternative_transports:
+            self._alternative_transports[identity] = ManagedSharedProvider(route_config)
+        return self._alternative_transports[identity]
+
     def _build_client_sync(self):
         if is_user_defined_provider_endpoint(self.provider_type, self.config.base_url, self.wire_protocol):
             return super()._build_client_sync()
@@ -170,14 +185,21 @@ class ManagedSharedProvider(SafeRelayProvider):
 
 
 async def invoke_managed(selected, transport, owner, messages, requested_output, route):
-    from backend.llm.shared_weekly import _reserve_when_available, _UpstreamCreditExhausted
-    from backend.llm.providers import ProviderRequestError
+    from backend.llm.shared_weekly import _reserve_when_available, _UpstreamRouteRejected
+    from backend.llm.concurrency import AdmissionRouteBusy
+    from backend.llm.provider_errors import configuration_failure_code
+    from backend.llm.provider_limits import LIMIT_CODES, quota_error_code
+    from backend.llm.providers import ProviderRequestError, is_preconnection_error
     from backend.services.submission_work_budget import wait_for_admission
 
     from backend.llm.shared_token_count import count_free_input
     from backend.services.shared_weekly_budget import check_count_eligibility
     check_count_eligibility(owner)
-    selected._relay_client = transport._relay_client
+    if route.avoid_route_wait:
+        delay = max(selected._endpoint_breaker().cooldown_remaining, selected._shared_cooldown_remaining() or 0.0)
+        if delay:
+            raise AdmissionRouteBusy(delay)
+    selected._relay_client = transport.transport_for(route.config, selected)._relay_client
     inputs = await count_free_input(selected, messages, route)
     # Use the normal operation's output request when supplied. Without a
     # free count the provision is accounting only, never a relay parameter.
@@ -187,6 +209,7 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
         selected, owner, inputs, provision, route))
     selected.owner, selected.charge_id, selected.route = owner, charge_id, route
     selected.submitted = False
+    selected._avoid_route_wait = route.avoid_route_wait
     # Share this immutable URL's HTTP connection pool. Credentials live only in
     # per-request headers, never the transport's defaults or registry snapshot.
     selected.activity_provider = transport
@@ -201,8 +224,10 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
         timing.mark("cancelled" if isinstance(exc, asyncio.CancelledError) else "failed")
         rejected = not selected.submitted or _request_definitely_rejected(exc)
         finish(owner, charge_id, rejected=rejected)
-        if isinstance(exc, ProviderRequestError) and exc.code == "provider_quota_exceeded" and rejected:
-            raise _UpstreamCreditExhausted(exc.code, status_code=exc.status_code) from exc
+        if isinstance(exc, ProviderRequestError) and rejected and (
+                is_preconnection_error(exc) or configuration_failure_code(exc) or quota_error_code(exc) in LIMIT_CODES
+                or exc.code in {"provider_overloaded", "provider_vision_not_supported"}):
+            raise _UpstreamRouteRejected(exc.code, status_code=exc.status_code) from exc
         if isinstance(exc, asyncio.CancelledError):
             raise
         if selected.submitted and not rejected:

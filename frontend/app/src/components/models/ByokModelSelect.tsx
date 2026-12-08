@@ -2,10 +2,12 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getAPIErrorCode } from "@/api/client";
 import { useBindByokModel, useRefreshByokConnection } from "@/api/hooks/byok";
-import { modelDisplayName, providerDisplayName } from "@/lib/modelPresentation";
+import { modelChoices, modelDisplayName, providerDisplayName } from "@/lib/modelPresentation";
 import type { ByokConnection, ExpertConfig, ReasoningEffort } from "@/types";
 
 type Locale = "zh-CN" | "en-US";
+
+const PLATFORM_SHARED_KEY = "platform-shared";
 
 const selectStyle = "h-10 w-full min-w-0 rounded-md border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60";
 
@@ -62,6 +64,22 @@ const effortLabels: Record<ReasoningEffort, [string, string]> = {
   xhigh: ["很高", "Extra high"],
   max: ["最高", "Maximum"],
 };
+
+export function SharedReasoningSelect({ selected, experts, locale, disabled, onChange }: {
+  selected?: ExpertConfig; experts: ExpertConfig[]; locale: Locale; disabled?: boolean; onChange: (id: string) => void;
+}) {
+  const group = selected?.shared_model_group_id;
+  if (!group) return null;
+  const options = experts.filter(expert => expert.enabled && expert.shared_model_group_id === group);
+  const zh = locale === "zh-CN";
+  return <label className="grid min-w-0 gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}
+    <select className={selectStyle} disabled={disabled || options.length < 2} value={selected.provider_id} onChange={event => onChange(event.target.value)}>
+      {options.map(option => <option key={option.provider_id} value={option.provider_id}>
+        {option.reasoning_effort ? effortLabels[option.reasoning_effort][zh ? 0 : 1] : (zh ? "默认" : "Default")}
+      </option>)}
+    </select>
+  </label>;
+}
 
 export type ModelChoice = { model: string; effort: ReasoningEffort | ""; manual?: boolean };
 
@@ -134,7 +152,10 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
   const selected = experts.find(e => e.provider_id === value);
   const presets = experts.filter(e => e.enabled && !excludedProviderIds.includes(e.provider_id)
     && (!e.byok_connection_id || e.byok_saved_preset !== false));
-  const defaultMode = presets.length || !connections.length ? "preset" : "key";
+  const shared = presets.filter(expert => expert.shared_model_group_id);
+  const sharedModels = modelChoices(shared);
+  const hasKeys = sharedModels.length > 0 || connections.length > 0;
+  const defaultMode = presets.length || !hasKeys ? "preset" : "key";
   const [draft,setDraft] = useState<Selection>(() => selected ? initialSelection(selected)
     : {...initialSelection(), mode:defaultMode});
   const [error,setError] = useState<string|null>(null);
@@ -202,6 +223,14 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     }
     void apply();
   }
+  const selectingSharedKey = draft.mode === "key" && draft.connectionId === PLATFORM_SHARED_KEY;
+  function chooseShared(id: string) {
+    const option = shared.find(preset => preset.provider_id === id);
+    if (!option) return;
+    const next = initialSelection(option);
+    change(selectingSharedKey ? { ...next, mode: "key", connectionId: PLATFORM_SHARED_KEY } : next, true, id);
+  }
+
   return <div className="model-fields min-w-0">
     <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
       <label className="grid min-w-0 gap-1 text-xs">{zh ? "选择方式" : "Select by"}
@@ -209,12 +238,12 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
           const mode = event.target.value as Selection["mode"];
           change({ ...initialSelection(), mode }, mode === "preset" && allowEmpty, "");
         }}>
-          <option value="key" disabled={!connections.length}>{zh ? "API 密钥" : "API key"}</option>
+          <option value="key" disabled={!hasKeys}>{zh ? "API 密钥" : "API key"}</option>
           <option value="preset">{zh ? "模型配置" : "Model preset"}</option>
         </select>
       </label>
       <label className="grid min-w-0 gap-1 text-xs">{draft.mode === "key" ? (zh ? "密钥名称" : "Key name") : (zh ? "配置名称" : "Preset name")}
-        <select id={id} className={selectStyle} value={draft.mode === "key" ? draft.connectionId : draft.presetId}
+        <select id={id} className={selectStyle} value={draft.mode === "key" ? draft.connectionId : (fixed?.shared_model_group_id ?? draft.presetId)}
           onChange={e => {const v=e.target.value;
             if (!v) {change({...initialSelection(),mode:draft.mode},Boolean(allowEmpty),"");return;}
             if (draft.mode==="key") {change({...initialSelection(),mode:"key",connectionId:v});return;}
@@ -222,9 +251,14 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
             if (item) change({...initialSelection(item),mode:"preset"},true,v);
           }}>
           <option value="" disabled={!allowEmpty}>{placeholder ?? (zh ? "请选择" : "Choose")}</option>
-          {draft.mode==="key" ? connections.map(c=><option key={c.id} value={c.id} disabled={c.enabled===false}>
-            {byokConnectionLabel(c)}{connections.filter(x=>byokConnectionLabel(x)===byokConnectionLabel(c)).length>1 ? " · "+c.id.slice(-6) : ""}</option>)
-            : presets.map(p=><option key={p.provider_id} value={p.provider_id}>{modelDisplayName(p)}</option>)}
+          {draft.mode === "key" ? <>
+            {sharedModels.length > 0 && <option value={PLATFORM_SHARED_KEY}>{zh ? "平台共享" : "Platform shared"}</option>}
+            {connections.map(c => <option key={c.id} value={c.id} disabled={c.enabled === false}>
+              {byokConnectionLabel(c)}{connections.filter(x => byokConnectionLabel(x) === byokConnectionLabel(c)).length > 1 ? " · " + c.id.slice(-6) : ""}
+            </option>)}
+          </> : modelChoices(presets).map(p => <option key={p.provider_id} value={p.provider_id}>
+            {p.shared_model_group_id ? (zh ? "平台共享 · " : "Platform shared · ") : ""}{modelDisplayName(p)}
+          </option>)}
         </select>
       </label>
       {connection ? <ModelFields locale={locale} connection={connection} choice={draft} experts={experts}
@@ -232,13 +266,31 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
           const leavesPreset = draft.mode === "preset" && (choice.model !== fixed?.model || choice.effort !== (fixed.reasoning_effort ?? ""));
           change(leavesPreset ? { ...draft, ...choice, mode: "key", presetId: "" } : { ...draft, ...choice }, complete);
         }}
-        onRefresh={() => refresh.mutate(connection.id)} refreshPending={refresh.isPending} /> : fixed && draft.mode==="preset" ? <>
-        <label className="grid gap-1 text-xs">{zh ? "模型 ID" : "Model ID"}<input className={selectStyle} value={fixed.model} readOnly /></label>
-        <label className="grid gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}<select className={selectStyle}
-          value={fixed.provider_id} onChange={e=>{const p=presets.find(x=>x.provider_id===e.target.value);if(p)change(initialSelection(p),true,p.provider_id);}}>
-          {presets.filter(p=>p.provider_id===fixed.provider_id || (fixed.is_shared && p.is_shared && p.model===fixed.model)).map(p=>
-            <option key={p.provider_id} value={p.provider_id}>{p.reasoning_effort ? effortLabels[p.reasoning_effort][zh?0:1] : (zh?"服务商默认":"Provider default")}</option>)}</select></label>
-      </> : null}
+        onRefresh={() => refresh.mutate(connection.id)} refreshPending={refresh.isPending} /> : <>
+        <label className="grid min-w-0 gap-1 text-xs">{zh ? "模型 ID" : "Model ID"}
+          {selectingSharedKey ?
+            <select className={selectStyle} value={fixed?.shared_model_group_id ?? ""} onChange={event => chooseShared(event.target.value)}>
+              <option value="" disabled>{zh ? "选择模型" : "Choose a model"}</option>
+              {sharedModels.map(model => <option key={model.provider_id} value={model.provider_id}>{model.model}</option>)}
+            </select> :
+            <input className={selectStyle} value={fixed?.model ?? ""} disabled={!fixed} readOnly />}
+        </label>
+        {fixed?.shared_model_group_id ?
+          <SharedReasoningSelect selected={fixed} experts={shared} locale={locale} onChange={chooseShared} /> :
+          <label className="grid min-w-0 gap-1 text-xs">{zh ? "推理强度" : "Reasoning effort"}
+            <select className={selectStyle} disabled={!fixed} value={fixed?.provider_id ?? ""} onChange={event => {
+              const preset = presets.find(item => item.provider_id === event.target.value);
+              if (preset) change(initialSelection(preset), true, preset.provider_id);
+            }}>
+              {!fixed && <option value="">{zh ? "默认" : "Default"}</option>}
+              {fixed && presets.filter(preset => preset.provider_id === fixed.provider_id ||
+                (fixed.is_shared && preset.is_shared && preset.model === fixed.model)).map(preset =>
+                <option key={preset.provider_id} value={preset.provider_id}>
+                  {preset.reasoning_effort ? effortLabels[preset.reasoning_effort][zh ? 0 : 1] : (zh ? "服务商默认" : "Provider default")}
+                </option>)}
+            </select>
+          </label>}
+      </>}
     </fieldset>
     {connection && refresh.variables === connection.id && (
       refresh.isPending ? <span role="status" className="text-xs text-muted-foreground">{zh ? "正在刷新模型目录…" : "Refreshing model catalog…"}</span>

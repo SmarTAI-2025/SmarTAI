@@ -241,6 +241,13 @@ class _Budget:
                    *(control.interval for control in self.adaptive.values()), 0.0)
 
 
+class AdmissionRouteBusy(Exception):
+    """A request can try another source before waiting for this route."""
+
+    def __init__(self, retry_after=0.0):
+        self.retry_after = retry_after
+
+
 @dataclass
 class _Waiter:
     key: str
@@ -254,6 +261,7 @@ class _Waiter:
     review_save: bool
     ready: Any = None
     model_limit: int = 0
+    avoid_route_wait: bool = False
 
 
 class _Lease:
@@ -568,7 +576,8 @@ class ModelScheduler:
         return 0
 
     async def acquire(self, *, key: str, rpm: int, owner: str, endpoint: str,
-                      endpoint_limit: int, memory: int, ready=None, model_limit: int = 0) -> _Lease:
+                      endpoint_limit: int, memory: int, ready=None, model_limit: int = 0,
+                      avoid_route_wait: bool = False) -> _Lease:
         self.budget(key, rpm)
         self.budgets[key].requests[rpm] += 1
         future = asyncio.get_running_loop().create_future()
@@ -579,7 +588,7 @@ class ModelScheduler:
         if ticket.order is None:
             ticket.order = next(_sequence)
         waiter = _Waiter(key, rpm, owner, endpoint, min(HARD_LIMIT, max(1, endpoint_limit)),
-                         memory, future, ticket.order, _review_save.get(), ready, model_limit)
+                         memory, future, ticket.order, _review_save.get(), ready, model_limit, avoid_route_wait)
         insort_right(self.queue, waiter, key=lambda item: (not item.review_save, item.order))
         self.wake.set()
         if self.pump is None or self.pump.done():
@@ -618,6 +627,14 @@ class ModelScheduler:
             return False
         return True
 
+    def _defer_route(self, waiter, now):
+        budget = self.budgets[waiter.key]
+        next_start = max(budget.blocked_until, budget.next_start)
+        if budget.rpm and len(budget.starts) >= budget.rpm:
+            next_start = max(next_start, budget.starts[-budget.rpm] + 60)
+        self.queue.remove(waiter)
+        waiter.future.set_exception(AdmissionRouteBusy(max(0.0, next_start - now)))
+
     def _dispatch(self) -> bool:
         if self.active >= HARD_LIMIT:
             return False
@@ -628,6 +645,9 @@ class ModelScheduler:
         idle_host_busy = False
         for candidate in self.queue:
             if not self._eligible(candidate, now):
+                if candidate.avoid_route_wait:
+                    self._defer_route(candidate, now)
+                    return True
                 continue
             limit = self._memory_slot_limit(candidate.memory, now)
             if not limit:
@@ -656,6 +676,9 @@ class ModelScheduler:
                     model_slot = self.host_capacity.try_acquire_model(candidate.key, candidate.model_limit)
                     if model_slot is None:
                         host.release()
+                        if candidate.avoid_route_wait:
+                            self._defer_route(candidate, now)
+                            return True
                         continue
                 allowed = try_start is None or try_start(candidate.key, budget.rpm, min_interval=budget.interval)
             except Exception:
@@ -667,6 +690,9 @@ class ModelScheduler:
                 if model_slot is not None:
                     model_slot.release()
                 host.release()
+                if candidate.avoid_route_wait:
+                    self._defer_route(candidate, now)
+                    return True
                 continue
             self.queue.remove(candidate)
             budget.active += 1

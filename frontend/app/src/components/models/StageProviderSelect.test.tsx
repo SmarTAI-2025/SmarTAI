@@ -72,6 +72,36 @@ describe("StageProviderSelect", () => {
     expect(screen.getByLabelText("Key name")).toHaveValue("personal");
     expect(props.onChange).not.toHaveBeenCalled();
   });
+  it("uses the same preset and API key fields for platform models without duplicating their names", async () => {
+    const shared: ExpertConfig = { ...experts[0]!, provider_id: "shared-reading", model: "Reading",
+      shared_model_group_id: "shared-reading", provider_type: "platform", is_shared: true };
+    const high: ExpertConfig = { ...shared, provider_id: "shared-high", reasoning_effort: "high" };
+    const fixed: ExpertConfig = { ...shared, provider_id: "shared-fixed", shared_model_group_id: "shared-fixed", model: "Fixed" };
+    const onChange = vi.fn();
+    render(<StageProviderSelect id="shared-model" label="Reading model" hint="" locale="en-US" allowByok
+      value={shared.provider_id} experts={[shared, high, fixed, experts[0]!]} onChange={onChange} />);
+    const preset = screen.getByLabelText("Preset name");
+    expect(preset).toHaveDisplayValue("Platform shared · Reading");
+    expect(screen.getAllByRole("option", { name: "Platform shared · Reading" })).toHaveLength(1);
+    expect(screen.getByLabelText("Model ID")).toHaveValue("Reading");
+    await userEvent.selectOptions(screen.getByLabelText("Reasoning effort"), high.provider_id);
+    expect(onChange).toHaveBeenLastCalledWith(high.provider_id);
+    expect(preset).toHaveValue(shared.provider_id);
+
+    await userEvent.selectOptions(screen.getByLabelText("Select by"), "key");
+    await userEvent.selectOptions(screen.getByLabelText("Key name"), "platform-shared");
+    expect(screen.getByLabelText("Key name")).toHaveDisplayValue("Platform shared");
+    const model = screen.getByLabelText("Model ID");
+    expect(screen.getAllByRole("option", { name: "Reading" })).toHaveLength(1);
+    await userEvent.selectOptions(model, fixed.provider_id);
+    expect(onChange).toHaveBeenLastCalledWith(fixed.provider_id);
+    expect(screen.getByLabelText("Reasoning effort")).toBeDisabled();
+    expect(screen.getByLabelText("Reasoning effort")).toHaveDisplayValue("Default");
+    await userEvent.selectOptions(model, shared.provider_id);
+    await userEvent.selectOptions(screen.getByLabelText("Reasoning effort"), high.provider_id);
+    expect(onChange).toHaveBeenLastCalledWith(high.provider_id);
+  });
+
   it("uses short shared names in stage options while preserving the selected provider ID", async () => {
     const shared = ["Reading", "Grading"].map((model, index) => ({
       ...experts[0]!, provider_id: "sm_" + String(index).padStart(24, "0"), provider_type: "platform",
