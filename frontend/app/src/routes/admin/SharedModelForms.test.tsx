@@ -24,7 +24,7 @@ it("lets an administrator replace a retired effort without recreating the offer 
   };
   render(<ModelForm connection={connection} row={row} existing={existing} busy={false} submit={submit} cancel={vi.fn()} />);
   const effort = screen.getByRole("combobox", { name: "推理强度" });
-  const save = screen.getByRole("button", { name: "保存", exact: true });
+  const save = screen.getByRole("button", { name: "保存" });
   expect(effort).toHaveDisplayValue("原档位不可用，请重新选择");
   expect(screen.queryByRole("option", { name: "固定为 high" })).toBeNull();
   expect(screen.queryByRole("option", { name: "固定为 none" })).toBeNull();
