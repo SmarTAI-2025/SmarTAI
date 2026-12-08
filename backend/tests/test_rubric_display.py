@@ -214,7 +214,8 @@ def test_explicit_teacher_follow_through_survives_display_without_default_parame
 
 
 def test_generation_schema_requires_the_same_alternative_fields_as_validation():
-    from backend.services.rubric_drafts import _WrittenProposal
+    from backend.services.rubric_drafts import _WrittenProposal, _GeneratedWrittenProposal
+    assert "use_primary" not in _GeneratedWrittenProposal.model_json_schema()["$defs"]["Alternative"]["properties"]
     schema = _WrittenProposal.model_json_schema()["$defs"]
     assert "alternative" in schema["RubricPart"]["required"]
     assert "deduct_per_error" in schema["Alternative"]["required"]
@@ -267,3 +268,15 @@ def test_only_substantive_teacher_rubric_additions_request_acceptance(supplement
         assert notices[0]["details"]["reason"] == "supplemented_primary"
         question.source = {"presentation": {"reviewed_rubric_advisory_fingerprint": "current"}}
         assert not _math_rubric_advisory(question, plan, "zh")
+
+
+@pytest.mark.parametrize("teacher,reason", [("", "rubric_low_confidence"), ("Explicit rules", "teacher_rule_interpretation")])
+def test_low_confidence_advice_tracks_whether_teacher_supplied_a_rubric(teacher, reason):
+    from types import SimpleNamespace
+    from backend.services.task_facade import _math_rubric_advisory
+
+    rubric = SimpleNamespace(teacher_rubric=teacher, supplemented_primary=False, parts=[], low_confidence=True)
+    plan = SimpleNamespace(input_fingerprint="current", advisories=["Check the allocation."], part_rubric=rubric)
+    question = SimpleNamespace(q_id="q1", source={})
+    issue, = _math_rubric_advisory(question, plan, "en")
+    assert issue["details"] == {"reason": reason, "message": "Check the allocation."}

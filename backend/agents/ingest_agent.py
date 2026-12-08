@@ -2773,7 +2773,7 @@ async def generate_missing_question_materials(
                     '"alternative":{"deduct_per_error":1}}]}}}]}. '
                     "Return only requested entries. Use the source maximum, actual independent goals and "
                     "budgets; all numbers, including the alternative-method deduction, are illustrative. "
-                    "Include alternative in every part. Set use_primary=true when the supplied rubric applies across methods; otherwise use the separate policy. "
+                    "Include alternative in every part. Without a teacher rubric, use an independent alternative policy. "
                     "For alternative.maximum/minimum, fractions are of THIS PART's total_pts, not the whole question. "
                     "For example, if eight parts each have 1.25 points, full alternative credit is 1/1 of "
                     "1.25, never 1/8 of 1.25. Unless the source restricts other methods, leave the default "
@@ -2789,16 +2789,17 @@ async def generate_missing_question_materials(
                     "fill parts in the same order; supply a stable ID and total_pts per part. "
                     "Return one separate candidate per requested target. Never attach a rubric to a reference "
                     "when a criterion candidate was also requested." + "\n" + _GENERATED_MATERIAL_GUIDANCE)
-        if any(target["target_id"] in part_targets | interpret_with_answer
+        teacher_rubric = any(target["target_id"] in part_targets | interpret_with_answer
                and str(problems_data[target["q_id"]].get("criterion") or "").strip()
                and _question_input(problems_data[target["q_id"]])["criterion_source"] != "ai"
-               for target in target_rows):
+               for target in target_rows)
+        if teacher_rubric:
             guidance += "\n" + TEACHER_RULE_INSTRUCTION
         if any(len(entry["rubric_question"]["parts"]) > 1 for entry in problem_context if entry.get("rubric_question")):
             guidance += (" Give unweighted parallel instances of the same task and response form equal budgets. "
                          "Use parallel_part_budgets verbatim when present; distinct deliverables may differ.")
         from backend.services.rubric_drafts import written_proposal_schema
-        schema = written_proposal_schema()
+        schema = written_proposal_schema(teacher_rubric=teacher_rubric)
         if len(problem_context) == 1:
             count = len(problem_context[0]["rubric_question"]["parts"])
             schema["$defs"]["PartRubric"]["properties"]["parts"].update(minItems=count, maxItems=count)

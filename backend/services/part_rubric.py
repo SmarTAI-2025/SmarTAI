@@ -1394,13 +1394,7 @@ Omit these fields if not specified by the teacher.
 Set supplemented_primary=true when you supply a missing substantive primary scoring rule, amount or condition.
 Merely structuring supplied rules or applying default follow-through or alternative policies does not count.
 Do not report the absence of alternative-method rules or the use of AI as a defect.
-Decide method scope for each part from the complete teacher policy, question and reference.
-When the teacher's criteria evaluate outcomes, mathematical obligations or error severity across valid methods,
-set alternative={"use_primary":true,"deduct_per_error":null}. Use the same steps/deductions and caps once.
-An allowed equivalent method or an illustrative solution is not a separate numerical policy. A required
-technique can itself be a graded obligation under shared rules. Keep it in the primary criteria.
-When the teacher separately regulates another method, preserve that rule in alternative. When no teacher rubric
-exists, or its primary awards fund only reference-specific steps, use the independent alternative as before.
+Without a supplied teacher rubric, every part has an independent alternative policy.
 For a separate variable alternative propose a positive alternative.deduct_per_error in absolute points.
 Choose a rate appropriate to this part before seeing student work. Use the default maximum
 and minimum unless constrained by the question or teacher. Do not invent a cumulative cap
@@ -1421,6 +1415,13 @@ PART_INSTRUCTION += GENERATED_STEP_GRANULARITY_INSTRUCTION
 
 
 TEACHER_RULE_INSTRUCTION = """
+Decide method scope for each part from the complete teacher policy, question and reference.
+When the teacher's criteria evaluate outcomes, mathematical obligations or error severity across valid methods,
+set alternative={"use_primary":true,"deduct_per_error":null}. Use the same steps/deductions and caps once.
+An allowed equivalent method or an illustrative solution is not a separate numerical policy. A required
+technique can itself be a graded obligation under shared rules. Keep it in the primary criteria.
+When the teacher separately regulates another method, preserve that rule in alternative. When no teacher rubric
+exists, or its primary awards fund only reference-specific steps, use the independent alternative as before.
 Interpret the supplied teacher rules before choosing the ledger. If they specify only error
 deductions, use deductions only: detailed reference calculations do not authorize additional
 funded steps. Include both steps and deductions only when the teacher authorizes both modes.

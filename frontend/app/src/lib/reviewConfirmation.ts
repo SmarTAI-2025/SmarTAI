@@ -108,6 +108,12 @@ export function recognitionIssueLabel(issue: PreparationIssue, locale: string, v
       return label;
     }
   }
+  if (issue.code === "math_rubric_advisory" && ["rubric_low_confidence", "teacher_rule_interpretation", "supplemented_primary"].includes(String(issue.details?.reason))) {
+    const message = issue.details?.message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  if (issue.code === "math_rubric_advisory" && issue.details?.reason === "rubric_low_confidence") return locale === "zh-CN"
+    ? "评分标准置信度较低，请核对评分依据与配分。" : "Low confidence in the rubric. Review its scoring criteria and allocations.";
   if (issue.code === "math_rubric_advisory" && issue.details?.reason === "supplemented_primary") return locale === "zh-CN"
     ? "AI 补充了本题评分标准，请核对并确认是否采用。" : "AI added scoring rules for this question. Review them and confirm whether to use them.";
   if (issue.code === "teacher_material_unclear") return locale === "zh-CN"
@@ -118,7 +124,6 @@ export function recognitionIssueLabel(issue: PreparationIssue, locale: string, v
   if (issue.code === "reference_answer_supplemented") return locale === "zh-CN"
     ? "教师资料中未找到本题标答，已由 AI 补齐，请核对。"
     : "The supplied materials had no answer for this question. Please review the AI-generated reference answer.";
-  if (issue.code === "math_rubric_advisory" && issue.details?.reason === "teacher_rule_interpretation") return locale === "zh-CN" ? "请核对教师评分规则的解读。" : "Check how the teacher’s scoring rule was interpreted.";
   if (issue.code === "math_rubric_advisory") return locale === "zh-CN"
     ? "本题评分标准有待核对的内容。" : "Some rubric details need review.";
   if (issue.details?.review_display_reason === "empty_stem") return locale === "zh-CN"
@@ -272,15 +277,10 @@ export function questionReviewNotes(problem: ProblemInfo, locale: string, fallba
       || (issue.field === "answer" && answerMissing))))
     .filter(issue => !((names.length || answerMissing) && ((issue.code === "manual_completion_required" && issue.details?.review_display_reason !== "confirm_rubric")
     || ["missing_number", "missing_type", "empty_stem", "missing_rubric", "missing_answer"].includes(String(issue.details?.review_display_reason)))))
-    .map(issue => {
-      const rubricMessage = view === "detail" && issue.code === "math_rubric_advisory" && ["teacher_rule_interpretation", "supplemented_primary"].includes(String(issue.details?.reason))
-        ? issue.details?.message : undefined;
-      return {
-        label: typeof rubricMessage === "string" && rubricMessage.trim()
-          ? rubricMessage : recognitionIssueLabel(issue, locale, view) ?? fallbackLabel(issue.code),
-        severity: issue.severity === "blocking" ? "blocking" as const : "advisory" as const,
-      };
-    });
+    .map(issue => ({
+      label: recognitionIssueLabel(issue, locale, view) ?? fallbackLabel(issue.code),
+      severity: issue.severity === "blocking" ? "blocking" as const : "advisory" as const,
+    }));
   if (splitMissingFields) {
     const labels = locale === "zh-CN" ? {
       "题号": "请补齐题号。", "题型": "请选择题型。",

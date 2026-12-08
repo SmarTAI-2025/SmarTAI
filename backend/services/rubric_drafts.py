@@ -44,6 +44,12 @@ class _WrittenProposal(RootModel[dict]):
         return written_proposal_schema(*args, **kwargs)
 
 
+class _GeneratedWrittenProposal(_WrittenProposal):
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return written_proposal_schema(*args, teacher_rubric=False, **kwargs)
+
+
 def _resolve_teacher_citations(value, catalog, reference, criterion):
     """Resolve only source fields. A line address never changes a score or a condition."""
     from backend.tools.structured_llm import StructuredOutputInvalidError
@@ -111,7 +117,7 @@ def _resolve_teacher_citations(value, catalog, reference, criterion):
     return result
 
 
-def written_proposal_schema(*args, **kwargs):
+def written_proposal_schema(*args, teacher_rubric=True, **kwargs):
     """The same provider contract for generation, interpretation and repair."""
     schema = WrittenRubricDefinition.model_json_schema(*args, **kwargs)
     from backend.services.rubric_display import DisplayProposal
@@ -143,6 +149,12 @@ def written_proposal_schema(*args, **kwargs):
         "Supply a positive deduction in absolute points for this part's variable "
         "alternative policy. Use null when use_primary=true or for a fixed award whose minimum "
         "equals its maximum. Preserve explicit teacher rules; do not copy example values.")
+    if not teacher_rubric:
+        alternative = types["Alternative"]["properties"]
+        alternative.pop("use_primary")
+        alternative["deduct_per_error"]["description"] = (
+            "Supply a positive deduction per independent error. Use null only for a fixed award "
+            "whose minimum equals its maximum.")
     return schema
 
 
@@ -1560,6 +1572,8 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
             error.repair_context = str(exc)
             raise error from exc
 
+    teacher_rubric = binding_source["criterion_source"] != "ai" and bool(binding_source["criterion"].strip())
+    proposal_model = _WrittenProposal if teacher_rubric else _GeneratedWrittenProposal
     system = (
             PART_INSTRUCTION + DISPLAY_INSTRUCTION
             + "\nReturn a single object with part_rubric containing total_pts and parts. "
@@ -1572,8 +1586,8 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
             "to the teacher source, then change the executable field or rule wording that causes the wrong "
             "result. Check the reported situation against the revised fields. Preserve all unaffected rules, "
             "exceptions, IDs and source bindings. Write in " + language + ".\n" +
-            json.dumps(_WrittenProposal.model_json_schema(), ensure_ascii=False))
-    if binding_source["criterion_source"] != "ai" and binding_source["criterion"].strip():
+            json.dumps(proposal_model.model_json_schema(), ensure_ascii=False))
+    if teacher_rubric:
         system += ("\n" + TEACHER_RULE_INSTRUCTION +
                    "\nBefore returning, test the proposed rules against contrasting cases from this "
                    "teacher's text: a condition holds or its exception applies, one error propagates "
@@ -1583,7 +1597,7 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
     async def compile_request():
         try:
             await structured_llm_call(provider, system_prompt=system, user_prompt=json.dumps(request, ensure_ascii=False),
-                                      output_model=_WrittenProposal, validate_output=validate)
+                                      output_model=proposal_model, validate_output=validate)
         except MissingAlternativeRates as exc:
             proposal = pending_candidate.root
             rules = PartRubric.model_validate(proposal["part_rubric"])
