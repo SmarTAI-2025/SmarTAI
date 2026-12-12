@@ -548,6 +548,11 @@ def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedS
 def _resolve_material_sources(
     *, storage: StorageBackend, task_id: str, owner_id: str, workflow, file_id: str | None = None
 ) -> list[tuple[str, _ResolvedSource]]:
+    if workflow.question_group_id:
+        from backend.services.linked_question_originals import preview_materials
+        linked = preview_materials(storage, task_id, owner_id, file_id)
+        if linked is not None:
+            return linked
     operation_id = workflow.extract_job_id
     if not operation_id:
         if workflow.problem_file_name:
@@ -825,7 +830,7 @@ def read_source_file_content(
         raise SourcePreviewUnavailable("Source preview is unavailable.")
 
     content = _read_current_content(
-        storage=storage, stored=selected.stored, task_id=task_id
+        storage=storage, stored=selected.stored, task_id=selected.stored.assignment_id or task_id
     )
     # A deletion or revision replacement during object I/O revokes this preview.
     _, current_materials, current_submissions = _resolve_current_sources(

@@ -59,6 +59,8 @@ def start(*, task_id: str, owner_id: str, q_id: str, stem: str,
 
 
 def start_field(*, task_id, owner_id, q_id, field, value, expected_workflow_revision, retry_of=None):
+    from backend.services.linked_questions import require_editable
+    require_editable(workflow_repository.get_live_workflow(task_id, owner_id=owner_id))
     if field == "type":
         require_question_type(value)
     payload = {"q_id": q_id, field: value, "expected_workflow_revision": expected_workflow_revision}

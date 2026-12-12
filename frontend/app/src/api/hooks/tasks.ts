@@ -18,6 +18,10 @@ const ACTIVE_TASK_STATUSES = new Set<TaskStatus>([
   "grading",
 ]);
 
+export function usePreparedQuestionSources(enabled: boolean) {
+  return useQuery({ queryKey: [...taskKeys.all, "prepared-question-sources"], queryFn: tasksApi.listPreparedQuestionSources, enabled });
+}
+
 export function useTasks() {
   return useQuery({
     queryKey: taskKeys.list(),
@@ -53,7 +57,7 @@ export function useTaskHistory(query: TaskHistoryQuery, enabled = true) {
   });
 }
 
-export function useTask(taskId?: string, options: { pollAICompletion?: boolean; refetchOnMount?: boolean | "always" } = {}) {
+export function useTask(taskId?: string, options: { pollAICompletion?: boolean; pollLinkedQuestions?: boolean; refetchOnMount?: boolean | "always" } = {}) {
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: taskKeys.detail(taskId ?? ""),
@@ -64,9 +68,10 @@ export function useTask(taskId?: string, options: { pollAICompletion?: boolean; 
     },
     enabled: Boolean(taskId),
     refetchOnMount: options.refetchOnMount,
-    refetchInterval: options.pollAICompletion
-      ? (query) => query.state.data?.ai_completion_job_id ? 1_500 : false
-      : false,
+    refetchInterval: (query) => {
+      if (options.pollAICompletion && query.state.data?.ai_completion_job_id) return 1_500;
+      return options.pollLinkedQuestions && query.state.data?.linked_questions_locked === false ? 5_000 : false;
+    },
   });
 }
 

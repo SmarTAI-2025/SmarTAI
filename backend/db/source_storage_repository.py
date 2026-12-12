@@ -446,6 +446,7 @@ def replacement_source_file_ids(
     owner_id: str,
     operation_id: str | None,
     family: str,
+    for_replacement: bool = True,
 ) -> tuple[str, ...]:
     """Return the raw files adopted by one current workflow generation.
 
@@ -490,6 +491,11 @@ def replacement_source_file_ids(
         )
         if not candidate_ids:
             return ()
+        if family == "problem" and for_replacement:
+            from backend.db.workflow_repository import QuestionOriginalLink
+            candidate_ids.difference_update(session.scalars(select(QuestionOriginalLink.file_id).where(
+                QuestionOriginalLink.file_id.in_(candidate_ids), QuestionOriginalLink.assignment_id != assignment_id,
+                QuestionOriginalLink.unavailable_reason.is_(None))))
         rows = session.scalars(
             select(StoredFileRecord.id).where(
                 StoredFileRecord.id.in_(candidate_ids),
@@ -522,8 +528,11 @@ def grading_source_file_ids(
         assignment_id=assignment_id,
         owner_id=owner_id,
         operation_id=problem_operation_id,
-        family="problem",
+        family="problem", for_replacement=False,
     ))
+    from backend.services.linked_question_originals import linked_file_ids
+    with session_scope() as session:
+        file_ids.update(linked_file_ids(session, assignment_id))
     file_ids.update(replacement_source_file_ids(
         assignment_id=assignment_id,
         owner_id=owner_id,
@@ -642,7 +651,13 @@ def _claim_replacement_credit_in_session(
     ))
     claimed: list[StoredFileRecord] = []
     conflicting_claim = False
+    from backend.db.workflow_repository import QuestionOriginalLink
+    shared_ids = set(session.scalars(select(QuestionOriginalLink.file_id).where(
+        QuestionOriginalLink.file_id.in_(replacement_file_ids), QuestionOriginalLink.assignment_id != assignment_id,
+        QuestionOriginalLink.unavailable_reason.is_(None))))
     for row in rows:
+        if row.id in shared_ids:
+            continue
         claim_is_live = (
             row.replacement_claim_group_id is not None
             and row.replacement_claim_expires_at is not None
@@ -2019,6 +2034,21 @@ def enqueue_finalized_source_cleanup_in_session(
         source_file_ids=tuple(row.id for row in candidates),
     ):
         return None
+    from backend.services.linked_question_originals import linked_file_ids, release_originals
+    linked_ids = linked_file_ids(session, assignment_id)
+    # A detached task can keep the same physical input for its new preparation.
+    # Its later cleanup must still hand that object over to surviving readers.
+    from backend.db.workflow_repository import QuestionOriginalLink
+    candidate_ids = [row.id for row in candidates if row.kind == "problem_source"]
+    if candidate_ids:
+        linked_ids.update(session.scalars(select(QuestionOriginalLink.file_id).where(
+            QuestionOriginalLink.file_id.in_(candidate_ids), QuestionOriginalLink.unavailable_reason.is_(None))))
+    if bounded_source_ids is not None:
+        linked_ids.intersection_update(bounded_source_ids)
+    if linked_ids and completion_inputs_are_recoverable(session, assignment_id=assignment_id,
+            owner_id=owner_id, grading_run_id=grading_run_id, source_file_ids=tuple(linked_ids)):
+        release_originals(session, assignment_id, owner_id, reason=SOURCE_REASON_TASK_FINALIZED, file_ids=linked_ids)
+        candidates = [row for row in candidates if row.assignment_id == assignment_id or row.submission_revision_id]
     if active_match is not None and all(
         row.availability_status == SOURCE_FILE_CLEANUP_PENDING
         and row.cleanup_operation_id == active_match.id

@@ -70,7 +70,7 @@ function QuestionPreparationDetailPageForm() {
   const location = useLocation();
   const navigate = useNavigate();
   const { locale, t } = useI18n();
-  const taskQuery = useTask(taskId);
+  const taskQuery = useTask(taskId, { refetchOnMount: "always", pollLinkedQuestions: true });
   const stemSaves = useQuestionStemSaves(stableTaskId, taskQuery.data?.workflow_revision,
     taskQuery.data?.status === "problems_ready");
   const updateModel = useUpdateQuestionProvider();
@@ -123,7 +123,7 @@ function QuestionPreparationDetailPageForm() {
   const nextQuestion = activeQuestionIndex >= 0 && activeQuestionIndex < filtered.length - 1
     ? filtered[activeQuestionIndex + 1]
     : null;
-  const readOnly = Boolean(taskQuery.data && taskQuery.data.status !== "problems_ready");
+  const readOnly = Boolean(taskQuery.data && (taskQuery.data.status !== "problems_ready" || taskQuery.data.linked_questions_locked));
   const hasDirty = dirtyKeys.size > 0;
 
 

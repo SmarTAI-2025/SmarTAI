@@ -119,6 +119,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");
   const enabledModelCount = modelChoices(enabledExperts).length;
   const [applyingModel, setApplyingModel] = useState(false);
+  const replacementLocked = Boolean(taskQuery.data?.linked_question_replacement_locked);
   const isBusy = applyingModel || preflight.isPending || startPreparation.isPending;
   const hasExistingProblems = Boolean(taskQuery.data?.problem_file_name || taskQuery.data?.problem_count);
   const hasRecognizedProblems = (taskQuery.data?.problem_count ?? 0) > 0;
@@ -235,6 +236,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
       setFormError(resolvedScorePolicy.error);
       return;
     }
+    if (replacementLocked) return;
     const replaceConfirmed = hasExistingProblems
       ? window.confirm(t("addProblemsOverwriteWarning"))
       : false;
@@ -378,6 +380,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
         {tx(locale, "题目与资料上传", "Add Questions & Supporting Materials")}
       </h1>
       <NewTaskStepper currentStep={1} reachableStep={hasRecognizedProblems ? 2 : 1} returnState={routeState} />
+      {replacementLocked && <p className="mt-3 text-sm text-muted-foreground">{tx(locale, "本任务已开始识别作答，不能重新上传题目资料。", "This task has started answer recognition. Its question materials can no longer be replaced.")}</p>}
 
       <div data-draft-width="940" className="mx-auto mt-6 w-full max-w-[940px]">
         {taskQuery.data?.status === "error" && taskQuery.data.last_failed_job_id === taskQuery.data.extract_job_id && taskQuery.data.last_failed_job_id ? (
@@ -536,7 +539,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
             <ArrowLeft className="h-4 w-4" />{tx(locale, "上一步", "Previous")}
           </button>}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <button type="button" onClick={() => void handleStart()} disabled={isBusy || !questionReady}
+            <button type="button" onClick={() => void handleStart()} disabled={isBusy || replacementLocked || !questionReady}
               title={primaryDisabledReason ?? undefined}
               className={cn(navButtonClass, !nextRole && "border-primary bg-primary text-primary-foreground hover:bg-primary/90")}>
               {isBusy && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}

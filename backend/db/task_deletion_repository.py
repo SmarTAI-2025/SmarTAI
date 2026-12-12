@@ -492,6 +492,8 @@ def prepare_task_deletion_pass(
             workflow.source_lifecycle_epoch += 1
             workflow.updated_at = now
 
+        from backend.services.linked_question_originals import release_originals
+        release_originals(session, assignment_id, owner_id, reason=SOURCE_REASON_TASK_DELETED)
         reservation_summary = session.execute(
             select(
                 func.count(SourceStorageReservationRecord.id),
@@ -781,6 +783,8 @@ def finalize_task_deletion(
             )
         )
         session.flush()
+        from backend.services.linked_question_originals import preserve_historical_file_rows
+        preserve_historical_file_rows(session, assignment_id)
         session.delete(assignment)
         session.flush()
         _delete_unreferenced_task_import_users(

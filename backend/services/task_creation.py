@@ -38,6 +38,7 @@ def create_task_bundle(
     request_hash: str,
     system_course_code: str,
     system_course_name: str,
+    question_source_task_id: str | None = None,
 ) -> tuple[str, bool]:
     """Return ``(assignment_id, created)`` for one idempotent request."""
     normalized_tag_ids = sorted(set(tag_ids))
@@ -55,6 +56,7 @@ def create_task_bundle(
                 request_hash=request_hash,
                 system_course_code=system_course_code,
                 system_course_name=system_course_name,
+                question_source_task_id=question_source_task_id,
             )
         except IntegrityError:
             if retry:
@@ -73,6 +75,7 @@ def _create_task_bundle_once(
     request_hash: str,
     system_course_code: str,
     system_course_name: str,
+    question_source_task_id: str | None,
 ) -> tuple[str, bool]:
     now = time.time()
     with session_scope() as session:
@@ -147,7 +150,7 @@ def _create_task_bundle_once(
             version=1,
         ))
         session.flush()
-        session.add(AssignmentWorkflowRecord(
+        workflow = AssignmentWorkflowRecord(
             assignment_id=assignment_id,
             owner_id=owner_id,
             semester_id=semester_id,
@@ -158,7 +161,11 @@ def _create_task_bundle_once(
             analysis_status="not_generated",
             created_at=now,
             updated_at=now,
-        ))
+        )
+        session.add(workflow)
+        if question_source_task_id:
+            from backend.services.linked_questions import attach_prepared_questions
+            attach_prepared_questions(session, workflow, question_source_task_id)
         session.add(TaskCreateIdempotencyRecord(
             id=f"idem_{uuid.uuid4().hex[:12]}",
             owner_id=owner_id,

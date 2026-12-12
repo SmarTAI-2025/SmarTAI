@@ -26,6 +26,7 @@ import {
   useCreateCourse,
   useCreateTag,
   useCreateTask,
+  usePreparedQuestionSources,
   useExperts,
   useTask,
   useTags,
@@ -67,15 +68,18 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
       : semesterOptions.at(-1)?.id ?? "";
   }, [semesterOptions]);
   const createTask = useCreateTask();
+  const preparedTasks = usePreparedQuestionSources(!frontier && !isEditing);
   const updateTask = useUpdateTask();
   const initialDraftValue = () => ({
     name: taskQuery.data?.name ?? "",
     semesterId: semesterOptions.some((option) => option.id === taskQuery.data?.semester_id)
       ? taskQuery.data!.semester_id! : initialSemester,
+    questionSourceTaskId: undefined as string | undefined,
     courseId: taskQuery.data?.course_id ?? null, courseDraft: "",
     tagIds: taskQuery.data?.tag_ids ?? [], tagDraft: "", idempotency: null as { signature: string; key: string } | null,
   });
   const draft = usePageDraft(scope, initialDraftValue, metadataDraftCodec, taskId ? taskMetadataSignature(taskQuery.data ?? {}) : "new", isEditing && taskQuery.data ? initialDraftValue() : undefined, createTask.isPending || updateTask.isPending, !frontier);
+  const [questionSourceTaskId, setQuestionSourceTaskId] = draft.field("questionSourceTaskId");
   const [name, setName] = draft.field("name");
   const [semesterId, setSemesterId] = draft.field("semesterId");
   const [courseId, setCourseId] = draft.field("courseId");
@@ -161,7 +165,8 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
       return;
     }
 
-    const signature = JSON.stringify(payload);
+    const createPayload = { ...payload, ...(questionSourceTaskId ? { question_source_task_id: questionSourceTaskId } : {}) };
+    const signature = JSON.stringify(createPayload);
     if (!idempotencyRef.current || idempotencyRef.current.signature !== signature) {
       idempotencyRef.current = { signature, key: createIdempotencyKey() };
       draft.field("idempotency")[1](idempotencyRef.current);
@@ -169,14 +174,14 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
 
     try {
       const task = await createTask.mutateAsync({
-        ...payload,
+        ...createPayload,
         idempotencyKey: idempotencyRef.current.key,
       });
       if (!draft.protection.isCurrent()) return;
       await draft.clear();
       if (!draft.protection.isCurrent()) return;
       toast.success(t("newTaskCreateSuccess"));
-      navigate(`/tasks/${task.task_id}/upload/problems`);
+      navigate(`/tasks/${task.task_id}/${questionSourceTaskId ? "questions" : "upload/problems"}`);
     } catch (error) {
       setFormError(userFacingError(error, locale));
     }
@@ -266,6 +271,24 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
               onCreate={async (value, force) => createCourse.mutateAsync({ name: value, force_create: force })}
             />}
           </div>
+
+          {!frontier && !isEditing && <div className="xl:mt-[22px]">
+            <label htmlFor="question-source-task" className="block text-sm font-semibold">
+              {locale === "zh-CN" ? "复用历史任务的题目资料" : "Reuse prepared questions from a task"}
+            </label>
+            <select id="question-source-task" disabled={isSaving} value={questionSourceTaskId ?? ""}
+              onChange={(event) => setQuestionSourceTaskId(event.target.value || undefined)}
+              className="mt-1 h-11 w-full rounded-lg border bg-card px-3 text-sm">
+              <option value="">{locale === "zh-CN" ? "自行准备题目" : "Prepare new questions"}</option>
+              {preparedTasks.data?.map((item) => <option key={item.task_id} value={item.task_id}>{item.name}</option>)}
+            </select>
+            {preparedTasks.isError && <button type="button" className="mt-1 text-sm underline" onClick={() => void preparedTasks.refetch()}>
+              {locale === "zh-CN" ? "重新加载历史任务" : "Reload prepared tasks"}
+            </button>}
+            {questionSourceTaskId && <p className="mt-1 text-sm text-muted-foreground">
+              {locale === "zh-CN" ? "进入题目资料复核。可编辑的关联任务会同步题目和评分标准。" : "Open question review with linked questions and scoring rules. Edits are shared across editable tasks."}
+            </p>}
+          </div>}
 
           {!frontier && <div className="xl:mt-[22px]">
             <SmartCatalogField<TaskTag>
