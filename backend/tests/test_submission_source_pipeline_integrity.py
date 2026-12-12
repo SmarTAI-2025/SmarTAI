@@ -1454,6 +1454,7 @@ async def test_archive_member_persistence_failure_is_terminal_and_does_not_skip_
 async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_preview(
     monkeypatch,
 ):
+    from backend.tests.test_submission_incremental import _claim
     owner_id, task_id = _seed_task()
     add_reviewed_question(
         task_id,
@@ -1472,7 +1473,7 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
     assert len(old_archive) == len(new_archive)
     assert old_archive != new_archive
     monkeypatch.setattr(
-        settings, "unfinished_source_quota_bytes", len(old_archive)
+        settings, "unfinished_source_quota_bytes", len(old_member_bytes)
     )
 
     async def fake_extract(*_args, **_kwargs):
@@ -1496,6 +1497,8 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
     )
     monkeypatch.setattr("backend.agents.ingest_agent.ainvoke_with_retry", fake_invoke)
 
+    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: _Registry())
+
     async def parse_archive(content: bytes, *, replace_confirmed: bool) -> str:
         queued = task_facade.queue_task_submission_parsing(
             task_id=task_id,
@@ -1507,21 +1510,7 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
             recognition_provider_id="test-provider",
             replace_confirmed=replace_confirmed,
         )
-        await task_facade.run_task_submission_parsing(
-            task_id=task_id,
-            owner_id=owner_id,
-            job_id=queued["job_id"],
-            filename="submissions.zip",
-            content=content,
-            content_type="application/zip",
-            registry=_Registry(),
-            job_attempt=queued["_job_attempt"],
-            identity_mode="filename",
-            roster_entries=None,
-            recognition_provider_id="test-provider",
-            replace_confirmed=replace_confirmed,
-            claimed_workflow_revision=queued["workflow_revision"],
-        )
+        await task_facade.run_durable_submission_recognition(_claim(owner_id, queued["job_id"]))
         return str(queued["job_id"])
 
     first_job_id = await parse_archive(old_archive, replace_confirmed=False)
@@ -1540,14 +1529,15 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
         item
         for item in list_files(owner_id=owner_id, assignment_id=task_id)
         if item.kind == "submission_container"
-        and item.availability_status == "available"
+        and item.availability_status == "cleanup_pending"
     )
     assert old_member is not None
     assert old_member.kind == "submission_archive_member"
-    assert old_member.source_quota_bytes == 0
+    assert old_member.source_quota_bytes == len(old_member_bytes)
+    assert old_container.source_quota_bytes == 0
     assert source_storage_repository.source_quota_usage(
         owner_id
-    ).used_bytes == len(old_archive)
+    ).used_bytes == len(old_member_bytes)
 
     queued_replacement = task_facade.queue_task_submission_parsing(
         task_id=task_id,
@@ -1577,27 +1567,14 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
     monkeypatch.setattr(settings, "source_cleanup_retry_base_seconds", 1)
     monkeypatch.setattr(settings, "source_cleanup_retry_max_seconds", 1)
     first_cleanup_worker = _replacement_cleanup_worker("zip-cleanup-failing")
-    assert await first_cleanup_worker.poll_once() == 1
-    await _drain_replacement_worker(first_cleanup_worker)
+    for _ in range(2):  # Independent temporary ZIP and replaced member intents.
+        assert await first_cleanup_worker.poll_once() == 1
+        await _drain_replacement_worker(first_cleanup_worker)
     usage_while_retrying = source_storage_repository.source_quota_usage(owner_id)
-    assert usage_while_retrying.used_bytes == 2 * len(old_archive)
-    assert usage_while_retrying.retrying_cleanup_bytes == len(old_archive)
+    assert usage_while_retrying.used_bytes == 2 * len(old_member_bytes)
+    assert usage_while_retrying.retrying_cleanup_bytes == len(old_member_bytes)
 
-    await task_facade.run_task_submission_parsing(
-        task_id=task_id,
-        owner_id=owner_id,
-        job_id=queued_replacement["job_id"],
-        filename="submissions.zip",
-        content=new_archive,
-        content_type="application/zip",
-        registry=_Registry(),
-        job_attempt=queued_replacement["_job_attempt"],
-        identity_mode="filename",
-        roster_entries=None,
-        recognition_provider_id="test-provider",
-        replace_confirmed=True,
-        claimed_workflow_revision=queued_replacement["workflow_revision"],
-    )
+    await task_facade.run_durable_submission_recognition(_claim(owner_id, queued_replacement["job_id"]))
     replacement_operation = workflow_repository.get_operation(
         queued_replacement["job_id"], owner_id=owner_id
     )
@@ -1611,7 +1588,7 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
     )
     assert replacement_member is not None
     assert replacement_member.kind == "submission_archive_member"
-    assert replacement_member.source_quota_bytes == 0
+    assert replacement_member.source_quota_bytes == len(new_member_bytes)
     descriptor = source_files.describe_source_files(
         task_id=task_id, owner_id=owner_id, storage=storage
     )["submission_sources"][replacement_source.id]
@@ -1626,11 +1603,11 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
     assert preview.content == new_member_bytes
     assert source_storage_repository.source_quota_usage(
         owner_id
-    ).used_bytes == 2 * len(old_archive)
+    ).used_bytes == 2 * len(old_member_bytes)
 
     monkeypatch.setattr(storage, "delete", real_delete)
     with session_scope() as session:
-        cleanup_operation = session.scalar(
+        operations = list(session.scalars(
             select(workflow_repository.WorkflowOperationRecord).where(
                 workflow_repository.WorkflowOperationRecord.assignment_id
                 == task_id,
@@ -1638,13 +1615,15 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
                 workflow_repository.WorkflowOperationRecord.operation_type
                 == SOURCE_REPLACEMENT_CLEANUP_OPERATION,
             )
-        )
-        assert cleanup_operation is not None
-        assert cleanup_operation.status == "pending"
-        cleanup_operation.expires_at = 0.0
+        ))
+        assert len(operations) == 3
+        for cleanup_operation in operations:
+            assert cleanup_operation.status == "pending"
+            cleanup_operation.expires_at = 0.0
     retry_worker = _replacement_cleanup_worker("zip-cleanup-retry")
-    assert await retry_worker.poll_once() == 1
-    await _drain_replacement_worker(retry_worker)
+    for _ in range(3):
+        assert await retry_worker.poll_once() == 1
+        await _drain_replacement_worker(retry_worker)
 
     old_container_deleted = get_file(file_id=old_container.id, owner_id=owner_id)
     old_member_deleted = get_file(file_id=old_member.id, owner_id=owner_id)
@@ -1657,4 +1636,4 @@ async def test_equal_size_zip_replacement_survives_old_delete_retry_and_keeps_pr
     assert storage.exists(replacement_member.storage_key)
     assert source_storage_repository.source_quota_usage(
         owner_id
-    ).used_bytes == len(new_archive)
+    ).used_bytes == len(new_member_bytes)

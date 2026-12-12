@@ -57,7 +57,7 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
         upload = await run_in_threadpool(task_facade.load_submission_retry_upload,
             task_id=task_id, owner_id=owner_id, job_id=source_origin_id, for_manual_review=True)
         reusable = await run_in_threadpool(task_facade._reusable_submission_results,
-            owner_id=owner_id, task_id=task_id, payload={"retry_from": upload["retry_from"]}, questions=questions, include_incomplete=True)
+            owner_id=owner_id, task_id=task_id, payload={**origin.payload, "retry_from": upload["retry_from"]}, questions=questions, include_incomplete=True)
     # A separate local operation keeps the stopped attempt and source outcomes
     # immutable. The model worker does not dispatch this operation type.
     row, _ = workflow_repository.create_operation(
@@ -77,6 +77,10 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
             source = result.source
             if failed_pdf_without_identity(result):
                 failed_pdf_files.add(source.stored_file_id)
+            if not count_handoff and origin.payload.get("class_zip"):
+                # The saved item may be a placeholder for a failed write.
+                # Register the recovered original at this position below.
+                continue
             source_outcome_repository.register_source(owner_id=owner_id, assignment_id=task_id,
                 operation_id=row.id, expected_attempt=row.attempt, order_index=source.order_index,
                 stored_file_id=source.stored_file_id,
@@ -105,6 +109,7 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                 owner_id=owner_id, task_id=task_id, job_id=row.id, job_attempt=row.attempt,
                 operation_lease_token=row.lease_token, ocr_skill=None,
                 large_zip_pdfs=bool((origin.payload or {}).get("large_zip_pdfs")),
+                zip_manifest=(origin.payload or {}).get("class_zip"),
                 reuse_source=lambda raw, *_: not may_contain_source(raw.filename, problems))
             # The container fallback means enumeration failed; it is not one student.
             unknown_count = bool(len(sources) == 1 and sources[0].pre_error_code
@@ -153,7 +158,8 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
         saved_ids = {result.student["stu_id"] for result in reusable.values()}
         pending_outcomes = {}
         for student_index, source in enumerate(sources):
-            saved = reusable.get((source.filename, originals[source.source_id].sha256))
+            key = (source.filename, originals[source.source_id].sha256)
+            saved = reusable.get((*key, source.stored_file_id) if row.payload.get("class_zip") else key)
             if archive and is_source_file(source.filename) and source.pre_error_code and not (saved and saved.student):
                 reason, phase = safe_source_diagnostic("parse_failed", source.pre_error_code, source.failure_phase)
                 pending_outcomes[source.source_id] = (None, dict(status="parse_failed", stable_error_code=reason,

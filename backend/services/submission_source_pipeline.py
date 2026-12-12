@@ -21,7 +21,7 @@ from backend.db.file_repository import (
     get_file,
     save_file,
 )
-from backend.domain.errors import LeaseLost
+from backend.domain.errors import InvalidTransition, LeaseLost
 from backend.services.background_errors import (
     classify_background_error,
     is_retryable_background_error,
@@ -410,6 +410,7 @@ async def _persist_and_register(
     job_attempt: int,
     order_index: int,
     container_file: StoredFile | None = None,
+    class_zip: bool = False,
     prior_archive_members=None,
     operation_lease_token: str | None = None,
 ) -> tuple[str, str]:
@@ -473,15 +474,15 @@ async def _persist_and_register(
     if retry_source_id is not None:
         previous = await run_in_threadpool(source_outcome_repository.get_source, retry_source_id, owner_id=owner_id)
         prior_file_id = previous.stored_file_id
-    elif container_file is not None and prior_archive_members:
+    elif container_file is not None and prior_archive_members and not class_zip:
         prior_file_id = prior_archive_members.get((order_index, raw.filename, expected_sha256))
-    if prior_file_id:
+    if prior_file_id and not class_zip:
         candidate = await run_in_threadpool(get_file, file_id=prior_file_id, owner_id=owner_id)
         if (candidate is not None and candidate.assignment_id == task_id
                 and candidate.sha256 == expected_sha256 and candidate.availability_status == "available"
                 and candidate.kind == recovered_kind):
             stored = candidate
-    if stored is None and recovered_kind is not None and recovered_prefix is not None:
+    if stored is None and recovered_kind is not None and recovered_prefix is not None and not class_zip:
         stored = await run_in_threadpool(
             find_unlinked_source_file,
             owner_id=owner_id,
@@ -521,13 +522,15 @@ async def _persist_and_register(
                 original_name=raw.filename,
                 content=raw.content,
                 content_type=raw.content_type,
-                storage_prefix=f"assignments/{task_id}/submission-sources/{job_id}/{job_attempt}/{order_index}",
+                storage_prefix=(f"assignments/{task_id}/class-zips/{container_file.id}/{order_index}" if class_zip
+                                else f"assignments/{task_id}/submission-sources/{job_id}/{job_attempt}/{order_index}"),
+                **({"class_zip_entry": (order_index, raw.pre_error_code, raw.failure_phase)} if class_zip else {}),
                 assignment_id=task_id,
                 fence_operation_id=(
-                    job_id if operation_lease_token is not None else None
+                    job_id if class_zip or operation_lease_token is not None else None
                 ),
                 fence_operation_attempt=(
-                    job_attempt if operation_lease_token is not None else None
+                    job_attempt if class_zip or operation_lease_token is not None else None
                 ),
                 fence_lease_token=operation_lease_token,
             )
@@ -551,7 +554,9 @@ async def _persist_and_register(
             expected_lease_token=operation_lease_token,
         )
     except Exception as exc:
-        if stored is not None:
+        if class_zip and isinstance(exc, LeaseLost):
+            raise
+        if stored is not None and not class_zip:
             await run_in_threadpool(
                 delete_unlinked_file,
                 storage=storage,
@@ -596,7 +601,7 @@ async def _persist_and_register(
 
 async def prepare_submission_sources(
     *,
-    content: bytes,
+    content: bytes | None,
     filename: str,
     content_type: str | None,
     owner_id: str,
@@ -620,11 +625,12 @@ async def prepare_submission_sources(
     prior_archive_members=None,
     source_concurrency: int = 1,
     large_zip_pdfs: bool = False,
+    zip_manifest=None, document_scopes=None,
 ) -> list[PreparedSubmissionSource]:
     """Persist originals, then OCR/read each source without batch-wide collapse."""
     container_file: StoredFile | None = None
     is_archive = (filename or "").lower().endswith(ARCHIVE_EXTENSIONS)
-    if is_archive:
+    if is_archive and not zip_manifest:
         try:
             container_file = await _persist_archive_container(
                 content=content,
@@ -644,17 +650,31 @@ async def prepare_submission_sources(
             raise RuntimeError("submission_source_persistence_failed") from exc
 
     archive_error: str | None = None
+    from backend.services import class_zip_sources
+    originals = {}
+    fence = dict(owner_id=owner_id, assignment_id=task_id, operation_id=job_id,
+                 expected_attempt=job_attempt, expected_lease_token=operation_lease_token)
     try:
-        validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
-        raw_sources = await run_in_threadpool(
-            extract_raw_files_from_archive,
-            content,
-            filename,
-            content_type=content_type,
-            large_zip_pdfs=large_zip_pdfs,
-            defer_class_pdfs=large_zip_pdfs,
-        )
+        if zip_manifest:
+            container_file, raw_sources, originals = await run_in_threadpool(
+                class_zip_sources.prepare_members, owner_id, task_id, zip_manifest)
+        else:
+            validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
+            raw_sources = await run_in_threadpool(
+                extract_raw_files_from_archive,
+                content,
+                filename,
+                content_type=content_type,
+                large_zip_pdfs=large_zip_pdfs,
+                defer_class_pdfs=large_zip_pdfs,
+            )
+    except (InvalidTransition, LeaseLost):
+        raise
     except Exception as exc:
+        if zip_manifest:
+            container_file = await run_in_threadpool(get_file, file_id=zip_manifest["id"], owner_id=owner_id)
+            if not container_file or container_file.availability_status != "available":
+                raise
         logger.warning(
             "Submission archive preparation failed; exception_type=%s",
             type(exc).__name__,
@@ -668,7 +688,7 @@ async def prepare_submission_sources(
             filename=filename or "submissions",
             content=None if container_file is not None else content,
             content_type=infer_upload_content_type(
-                filename or "submissions", content_type, content
+                filename or "submissions", content_type, content or b""
             ),
             pre_error_code=code,
             failure_phase=failure_phase_for_code(code),
@@ -720,9 +740,22 @@ async def prepare_submission_sources(
             check_lease()
             await on_source_ready(source)
 
-    deferred_pdfs = any(raw.load_pdf is not None for raw in raw_sources)
+    deferred_pdfs = any(raw.load_pdf is not None for raw in raw_sources) or bool(
+        originals and sum(zip_manifest["sizes"]) > 100 * 1024**2)
+    verified = set()
+
+    async def member_ready(index):
+        if not zip_manifest or zip_manifest.get("complete") or document_scopes is None:
+            return
+        verified.add(index)
+        if len(verified) == len(raw_sources):
+            from backend.db.class_zip_repository import handoff
+            await run_in_threadpool(handoff, **fence,
+                scopes={name: sorted(ids) for name, ids in document_scopes.items()})
 
     async def prepare_one(order_index, raw):
+        if zip_manifest:
+            raw_sources[order_index] = None  # Release each deferred ZIP reference as its reader takes ownership.
         if raw.load_pdf is not None:
             try:
                 if not class_zip_memory_available(PDF_READER_BYTES):
@@ -732,45 +765,56 @@ async def prepare_submission_sources(
                 code = classify_background_error(exc, "submission_archive_member_unreadable")
                 raw = replace(raw, load_pdf=None, pre_error_code=code, failure_phase="archive",
                               retryable=is_retryable_background_error(code))
-        try:
-            source_id, stored_file_id = await _persist_and_register(
-                raw=raw,
-                owner_id=owner_id,
-                task_id=task_id,
-                job_id=job_id,
-                job_attempt=job_attempt,
-                order_index=order_index,
-                prior_archive_members=prior_archive_members,
-                container_file=container_file,
-                operation_lease_token=operation_lease_token,
-            )
-        except LeaseLost:
-            raise
-        except Exception:
-            if container_file is None or raw.content is None:
+        original = originals.get(order_index)
+        if original:
+            registered, _ = await run_in_threadpool(source_outcome_repository.register_source,
+                **fence, order_index=order_index, stored_file_id=original.id)
+            source_id, stored_file_id = registered.id, original.id
+        else:
+            try:
+                source_id, stored_file_id = await _persist_and_register(
+                    raw=raw,
+                    class_zip=bool(zip_manifest),
+                    owner_id=owner_id,
+                    task_id=task_id,
+                    job_id=job_id,
+                    job_attempt=job_attempt,
+                    order_index=order_index,
+                    prior_archive_members=prior_archive_members,
+                    container_file=container_file,
+                    operation_lease_token=operation_lease_token,
+                )
+            except LeaseLost:
                 raise
-            failed_raw = RawUploadSource(
-                filename=raw.filename,
-                content=None,
-                content_type=raw.content_type,
-                pre_error_code="submission_source_persistence_failed",
-                failure_phase="source_persistence",
-                retryable=True,
-            )
-            source_id, stored_file_id = await _persist_and_register(
-                raw=failed_raw,
-                owner_id=owner_id,
-                task_id=task_id,
-                job_id=job_id,
-                job_attempt=job_attempt,
-                order_index=order_index,
-                container_file=container_file,
-                operation_lease_token=operation_lease_token,
-            )
-            raw = failed_raw
+            except Exception:
+                if container_file is None or raw.content is None:
+                    raise
+                failed_raw = RawUploadSource(
+                    filename=raw.filename,
+                    content=None,
+                    content_type=raw.content_type,
+                    pre_error_code="submission_source_persistence_failed",
+                    failure_phase="source_persistence",
+                    retryable=True,
+                )
+                source_id, stored_file_id = await _persist_and_register(
+                    raw=failed_raw,
+                    owner_id=owner_id,
+                    task_id=task_id,
+                    job_id=job_id,
+                    job_attempt=job_attempt,
+                    order_index=order_index,
+                    container_file=container_file,
+                    operation_lease_token=operation_lease_token,
+                )
+                raw = failed_raw
         check_lease()
         positions[source_id] = order_index
+        if not original and raw.content is not None:
+            await member_ready(order_index)
         if raw.pre_error_code:
+            if original and not zip_manifest.get("complete") and await run_in_threadpool(get_storage().exists, original.storage_key):
+                await member_ready(order_index)
             await source_ready(PreparedSubmissionSource(
                 source_id=source_id,
                 stored_file_id=stored_file_id,
@@ -784,14 +828,24 @@ async def prepare_submission_sources(
                 retryable=raw.retryable,
             ))
             return
-        if raw.content is None:
+        if raw.content is None and not original:
             raise RuntimeError("submission_source_persistence_failed")
         if reuse_source is not None and reuse_source(raw, source_id, stored_file_id):
+            if original and not zip_manifest.get("complete"):
+                if not await run_in_threadpool(get_storage().exists, original.storage_key):
+                    await run_in_threadpool(class_zip_sources.read_member, original, container_file,
+                                            zip_manifest, order_index, fence)
+                await member_ready(order_index)
             await source_ready(PreparedSubmissionSource(
                 source_id=source_id, stored_file_id=stored_file_id,
                 filename=raw.filename, content_type=raw.content_type, text=None,
             ))
             return
+        if original:
+            data = await run_in_threadpool(class_zip_sources.read_member, original, container_file,
+                                           zip_manifest, order_index, fence)
+            raw = replace(raw, content=data)
+            await member_ready(order_index)
         document_ocr_checkpointed = False
         recognition = None
         try:
@@ -904,19 +958,19 @@ async def prepare_submission_sources(
             ))
     gate = asyncio.Semaphore(max(1, min(50, source_concurrency)))
     readers = ClassZipReaders() if deferred_pdfs else None
-    async def read_source(index, raw):
+    async def read_source(index):
         nonlocal lease_error
         try:
             async with local_slot(gate), (readers.slot() if readers else nullcontext()):
                 check_lease()
-                await prepare_one(index, raw)
+                await prepare_one(index, raw_sources[index])
         except LeaseLost as exc:
             # Publish loss before gather wakes: a persisted sibling or queued
             # source can resume before the parent cancels the remaining tasks.
             if lease_error is None:
                 lease_error = exc
             raise
-    tasks = [create_work_task(read_source(index, raw)) for index, raw in enumerate(raw_sources)]
+    tasks = [create_work_task(read_source(index)) for index in range(len(raw_sources))]
     try:
         await gather_work(*tasks)
     finally:

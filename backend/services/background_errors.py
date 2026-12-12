@@ -88,6 +88,7 @@ SAFE_BACKGROUND_ERROR_CODES = frozenset({
     "submission_parse_invalid",
     "submission_persistence_failed",
     "submission_source_persistence_failed",
+    "submission_retry_source_unavailable",
     "duplicate_student_identity",
     "identity_needs_review",
     "no_answer_content_detected",

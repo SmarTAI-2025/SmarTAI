@@ -110,8 +110,8 @@ export function SettingsPage() {
               <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
                 {tx(
                   locale,
-                  "题目和作答原文件占用的空间；课程资料库单独计算。",
-                  "Storage used by original question and submission files. Knowledge storage is counted separately.",
+                  "题目和作答原件占用的空间。ZIP 按解压后的文件大小计算，课程资料库单独计算。",
+                  "Storage used by original question and submission files. ZIP uploads count at their extracted size. Knowledge storage is separate.",
                 )}
               </p>
             </div>
@@ -139,6 +139,13 @@ export function SettingsPage() {
                     style={{ width: `${usagePercent(sourceUsage.used_bytes, sourceUsage.limit_bytes)}%` }}
                   />
                 </div>
+                {Boolean(sourceUsage.temporary_zip_cleanup_bytes) && (
+                  <p className="mt-3 text-[11px] leading-4 text-muted-foreground">
+                    {tx(locale,
+                      `临时 ZIP 还有 ${formatBytes(sourceUsage.temporary_zip_cleanup_bytes ?? 0)} 待清理，未重复计入原件空间。清理失败会自动重试。`,
+                      `Temporary ZIPs awaiting cleanup use ${formatBytes(sourceUsage.temporary_zip_cleanup_bytes ?? 0)}. They do not count twice. Failed deletions retry automatically.`)}
+                  </p>
+                )}
                 {sourceUsage.retrying_cleanup_count > 0 ? (
                   <p className="mt-3 rounded-[8px] bg-amber-50 px-3 py-2 text-[11px] leading-4 text-amber-800">
                     {tx(

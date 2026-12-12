@@ -1634,6 +1634,7 @@ def activate_workflow_operation_atomic(
     operation_payload: dict[str, Any], workflow_changes: dict[str, Any],
     replacement_file_ids: tuple[str, ...] = (),
     replacement_keep_file_ids: tuple[str, ...] = (),
+    staged_zip_id: str | None = None,
 ) -> int:
     """Publish a persisted operation. The first worker claim sets its deadline."""
     validated_payload = workflow_repository._validate_json_object(
@@ -1654,7 +1655,7 @@ def activate_workflow_operation_atomic(
         key: value for key, value in workflow_changes.items() if key in allowed
     }
     with session_scope() as session:
-        _cas_operation_attempt_for_write(
+        producer = _cas_operation_attempt_for_write(
             session, task_id=task_id, owner_id=owner_id,
             operation_id=operation_id,
             expected_operation_attempt=expected_operation_attempt,
@@ -1688,6 +1689,13 @@ def activate_workflow_operation_atomic(
         )
         if claimed.rowcount != 1:
             _raise_stale_revision()
+        if staged_zip_id:
+            published = source_storage_repository.publish_source_reservation(
+                reservation_id=staged_zip_id, assignment_id=task_id, submission_revision_id=None,
+                knowledge_document_id=None, publication_session=session)
+            if published.owner_id != owner_id or published.id != validated_payload.get("input_file_id"):
+                raise NotFound("stored_file")
+            producer.artifact_refs = [published.id]
         workflow_repository._lock_live_assignment(
             session, assignment_id=task_id, owner_id=owner_id
         )
@@ -2847,7 +2855,7 @@ def require_current_submission_pipeline(payload):
 
 
 def queue_task_submission_parsing(
-    *, task_id: str, owner_id: str, filename: str, content: bytes,
+    *, task_id: str, owner_id: str, filename: str, content: bytes | None,
     content_type: str | None, registry, identity_mode: str = "filename",
     roster_entries: list[dict[str, str]] | None = None,
     roster_name: str | None = None, recognition_provider_id: str | None = None,
@@ -2857,7 +2865,7 @@ def queue_task_submission_parsing(
     retry_from: dict | None = None,
     expected_workflow_revision: int | None = None,
     manual_saved_sources: dict | None = None,
-    large_zip_pdfs: bool | None = None,
+    large_zip_pdfs: bool | None = None, saved_zip_job_id: str | None = None,
 ) -> dict:
     if manual_saved_sources is not None:
         raise InvalidTransition("Saved text AI recovery has been retired.", code="saved_text_recovery_retired")
@@ -2867,8 +2875,23 @@ def queue_task_submission_parsing(
         large_zip_pdfs = (filename or "").lower().endswith(".zip") and not owner_id.startswith((USER_PREFIX, "demo_"))
     assignment = assignment_repository.get_assignment(task_id, actor_id=owner_id)
     from backend.services.upload_contract import UploadContractError, validate_submission_upload
+    manifest = saved_zip = None
+    if content is None:
+        from backend.db.class_zip_repository import unavailable, validate_container
+        origin_id = saved_zip_job_id or (retry_from or {}).get("operation_id")
+        workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
+        if not origin_id or workflow.parse_job_id != origin_id:
+            raise unavailable()
+        original = workflow_repository.get_operation(origin_id, owner_id=owner_id)
+        manifest = (original.payload or {}).get("class_zip")
+        if (not manifest or original.assignment_id != task_id or original.status not in {"done", "error"}
+                or original.operation_type not in {"submission_recognition", "submission_manual_review"}):
+            raise unavailable()
+        saved_zip = get_file(file_id=original.payload["input_file_id"], owner_id=owner_id)
+        validate_container(saved_zip, manifest, owner_id, task_id)
+        filename, content_type, large_zip_pdfs = saved_zip.original_name, saved_zip.content_type, True
     try:
-        expanded_size = validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
+        expanded_size = sum(manifest["sizes"]) if manifest else validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
     except UploadContractError as exc:
         raise ValidationError("The submission upload is not allowed.", code=exc.code, details=exc.details) from None
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
@@ -2906,7 +2929,7 @@ def queue_task_submission_parsing(
     digest = _hash_json({
         "submission_structure_version": 2,
         "input_workflow_revision": workflow.workflow_revision,
-        "sha256": hashlib.sha256(content).hexdigest(),
+        "sha256": saved_zip.sha256 if saved_zip else hashlib.sha256(content).hexdigest(),
         "identity_mode": identity_mode,
         "roster": roster_entries or [],
         "provider": resolved_provider_id,
@@ -2934,7 +2957,7 @@ def queue_task_submission_parsing(
             "job_id": replay.id,
             "workflow_revision": workflow.workflow_revision,
         }
-    if replay is not None or retry_from:
+    if replay is not None or retry_from or saved_zip:
         # Exact-input retry reuses registered originals and per-source results.
         # Retiring those files here would invalidate OCR caches before recovery.
         replacement_file_ids = ()
@@ -3021,37 +3044,49 @@ def queue_task_submission_parsing(
             "analysis_generated_at": None,
             "analysis_error_code": None,
         })
+    staged_zip = None
     try:
         is_archive = (filename or "").lower().endswith(ARCHIVE_EXTENSIONS)
         source_kind = "submission_container" if is_archive else "submission_source"
-        stored = next((
-            item for item in file_repository.list_files(
-                owner_id=owner_id, assignment_id=task_id
-            )
-            if item.kind == source_kind
-            and item.sha256 == hashlib.sha256(content).hexdigest()
-            and item.availability_status == "available"
-        ), None)
-        if stored is not None:
-            source_storage_repository.renew_replacement_claim_for_staged_file(
-                owner_id=owner_id,
-                assignment_id=task_id,
-                staged_file_id=stored.id,
-                replacement_file_ids=replacement_file_ids,
-                replacement_group_id=replacement_group_id,
-            )
-        if stored is None:
-            stored = file_repository.save_file(
-                storage=get_storage(), owner_id=owner_id,
-                kind=source_kind, original_name=filename,
-                content=content,
-                content_type=infer_upload_content_type(
-                    filename, content_type, content
-                ),
-                assignment_id=task_id,
-                replacement_file_ids=replacement_file_ids,
-                replacement_group_id=replacement_group_id,
-            )
+        if saved_zip:
+            stored = saved_zip
+        elif expanded_size is not None:
+            from backend.tools.file_processing import class_zip_sizes
+            sizes = class_zip_sizes(content)
+            staged_zip = stored = file_repository.stage_class_zip(
+                storage=get_storage(), owner_id=owner_id, assignment_id=task_id, filename=filename,
+                content=content, expanded_bytes=expanded_size, replacement_file_ids=replacement_file_ids,
+                replacement_group_id=replacement_group_id)
+            manifest = dict(version=1, id=stored.id, sha256=stored.sha256, sizes=sizes, members={})
+        else:
+            stored = next((
+                item for item in file_repository.list_files(
+                    owner_id=owner_id, assignment_id=task_id
+                )
+                if item.kind == source_kind
+                and item.sha256 == hashlib.sha256(content).hexdigest()
+                and item.availability_status == "available"
+            ), None)
+            if stored is not None:
+                source_storage_repository.renew_replacement_claim_for_staged_file(
+                    owner_id=owner_id,
+                    assignment_id=task_id,
+                    staged_file_id=stored.id,
+                    replacement_file_ids=replacement_file_ids,
+                    replacement_group_id=replacement_group_id,
+                )
+            if stored is None:
+                stored = file_repository.save_file(
+                    storage=get_storage(), owner_id=owner_id,
+                    kind=source_kind, original_name=filename,
+                    content=content,
+                    content_type=infer_upload_content_type(
+                        filename, content_type, content
+                    ),
+                    assignment_id=task_id,
+                    replacement_file_ids=replacement_file_ids,
+                    replacement_group_id=replacement_group_id,
+                )
         source_ids: list[str] = []
         if not is_archive:
             source, _ = source_outcome_repository.register_source(
@@ -3067,7 +3102,7 @@ def queue_task_submission_parsing(
             expected_checkpoint_revision=operation.checkpoint_revision,
             stage="submission_source_saved",
             checkpoint={"input_file_id": stored.id, **initial_clock},
-            artifact_refs=[stored.id],
+            artifact_refs=[] if staged_zip else [stored.id],
         )
         claimed_revision = activate_workflow_operation_atomic(
             task_id=task_id, owner_id=owner_id, operation_id=operation.id,
@@ -3075,6 +3110,7 @@ def queue_task_submission_parsing(
             expected_workflow_revision=workflow.workflow_revision,
             operation_payload={
                 "input_file_id": stored.id,
+                **({"class_zip": manifest} if manifest else {}),
                 "source_ids": source_ids,
                 "submission_structure_version": 2,
                 "base_workflow_revision": workflow.workflow_revision,
@@ -3089,7 +3125,7 @@ def queue_task_submission_parsing(
                 "replace_confirmed": replace_confirmed,
                 **({"large_zip_pdfs": True} if large_zip_pdfs else {}),
                 **({"large_class_zip": True} if expanded_size is not None and
-                   max(len(content), expanded_size) > SUBMISSION_UPLOAD_MAX_BYTES else {}),
+                   max(saved_zip.size_bytes if saved_zip else len(content), expanded_size) > SUBMISSION_UPLOAD_MAX_BYTES else {}),
                 **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
                 **({"acknowledged_restart_from": acknowledged_restart_from} if acknowledged_restart_from else {}),
                 **({"retry_from": retry_from} if retry_from else {}),
@@ -3097,8 +3133,11 @@ def queue_task_submission_parsing(
             workflow_changes=workflow_changes,
             replacement_file_ids=replacement_file_ids,
             replacement_keep_file_ids=(stored.id,),
+            staged_zip_id=staged_zip.id if staged_zip else None,
         )
     except VersionConflict:
+        if staged_zip:
+            file_repository.discard_unpublished_zip(staged_zip, get_storage())
         workflow_repository.update_operation(
             operation.id, owner_id=owner_id,
             expected_attempt=operation.attempt, status="error",
@@ -3106,6 +3145,8 @@ def queue_task_submission_parsing(
         )
         _raise_stale_revision()
     except Exception:
+        if staged_zip:
+            file_repository.discard_unpublished_zip(staged_zip, get_storage())
         workflow_repository.update_operation(
             operation.id, owner_id=owner_id,
             expected_attempt=operation.attempt, status="error",
@@ -3161,8 +3202,12 @@ def load_submission_retry_upload(
     if not for_manual_review:
         require_submission_retryable_sources(operation=operation, owner_id=owner_id)
     payload = dict(operation.payload or {})
-    stored = None
-    for file_id in operation.artifact_refs:
+    manifest = payload.get("class_zip")
+    stored = get_file(file_id=payload["input_file_id"], owner_id=owner_id) if manifest else None
+    if manifest:
+        from backend.db.class_zip_repository import validate_container
+        validate_container(stored, manifest, owner_id, task_id)
+    for file_id in (() if manifest else operation.artifact_refs):
         candidate = get_file(file_id=file_id, owner_id=owner_id)
         if (
             candidate is not None
@@ -3197,17 +3242,19 @@ def load_submission_retry_upload(
             "The original upload is not available for retry.",
             code="submission_retry_source_unavailable",
         )
-    content = read_stored_submission(get_storage(), stored, maximum)
-    if (not content or len(content) > maximum or len(content) != stored.size_bytes
-            or hashlib.sha256(content).hexdigest() != stored.sha256):
-        raise InvalidTransition(
-            "The original upload is not available for retry.",
-            code="submission_retry_source_unavailable",
-        )
-    try:
-        validate_submission_upload(stored.original_name, content, class_zip=class_zip)
-    except UploadContractError as exc:
-        raise ValidationError("The saved upload is not allowed.", code=exc.code, details=exc.details) from None
+    content = None
+    if not manifest:
+        content = read_stored_submission(get_storage(), stored, maximum)
+        if (not content or len(content) > maximum or len(content) != stored.size_bytes
+                or hashlib.sha256(content).hexdigest() != stored.sha256):
+            raise InvalidTransition(
+                "The original upload is not available for retry.",
+                code="submission_retry_source_unavailable",
+            )
+        try:
+            validate_submission_upload(stored.original_name, content, class_zip=class_zip)
+        except UploadContractError as exc:
+            raise ValidationError("The saved upload is not allowed.", code=exc.code, details=exc.details) from None
     return {
         "filename": stored.original_name,
         "content": content,
@@ -3346,6 +3393,10 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
                 or (previous.payload or {}).get("question_snapshot") != [[q.id, q.version] for q in questions]):
             raise ValidationError("Recognition inputs changed.", code="recognition_plan_changed")
         require_current_submission_pipeline(previous.payload)
+        if payload.get("class_zip") and (previous.attempt != identity[1]
+                or previous.payload.get("input_file_id") != payload["input_file_id"]
+                or (previous.payload.get("class_zip") or {}).get("sha256") != payload["class_zip"]["sha256"]):
+            raise ValidationError("Class upload changed.", code="recognition_plan_changed")
         artifact = _submission_result_artifact(owner_id=owner_id, task_id=task_id,
             job_id=previous.id, job_attempt=identity[1])
         previous_results = []
@@ -3356,6 +3407,10 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
         sources = source_outcome_repository.list_sources(operation_id=previous.id,
             owner_id=owner_id, attempt=identity[1])
         source_files = {source.id: source.stored_file_id for source in sources}
+        if payload.get("class_zip") and any(source_files.get(result.source_id) != result.stored_file_id
+                                            for result in previous_results):
+            from backend.db.class_zip_repository import unavailable
+            raise unavailable()
         if archive_members is not None:
             for source in sources:
                 archive_members.setdefault((source.order_index, source.original_name, source.sha256), source.stored_file_id)
@@ -3375,7 +3430,8 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
                 state = states.get(source.stored_file_id, {})
                 if state.get("source_id") == source.id:
                     for operation_id in state.get("page_operation_ids", ()):
-                        page_runs.setdefault((source.original_name, source.sha256), {}).setdefault(
+                        key = (source.original_name, source.sha256)
+                        page_runs.setdefault((*key, source.stored_file_id) if payload.get("class_zip") else key, {}).setdefault(
                             (operation_id, source.stored_file_id), None)
         invalidations = {state["source_id"]: state.get("invalidated_question_ids", [])
                          for state in states.values()}
@@ -3389,6 +3445,8 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
         stored = file_repository.get_file(file_id=result.stored_file_id, owner_id=owner_id)
         if stored is not None and stored.assignment_id == task_id:
             key = (result.filename, stored.sha256)
+            if payload.get("class_zip"):
+                key = (*key, stored.id)
             if page_runs is not None:
                 recognition = result.student.get("recognition") or {}
                 for operation_id in recognition.get("operation_ids", ()):
@@ -3607,7 +3665,7 @@ def _load_submission_ocr_artifacts(
 @submission_work_budget
 async def run_task_submission_parsing(
     *, task_id: str, owner_id: str, job_id: str, filename: str,
-    content: bytes, content_type: str | None, registry, job_attempt: int,
+    content: bytes | None, content_type: str | None, registry, job_attempt: int,
     identity_mode: str,
     roster_entries: list[dict[str, str]] | None, recognition_provider_id: str,
     replace_confirmed: bool, claimed_workflow_revision: int,
@@ -3659,8 +3717,16 @@ async def run_task_submission_parsing(
                 job_attempt=job_attempt,
             )
             if parsed_artifact is not None:
-                results = [await _restore_legacy_native_result(r, problem_data, task_id, owner_id)
-                           for r in _load_submission_results(parsed_artifact)]
+                results = _load_submission_results(parsed_artifact)
+                if frozen_input.get("class_zip"):
+                    from backend.db.class_zip_repository import unavailable
+                    linked = {s.id: s.stored_file_id for s in source_outcome_repository.list_sources(
+                        operation_id=job_id, owner_id=owner_id, attempt=job_attempt)}
+                    if any(linked.get(result.source_id) != result.stored_file_id for result in results):
+                        raise unavailable()
+                else:
+                    results = [await _restore_legacy_native_result(r, problem_data, task_id, owner_id)
+                               for r in results]
                 # Recovery must not publish an old partial parse or dispatch
                 # another paid read. Leave it failed for the explicit retry.
                 results = [replace(result, status="parse_failed",
@@ -3742,8 +3808,10 @@ async def run_task_submission_parsing(
                         await save_source_state(source_contexts[(stored_file_id, raw.filename)], stored_file_id,
                             page_diagnostics=diagnostics, **({"page_operation_ids": operation_ids} if operation_ids else {}))
 
-                prior = (prior_page_runs.get((raw.filename, hashlib.sha256(raw.content).hexdigest()))
-                         if prior_page_runs else None)
+                prior = None
+                if prior_page_runs:
+                    key = (raw.filename, hashlib.sha256(raw.content).hexdigest())
+                    prior = prior_page_runs.get((*key, stored_file_id) if zip_manifest else key)
                 try:
                     read = await read_question_source(
                         owner_id=owner_id, task_id=task_id, content=raw.content, filename=raw.filename,
@@ -3771,14 +3839,21 @@ async def run_task_submission_parsing(
                 return read
 
             prior_page_runs, prior_archive_members = {}, {}
+            zip_manifest = frozen.get("class_zip") if leased_operation is not None else None
+            # A lease can expire after one or more unit receipts and before
+            # aggregation. Reuse this attempt first, then its explicit lineage.
+            recovery = frozen
+            if zip_manifest and zip_manifest["members"]:
+                recovery = {**frozen, "retry_from": {"operation_id": job_id, "attempt": job_attempt}}
             retry_results = _reusable_submission_results(
-                owner_id=owner_id, task_id=task_id, payload=frozen, questions=questions, include_incomplete=True,
+                owner_id=owner_id, task_id=task_id, payload=recovery, questions=questions, include_incomplete=True,
                 page_runs=prior_page_runs, archive_members=prior_archive_members)
-            retry_results = {key: await _restore_legacy_native_result(result, problem_data, task_id, owner_id)
-                             for key, result in retry_results.items()}
-            document_scopes = {}
+            if not zip_manifest:
+                retry_results = {key: await _restore_legacy_native_result(result, problem_data, task_id, owner_id)
+                                 for key, result in retry_results.items()}
+            document_scopes = {name: set(ids) for name, ids in (zip_manifest or {}).get("scopes", {}).items()}
             async def plan_archive_questions(members):
-                if programming:
+                if programming and not (zip_manifest or {}).get("complete"):
                     document_scopes.update(await document_question_scopes(
                         members, problem_data, roster_entries if identity_mode == "roster" else []))
             reused, partials, source_question_ids, source_contexts = {}, {}, {}, {}
@@ -3788,7 +3863,8 @@ async def run_task_submission_parsing(
                 expected = document_scopes.get(raw.filename, problem_data.keys())
                 if raw.filename in document_scopes:
                     source_question_ids[source_id] = expected
-                saved = retry_results.get((raw.filename, hashlib.sha256(raw.content).hexdigest()))
+                key = (raw.filename, raw.saved_sha256 or hashlib.sha256(raw.content).hexdigest())
+                saved = retry_results.get((*key, stored_file_id) if zip_manifest else key)
                 if not (saved and saved.student and saved.status in {"parsed", "identity_conflict"}
                         and expected <= {a["q_id"] for a in saved.student["stu_ans"]}
                         and not _submission_result_incomplete(saved)):
@@ -4182,6 +4258,7 @@ async def run_task_submission_parsing(
                     operation_lease_token=leased_operation.lease_token if leased_operation is not None else None,
                     ocr_skill=None, recognition_reader=read_submission_source, reuse_source=reuse_source,
                     on_archive_members=plan_archive_questions,
+                    zip_manifest=zip_manifest, document_scopes=document_scopes,
                     prior_archive_members=prior_archive_members,
                     recovered_ocr_text_by_source=recovered_ocr_text, blocked_ocr_source_ids=blocked_source_ids,
                     vision_unavailable_code=None if route.is_baidu_ocr or vision is not None else "provider_vision_not_supported",
@@ -4419,11 +4496,18 @@ async def run_durable_submission_recognition(operation) -> None:
             await resources.enter_async_context(recognition_slot(operation))
         if input_file.size_bytes > maximum:
             raise ValidationError("The saved upload exceeds the supported limit.", code="submission_source_too_large")
-        content = read_stored_submission(get_storage(), input_file, maximum)
-        if len(content) > maximum:
-            raise ValidationError("The saved upload exceeds the supported limit.", code="submission_source_too_large")
-        if len(content) != input_file.size_bytes or hashlib.sha256(content).hexdigest() != input_file.sha256:
-            raise InvalidTransition("The saved upload changed.", code="submission_retry_source_unavailable")
+        # ZIP bytes live only inside the member preparation stage. Recovery
+        # can satisfy the entire operation from its verified file receipts.
+        content = None
+        if payload.get("class_zip"):
+            from backend.db.class_zip_repository import validate_container
+            validate_container(input_file, payload["class_zip"], operation.owner_id, operation.assignment_id)
+        else:
+            content = read_stored_submission(get_storage(), input_file, maximum)
+            if len(content) > maximum:
+                raise ValidationError("The saved upload exceeds the supported limit.", code="submission_source_too_large")
+            if len(content) != input_file.size_bytes or hashlib.sha256(content).hexdigest() != input_file.sha256:
+                raise InvalidTransition("The saved upload changed.", code="submission_retry_source_unavailable")
         await run_task_submission_parsing(
             task_id=operation.assignment_id,
             owner_id=operation.owner_id,
@@ -4832,6 +4916,10 @@ def _commit_imported_submissions(
             and workflow.workflow_revision != expected_workflow_revision
         ):
             _raise_stale_revision()
+        if manual_recovery and operation.payload.get("class_zip") and not count_handoff:
+            from backend.db.class_zip_repository import handoff_in_session
+            source_storage_repository._lock_source_epoch(session, assignment_id=task_id, owner_id=owner_id)
+            handoff_in_session(session, operation, operation.payload["class_zip"].get("scopes", {}))
         assignment = workflow_repository._lock_live_assignment(
             session, assignment_id=task_id, owner_id=owner_id
         )

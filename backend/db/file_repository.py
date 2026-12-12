@@ -132,7 +132,8 @@ def save_file(*, storage: StorageBackend, owner_id: str, kind: str,
               fence_operation_attempt: int | None = None,
               fence_lease_token: str | None = None,
               replacement_file_ids: tuple[str, ...] = (),
-              replacement_group_id: str | None = None) -> StoredFile:
+              replacement_group_id: str | None = None,
+              class_zip_entry: tuple[int, str | None, str | None] | None = None) -> StoredFile:
     if (fence_operation_id is None) != (fence_operation_attempt is None):
         raise ValueError("Operation artifact fence requires id and attempt.")
     if fence_lease_token is not None and fence_operation_id is None:
@@ -181,6 +182,7 @@ def save_file(*, storage: StorageBackend, owner_id: str, kind: str,
                 "A task artifact cannot link an assignment and revision together."
             )
         return _save_task_artifact_with_intent(
+            class_zip_entry=class_zip_entry,
             storage=storage,
             file_id=file_id,
             owner_id=owner_id,
@@ -434,6 +436,42 @@ def _cleanup_failed_source_reservation(
         )
 
 
+def stage_class_zip(*, storage, owner_id, assignment_id, filename, content, expanded_bytes,
+                    replacement_file_ids, replacement_group_id):
+    """Leave an expiring intent until queue publication commits in the same transaction."""
+    from backend.db import source_storage_repository
+
+    file_id = uuid.uuid4().hex
+    key = f"assignments/{assignment_id}/class-zips/{file_id}/input.zip"
+    intent = source_storage_repository.reserve_source_upload(
+        file_id=file_id, file_owner_id=owner_id, assignment_id=assignment_id,
+        submission_revision_id=None, kind="submission_container", original_name=_bounded_original_name(filename),
+        storage_backend=storage.name, storage_key=key, content_type="application/zip",
+        requested_bytes=expanded_bytes, object_size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest(),
+        replacement_file_ids=replacement_file_ids, replacement_group_id=replacement_group_id,
+    )
+    try:
+        storage.save(key, content)
+        source_storage_repository.mark_reservation_object_written(file_id)
+        _verify_source_object(storage=storage, storage_key=key, expected_size=len(content), expected_sha256=intent.sha256)
+    except Exception as exc:
+        _cleanup_failed_source_reservation(storage=storage, reservation_id=file_id, storage_key=key,
+                                           error_code="source_storage_write_failed")
+        if isinstance(exc, SourceStorageIntegrityFailed):
+            raise
+        raise SourceStorageWriteFailed("Could not verify the class upload.") from exc
+    return intent
+
+
+def discard_unpublished_zip(intent, storage):
+    # A lost commit response is not proof that activation rolled back.
+    with session_scope() as session:
+        if session.get(SourceStorageReservationRecord, intent.id) is None:
+            return
+    _cleanup_failed_source_reservation(storage=storage, reservation_id=intent.id,
+        storage_key=intent.storage_key, error_code="source_storage_write_failed")
+
+
 def _save_quota_managed_source(
     *,
     storage: StorageBackend,
@@ -557,6 +595,7 @@ def _save_task_artifact_with_intent(
     fence_operation_attempt: int | None,
     fence_lease_token: str | None,
     submission_revision_id: str | None = None,
+    class_zip_entry: tuple[int, str | None, str | None] | None = None,
 ) -> StoredFile:
     """Persist a derived task object behind a restart-safe exact-key intent."""
 
@@ -599,6 +638,7 @@ def _save_task_artifact_with_intent(
             expected_sha256=digest,
         )
         row = source_storage_repository.publish_task_artifact_reservation(
+            class_zip_entry=class_zip_entry,
             reservation_id=reservation.id,
             assignment_id=reservation.assignment_id,
             fence_operation_id=fence_operation_id,

@@ -121,6 +121,7 @@ class RawUploadSource:
     failure_phase: str | None = None
     retryable: bool = False
     load_pdf: Callable[[], "RawUploadSource"] | None = None
+    saved_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1008,6 +1009,10 @@ def class_zip_memory_available(working_bytes: int) -> bool:
 
 
 def validate_class_zip_directory(data: bytes) -> int:
+    return sum(class_zip_sizes(data))
+
+
+def class_zip_sizes(data: bytes) -> list[int]:
     # Bound the metadata allocation before Python builds ZipInfo objects.
     stream = io.BytesIO(data)
     end = zipfile._EndRecData(stream)
@@ -1018,15 +1023,17 @@ def validate_class_zip_directory(data: bytes) -> int:
     with zipfile.ZipFile(stream) as archive:
         sizes = [info.file_size for info in archive.infolist() if not info.is_dir() and _is_valid_file(info.filename)]
         _validate_archive_members(sizes, CLASS_ZIP_MAX_EXPANDED_BYTES)
-        return sum(sizes)
+        return sizes
 
 
 def extract_raw_files_from_archive(file_bytes: bytes, filename: str, *,
                                    content_type: str | None = None,
-                                   large_zip_pdfs: bool = False, defer_class_pdfs: bool = False) -> list[RawUploadSource]:
+                                   large_zip_pdfs: bool = False, defer_class_pdfs: bool = False,
+                                   saved_members: dict[int, RawUploadSource] | None = None) -> list[RawUploadSource]:
     try:
         return _extract_raw_files_from_archive(file_bytes, filename, content_type=content_type,
-                                               large_zip_pdfs=large_zip_pdfs, defer_class_pdfs=defer_class_pdfs)
+                                               large_zip_pdfs=large_zip_pdfs, defer_class_pdfs=defer_class_pdfs,
+                                               saved_members=saved_members)
     except Exception as exc:
         if _archive_infrastructure_error(exc):
             raise RuntimeError("submission_archive_processing_unavailable") from exc
@@ -1040,6 +1047,7 @@ def _extract_raw_files_from_archive(
     content_type: str | None = None,
     large_zip_pdfs: bool = False,
     defer_class_pdfs: bool = False,
+    saved_members: dict[int, RawUploadSource] | None = None,
 ) -> list[RawUploadSource]:
     """Unpack original bytes without performing OCR or text parsing.
 
@@ -1162,6 +1170,9 @@ def _extract_raw_files_from_archive(
                     # The decoder dictionary can exceed the size of the PDF itself.
                     add_failure(clean, index, "submission_archive_member_unreadable")
                     continue
+                if saved_members and index in saved_members:
+                    sources.append(saved_members[index])
+                    continue
                 if deferred:
                     sources.append(RawUploadSource(clean, None, "application/pdf", load_pdf=partial(read_pdf, item, clean)))
                     continue
@@ -1170,7 +1181,10 @@ def _extract_raw_files_from_archive(
                     continue
                 try:
                     with archive.open(item, "r") as extracted:
-                        add(clean, _read_archive_member(extracted, maximum), maximum)
+                        data = _read_archive_member(extracted, maximum)
+                        if large_zip_pdfs and len(data) != item.file_size:
+                            raise zipfile.BadZipFile("Incomplete class member")
+                        add(clean, data, maximum)
                 except _ArchiveLimitExceeded:
                     raise
                 except Exception as exc:

@@ -5,6 +5,7 @@ import hashlib
 import json
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -67,6 +68,7 @@ class SourceQuotaUsage:
     reserved_bytes: int
     cleanup_pending_count: int
     retrying_cleanup_count: int
+    temporary_zip_cleanup_bytes: int
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -79,6 +81,7 @@ class SourceQuotaUsage:
             "reserved_bytes": self.reserved_bytes,
             "cleanup_pending_count": self.cleanup_pending_count,
             "retrying_cleanup_count": self.retrying_cleanup_count,
+            "temporary_zip_cleanup_bytes": self.temporary_zip_cleanup_bytes,
         }
 
 
@@ -343,8 +346,8 @@ def _usage_in_session(session: Session, owner_id: str) -> SourceQuotaUsage:
             ), 0),
             func.coalesce(func.sum(
                 case(
-                    (StoredFileRecord.availability_status
-                     == SOURCE_FILE_CLEANUP_PENDING, 1),
+                    (and_(StoredFileRecord.availability_status == SOURCE_FILE_CLEANUP_PENDING,
+                          StoredFileRecord.source_quota_bytes > 0), 1),
                     else_=0,
                 )
             ), 0),
@@ -355,10 +358,15 @@ def _usage_in_session(session: Session, owner_id: str) -> SourceQuotaUsage:
                         == SOURCE_FILE_CLEANUP_PENDING,
                         StoredFileRecord.availability_reason
                         == SOURCE_REASON_STORAGE_DELETE_FAILED,
+                        StoredFileRecord.source_quota_bytes > 0,
                     ), 1),
                     else_=0,
                 )
             ), 0),
+            func.coalesce(func.sum(case((and_(
+                StoredFileRecord.availability_status == SOURCE_FILE_CLEANUP_PENDING,
+                StoredFileRecord.kind == "submission_container", StoredFileRecord.source_quota_bytes == 0,
+            ), StoredFileRecord.size_bytes), else_=0)), 0),
         ).where(
             StoredFileRecord.source_quota_owner_id == owner_id,
             StoredFileRecord.availability_status != SOURCE_FILE_UNAVAILABLE,
@@ -417,6 +425,7 @@ def _usage_in_session(session: Session, owner_id: str) -> SourceQuotaUsage:
     stored_total = int(stored[0] or 0)
     return SourceQuotaUsage(
         used_bytes=stored_total + reserved,
+        temporary_zip_cleanup_bytes=int(stored[6]),
         limit_bytes=_quota_limit(session, owner_id),
         available_source_bytes=int(stored[1] or 0),
         cleanup_pending_bytes=(
@@ -482,6 +491,12 @@ def replacement_source_file_ids(
             )))
             candidate_ids.update(file_id for file_id in (operation.artifact_refs or [])
                                  if isinstance(file_id, str) and file_id)
+            # Include verified uploads even when a worker was interrupted
+            # between publication and source registration.
+            manifest = (operation.payload or {}).get("class_zip")
+            if family == "submission" and manifest:
+                candidate_ids.update(entry["id"] for entry in manifest["members"].values())
+                candidate_ids.update(manifest.get("pointers", []))
         if not candidate_ids:
             return ()
         if family == "problem" and for_replacement:
@@ -627,7 +642,7 @@ def _claim_replacement_credit_in_session(
     kinds = (
         PROBLEM_RAW_SOURCE_KINDS
         if new_kind in PROBLEM_RAW_SOURCE_KINDS
-        else SUBMISSION_RAW_SOURCE_KINDS
+        else SUBMISSION_RAW_SOURCE_KINDS | {"submission_archive_member"}
     )
     now = time.time()
     rows = list(session.scalars(
@@ -817,7 +832,12 @@ def reserve_source_upload(
     submission_revision_id: str | None,
     replacement_file_ids: tuple[str, ...] = (),
     replacement_group_id: str | None = None,
+    object_size_bytes: int | None = None,
 ) -> SourceReservation:
+    # requested_bytes is the logical charge. Keep the temporary upload's
+    # physical size on its durable intent until both records are published.
+    if object_size_bytes is not None and (kind != "submission_container" or object_size_bytes < 0):
+        raise ValueError("Invalid temporary archive size")
     if requested_bytes < 0:
         raise ValidationError(
             "Source size cannot be negative.", code="invalid_source_storage_size"
@@ -902,7 +922,8 @@ def reserve_source_upload(
                 ).hexdigest(),
                 attempt=1,
                 status="pending",
-                payload={"reservation_id": file_id, "schema": 1},
+                payload={"reservation_id": file_id, "schema": 1,
+                         **({"object_size_bytes": object_size_bytes} if object_size_bytes is not None else {})},
                 progress={"state": "waiting_for_upload"},
                 expires_at=expires_at,
                 created_at=now,
@@ -1206,12 +1227,13 @@ def publish_source_reservation(
     fence_operation_id: str | None = None,
     fence_operation_attempt: int | None = None,
     fence_lease_token: str | None = None,
+    publication_session: Session | None = None,
 ) -> StoredFileRecord:
     from backend.db.workflow_repository import WorkflowOperationRecord
 
     stale_generation = False
     published: StoredFileRecord | None = None
-    with session_scope() as session:
+    with (nullcontext(publication_session) if publication_session is not None else session_scope()) as session:
         hint = session.get(SourceStorageReservationRecord, reservation_id)
         if hint is None:
             raise SourceStorageReservationConflict(
@@ -1315,7 +1337,7 @@ def publish_source_reservation(
                 storage_backend=reservation.storage_backend,
                 storage_key=reservation.storage_key,
                 content_type=reservation.content_type,
-                size_bytes=reservation.requested_bytes,
+                size_bytes=collector.payload.get("object_size_bytes", reservation.requested_bytes),
                 sha256=reservation.sha256,
                 source_quota_owner_id=reservation.quota_owner_id,
                 source_quota_bytes=reservation.requested_bytes,
@@ -1349,6 +1371,7 @@ def publish_task_artifact_reservation(
     fence_operation_id: str | None = None,
     fence_operation_attempt: int | None = None,
     fence_lease_token: str | None = None,
+    class_zip_entry: tuple[int, str | None, str | None] | None = None,
 ) -> StoredFileRecord:
     """Atomically publish a derived task artifact or retain its cleanup intent."""
 
@@ -1377,7 +1400,7 @@ def publish_task_artifact_reservation(
                 _lock_source_write_operation,
             )
 
-            _lock_source_write_operation(
+            producer = _lock_source_write_operation(
                 session,
                 owner_id=hint.quota_owner_id,
                 assignment_id=assignment_id,
@@ -1472,6 +1495,16 @@ def publish_task_artifact_reservation(
                 knowledge_document_id=None,
                 created_at=time.time(),
             )
+            if (fence_operation_id and published.kind == "submission_archive_member_reference"
+                    and (producer.payload or {}).get("class_zip")):
+                manifest = producer.payload["class_zip"]
+                producer.payload = {**producer.payload, "class_zip": {
+                    **manifest, "pointers": [*manifest.get("pointers", []), published.id]}}
+            if class_zip_entry is not None:
+                from backend.db.class_zip_repository import record_verified_member
+                if not fence_operation_id:
+                    raise LeaseLost("Class ZIP writes require a producer.")
+                record_verified_member(producer, published, *class_zip_entry)
             session.add(published)
             session.flush()
             session.delete(reservation)
@@ -1840,12 +1873,12 @@ def enqueue_replaced_source_cleanup_in_session(
     if required_group_id is not None:
         now = time.time()
         quota_candidates = [
-            row for row in candidates if row.kind in RAW_SOURCE_KINDS
+            row for row in candidates if row.kind in RAW_SOURCE_KINDS or row.source_quota_bytes > 0
         ]
         if (
             {row.id for row in candidates} != set(candidate_ids)
             or any(
-                row.kind in TASK_SOURCE_DERIVED_KINDS
+                row.kind == "submission_archive_member_reference"
                 and (
                     row.source_quota_owner_id != owner_id
                     or row.source_quota_bytes != 0
@@ -1891,6 +1924,8 @@ def enqueue_replaced_source_cleanup_in_session(
             "kind": row.kind,
             "sha256": row.sha256,
             "size_bytes": row.source_quota_bytes,
+            "object_size_bytes": row.size_bytes,
+            "storage_key_sha256": hashlib.sha256(row.storage_key.encode()).hexdigest(),
             "lifecycle_revision": row.lifecycle_revision,
         })
 
@@ -2316,6 +2351,9 @@ def _replacement_cleanup_entry_matches(
         row.kind == entry.get("kind")
         and row.sha256 == entry.get("sha256")
         and row.source_quota_bytes == entry.get("size_bytes")
+        and row.size_bytes == entry.get("object_size_bytes", row.size_bytes)
+        and ("storage_key_sha256" not in entry
+             or hashlib.sha256(row.storage_key.encode()).hexdigest() == entry["storage_key_sha256"])
         and isinstance(lifecycle_revision, int)
         and not isinstance(lifecycle_revision, bool)
         and row.lifecycle_revision >= lifecycle_revision
@@ -2653,6 +2691,15 @@ def mark_available_source_missing(
         )
         if row is None:
             return False
+        if row.kind == "submission_archive_member" and row.storage_key.startswith(
+                f"assignments/{assignment_id}/class-zips/"):
+            # Only a live temporary archive can still restore this key.
+            prefix = f"assignments/{assignment_id}/class-zips/"
+            container_id = row.storage_key[len(prefix):].split("/", 1)[0]
+            container = session.get(StoredFileRecord, container_id)
+            if (container and container.assignment_id == assignment_id and container.owner_id == owner_id
+                    and container.availability_status != SOURCE_FILE_UNAVAILABLE):
+                return False
         row.availability_status = SOURCE_FILE_UNAVAILABLE
         row.availability_reason = SOURCE_REASON_MISSING
         row.unavailable_at = now

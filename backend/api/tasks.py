@@ -522,7 +522,7 @@ async def parse_submissions_endpoint(
     reuse_roster_from_job_id = reuse_roster_from_job_id if isinstance(reuse_roster_from_job_id, str) else None
     expected_workflow_revision = expected_workflow_revision if isinstance(expected_workflow_revision, int) else None
     acknowledge_possible_duplicate_call = acknowledge_possible_duplicate_call is True
-    restart_origin = None
+    restart_origin = saved_zip_job_id = retry_from = None
     from backend.services.workflow_inputs import load_submission_input, load_saved_roster, submission_inputs
     from contextlib import ExitStack
     from backend.services.class_zip_capacity import check_stored_read, large_zip_slot
@@ -570,7 +570,20 @@ async def parse_submissions_endpoint(
                             and original.status in {"error", "done"}
                             and (original.payload or {}).get("input_file_id") == stored_file_id):
                         task_facade.require_submission_retryable_sources(operation=original, owner_id=current.id)
-                stored, body = load_submission_input(task_id=task_id, owner_id=current.id, stored_file_id=stored_file_id, class_zip=class_zip)
+                    if (original.assignment_id == task_id and original.status in {"error", "done"}
+                            and (original.payload or {}).get("class_zip")
+                            and original.payload.get("input_file_id") == stored_file_id):
+                        saved_zip_job_id = original.id
+                        if original.status == "error" and original.operation_type == "submission_recognition":
+                            retry_from = {"operation_id": original.id, "attempt": original.attempt}
+                if saved_zip_job_id:
+                    from backend.db import file_repository
+                    stored = file_repository.get_file(file_id=stored_file_id, owner_id=current.id)
+                    if not stored or stored.assignment_id != task_id:
+                        raise InvalidTransition(code="submission_retry_source_unavailable")
+                    body = None
+                else:
+                    stored, body = load_submission_input(task_id=task_id, owner_id=current.id, stored_file_id=stored_file_id, class_zip=class_zip)
                 maximum = submission_upload_limit(stored.original_name, class_zip, SUBMISSION_UPLOAD_MAX_BYTES)
                 filename, content_type = stored.original_name, stored.content_type
             if workflow.last_failed_job_id == workflow.parse_job_id and workflow.parse_job_id:
@@ -585,12 +598,13 @@ async def parse_submissions_endpoint(
                     restart_origin = f"{failed.id}:{failed.attempt}"
         except DomainError as exc:
             return domain_error_response(exc)
-        if len(body) > maximum:
+        if body is not None and len(body) > maximum:
             raise HTTPException(
                 status.HTTP_413_CONTENT_TOO_LARGE,
                 detail={"code": "submission_source_too_large"},
             )
-        await validate_submission_upload(body, filename, content_type)
+        if body is not None:
+            await validate_submission_upload(body, filename, content_type)
         roster_entries: list[dict[str, str]] = []
         roster_name = None
         try:
@@ -613,6 +627,7 @@ async def parse_submissions_endpoint(
                 replace_confirmed=replace_confirmed,
                 expected_workflow_revision=expected_workflow_revision,
                 acknowledged_restart_from=restart_origin,
+                saved_zip_job_id=saved_zip_job_id, retry_from=retry_from,
                 large_zip_pdfs=class_zip and filename.lower().endswith(".zip"),
             )
             return queued
@@ -704,7 +719,8 @@ async def _retry_submission_recognition(task_id, job_id, request, background_tas
             owner_id=current.id,
             job_id=job_id,
         )
-        await validate_submission_upload(retry["content"], retry["filename"], retry["content_type"])
+        if retry["content"] is not None:
+            await validate_submission_upload(retry["content"], retry["filename"], retry["content_type"])
         queued = task_facade.queue_task_submission_parsing(
             task_id=task_id,
             owner_id=current.id,

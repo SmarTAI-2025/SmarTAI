@@ -654,7 +654,7 @@ async def test_submission_queue_persists_archive_and_has_no_request_task():
         "roster_entries", "roster_name", "recognition_provider_id", "recognition_timeout_profile", "recognition_execution_scope",
         "replace_confirmed",
         "provider_configuration_fingerprint", "question_snapshot",
-        "submission_structure_version", "large_zip_pdfs",
+        "submission_structure_version", "large_zip_pdfs", "class_zip",
     }
     assert operation.payload["large_zip_pdfs"] is True
     assert operation.payload["recognition_timeout_profile"] == "source-response-180-v1"
@@ -1243,8 +1243,6 @@ async def test_unknown_archive_count_hands_off_empty_matrix_then_creates_editabl
     from backend.domain.errors import DomainError
     from backend.services.submission_manual_review import continue_manually
     from backend.services.task_execution import stop_task_run
-    from backend.services import submission_source_pipeline
-
     owner, task = _seed_task(with_question=True)
     queued = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
         filename="answers.zip", content=_archive_bytes(), content_type="application/zip", registry=_Registry())
@@ -1257,7 +1255,7 @@ async def test_unknown_archive_count_hands_off_empty_matrix_then_creates_editabl
     # Exercise failed archive enumeration without changing or deleting the stored original.
     def unavailable_members(*_args, **_kwargs):
         raise ValueError("synthetic archive enumeration failure")
-    monkeypatch.setattr(submission_source_pipeline, "extract_raw_files_from_archive", unavailable_members)
+    monkeypatch.setattr("backend.services.class_zip_sources.extract_raw_files_from_archive", unavailable_members)
     def no_model(*_args, **_kwargs):
         raise AssertionError("manual count handoff must not call a model")
     monkeypatch.setattr(task_facade, "_registry_for_owner", no_model)
@@ -1287,7 +1285,7 @@ async def test_unknown_archive_count_hands_off_empty_matrix_then_creates_editabl
     with pytest.raises(DomainError):
         await continue_manually(task_id=task, owner_id=other_owner, job_id=empty["parse_job_id"],
             expected_revision=empty["workflow_revision"], student_count=2)
-    monkeypatch.setattr(submission_source_pipeline, "extract_raw_files_from_archive", no_model)
+    monkeypatch.setattr("backend.services.class_zip_sources.extract_raw_files_from_archive", no_model)
     monkeypatch.setattr(task_facade, "load_submission_retry_upload", no_model)
     await continue_manually(task_id=task, owner_id=owner, job_id=empty["parse_job_id"],
         expected_revision=empty["workflow_revision"], student_count=2)

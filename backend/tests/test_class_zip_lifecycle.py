@@ -1,0 +1,431 @@
+"""Teacher endpoints, durable workers and real disposable storage. No provider traffic."""
+import asyncio
+import io
+import json
+import re
+import time
+import zipfile
+from collections import Counter
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+from fastapi import UploadFile
+from sqlalchemy import select
+from starlette.datastructures import Headers
+
+from backend.api import tasks
+from backend.config import settings
+from backend.db import class_zip_repository, file_repository, workflow_repository as workflows
+from backend.db.session import session_scope
+from backend.domain.errors import LeaseLost, VersionConflict
+from backend.services import source_files, submission_source_pipeline, task_facade, workflow_inputs
+from backend.storage import get_storage
+from backend.tests.test_grading_checkpoints import migrated_postgres_when_selected, pg_database  # noqa: F401
+from backend.tests.rubric_fixtures import add_reviewed_question
+from backend.tests.test_admin_business_config import client, save
+from backend.tests.test_submission_incremental import _claim, _registry
+from backend.tests.test_submission_source_pipeline_integrity import (
+    _drain_replacement_worker, _replacement_cleanup_worker,
+)
+from backend.tests.test_task_background_workflows import _BackgroundTasks, _seed_task
+from backend.tools.structured_llm import PermanentLLMError
+
+
+def create(user, name="Class"):
+    task = tasks.create_task(tasks.CreateTaskRequest(name=name), current=user, idempotency_key=name)["task_id"]
+    add_reviewed_question(task, teacher_id=user.id, q_id="q1", order_index=0, number="1", type="concept",
+                          stem="Original", criterion="Award up to 10 points for the method and result.", max_score=10)
+    return task
+
+
+def archive(count=2, repeats=10):
+    stream = io.BytesIO()
+    parts = [f"StudentCode{i}. 1. This is a synthetic example answer.".encode() * repeats for i in range(1, count+1)]
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for i, data in enumerate(parts, 1):
+            z.writestr(f"S{i}_Student{i}.txt", data)
+        z.writestr("__MACOSX/ignored.txt", b"ignored")
+        z.writestr(".DS_Store", b"ignored")
+    return stream.getvalue(), sum(map(len, parts))
+
+
+def teacher(monkeypatch, *, fail=0, owner=None):
+    user = SimpleNamespace(id=owner or _seed_task()[0], auth_scope="user", role="teacher")
+    calls = Counter()
+
+    async def answer(messages):
+        i = int(re.search(r"StudentCode([0-9]+)", messages[-1].content).group(1))
+        calls[i] += 1
+        if i == fail and calls[i] == 1:
+            raise PermanentLLMError("synthetic interruption")
+        return SimpleNamespace(content=json.dumps(dict(stu_id=f"S{i}", stu_name=f"Student{i}",
+            stu_ans=[dict(q_id="q1", number="1", type="concept", content=f"Answer {i}", flag=[])])))
+
+    return SimpleNamespace(user=user, task=create(user), registry=_registry(monkeypatch, answer), calls=calls)
+
+
+async def submit(case, data, **kwargs):
+    return await tasks.parse_submissions_endpoint(
+        task_id=case.task, current=case.user, registry=case.registry, background_tasks=_BackgroundTasks(),
+        file=UploadFile(io.BytesIO(data), filename="class.zip", size=len(data),
+                        headers=Headers({"content-type": "application/zip"})) if data else None,
+        roster_file=None, identity_mode="filename", recognition_provider_id=None, replace_confirmed=False, **kwargs)
+
+
+def state(case):
+    return task_facade.get_task(task_id=case.task, owner_id=case.user.id)
+
+
+async def retry(case, job):
+    result = await tasks.retry_submission_recognition_endpoint(task_id=case.task, job_id=job,
+        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=state(case)["workflow_revision"]),
+        background_tasks=_BackgroundTasks(), current=case.user, registry=case.registry)
+    assert isinstance(result, dict), result.body
+    return result["job_id"]
+
+
+def operation(case, job):
+    return workflows.get_operation(job, owner_id=case.user.id)
+
+
+def originals(case):
+    return {f.id: f for f in file_repository.list_files(owner_id=case.user.id, assignment_id=case.task)
+            if f.kind.startswith(("submission_archive_member", "submission_container"))}
+
+
+async def run(case, job):
+    await task_facade.run_durable_submission_recognition(_claim(case.user.id, job))
+    return operation(case, job).payload["class_zip"]
+
+
+async def retire():
+    worker = _replacement_cleanup_worker("zip-test")
+    try:
+        assert await worker.poll_once()
+        await _drain_replacement_worker(worker)
+    finally:
+        await worker.shutdown()
+
+
+def watch_reads(monkeypatch):
+    storage = get_storage()
+    reads, unpacked = [], []
+    original, unzip = storage.open, zipfile.ZipFile.open
+
+    def opened(key, *args, **kwargs):
+        if "/class-zips/" in key:
+            reads.append(key)
+        return original(key, *args, **kwargs)
+
+    def unpack(z, info, *args, **kwargs):
+        if isinstance(info, zipfile.ZipInfo):
+            unpacked.append(info.filename)
+        return unzip(z, info, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "open", opened)
+    monkeypatch.setattr(zipfile.ZipFile, "open", unpack)
+    return reads, unpacked
+
+
+@pytest.mark.asyncio
+async def test_only_eighth_retried_after_delete_then_preview_grade_and_release(monkeypatch):
+    case = teacher(monkeypatch, fail=8)
+    data, total = archive(12)
+    storage = get_storage()
+    reads, unpacked = watch_reads(monkeypatch)
+    upload = await submit(case, data)
+    job = upload["job_id"]
+    queued = operation(case, job)
+    files = originals(case)
+    container = files[queued.payload["input_file_id"]]
+    assert storage.exists(container.storage_key) and container.source_quota_bytes == total > len(data)
+    manifest = await run(case, job)
+    assert manifest["complete"] and len(unpacked) == 12
+    assert state(case)["submission_source_summary"]["failed"] == 1
+    files = originals(case)
+    assert files[container.id].availability_status == "cleanup_pending"
+    assert files[container.id].source_quota_bytes == 0
+    assert sum(f.source_quota_bytes for f in files.values()) == total
+    assert all(storage.exists(f.storage_key) for f in files.values())
+    assert tasks.get_source_storage_usage(case.user)["temporary_zip_cleanup_bytes"] == len(data)
+    await retire()
+    assert not storage.exists(container.storage_key)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+    reads.clear()
+    unpacked.clear()
+    await run(case, await retry(case, job))
+    assert reads == [manifest["members"]["7"]["key"]] and not unpacked
+    assert case.calls == Counter([*range(1, 13), 8])
+    snapshot = state(case)
+    assert snapshot["submission_source_summary"]["failed"] == 0
+    assert {s["stu_ans"][0]["content"] for s in snapshot["student_data"].values()} == {
+        f"Answer {i}" for i in range(1, 13)}
+    reads.clear()
+    args = dict(task_id=case.task, owner_id=case.user.id)
+    assert workflow_inputs.submission_inputs(**args)["input"]["available"]
+    first = manifest["members"]["0"]
+    preview = source_files.read_source_file_content(**args, file_id=first["id"], storage=storage, as_text=True)
+    assert b"StudentCode1." in preview.content and set(reads) == {first["key"]}
+    await grade_and_clean(case, monkeypatch)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == 0
+    assert not any(storage.exists(f.storage_key) for f in files.values())
+    assert not workflow_inputs.submission_inputs(**args)["input"]["available"]
+
+
+async def grade_and_clean(case, monkeypatch):
+    from backend.db.provider_repository import upsert_provider_config
+    from backend.models import ProviderConfig, TaskGradingSetup
+    from backend.services import grading_runs
+    from backend.tests.test_source_cleanup import _worker, _drain
+    from backend.tests.test_task_grading_retry import Registry, finish
+
+    monkeypatch.setattr(grading_runs, "_registry_for", lambda _owner: Registry())
+    monkeypatch.setattr(grading_runs.settings, "e2e_fake_provider", False)
+    provider = upsert_provider_config(case.user.id, ProviderConfig(provider_type="openai", api_key="synthetic-only",
+        model="gpt-test", base_url="https://api.openai.com/v1"), master_key="test-suite-provider-master-key-0123456789abcdef")
+    setup = TaskGradingSetup(selected_provider_ids=[provider.id], primary_provider_id=provider.id, knowledge_scope="none")
+    workflow = workflows.update_workflow(case.task, owner_id=case.user.id,
+        grading_setup=setup.model_dump(mode="json"), grading_setup_fingerprint="approved")
+    grading = tasks.start_grading(case.task, tasks.GradeRequest(
+        expected_workflow_revision=workflow.workflow_revision, request_id="test-grade-zip"), case.user)
+    assert isinstance(grading, dict), grading.body
+    batch = await asyncio.to_thread(finish, (case.task, case.user.id), grading["job_id"], monkeypatch, failed=())
+    assert len(batch["student_store"]) == len(case.calls)
+    worker = _worker()
+    try:
+        assert await worker.poll_once()
+        await _drain(worker)
+    finally:
+        await worker.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+@pytest.mark.parametrize("repeats", [1, 100])
+async def test_admin_effective_expanded_limit_before_put(client, monkeypatch, delta, repeats):
+    case = teacher(monkeypatch, owner="teacher")
+    data, total = archive(repeats=repeats)
+    assert save(client, {"unfinished_source_quota_bytes": total + delta}, user="teacher").status_code == 200
+    assert tasks.get_source_storage_usage(case.user)["limit_bytes"] == total + delta
+    reads, _ = watch_reads(monkeypatch)
+    response = await submit(case, data)
+    if delta < 0:
+        assert response.status_code >= 400 and not originals(case) and not reads
+        assert tasks.get_source_storage_usage(case.user)["used_bytes"] == 0
+    else:
+        assert response["job_id"] and tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+
+
+@pytest.mark.asyncio
+async def test_two_tasks_share_atomic_reservation_and_rollback_on_activation_loss(monkeypatch):
+    case = teacher(monkeypatch)
+    other = SimpleNamespace(**{**vars(case), "task": create(case.user, "Other")})
+    data, total = archive()
+    monkeypatch.setattr(settings, "unfinished_source_quota_bytes", 2 * total - 1)
+    storage = get_storage()
+    put = storage.save
+    entered, resume = Event(), Event()
+    keys = []
+
+    def held_put(key, content):
+        keys.append(key)
+        if len(keys) == 1:
+            entered.set()
+            assert resume.wait(15)
+        return put(key, content)
+
+    def stale(**_):
+        raise VersionConflict("changed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "save", held_put)
+        patch.setattr(task_facade, "activate_workflow_operation_atomic", stale)
+        first = asyncio.create_task(asyncio.to_thread(asyncio.run, submit(case, data)))
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            usage = tasks.get_source_storage_usage(case.user)
+            assert usage["reserved_bytes"] == usage["used_bytes"] == total
+            assert (await submit(other, data)).status_code >= 400 and len(keys) == 1
+        finally:
+            resume.set()
+        assert (await first).status_code == 409
+    assert not storage.exists(keys[0]) and not originals(case)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == 0
+    assert (await submit(other, data))["job_id"]
+
+
+@pytest.mark.asyncio
+async def test_failed_member_put_leaves_pointer_and_retains_zip_until_recovery(monkeypatch):
+    case = teacher(monkeypatch)
+    data, total = archive(12)
+    job = (await submit(case, data))["job_id"]
+    save_file = submission_source_pipeline.save_file
+
+    def fail_eighth(**kwargs):
+        if kwargs["original_name"].startswith("S8_"):
+            raise OSError("synthetic PUT failure")
+        return save_file(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(submission_source_pipeline, "save_file", fail_eighth)
+        partial = await run(case, job)
+    assert not partial.get("complete") and len(partial["members"]) == 11
+    files = originals(case)
+    assert files[partial["pointers"][0]].kind == "submission_archive_member_reference"
+    assert files[partial["id"]].availability_status == "available"
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+    reads, unpacked = watch_reads(monkeypatch)
+    complete = await run(case, await retry(case, job))
+    assert complete["complete"] and unpacked == ["S8_Student8.txt"]
+    assert reads.count(files[partial["id"]].storage_key) == 1
+    await retire()
+    assert not get_storage().exists(files[partial["id"]].storage_key)
+    assert not get_storage().exists(files[partial["pointers"][0]].storage_key)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+    assert case.calls == Counter(range(1, 13))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["missing", "corrupt", "other_version", "wrong_owner"])
+async def test_missing_or_untrusted_original_never_dispatches_after_delete(monkeypatch, lost):
+    case = teacher(monkeypatch, fail=2)
+    job = (await submit(case, archive()[0]))["job_id"]
+    manifest = await run(case, job)
+    await retire()
+    member = manifest["members"]["1"]
+    storage = get_storage()
+    if lost == "missing":
+        storage.delete(member["key"])
+    elif lost == "corrupt":
+        storage.save(member["key"], b"x" * manifest["sizes"][1])
+    elif lost == "other_version":
+        with session_scope() as session:
+            row = session.get(workflows.WorkflowOperationRecord, job)
+            row.payload = {**row.payload, "class_zip": {**manifest, "version": 2}}
+        result = await tasks.retry_submission_recognition_endpoint(task_id=case.task, job_id=job,
+            request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=state(case)["workflow_revision"]),
+            background_tasks=_BackgroundTasks(), current=case.user, registry=case.registry)
+        assert b"submission_retry_source_unavailable" in result.body
+        return
+    else:
+        other, _ = _seed_task()
+        with session_scope() as session:
+            session.get(file_repository.StoredFileRecord, member["id"]).owner_id = other
+    retry_job = await retry(case, job)
+    await run(case, retry_job)
+    assert operation(case, retry_job).error_code == "submission_retry_source_unavailable"
+    assert case.calls == Counter([1, 2]) and not state(case)["student_data"]
+
+
+@pytest.mark.asyncio
+async def test_delete_failure_remains_visible_and_zip_repairs_one_lost_member(monkeypatch):
+    case = teacher(monkeypatch, fail=2)
+    data, total = archive()
+    job = (await submit(case, data))["job_id"]
+    manifest = await run(case, job)
+    storage = get_storage()
+    key = originals(case)[manifest["id"]].storage_key
+    with monkeypatch.context() as patch:
+        def fail_delete(path):
+            assert path == key
+            raise OSError("interrupted delete")
+        patch.setattr(storage, "delete", fail_delete)
+        await retire()
+    assert storage.exists(key)
+    usage = tasks.get_source_storage_usage(case.user)
+    assert usage["used_bytes"] == total and usage["temporary_zip_cleanup_bytes"] == len(data)
+    assert originals(case)[manifest["id"]].availability_reason == "storage_delete_failed"
+
+    def due():
+        with session_scope() as session:
+            cleanup = session.scalar(select(workflows.WorkflowOperationRecord).where(
+                workflows.WorkflowOperationRecord.assignment_id == case.task,
+                workflows.WorkflowOperationRecord.error_code == "source_replacement_cleanup_failed"))
+            cleanup.expires_at = 0
+
+    member = manifest["members"]["1"]
+    storage.delete(member["key"])
+    due()
+    await retire()
+    assert storage.exists(key)  # Lost after verified publication but before DELETE.
+    reads, unpacked = watch_reads(monkeypatch)
+    await run(case, await retry(case, job))
+    assert reads.count(key) == 1 and unpacked == [member["name"]]
+    assert storage.exists(member["key"]) and case.calls == Counter([1, 2, 2])
+    due()
+    await retire()
+    assert not storage.exists(key) and storage.exists(member["key"])
+    usage = tasks.get_source_storage_usage(case.user)
+    assert usage["used_bytes"] == total and not usage["temporary_zip_cleanup_bytes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("point", ["before_switch", "after_switch", "after_delete"])
+async def test_reclaim_expired_worker_at_handoff_or_after_paid_units(monkeypatch, point):
+    case = teacher(monkeypatch)
+    # Interrupt before the last dispatch, or after all units have receipts.
+    data, total = archive(2 if point == "after_delete" else 1)
+    job = (await submit(case, data))["job_id"]
+    lease = _claim(case.user.id, job)
+    container = originals(case)[lease.payload["input_file_id"]]
+    handoff = class_zip_repository.handoff
+    save_file = file_repository.save_file
+
+    def interrupt_switch(**kwargs):
+        if point == "after_switch":
+            handoff(**kwargs)
+        raise LeaseLost("interrupted at handoff")
+
+    def interrupt_aggregate(**kwargs):
+        if kwargs["kind"] == "submission_recognition_result":
+            raise LeaseLost("interrupted after all units")
+        return save_file(**kwargs)
+
+    with monkeypatch.context() as patch:
+        if point == "after_delete":
+            patch.setattr(file_repository, "save_file", interrupt_aggregate)
+        else:
+            patch.setattr(class_zip_repository, "handoff", interrupt_switch)
+        with pytest.raises(LeaseLost):
+            await task_facade.run_durable_submission_recognition(lease)
+    assert get_storage().exists(container.storage_key)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+    if point == "after_delete":
+        await retire()
+        assert not get_storage().exists(container.storage_key)
+    with session_scope() as session:
+        session.get(workflows.WorkflowOperationRecord, job).lease_expires_at = time.time() - 1
+    with pytest.raises(LeaseLost):
+        handoff(owner_id=case.user.id, assignment_id=case.task, operation_id=job,
+                expected_attempt=lease.attempt, expected_lease_token=lease.lease_token, scopes={})
+    reads, unpacked = watch_reads(monkeypatch)
+    result = await run(case, job)
+    assert result["complete"] and operation(case, job).status == "done"
+    assert container.storage_key not in reads and not unpacked
+    if point == "after_delete":
+        assert not reads and case.calls == Counter([1, 2])
+    else:
+        await retire()
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+
+
+@pytest.mark.asyncio
+async def test_manual_review_after_delete_preserves_edits_on_stale_retry(monkeypatch):
+    from backend.services.submission_manual_review import continue_manually
+    case = teacher(monkeypatch, fail=2)
+    job = (await submit(case, archive()[0]))["job_id"]
+    await run(case, job)
+    await retire()
+    args = dict(task_id=case.task, owner_id=case.user.id)
+    await continue_manually(**args, job_id=job, expected_revision=state(case)["workflow_revision"])
+    snapshot = state(case)
+    assert snapshot["student_data"]["S1"]["stu_ans"][0]["content"] == "Answer 1"
+    task_facade.update_student_answer(**args, display_student_id="S1", q_id="q1", patch={"content": "Teacher edit"},
+                                      expected_revision=snapshot["workflow_revision"])
+    response = await tasks.retry_submission_recognition_endpoint(task_id=case.task, job_id=job,
+        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=state(case)["workflow_revision"]),
+        background_tasks=_BackgroundTasks(), current=case.user, registry=case.registry)
+    assert response.status_code >= 400
+    assert state(case)["student_data"]["S1"]["stu_ans"][0]["content"] == "Teacher edit"
+    assert case.calls == Counter([1, 2])
