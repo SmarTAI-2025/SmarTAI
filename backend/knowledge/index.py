@@ -310,7 +310,8 @@ class KnowledgeIndexCache:
         if not builder:
             return future.result()
         try:
-            with self._build_gate:
+            from backend.services.host_budget import MIB, reserve_now
+            with self._build_gate, reserve_now("index", 192 * MIB):
                 index = load_index(refs)
             with self._lock:
                 self.builds += 1
