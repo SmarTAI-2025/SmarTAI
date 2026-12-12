@@ -881,6 +881,10 @@ def reserve_source_upload(
                 if replacement_file_ids
                 else 0
             )
+            if object_size_bytes is not None:
+                # This ZIP is a single reservation. A simultaneous replacement
+                # on another task may still roll back, so do not borrow its credit.
+                active_replacement_credit_bytes = replacement_credit_bytes
             net_requested_bytes = max(
                 0, requested_bytes - replacement_credit_bytes
             )
@@ -1371,7 +1375,7 @@ def publish_task_artifact_reservation(
     fence_operation_id: str | None = None,
     fence_operation_attempt: int | None = None,
     fence_lease_token: str | None = None,
-    class_zip_entry: tuple[int, str | None, str | None] | None = None,
+    class_zip_entry: tuple[int, str | None, str | None, str | None] | None = None,
 ) -> StoredFileRecord:
     """Atomically publish a derived task artifact or retain its cleanup intent."""
 

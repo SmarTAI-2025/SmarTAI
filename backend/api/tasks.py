@@ -617,6 +617,11 @@ async def parse_submissions_endpoint(
                 roster_entries = _parse_roster(roster_body, filename=roster_name)
             if roster_file is None and reuse_roster_from_job_id and identity_mode == "roster":
                 roster_entries, roster_name = load_saved_roster(task_id=task_id, owner_id=current.id, job_id=reuse_roster_from_job_id)
+            if retry_from and (original.payload.get("identity_mode") != identity_mode
+                    or (original.payload.get("roster_entries") or []) != roster_entries):
+                # An explicitly changed form starts a new identification pass.
+                # Reuse the verified originals, never identities from a different roster.
+                retry_from = None
             queued = task_facade.queue_task_submission_parsing(
                 task_id=task_id, owner_id=current.id,
                 filename=filename, content=body,

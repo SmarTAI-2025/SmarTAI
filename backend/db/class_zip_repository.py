@@ -1,13 +1,15 @@
 """Lease-fenced teacher ZIP receipts and atomic transfer to independent originals."""
 from __future__ import annotations
 
+import time
+
 from sqlalchemy import select
 
 from backend.db import source_storage_repository as storage, workflow_repository as workflows
 from backend.db.models import StoredFileRecord
 from backend.db.session import session_scope
 from backend.db.source_outcome_repository import WorkflowSourceItemRecord, _lock_source_write_operation
-from backend.domain.errors import InvalidTransition, LeaseLost
+from backend.domain.errors import InvalidTransition, LeaseLost, VersionConflict
 
 
 def unavailable():
@@ -37,7 +39,36 @@ def validate_container(container, manifest, owner_id, assignment_id):
         raise unavailable()
 
 
-def record_verified_member(producer, file, index, error, phase):
+def supersede_in_session(session, task_id, owner_id, identity, replacement_ids):
+    """Fence a running producer before adopting the new ZIP and its quota."""
+    row = session.get(workflows.WorkflowOperationRecord, identity[0], with_for_update=True)
+    if (not row or row.owner_id != owner_id or row.assignment_id != task_id or row.attempt != identity[1]
+            or row.operation_type != "submission_recognition" or row.status not in {"pending", "running"}):
+        raise VersionConflict("The previous recognition changed.", code="stale_revision")
+    manifest = row.payload.get("class_zip", {})
+    # A worker may have published another original while PUT was in progress.
+    # Never adopt a replacement with a stale deletion manifest.
+    ids = {entry["id"] for entry in manifest.get("members", {}).values()}
+    if not manifest.get("complete"):
+        ids.update(manifest.get("pointers", []))
+    if ids.difference(replacement_ids):
+        raise VersionConflict("The previous sources changed.", code="stale_revision")
+    row.status, row.error_code = "error", "superseded"
+    row.completed_at = row.updated_at = time.time()
+    row.lease_owner = row.lease_token = row.lease_expires_at = row.lease_heartbeat_at = None
+    session.flush()
+
+
+def save_scopes(scopes, **fence):
+    """Freeze attachment routing before a partial upload loses its raw text."""
+    with session_scope() as session:
+        op = _lock_source_write_operation(session, **fence)
+        op.payload = workflows._validate_json_object(
+            {**op.payload, "class_zip": {**op.payload["class_zip"], "scopes": scopes}},
+            field="payload", max_bytes=workflows.MAX_OPERATION_PAYLOAD_BYTES)
+
+
+def record_verified_member(producer, file, index, error, phase, verified_token):
     """Called in the same transaction as publishing the read-back verified object."""
     manifest = producer.payload["class_zip"]
     if (manifest.get("version") != 1 or manifest.get("complete")
@@ -47,7 +78,7 @@ def record_verified_member(producer, file, index, error, phase):
         raise unavailable()
     previous = manifest["members"].get(str(index))
     entry = dict(id=file.id, name=file.original_name, sha256=file.sha256, type=file.content_type,
-                 key=file.storage_key, error=error, phase=phase)
+                 key=file.storage_key, error=error, phase=phase, token=verified_token)
     if previous:
         raise unavailable()
     updated = {**manifest, "members": {**manifest["members"], str(index): entry}}
@@ -172,6 +203,16 @@ def check_delete_dependencies(owner_id, assignment_id, file_id, backend):
         current = session.get(workflows.WorkflowOperationRecord, workflow.parse_job_id) if workflow.parse_job_id else None
         if not current or current.owner_id != owner_id or current.assignment_id != assignment_id:
             raise unavailable()
+        if session.scalar(select(WorkflowSourceItemRecord.id).where(
+                WorkflowSourceItemRecord.stored_file_id == file_id).limit(1)):
+            raise unavailable()
+        for row in session.scalars(select(workflows.WorkflowOperationRecord).where(
+                workflows.WorkflowOperationRecord.assignment_id == assignment_id,
+                workflows.WorkflowOperationRecord.status.in_(("preparing", "pending", "running", "ready")))):
+            if file_id in (row.artifact_refs or []) or row.payload.get("input_file_id") == file_id:
+                bound = row.payload.get("class_zip", {})
+                if not bound.get("complete") or bound.get("id") != file_id:
+                    raise unavailable()
         if current.payload.get("input_file_id") != file_id:
             return  # Replaced by an independent upload.
         manifest = current.payload.get("class_zip")
@@ -181,22 +222,24 @@ def check_delete_dependencies(owner_id, assignment_id, file_id, backend):
         validate_container(container, manifest, owner_id, assignment_id)
         files = {file.id: file for file in session.scalars(select(StoredFileRecord).where(
             StoredFileRecord.id.in_([item["id"] for item in manifest["members"].values()])))}
-        if session.scalar(select(WorkflowSourceItemRecord.id).where(
-                WorkflowSourceItemRecord.stored_file_id == container.id).limit(1)):
-            raise unavailable()
-        keys = []
+        checks = []
         for index in range(len(manifest["sizes"])):
             file = files.get(manifest["members"][str(index)]["id"])
             validate_member(file, container, manifest, index)
             if file.availability_status == "available":
-                keys.append(file.storage_key)
+                if file.storage_backend != backend.name:
+                    raise unavailable()
+                checks.append((file.storage_key, file.size_bytes, file.sha256, manifest["members"][str(index)].get("token")))
             elif file.availability_reason not in {"task_finalized", "replaced", "storage_delete_failed"}:
                 raise unavailable()
     try:
-        present = all(backend.exists(key) for key in keys)
+        from backend.db.file_repository import _verify_source_object
+        for key, size, digest, token in checks:
+            if not token or backend.verification_token(key) != token:
+                # A repaired object can have a new storage version. Re-read
+                # only a changed or unverifiable version, bounded to one file.
+                _verify_source_object(storage=backend, storage_key=key, expected_size=size, expected_sha256=digest)
     except Exception as exc:
         # The caller treats StorageObjectNotFound as successful deletion
         # only when that exception comes from deleting the container itself.
         raise unavailable() from exc
-    if not present:
-        raise unavailable()

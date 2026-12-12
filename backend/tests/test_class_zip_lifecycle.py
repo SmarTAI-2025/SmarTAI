@@ -70,7 +70,8 @@ async def submit(case, data, **kwargs):
         task_id=case.task, current=case.user, registry=case.registry, background_tasks=_BackgroundTasks(),
         file=UploadFile(io.BytesIO(data), filename="class.zip", size=len(data),
                         headers=Headers({"content-type": "application/zip"})) if data else None,
-        roster_file=None, identity_mode="filename", recognition_provider_id=None, replace_confirmed=False, **kwargs)
+        roster_file=None, identity_mode="filename", recognition_provider_id=None,
+        replace_confirmed=kwargs.pop("replace_confirmed", False), **kwargs)
 
 
 def state(case):
@@ -319,7 +320,8 @@ async def test_missing_or_untrusted_original_never_dispatches_after_delete(monke
 
 
 @pytest.mark.asyncio
-async def test_delete_failure_remains_visible_and_zip_repairs_one_lost_member(monkeypatch):
+@pytest.mark.parametrize("lost", ["missing", "corrupt"])
+async def test_delete_failure_remains_visible_and_zip_repairs_one_lost_member(monkeypatch, lost):
     case = teacher(monkeypatch, fail=2)
     data, total = archive()
     job = (await submit(case, data))["job_id"]
@@ -345,7 +347,10 @@ async def test_delete_failure_remains_visible_and_zip_repairs_one_lost_member(mo
             cleanup.expires_at = 0
 
     member = manifest["members"]["1"]
-    storage.delete(member["key"])
+    if lost == "missing":
+        storage.delete(member["key"])
+    else:
+        storage.save(member["key"], b"x" * manifest["sizes"][1])
     due()
     await retire()
     assert storage.exists(key)  # Lost after verified publication but before DELETE.
@@ -429,3 +434,178 @@ async def test_manual_review_after_delete_preserves_edits_on_stale_retry(monkeyp
     assert response.status_code >= 400
     assert state(case)["student_data"]["S1"]["stu_ans"][0]["content"] == "Teacher edit"
     assert case.calls == Counter([1, 2])
+
+
+@pytest.mark.asyncio
+async def test_rejected_replacement_preserves_queue_then_replay_retires_exact_generation(monkeypatch):
+    case = teacher(monkeypatch)
+    first, original_total = archive()
+    replacement, new_total = archive(repeats=100)
+    monkeypatch.setattr(settings, "unfinished_source_quota_bytes", new_total - 1)
+    first_job = (await submit(case, first))["job_id"]
+    old = originals(case)[operation(case, first_job).payload["input_file_id"]]
+    revision = state(case)["workflow_revision"]
+    args = dict(replace_confirmed=True, expected_workflow_revision=revision)
+    assert (await submit(case, replacement, **args)).status_code >= 400
+    assert operation(case, first_job).status == "pending" and get_storage().exists(old.storage_key)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == original_total
+    monkeypatch.setattr(settings, "unfinished_source_quota_bytes", new_total)
+    second = (await submit(case, replacement, **args))["job_id"]
+    assert operation(case, first_job).error_code == "superseded"
+    assert (await submit(case, replacement, **args)).status_code == 409
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == original_total + new_total
+    await retire()
+    assert not get_storage().exists(old.storage_key)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == new_total
+    assert (await run(case, second))["complete"]
+    assert case.calls == Counter([1, 2])
+
+
+@pytest.mark.asyncio
+async def test_mixed_pdf_text_and_unsafe_member_cannot_drop_fallback(monkeypatch):
+    import fitz
+
+    case = teacher(monkeypatch)
+    stream = io.BytesIO()
+    with fitz.open() as doc:
+        doc.new_page().insert_text((60, 60), "StudentCode1. Question 1. This is my sample answer.")
+        pdf = doc.tobytes()
+    text = b"StudentCode2. 1. This is a synthetic example answer."
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("S1_Student1.pdf", pdf)
+        z.writestr("S2_Student2.txt", text)
+        z.writestr("../not-safe.txt", b"x")
+    size = len(pdf) + len(text) + 1
+    monkeypatch.setattr(settings, "unfinished_source_quota_bytes", size)
+    job = (await submit(case, stream.getvalue()))["job_id"]
+    manifest = await run(case, job)
+    assert not manifest.get("complete") and len(manifest["members"]) == 2 and manifest["pointers"]
+    assert get_storage().exists(originals(case)[manifest["id"]].storage_key)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == size
+    assert case.calls == Counter([1, 2])
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_claim_and_manual_commit_can_retire_zip(monkeypatch):
+    from backend.services.submission_manual_review import continue_manually
+    from backend.services.task_execution import stop_task_run
+    case = teacher(monkeypatch)
+    job = (await submit(case, archive()[0]))["job_id"]
+    args = dict(task_id=case.task, owner_id=case.user.id, job_id=job)
+    stop_task_run(**args, expected_revision=state(case)["workflow_revision"])
+    key = originals(case)[operation(case, job).payload["input_file_id"]].storage_key
+    assert get_storage().exists(key)
+    await continue_manually(**args, expected_revision=state(case)["workflow_revision"])
+    await retire()
+    assert not get_storage().exists(key) and not case.calls
+    assert len(state(case)["student_data"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_s3_exact_version_checked_before_delete_and_saved_form_reads_only_failure(monkeypatch):
+    import hashlib
+    from backend import storage
+    from backend.storage.object import S3Storage
+    from backend.tests.test_source_cleanup import _MemoryS3Client
+
+    gets, heads = [], []
+
+    class S3Client(_MemoryS3Client):
+        def head_object(self, *, Bucket, Key):
+            heads.append(Key)
+            super().head_object(Bucket=Bucket, Key=Key)
+            return {"ETag": hashlib.sha256(self.objects[Key]).hexdigest()}
+
+        def get_object(self, *, Bucket, Key, Range=None):
+            if "/class-zips/" in Key:
+                gets.append(Key)
+                assert Range == f"bytes=0-{len(self.objects[Key])}"
+            return {**super().get_object(Bucket=Bucket, Key=Key),
+                    "ETag": hashlib.sha256(self.objects[Key]).hexdigest()}
+
+    adapter = S3Storage.__new__(S3Storage)
+    adapter.bucket = "private-test-bucket"
+    adapter.client = S3Client()
+    monkeypatch.setattr(storage, "build_storage", lambda: adapter)
+    get_storage.cache_clear()
+    try:
+        case = teacher(monkeypatch, fail=2)
+        data, total = archive()
+        job = (await submit(case, data))["job_id"]
+        manifest = await run(case, job)
+        zip_key = originals(case)[manifest["id"]].storage_key
+        keys = [m["key"] for m in manifest["members"].values()]
+        gets.clear()
+        await retire()
+        assert not gets and set(keys) <= set(heads)
+        assert zip_key not in adapter.client.objects
+        assert sum(len(adapter.client.objects[key]) for key in keys) == total
+        queued = await submit(case, None, reuse_input_from_job_id=job,
+                              expected_workflow_revision=state(case)["workflow_revision"])
+        await run(case, queued["job_id"])
+        assert gets == [manifest["members"]["1"]["key"]] and case.calls == Counter([1, 2, 2])
+    finally:
+        get_storage.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_authenticated_linked_task_upload_locks_questions_only_after_admission(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.auth import create_token
+    case = teacher(monkeypatch, fail=2)
+    original = case.task
+    app = FastAPI()
+    app.include_router(tasks.router)
+    app.dependency_overrides[tasks.get_scoped_expert_registry] = lambda: case.registry
+    token = create_token(case.user.id, "teacher", auth_version=0)
+    http = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    created = http.post("/tasks/", json={"name": "Second", "question_source_task_id": original})
+    assert created.status_code == 200, created.text
+    case.task = created.json()["task_id"]
+    data, total = archive()
+    files = {"file": ("class.zip", data, "application/zip")}
+    url = f"/tasks/{case.task}"
+    monkeypatch.setattr(settings, "unfinished_source_quota_bytes", total - 1)
+    assert http.post(url + "/parse_submissions", files=files).status_code >= 400
+    assert not http.get(f"/tasks/{original}").json()["linked_questions_locked"]
+    monkeypatch.setattr(settings, "unfinished_source_quota_bytes", total)
+    job = http.post(url + "/parse_submissions", files=files).json()["job_id"]
+    assert http.get(f"/tasks/{original}").json()["linked_questions_locked"]
+    await run(case, job)
+    await retire()
+    reads, unpacked = watch_reads(monkeypatch)
+    retry_job = http.post(url + f"/submission-recognition/{job}/retry", json={
+        "expected_workflow_revision": state(case)["workflow_revision"]}).json()["job_id"]
+    await run(case, retry_job)
+    assert not unpacked and len(reads) == 1 and case.calls == Counter([1, 2, 2])
+    assert not http.get(f"/tasks/{original}").json()["student_data"]
+
+
+@pytest.mark.asyncio
+async def test_delete_does_not_wait_for_recognition_response(monkeypatch):
+    case = teacher(monkeypatch)
+    data, total = archive(1)
+    job = (await submit(case, data))["job_id"]
+    started, release = asyncio.Event(), asyncio.Event()
+    answer = case.registry.provider.ainvoke.side_effect
+
+    async def hold(messages):
+        started.set()
+        await release.wait()
+        return await answer(messages)
+
+    case.registry.provider.ainvoke.side_effect = hold
+    pending = asyncio.create_task(run(case, job))
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+        await retire()
+        manifest = operation(case, job).payload["class_zip"]
+        assert not get_storage().exists(originals(case)[manifest["id"]].storage_key)
+        assert get_storage().exists(manifest["members"]["0"]["key"])
+        assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+        assert not pending.done()
+    finally:
+        release.set()
+        await pending
+    assert case.calls == Counter([1]) and operation(case, job).status == "done"

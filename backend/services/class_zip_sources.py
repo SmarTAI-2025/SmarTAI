@@ -29,8 +29,11 @@ def _extract(container, manifest, saved):
     data = _read(container, submission_upload_limit(container.original_name, True))
     if validate_submission_upload(container.original_name, data, class_zip=True) != sum(manifest["sizes"]):
         raise unavailable()
-    return extract_raw_files_from_archive(data, container.original_name, content_type=container.content_type,
+    members = extract_raw_files_from_archive(data, container.original_name, content_type=container.content_type,
         large_zip_pdfs=True, defer_class_pdfs=True, saved_members=saved)
+    if len(members) != len(manifest["sizes"]):
+        raise unavailable()
+    return members
 
 
 def prepare_members(owner_id, task_id, manifest):

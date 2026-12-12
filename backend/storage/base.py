@@ -25,6 +25,10 @@ class StorageBackend(ABC):
     @abstractmethod
     def exists(self, key: str) -> bool: ...
 
+    def verification_token(self, key: str, *, stream=None) -> str | None:
+        """Identify a verified representation, or require a new digest check."""
+        return None
+
     def list_keys(self, prefix: str) -> list[str]:
         """List exact keys below a business prefix for orphan reconciliation.
 

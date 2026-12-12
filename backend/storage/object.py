@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from io import BytesIO
 from typing import BinaryIO
 
@@ -45,7 +46,9 @@ class S3Storage(StorageBackend):
             if read_limit is None:
                 return BytesIO(body.read())
             try:
-                return BytesIO(body.read(read_limit))
+                stream = BytesIO(body.read(read_limit))
+                stream.verification_token = self._response_token(response)
+                return stream
             finally:
                 body.close()
         except ClientError as exc:
@@ -55,6 +58,20 @@ class S3Storage(StorageBackend):
             raise StorageUnavailable("storage_unavailable") from None
         except BotoCoreError:
             raise StorageUnavailable("storage_unavailable") from None
+
+    @staticmethod
+    def _response_token(response):
+        # GET and HEAD of the same version must agree. An opaque ETag
+        # identifies a representation here, never a substitute for SHA-256.
+        etag = response.get("ETag")
+        if not etag:
+            return None
+        return hashlib.sha256(f"{response.get('VersionId')}:{etag}".encode()).hexdigest()
+
+    def verification_token(self, key: str, *, stream=None) -> str | None:
+        if stream is not None:
+            return getattr(stream, "verification_token", None)
+        return self._response_token(self.client.head_object(Bucket=self.bucket, Key=key))
 
     def delete(self, key: str) -> None:
         """Permanently remove every physical version of one exact key.

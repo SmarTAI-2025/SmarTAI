@@ -1635,6 +1635,7 @@ def activate_workflow_operation_atomic(
     replacement_file_ids: tuple[str, ...] = (),
     replacement_keep_file_ids: tuple[str, ...] = (),
     staged_zip_id: str | None = None,
+    superseded_zip: tuple[str, int] | None = None,
 ) -> int:
     """Publish a persisted operation. The first worker claim sets its deadline."""
     validated_payload = workflow_repository._validate_json_object(
@@ -1666,6 +1667,9 @@ def activate_workflow_operation_atomic(
                 "expires_at": None,
             },
         )
+        if superseded_zip:
+            from backend.db.class_zip_repository import supersede_in_session
+            supersede_in_session(session, task_id, owner_id, superseded_zip, replacement_file_ids)
         if "extract_job_id" in values or "parse_job_id" in values:
             from backend.services.linked_questions import before_input_publication
             stage = "questions" if "extract_job_id" in values else "answers"
@@ -1678,6 +1682,8 @@ def activate_workflow_operation_atomic(
                 workflow_repository.AssignmentWorkflowRecord.owner_id == owner_id,
                 workflow_repository.AssignmentWorkflowRecord.workflow_revision
                 == expected_workflow_revision,
+                (workflow_repository.AssignmentWorkflowRecord.active_job_id == superseded_zip[0]
+                 if superseded_zip else True),
             )
             .values(
                 **values,
@@ -2957,7 +2963,7 @@ def queue_task_submission_parsing(
             "job_id": replay.id,
             "workflow_revision": workflow.workflow_revision,
         }
-    if replay is not None or retry_from or saved_zip:
+    if (replay is not None and expanded_size is None) or retry_from or saved_zip:
         # Exact-input retry reuses registered originals and per-source results.
         # Retiring those files here would invalidate OCR caches before recovery.
         replacement_file_ids = ()
@@ -2999,11 +3005,20 @@ def queue_task_submission_parsing(
         timeout_profile = (origin.payload or {}).get("recognition_timeout_profile")
         if retry_from:
             execution_scope = (origin.payload or {}).get("recognition_execution_scope")
-    workflow, active = _ensure_no_other_active_operation(
-        task_id=task_id, owner_id=owner_id,
-        operation_type="submission_recognition", input_hash=digest,
-        allow_supersede=replace_confirmed,
-    )
+    # A rejected ZIP must not cancel the current recognition or leave a
+    # half-adopted generation. Supersede it in the publication transaction.
+    superseded_zip = active = None
+    if (expanded_size is not None and replace_confirmed and workflow.active_job_id
+            and workflow.active_job_id == workflow.parse_job_id):
+        prior = workflow_repository.get_operation(workflow.active_job_id, owner_id=owner_id)
+        if prior.status in {"pending", "running"} and prior.operation_type == "submission_recognition":
+            superseded_zip = (prior.id, prior.attempt)
+    if not superseded_zip:
+        workflow, active = _ensure_no_other_active_operation(
+            task_id=task_id, owner_id=owner_id,
+            operation_type="submission_recognition", input_hash=digest,
+            allow_supersede=replace_confirmed,
+        )
     if active is not None:
         return {
             "status": "already_running", "task_id": task_id,
@@ -3050,7 +3065,7 @@ def queue_task_submission_parsing(
         source_kind = "submission_container" if is_archive else "submission_source"
         if saved_zip:
             stored = saved_zip
-        elif expanded_size is not None:
+        elif expanded_size is not None and not retry_from:
             from backend.tools.file_processing import class_zip_sizes
             sizes = class_zip_sizes(content)
             staged_zip = stored = file_repository.stage_class_zip(
@@ -3133,7 +3148,7 @@ def queue_task_submission_parsing(
             workflow_changes=workflow_changes,
             replacement_file_ids=replacement_file_ids,
             replacement_keep_file_ids=(stored.id,),
-            staged_zip_id=staged_zip.id if staged_zip else None,
+            staged_zip_id=staged_zip.id if staged_zip else None, superseded_zip=superseded_zip,
         )
     except VersionConflict:
         if staged_zip:
@@ -3853,9 +3868,14 @@ async def run_task_submission_parsing(
                                  for key, result in retry_results.items()}
             document_scopes = {name: set(ids) for name, ids in (zip_manifest or {}).get("scopes", {}).items()}
             async def plan_archive_questions(members):
-                if programming and not (zip_manifest or {}).get("complete"):
+                if programming and "scopes" not in (zip_manifest or {}):
                     document_scopes.update(await document_question_scopes(
                         members, problem_data, roster_entries if identity_mode == "roster" else []))
+                    if zip_manifest:
+                        from backend.db.class_zip_repository import save_scopes
+                        await run_in_threadpool(save_scopes, {k: sorted(v) for k, v in document_scopes.items()},
+                            owner_id=owner_id, assignment_id=task_id, operation_id=job_id, expected_attempt=job_attempt,
+                            expected_lease_token=leased_operation.lease_token)
             reused, partials, source_question_ids, source_contexts = {}, {}, {}, {}
 
             def reuse_source(raw, source_id, stored_file_id):

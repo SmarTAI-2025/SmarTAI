@@ -831,7 +831,7 @@ async def prepare_submission_sources(
         if raw.content is None and not original:
             raise RuntimeError("submission_source_persistence_failed")
         if reuse_source is not None and reuse_source(raw, source_id, stored_file_id):
-            if original and not zip_manifest.get("complete"):
+            if original and container_file.availability_status != "unavailable":
                 if not await run_in_threadpool(get_storage().exists, original.storage_key):
                     await run_in_threadpool(class_zip_sources.read_member, original, container_file,
                                             zip_manifest, order_index, fence)

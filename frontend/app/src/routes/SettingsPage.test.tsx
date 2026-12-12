@@ -73,6 +73,21 @@ describe("SettingsPage task-original storage", () => {
     expect(mocks.getSourceStorageUsage).toHaveBeenCalledTimes(1);
   });
 
+  it("separates temporary ZIP deletion from the effective account limit and charged originals", async () => {
+    mocks.getSourceStorageUsage.mockResolvedValue({
+      ...retryingUsage,
+      limit_bytes: 5 * 1024 ** 3,
+      available_bytes: 5 * 1024 ** 3 - retryingUsage.used_bytes,
+      temporary_zip_cleanup_bytes: 7 * 1024 ** 2,
+    });
+    renderPage();
+
+    expect(await screen.findByText("5.0 MB")).toBeInTheDocument();
+    expect(screen.getByText(/临时 ZIP 还有 7.0 MB 待清理/)).toHaveTextContent("未重复计入原件空间");
+    expect(screen.getByText(/1 个原文件刚才未能彻底清理/)).toHaveTextContent("1.0 MB");
+    expect(screen.getByText("/ 5.00 GB")).toBeInTheDocument();
+  });
+
   it("does not request or expose teacher storage usage to a student", () => {
     mocks.useCurrentUser.mockReturnValue({
       data: { id: "student-1", username: "student", email: "student@example.test", role: "student" },

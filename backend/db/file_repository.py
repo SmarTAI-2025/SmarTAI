@@ -373,11 +373,16 @@ def save_file(*, storage: StorageBackend, owner_id: str, kind: str,
 def _verify_source_object(
     *, storage: StorageBackend, storage_key: str, expected_size: int,
     expected_sha256: str,
-) -> None:
+) -> str | None:
     actual_size = 0
     digest = hashlib.sha256()
     try:
-        with storage.open(storage_key) as stream:
+        member = "/class-zips/" in storage_key
+        options = {}
+        if member and expected_size and storage.name == "object":
+            options["read_limit"] = expected_size + 1
+        with storage.open(storage_key, **options) as stream:
+            token = storage.verification_token(storage_key, stream=stream) if member else None
             while True:
                 chunk = stream.read(1024 * 1024)
                 if chunk in (b"", None):
@@ -398,6 +403,7 @@ def _verify_source_object(
         raise SourceStorageIntegrityFailed(
             "Stored source bytes failed integrity verification."
         )
+    return token
 
 
 def _cleanup_failed_source_reservation(
@@ -631,14 +637,14 @@ def _save_task_artifact_with_intent(
         ) from exc
     try:
         source_storage_repository.mark_reservation_object_written(reservation.id)
-        _verify_source_object(
+        verified_token = _verify_source_object(
             storage=storage,
             storage_key=storage_key,
             expected_size=len(content),
             expected_sha256=digest,
         )
         row = source_storage_repository.publish_task_artifact_reservation(
-            class_zip_entry=class_zip_entry,
+            class_zip_entry=(*class_zip_entry, verified_token) if class_zip_entry else None,
             reservation_id=reservation.id,
             assignment_id=reservation.assignment_id,
             fence_operation_id=fence_operation_id,
