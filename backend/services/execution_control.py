@@ -71,6 +71,7 @@ class ExecutionControl:
     configuration_failures: dict[str, tuple[str, int]] = field(default_factory=dict)
     operation_type: str | None = None
     transport_limit_reached: bool = False
+    lease_id: str | None = field(default=None, repr=False)
 
     def record_configuration_result(self, provider, code: str | None = None) -> None:
         """Three consecutive matching configuration refusals stop this run only.
@@ -140,13 +141,20 @@ class ExecutionControl:
                     break
 
     def stop(self) -> None:
-        self.stopped = True
-        self.task.cancel()
+        if not self.stopped:
+            self.stopped = True
+            self.task.cancel()
 
     async def check(self, provider) -> None:
         await self.finish_wait(provider)
         from backend.llm.request_timeouts import provider_local_step
         if self.stopped or await provider_local_step(asyncio.to_thread(self.is_cancelled)):
+            raise asyncio.CancelledError()
+        self.check_local(provider)
+
+    def check_local(self, provider) -> None:
+        """Reject a local stop or quota block without another database read."""
+        if self.stopped or not owns_current_execution(self.job_id):
             raise asyncio.CancelledError()
         code = self.blocked.get(provider_key(provider))
         if code:
@@ -258,6 +266,23 @@ def owns_current_execution(job_id: str) -> bool:
     return control is None or control.job_id != job_id or _running.get(job_id) is control
 
 
+def local_claim_id(job_id: str) -> str | None:
+    control = _running.get(job_id)
+    return control.lease_id if control is not None else None
+
+
+def cancel_replaced_local(job_id: str, previous: str | None) -> None:
+    """After a successful claim, wake only the local owner seen before the DB await."""
+    control = _running.get(job_id)
+    if previous is None or control is None or control.lease_id != previous:
+        return
+    loop = control.task.get_loop()
+    if loop is asyncio.get_running_loop():
+        control.stop()
+    elif not loop.is_closed():
+        loop.call_soon_threadsafe(control.stop)
+
+
 def cancel_local(job_id: str) -> None:
     control = _running.get(job_id)
     if control is not None:
@@ -267,10 +292,11 @@ def cancel_local(job_id: str) -> None:
 async def run_controlled(
     job_id: str, is_cancelled: Callable[[], bool], awaitable, *,
     persist_progress=None, response_timeout_seconds: float | None = None, operation_type: str | None = None,
+    lease_id: str | None = None,
 ):
     control = ExecutionControl(
         job_id, is_cancelled, asyncio.current_task(), persist_progress,
-        response_timeout_seconds=response_timeout_seconds, operation_type=operation_type,
+        response_timeout_seconds=response_timeout_seconds, operation_type=operation_type, lease_id=lease_id,
     )
     token = _current.set(control)
     _running[job_id] = control

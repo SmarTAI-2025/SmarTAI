@@ -392,6 +392,17 @@ class BaiduUnlimitedOCRClient:
         call_state: _RecognitionCallState,
     ) -> str:
         access_token = await self._get_access_token()
+        # OCR bypasses the model scheduler. A token refresh (or waiting for
+        # another caller's refresh) may outlive the parent workflow claim.
+        from backend.services.execution_control import current_execution
+        control = current_execution()
+        if control is not None and control.lease_id is not None:
+            try:
+                await control.check(self)
+            except Exception:
+                # Cancellation propagates. Failed local checks precede any
+                # document upload, so do not report an uncertain submission.
+                raise BaiduUnlimitedOCRError("provider_capacity_unavailable") from None
         # Never forward the user-controlled filename.  Baidu requires a name,
         # but only the extension is material; this avoids disclosing a student
         # or assignment identifier in vendor metadata.

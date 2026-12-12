@@ -76,7 +76,7 @@ from backend.models import (
     User,
     is_programming_question_type,
 )
-from backend.progress.tracker import get_or_create_reporter, get_reporter, remove_reporter
+from backend.progress.tracker import get_or_create_reporter, get_reporter, matches_claim, remove_reporter
 from backend.services import source_files as source_file_service
 from backend.services import task_facade
 from backend.services.recognition_timeouts import SOURCE_TIMEOUT_PROFILE
@@ -3374,7 +3374,8 @@ async def get_material_import(
         )
         candidates = list(payload.get("candidates") or [])
         progress = job.progress or None
-        if job.status == "running" and (reporter := get_reporter(job.id)) is not None:
+        if (job.status == "running" and (reporter := get_reporter(job.id)) is not None
+                and matches_claim(reporter, (job.lease_token, job.lease_expires_at))):
             progress = (await reporter.snapshot()).model_dump(mode="json")
         return {
             "job_id": job.id, "task_id": task_id,
@@ -4055,7 +4056,8 @@ async def get_ai_completion(task_id: str, job_id: str, current: User = Depends(r
         applied = list(payload.get("applied_target_ids") or [])
         skipped = list(payload.get("skipped_target_ids") or [])
         progress = job.progress or None
-        if job.status == "running" and (reporter := get_reporter(job.id)) is not None:
+        if (job.status == "running" and (reporter := get_reporter(job.id)) is not None
+                and matches_claim(reporter, (job.lease_token, job.lease_expires_at))):
             progress = (await reporter.snapshot()).model_dump(mode="json")
         by_target = {target: sum(item.endswith(f":{target}") for item in applied) for target in (
             "criterion", "reference_answer", "solution_code", "test_cases"

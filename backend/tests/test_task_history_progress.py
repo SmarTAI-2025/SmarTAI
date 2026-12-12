@@ -202,7 +202,7 @@ def test_unavailable_progress_stays_unknown_without_exposing_errors(monkeypatch,
 def test_task_state_keeps_reporter_on_event_loop_and_database_off_loop(monkeypatch):
     threads = {}
 
-    def database_state(*, task_id, owner_id):
+    def database_state(*, task_id, owner_id, _live_claims=None):
         assert task_id == "owned-task" and owner_id == "owner"
         threads["database"] = threading.get_ident()
         with pytest.raises(RuntimeError):
@@ -234,7 +234,7 @@ def test_grading_state_merges_live_counts_and_preserves_durable_phase_off_loop(m
     threads = {}
     active = [{"student_id": "student-1", "q_id": "q2", "skill": "ConceptSkill"}]
 
-    def database_state(*, task_id, owner_id):
+    def database_state(*, task_id, owner_id, _live_claims=None):
         assert (task_id, owner_id) == ("owned-task", "owner")
         threads["state"] = threading.get_ident()
         with pytest.raises(RuntimeError):

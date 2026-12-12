@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from typing import Optional
 
 from pydantic import ValidationError as PydanticValidationError
@@ -165,7 +166,10 @@ async def worker_loop(*, worker_id: str, poll_seconds: int | None = None,
             with session_scope() as session:
                 owner_id = session.scalar(select(GradingRunRecord.teacher_id).where(GradingRunRecord.id == run_id))
             with demo_log_context(owner_id or ""):
-                await process_run(run_id=run_id, worker_id=worker_id, registry=registry)
+                # A restart may reuse a PID or configured worker name. Each
+                # claim must still fence late heartbeats and result writes.
+                claim_id = f"{worker_id[:95]}-{uuid.uuid4().hex}"
+                await process_run(run_id=run_id, worker_id=claim_id, registry=registry)
         except LeaseLost:
             pass  # Another worker, a busy owner, or server capacity won admission.
         except asyncio.CancelledError:
@@ -277,6 +281,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
     question failures land as explicit ``failed`` results via the adapter.
     """
     from backend.db.workflow_repository import get_run_setup
+    from backend.services.execution_control import cancel_replaced_local, local_claim_id
 
     frozen_setup = get_run_setup(run_id)
     manual_recovery = bool(
@@ -284,6 +289,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             "grading_recovery_policy", "manual_retry"
         ) == "manual_retry"
     )
+    previous = local_claim_id(run_id)
     try:
         await run_in_threadpool(grading_repository.claim_lease,
             run_id=run_id, worker_id=worker_id, lease_seconds=settings.grading_lease_seconds,
@@ -299,6 +305,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                     run_id=run_id, worker_id=worker_id,
                     lease_seconds=settings.grading_lease_seconds, allow_owned=False,
                 )
+                cancel_replaced_local(run_id, previous)
                 from backend.services.workflow_deadlines import policy
                 reason = grading_repository.GRADING_INTERRUPTED
                 if reclaimed.started_at is not None and time.time() >= reclaimed.started_at + policy("grading")[0]:
@@ -311,6 +318,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             except DomainError:
                 pass
         return
+    cancel_replaced_local(run_id, previous)
     run = grading_repository.get_run(run_id=run_id)
     heartbeat_task: Optional[asyncio.Task] = None
     reporter = None
@@ -397,7 +405,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             if revision is not None:
                 frozen_revisions.append((revision, fr.student_id))
         await run_in_threadpool(grading_repository.record_event,
-            run_id=run_id, level="info", message="grading_started",
+            run_id=run_id, worker_id=worker_id, level="info", message="grading_started",
             payload={"students": len(frozen_revisions), "questions": len(questions)},
         )
         # A reclaimed/re-run pass must start from a clean counter. The reporter
@@ -407,6 +415,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         remove_reporter(run_id)
         reporter = get_or_create_reporter(
             run_id,
+            lease_id=worker_id,
             total_students=len(frozen_revisions),
             total_questions=len(questions),
         )
@@ -414,6 +423,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         def _persist_progress(event, payload):
             grading_repository.record_event(
                 run_id=run_id,
+                worker_id=worker_id,
                 level=event.level,
                 message="grading_progress",
                 payload=payload,
@@ -439,7 +449,9 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
 
         def is_cancelled():
             try:
-                return grading_repository.get_run(run_id=run_id).status != "running"
+                current = grading_repository.get_run(run_id=run_id)
+                return (current.status != "running" or current.lease_owner != worker_id
+                        or (current.lease_expiry or 0) <= time.time())
             except NotFound:
                 return True
 
@@ -458,7 +470,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                     language=language,
                     reporter=reporter,
                     grading_setup=grading_setup,
-                )), response_timeout_seconds=settings.llm_timeout, operation_type="grading"))
+                )), response_timeout_seconds=settings.llm_timeout, operation_type="grading", lease_id=worker_id))
         if heartbeat_task.done():
             await heartbeat_task  # Setup can yield while a different worker fences this run.
         grading_task = asyncio.create_task(grade_with_budget())

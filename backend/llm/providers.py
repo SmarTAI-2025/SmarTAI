@@ -438,6 +438,17 @@ def _parse_retry_after_header(value: str | float | None) -> Optional[float]:
     return seconds if 0 <= seconds < float("inf") else None
 
 
+async def _before_response(provider):
+    from backend.progress.recognition_activity import report_provider_state
+    from backend.services.execution_control import current_execution
+
+    # Progress publication can await storage. Reuse the post-queue check
+    # here, before authorizing a send or starting the response deadline.
+    await provider_local_step(report_provider_state(provider, "responding"), best_effort=True)
+    if (control := current_execution()) is not None:
+        await control.check(provider)
+
+
 class BaseProvider(ABC):
     """Abstract provider with async ainvoke interface."""
 
@@ -550,12 +561,13 @@ class BaseProvider(ABC):
                                         timing.charge_id, ",".join(sorted(permit.blockers)),
                                         permit.memory // 1024)
                     if control is not None:
-                        await control.check(self)
+                        # Do not report responding for a locally stopped call.
+                        control.check_local(self)
                     # Time spent waiting for RPM/capacity is not provider
                     # response time. Give the admitted request its full budget.
                     if scope is None:
                         deadline.reschedule(None)
-                        await provider_local_step(report_provider_state(self, "responding"), best_effort=True)
+                        await _before_response(self)
                         deadline.reschedule(asyncio.get_running_loop().time() + (
                             float(settings.llm_timeout) if response_timeout is None else response_timeout
                         ))
@@ -671,14 +683,9 @@ class BaseProvider(ABC):
             finally:
                 if budget is not None:
                     budget.finish()
-        from backend.progress.recognition_activity import report_provider_state
-
-        async def ready():
-            await provider_local_step(report_provider_state(self, "responding"), best_effort=True)
-
         previous_attempts = scope.attempt_count
         try:
-            return await scope.run_response(invoke, timeout_seconds=timeout_seconds, before_request=ready,
+            return await scope.run_response(invoke, timeout_seconds=timeout_seconds, before_request=lambda: _before_response(self),
                                             validate_dispatch=validate_dispatch)
         except Exception as exc:
             if scope.attempt_count > previous_attempts and _request_definitely_rejected(exc):
