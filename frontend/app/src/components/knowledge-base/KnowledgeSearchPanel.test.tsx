@@ -79,3 +79,32 @@ it.each(["owner-model", "sm_classroom"])("requests the selected model %s and kee
   expect(api.postJSON).toHaveBeenCalledTimes(3);
   expect(api.postJSON).toHaveBeenCalledWith("/knowledge/search", { query:"中文查询", document_ids:["book"], limit:5, query_provider_id:model }, { _authScope: "teacher" });
 });
+
+it("hides a late answer after editing the question and forgets hits on a new version", async () => {
+  let resolve!: (value: unknown) => void;
+  api.postJSON.mockReturnValue(new Promise((done) => { resolve = done; }));
+  const view = render(<KnowledgeSearchPanel documentIds={["book"]} revision="1" />);
+  const box = screen.getByRole("textbox", { name: "Search terms or question" });
+  await userEvent.type(box, "1.1.5{Enter}0");
+  await act(async () => resolve({ matches: [{ content: "stale", citation: { citation_id: "old" } }] }));
+  expect(screen.queryByText("stale")).not.toBeInTheDocument();
+  expect(api.postJSON).toHaveBeenCalledTimes(1);
+  await userEvent.type(box, "{Enter}");
+  expect(await screen.findByText("stale")).toBeInTheDocument();
+  expect(screen.getByText(/passages may have different conditions/)).toBeVisible();
+  view.rerender(<KnowledgeSearchPanel documentIds={["book"]} revision="2" />);
+  expect(screen.queryByText("stale")).not.toBeInTheDocument();
+  expect(screen.queryByText(/passages may have different conditions/)).not.toBeInTheDocument();
+});
+
+it("distinguishes incomplete indexing from an empty search", async () => {
+  api.postJSON.mockResolvedValueOnce({ matches: [], documents: [{ status: "processing", chunk_count: 0 }] })
+    .mockResolvedValueOnce({ matches: [], documents: [{ status: "partial", chunk_count: 1 }] });
+  render(<KnowledgeSearchPanel documentIds={["book"]} />);
+  await userEvent.type(screen.getByRole("textbox", { name: "Search terms or question" }), "limits{Enter}");
+  expect(await screen.findByText(/Nothing indexed yet/)).toBeInTheDocument();
+  expect(screen.queryByText(/No matching/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Search" }));
+  expect(await screen.findByText(/Only indexed portions/)).toBeInTheDocument();
+  expect(screen.getByText(/No matching/)).toBeInTheDocument();
+});

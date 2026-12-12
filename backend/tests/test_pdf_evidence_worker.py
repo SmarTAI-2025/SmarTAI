@@ -403,3 +403,34 @@ async def test_real_worker_round_trip_through_strict_parent_contract():
     assert (rendered.width, rendered.height) == (100, 200)
     exported = await read_pdf_evidence(body, PdfPagesRequest(operation="export_pages", pages=[2]))
     assert exported.page_numbers == [2] and exported.total_pages == 2
+
+def test_knowledge_only_layout_check_detects_flattened_columns_and_exponents():
+    with fitz.open() as book:
+        page = book.new_page()
+        for y in (40, 60):
+            page.insert_text((30, y), "Left hand")
+            page.insert_text((340, y), "Right hand")
+        page = book.new_page()
+        page.insert_text((30, 50), "x", fontsize=15)
+        page.insert_text((38, 44), "2", fontsize=9)
+        book.new_page().insert_text((30, 50), "Unambiguous single line")
+        page = book.new_page()
+        page.insert_text((30, 50), "x", fontsize=15)
+        page.insert_text((38, 44), "-1", fontsize=9)
+        page = book.new_page()
+        page.insert_text((30, 50), "x", fontsize=15)
+        page.insert_text((38, 44), "n", fontsize=9)
+        body = book.tobytes()
+    default = reply(body)["pages"]
+    knowledge = reply(body, inspect_knowledge_layout=True)["pages"]
+    assert all("layout" not in row["observation"]["risks"] for row in default)
+    assert ["layout" in row["observation"]["risks"] for row in knowledge] == [False, False, False, False, True]
+    columns = reply(body, "detail", pages=[1, 3], inspect_knowledge_layout=True)["pages"]
+    assert columns[0]["reading_order_unverified"] and "reading_order_unverified" not in columns[1]
+    assert columns[0]["native_text"] == reply(body, "detail", pages=[1])["pages"][0]["native_text"]
+    original = reply(body, "detail", pages=[2, 4])["pages"]
+    detail = reply(body, "detail", pages=[2, 4], inspect_knowledge_layout=True)["pages"]
+    assert [row["native_text"].strip() for row in original] == ["x2", "x-1"]
+    assert [row["native_text"].strip() for row in detail] == ["x²", "x⁻¹"]
+    assert all(row["observation"]["risks"] == ["math"] for row in detail)
+    assert_error(reply(body, inspect_knowledge_layout="yes"), "pdf_invalid_request")

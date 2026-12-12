@@ -182,7 +182,8 @@ export function KnowledgeBasePage() {
         />
       </div>
 
-      <KnowledgeSearchPanel documentIds={materials.flatMap((material) => material.document_id ? [material.document_id] : [])} />
+      <KnowledgeSearchPanel documentIds={materials.flatMap((material) => material.document_id ? [material.document_id] : [])}
+        revision={JSON.stringify(materials.map(m => [m.document_id, m.ingestion?.id, m.parse_status]).sort())} />
       <KnowledgeStorageOverview
         locale={locale}
         usage={storageUsageQuery.data}

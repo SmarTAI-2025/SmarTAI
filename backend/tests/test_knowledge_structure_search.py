@@ -63,3 +63,49 @@ def test_v2_freeze_remains_unchanged_and_stemming_is_thread_safe():
     assert KnowledgeIndex(chunks, version=INDEX_VERSION).search("group element", 1)
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert set(pool.map(stem, ["groups"] * 20)) == {"group"}
+
+
+def test_adjacent_code_keeps_statement_order_and_only_drops_repetition():
+    original = "prepare()\nread()\nwrite()\n" * 2
+    first = IndexedChunk("a", "d", "v", original, dict(page_number=1, start=0, end=len(original)))
+    for text, expected in [(original, ["a"]), ("prepare()\nwrite()\nread()\n" * 2, ["a", "b"])]:
+        other = IndexedChunk("b", "d", "v", text,
+                             dict(page_number=1, start=len(original), end=len(original) + len(text)))
+        excerpts = KnowledgeIndex([first, other]).adjacent([(first, 1)], 2)
+        assert [chunk.id for chunk, _ in excerpts] == expected
+
+
+def test_adjacent_problems_and_signed_measurements_are_not_interchangeable():
+    for query, target, decoy in (
+        ("x=2", "the value x=2", "the value x=-2"),
+        ("offset +2", "offset +2", "offset -2"),
+        ("value x-y", "value x-y", "value x+y"),
+        ("solve x - 1", "evaluate x-1", "evaluate x+1"),
+        ("x + y - z", "x+y-z", "x+y+z"),
+        ("r⁻²", "r ^ { - 2 }", "r ^ { + 2 }"),
+        ("gases must be separated", "gases must be separated", "gases must not be separated"),
+        ("retain records for six months", "retain records for 6 months", "retain records for six days"),
+        ("传递允许", "传递允许", "传递不允许"),
+        ("calibration -12 mV", "calibration -12mV", "calibration 12mV"),
+        ("calibration +12 mV", "calibration +12 mV", "calibration +12 V"),
+        ("x⁻¹", "x^{-1} for nonzero x", "x¹ is x"),
+        ("练习1.1.5的解法", "Exercise 1.1.5. Solve for y", "Exercise 1.1.50. Solve for x"),
+    ):
+        index = KnowledgeIndex(pages([target, decoy]))
+        assert [row.content for row, score in index.search(query, 3)] == [target], query
+
+    index = KnowledgeIndex(pages(["probe\treading\nred\t-25 mA\nblue\t+25 mA"]))
+    assert index.search("red -25 mA", 1)
+    assert index.search("blue +25mA", 1)
+    assert not index.search("red +25 mA", 1)
+    chunks = [IndexedChunk(str(i), "book", "v", label, dict(page_number=1, start=i*20, end=(i+1)*20))
+              for i, label in enumerate(["Exercise 1.1.5", "Exercise 1.1.50"])]
+    index = KnowledgeIndex(chunks)
+    assert [row.id for row, _ in index.adjacent(index.search("1.1.5", 5), 5)] == ["0"]
+
+
+def test_explicit_durations_do_not_match_an_unspecified_or_different_interval():
+    index = KnowledgeIndex(pages(["Process requests immediately.", "Process requests within 48 hours."]))
+    assert not index.search("Process requests within two weeks", 3)
+    assert not index.search("Process requests within 48 minutes", 3)
+    assert [c.metadata["page_number"] for c, _ in index.search("Process requests within 48 hours", 3)] == [2]

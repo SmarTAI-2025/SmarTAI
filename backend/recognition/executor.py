@@ -294,7 +294,8 @@ checks here do not replace the caller's storage ACL and operation lease.
 
     try:
         if detail_decisions:
-            result = await pdf_read(PdfPagesRequest(pages=[page.page_number for page in detail_decisions]))
+            result = await pdf_read(PdfPagesRequest(pages=[page.page_number for page in detail_decisions],
+                                                    inspect_knowledge_layout=plan.purpose == "knowledge"))
             if not isinstance(result, PdfDetailResult) or result.total_pages != plan.total_pages:
                 raise RecognitionError("recognition_plan_changed")
             detail_pages = result.pages

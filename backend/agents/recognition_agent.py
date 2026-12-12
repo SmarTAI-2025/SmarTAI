@@ -300,6 +300,7 @@ class RecognitionAgent:
                 # Target localization still owns its independent search window.
                 window = min(request.search_window_pages, max(request.pages) - start + 1) if request.pages else request.search_window_pages
                 index = await pdf_read(PdfIndexRequest(start_page=start, window_pages=window,
+                                                       inspect_knowledge_layout=request.purpose == "knowledge",
                                                        targets=_index_terms(request.targets)))
                 if not isinstance(index, PdfIndexResult):
                     raise RecognitionError("recognition_response_invalid")
@@ -309,7 +310,8 @@ class RecognitionAgent:
                 if request.scope == "targets":
                     candidates = _detail_candidates(index, request, policy.max_detail_pages)
                     if candidates:
-                        detail = await pdf_read(PdfPagesRequest(pages=candidates))
+                        detail = await pdf_read(PdfPagesRequest(pages=candidates,
+                                                               inspect_knowledge_layout=request.purpose == "knowledge"))
                         if not isinstance(detail, PdfDetailResult) or detail.total_pages != total:
                             raise RecognitionError("recognition_response_invalid")
                         details = detail.pages
@@ -352,7 +354,8 @@ class RecognitionAgent:
                     known.update({p.page_number: p.observation for p in details})
                     missing = [p for p in selected if p not in known]
                     if missing:
-                        extra = await pdf_read(PdfPagesRequest(pages=missing), "read")
+                        extra = await pdf_read(PdfPagesRequest(pages=missing,
+                                                              inspect_knowledge_layout=request.purpose == "knowledge"), "read")
                         if not isinstance(extra, PdfDetailResult) or extra.total_pages != total:
                             raise RecognitionError("recognition_response_invalid")
                         known.update({p.page_number: p.observation for p in extra.pages})

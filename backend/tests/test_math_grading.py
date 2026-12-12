@@ -220,8 +220,12 @@ async def test_review_cannot_retarget_existing_tool_claim_id(monkeypatch, provid
 
 
 @pytest.mark.asyncio
-async def test_bad_graph_uses_one_direct_llm_fallback(monkeypatch, provider):
+@pytest.mark.parametrize("selected", [False, True])
+async def test_bad_graph_uses_one_direct_llm_fallback(monkeypatch, provider, selected):
     p, a, plan = problem(), answer(), plan_for()
+    citation = {"citation_id": "kb:course"}
+    chunk = grading.kb_tool.KnowledgeChunk("Course definition", "Course", .9, citation)
+    monkeypatch.setattr(grading.kb_tool, "retrieve_for_grading", AsyncMock(return_value=[chunk] if selected else []))
     bad = assessment(text="Student never wrote this.")
     direct = grading.DirectMathGrade(score=8, confidence=.8, rationale="Method 8/8, result 0/2.",
                                      comment="Final calculation is incorrect.")
@@ -237,6 +241,11 @@ async def test_bad_graph_uses_one_direct_llm_fallback(monkeypatch, provider):
     assert diagnostic["draft"] == bad.model_dump(mode="json")
     assert call.await_count == 2
     assert call.await_args.kwargs["output_model"] is grading.DirectMathGrade
+    if selected:
+        first, last = [request.kwargs["user_prompt"] for request in call.await_args_list]
+        assert "Course definition" in first and "Course definition" in last
+        assert first.split("INPUT DATA:\n", 1)[1] == last.split("INPUT DATA:\n", 1)[1]
+        assert result.knowledge_citations == [citation]
 
 
 @pytest.mark.asyncio
@@ -698,7 +707,8 @@ async def test_equal_totals_opposite_items_reviewed_once_preserving_weights(monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recovered", [False, True])
-async def test_part_evidence_repair_preserves_rejected_branches_without_sources(recovered):
+@pytest.mark.parametrize("selected", [False, True])
+async def test_part_evidence_repair_preserves_rejected_branches_and_retrieved_sources(recovered, selected, monkeypatch):
     from backend.services.part_rubric import PartRubric
     from backend.tests.test_question_material_format_repair import Provider
 
@@ -718,11 +728,17 @@ async def test_part_evidence_repair_preserves_rejected_branches_without_sources(
     duplicate = reply([step, dict(step, outcome="missed")])
     ungrounded = reply([dict(step, evidence="student:99")])
     provider = Provider([duplicate, duplicate, ungrounded, reply([step]) if recovered else ungrounded])
+    citation = {"citation_id": "kb:original", "provenance": "retrieved_reference_not_verified_claim"}
+    chunk = grading.kb_tool.KnowledgeChunk("Course terminology", "Notes", .9, citation)
+    if selected:
+        monkeypatch.setattr(grading.kb_tool, "retrieve_for_grading", AsyncMock(return_value=[chunk]))
     with math_plans_context({"q1": plan}):
         result = await CalculationSkill(provider).grade(p, a)
 
     assert len(provider.calls) == 4
     assert "received ['s1', 's1']" in provider.calls[1][-1].content
+    assert result.knowledge_citations == ([citation] if selected else [])
+    assert ("Course terminology" in provider.calls[2][-1].content) == selected
     trace = grading.read_math_trace(result)
     if recovered:
         assert not result.error_kind and result.score == 10

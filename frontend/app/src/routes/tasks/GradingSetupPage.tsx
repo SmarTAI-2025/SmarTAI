@@ -775,7 +775,8 @@ export function KnowledgeSection({ locale, taskId, value, onChange }: {
           </div>
         )}
       </div>
-      <KnowledgeSearchPanel documentIds={docs.map((doc) => doc.doc_id)} />
+      <KnowledgeSearchPanel documentIds={docs.map((doc) => doc.doc_id)}
+        revision={JSON.stringify(docs.map(doc => [doc.doc_id, doc.content_version, doc.status]).sort())} />
       {knowledgeNotice ? <p role="status" className="mt-2 text-[13px] leading-5 text-emerald-700 dark:text-emerald-300">{knowledgeNotice}</p> : null}
       {knowledgeError ? <p role="alert" className="mt-2 text-[13px] leading-5 text-danger">{knowledgeError}</p> : null}
     </section>

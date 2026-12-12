@@ -1899,6 +1899,7 @@ class MathGradingSkill(GradingSkill):
                 kind = "transient_llm"
             failed = self._blank_result(problem.q_id, problem.max_score, friendly, error_kind=kind, error=exc)
             if kind == "parse_failed":
+                failed.knowledge_citations = kb_tool.citations(chunks)
                 response_failures[stage] = _response_failure_reason(exc)
                 if response_failures[stage] == "invalid_scoring_evidence":
                     failed.provider_failure = ProviderFailure(code="grading_evidence_invalid")
@@ -1947,6 +1948,7 @@ class MathGradingSkill(GradingSkill):
                 answer.content or "", problem.stem, plan) if self.template_name == "proof" else None)
             return ExpertResult(provider=self.provider.provider_id,score=score,max_score=problem.max_score,
                 confidence=result.confidence,comment=result.comment,steps=steps,duration_ms=response.duration_ms or 0,
+                knowledge_citations=kb_tool.citations(chunks),
                 raw_output=_json({"version":TRACE_VERSION,"plan_id":plan.plan_id,"assessment":result.model_dump(mode="json"),
                                   "review_pending":relevance_check,
                                   **({"relevance_review_pending": True} if relevance_check else {}),
