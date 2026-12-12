@@ -23,6 +23,7 @@ from threading import RLock
 from typing import Optional, Deque, Sequence, Callable, Any, Mapping
 
 from backend.config import settings
+from backend.domain.errors import LeaseLost
 from backend.models import JobProgress, ActiveUnit, ProgressEvent
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,8 @@ class ProgressReporter:
 
     def __init__(self, job_id: str, total_students: int = 0, total_questions: int = 0):
         self.job_id = job_id
+        # Private to the registry. Never put a claim token into JobProgress.
+        self._lease_id: str | None = None
         self._progress = JobProgress(
             job_id=job_id,
             total_students=total_students,
@@ -505,6 +508,9 @@ class ProgressReporter:
                 if activity_payload is not None:
                     durable_payload.update(activity_payload)
                 self._event_sink(event, durable_payload)
+            except LeaseLost:
+                remove_reporter(self.job_id, expected=self)
+                return
             except Exception:
                 logger.exception("Progress event sink failed for job %s", self.job_id)
         for q in self._subscribers:
@@ -610,13 +616,20 @@ def _mark_reporter_active(job_id: str) -> None:
 
 
 def get_or_create_reporter(
-    job_id: str, total_students: int = 0, total_questions: int = 0
+    job_id: str, total_students: int = 0, total_questions: int = 0, *, lease_id: str | None = None,
 ) -> ProgressReporter:
+    from backend.services.execution_control import current_execution, owns_current_execution
+    control = current_execution()
+    if control is not None and control.job_id == job_id:
+        if not owns_current_execution(job_id):
+            raise LeaseLost("reporter_lease_lost")
+        lease_id = control.lease_id
     with _reporters_lock:
         _prune_reporters()
         reporter = _reporters.get(job_id)
-        if reporter is None:
+        if reporter is None or (lease_id is not None and reporter._lease_id != lease_id):
             reporter = ProgressReporter(job_id, total_students, total_questions)
+            reporter._lease_id = lease_id
             _reporters[job_id] = reporter
         _reporters.move_to_end(job_id)
         _reporter_last_seen[job_id] = time.monotonic()
@@ -625,6 +638,9 @@ def get_or_create_reporter(
 
 
 def get_reporter(job_id: str) -> Optional[ProgressReporter]:
+    from backend.services.execution_control import owns_current_execution
+    if not owns_current_execution(job_id):
+        return None
     with _reporters_lock:
         _prune_reporters()
         reporter = _reporters.get(job_id)
@@ -632,6 +648,14 @@ def get_reporter(job_id: str) -> Optional[ProgressReporter]:
             _reporters.move_to_end(job_id)
             _reporter_last_seen[job_id] = time.monotonic()
         return reporter
+
+
+def matches_claim(reporter: ProgressReporter, claim: tuple[str | None, float | None] | None) -> bool:
+    """Only a live, matching claim may supplement a durable progress read."""
+    lease_id = getattr(reporter, "_lease_id", None)
+    if lease_id is None:
+        return True  # In-process work without a durable claim.
+    return claim is not None and claim[0] == lease_id and (claim[1] or 0) > time.time()
 
 
 def remove_reporter(

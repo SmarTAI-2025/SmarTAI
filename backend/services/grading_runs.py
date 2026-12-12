@@ -408,6 +408,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         remove_reporter(run_id)
         reporter = get_or_create_reporter(
             run_id,
+            lease_id=worker_id,
             total_students=len(frozen_revisions),
             total_questions=len(questions),
         )
@@ -462,7 +463,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                     language=language,
                     reporter=reporter,
                     grading_setup=grading_setup,
-                )), response_timeout_seconds=settings.llm_timeout, operation_type="grading"))
+                )), response_timeout_seconds=settings.llm_timeout, operation_type="grading", lease_id=worker_id))
         if heartbeat_task.done():
             await heartbeat_task  # Setup can yield while a different worker fences this run.
         grading_task = asyncio.create_task(grade_with_budget())

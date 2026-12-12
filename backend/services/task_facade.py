@@ -98,7 +98,7 @@ from backend.llm.registry import (
     resolve_owner_default_provider,
     resolve_owner_default_provider_id,
 )
-from backend.progress.tracker import get_or_create_reporter, get_reporter, remove_reporter
+from backend.progress.tracker import get_or_create_reporter, get_reporter, matches_claim, remove_reporter
 from backend.services import grading_runs
 from backend.services.programming_submission_mapping import SOURCE_LANGUAGE_FLAGS, NATIVE_SOURCE_MAPPING_VERSION, filename_question_id, is_source_file, may_contain_source
 from backend.services.question_sources import read_question_source
@@ -5345,7 +5345,7 @@ def _fail_operation(
         return True
 
 
-def task_state(*, task_id: str, owner_id: str) -> dict:
+def task_state(*, task_id: str, owner_id: str, _live_claims: dict | None = None) -> dict:
     payload = get_task(task_id=task_id, owner_id=owner_id, full=False, _include_source_rows=True)
     try:
         workflow = workflow_repository.get_live_workflow(
@@ -5360,6 +5360,8 @@ def task_state(*, task_id: str, owner_id: str) -> dict:
         if workflow.active_operation == "grading":
             run = grading_repository.get_run(workflow.active_job_id, actor_id=owner_id)
             active_operation_status = "pending" if run.status == "queued" else run.status
+            if _live_claims is not None and run.status == "running":
+                _live_claims[run.id] = (run.lease_owner, run.lease_expiry)
         else:
             try:
                 operation = workflow_repository.get_operation(
@@ -5369,6 +5371,8 @@ def task_state(*, task_id: str, owner_id: str) -> dict:
                 if progress is not None:
                     progress.setdefault("job_id", operation.id)
                 active_operation_status = operation.status
+                if _live_claims is not None and operation.status == "running":
+                    _live_claims[operation.id] = (operation.lease_token, operation.lease_expires_at)
             except NotFound:
                 progress = None
     elif workflow.extract_job_id or workflow.parse_job_id:
@@ -5419,9 +5423,13 @@ def _project_recognition_progress(payload):
 
 
 async def async_task_state(*, task_id: str, owner_id: str) -> dict:
-    payload = await asyncio.to_thread(task_state, task_id=task_id, owner_id=owner_id)
+    # Reuse the ownership read. Keep tokens outside every response payload.
+    claims = {}
+    payload = await asyncio.to_thread(task_state, task_id=task_id, owner_id=owner_id, _live_claims=claims)
     active_job_id = payload.get("active_job_id")
-    if active_job_id and (reporter := get_reporter(active_job_id)) is not None:
+    if (active_job_id and active_job_id != payload.get("grading_job_id")
+            and (reporter := get_reporter(active_job_id)) is not None
+            and matches_claim(reporter, claims.get(active_job_id))):
         payload["progress"] = (await reporter.snapshot()).model_dump(mode="json")
     grading_job_id = payload.get("grading_job_id")
     grading_owns_failure = bool(
@@ -5444,7 +5452,8 @@ async def async_task_state(*, task_id: str, owner_id: str) -> dict:
         # Borrow only a deduplicated running count from live units. Student,
         # skill and internal step identifiers must stay server-side. Phase
         # stays durable because the reporter finishes before persistence.
-        if (reporter := get_reporter(grading_job_id)) is not None:
+        if ((reporter := get_reporter(grading_job_id)) is not None
+                and matches_claim(reporter, claims.get(grading_job_id))):
             live = (await reporter.snapshot()).model_dump(mode="json")
             if grading_progress.get("phase") == "grading":
                 grading_progress["running_units"] = len({
