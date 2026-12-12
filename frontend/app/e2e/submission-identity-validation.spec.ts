@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { expect, test as base, type Page } from "@playwright/test";
 
-type UploadReceiver = { url: string; requests: string[] };
+type UploadReceiver = { url: string; requests: string[]; delayedGatewayTimeout?: Promise<void> };
 const test = base.extend<{ uploadReceiver: UploadReceiver }>({
   uploadReceiver: async ({}, use) => {
     const requests: string[] = [];
+    const receiver: UploadReceiver = { url: "", requests };
     // WebKit's intercepted postData omits file bytes. Read the actual multipart
     // upload locally so every browser verifies file preservation after restore.
     const server = createServer(async (request, response) => {
@@ -17,13 +18,19 @@ const test = base.extend<{ uploadReceiver: UploadReceiver }>({
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       requests.push(Buffer.concat(chunks).toString());
+      if (receiver.delayedGatewayTimeout) {
+        await receiver.delayedGatewayTimeout;
+        response.writeHead(504).end();
+        return;
+      }
       response.setHeader("Content-Type", "application/json");
       response.end(JSON.stringify({ status: "started", task_id: "roster-audit", job_id: "local-mock-job", workflow_revision: 2 }));
     });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Upload receiver did not bind");
-    try { await use({ url: `http://127.0.0.1:${address.port}`, requests }); }
+    receiver.url = `http://127.0.0.1:${address.port}`;
+    try { await use(receiver); }
     finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
   },
 });
@@ -93,6 +100,74 @@ async function setup(page: Page, locale: keyof typeof copy, uploadReceiver: Uplo
   await expect(page.locator("#submission-recognition-provider")).toHaveValue("test-provider");
   return { requests, errors, alerts };
 }
+
+test("mobile start button shows upload, receipt wait and recovery without a second POST", async ({ page, uploadReceiver }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { requests } = await setup(page, "zh-CN", uploadReceiver);
+  let finishPost!: () => void, finishCheck!: () => void;
+  uploadReceiver.delayedGatewayTimeout = new Promise(resolve => { finishPost = resolve; });
+  const checking = new Promise<void>(resolve => { finishCheck = resolve; });
+  await page.route("**/submission-recognition/input?check=*", async route => {
+    await checking;
+    const id = requests[0].match(/name="upload_id"\r\n\r\n([a-f0-9]{32})\r\n/)?.[1];
+    await route.fulfill({ json: { task_id: "roster-audit", workflow_revision: 2,
+      input: { job_id: "local-mock-job", upload_receipt: { id, revision: 1, done: false } } } });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await page.locator('input[type="file"]').first().setInputFiles({
+      name: "S1.txt", mimeType: "text/plain", buffer: Buffer.alloc(1024 * 1024, 65),
+    });
+    await cdp.send("Network.enable");
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false, latency: 10, downloadThroughput: 10_000_000, uploadThroughput: 500_000,
+    });
+    await page.getByRole("button", { name: copy["zh-CN"].start }).click();
+    await expect(page.getByRole("button", { name: /正在上传 \d+%/ })).toBeInViewport();
+    await expect(page.getByRole("button", { name: /已发送，等待确认/ })).toBeInViewport();
+    await expect.poll(() => requests.length).toBe(1);
+    // Another tab rotates the shared access token while this POST awaits its reply.
+    const other = await page.context().newPage();
+    await other.route("**/rotate.html", route => route.fulfill({ contentType: "text/html", body: "" }));
+    await other.goto(new URL("/rotate.html", page.url()).href);
+    await other.evaluate(() => localStorage.setItem("smartai_token", "renewed-same-teacher"));
+    await other.close();
+    finishPost();
+    await expect(page.getByRole("button", { name: /正在核对收件/ })).toBeInViewport();
+    finishCheck();
+    await expect(page).toHaveURL(/\/submissions\/progress$/);
+    expect(requests).toHaveLength(1);
+  } finally {
+    finishPost();
+    finishCheck();
+    await cdp.detach();
+  }
+});
+
+test("offline upload stays in the form until an explicit, verified retry", async ({ page, uploadReceiver }) => {
+  await setup(page, "en-US", uploadReceiver);
+  let posts = 0, checks = 0;
+  await page.route("**/parse_submissions", route => {
+    posts++;
+    return route.abort("internetdisconnected");
+  });
+  await page.route("**/submission-recognition/input?check=*", route => {
+    if (++checks === 1) return route.abort("internetdisconnected");
+    return route.fulfill({ json: { task_id: "roster-audit", workflow_revision: 1, input: null } });
+  });
+  await page.locator('input[type="file"]').first().setInputFiles(pdf);
+  // React Query normally pauses offline mutations and dispatches them on reconnect.
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await page.getByRole("button", { name: copy["en-US"].start }).click();
+  const check = page.getByRole("button", { name: "Check receipt" });
+  await expect(check).toBeEnabled();
+  await expect(page.getByText(pdf.name, { exact: true })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await check.click();
+  await expect(page.getByRole("button", { name: "Upload again" })).toBeEnabled();
+  expect(posts).toBe(1);
+  expect(checks).toBe(2);
+});
 
 for (const status of ["error", "submissions_paused"] as const) {
   test(`restored ${status} file requires a roster before full recognition`, async ({ page, uploadReceiver }, info) => {

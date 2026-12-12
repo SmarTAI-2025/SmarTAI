@@ -18,6 +18,8 @@ import {
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { getAPIErrorCode, normalizeAPIError } from "@/api/client";
+import { useDraftOwner } from "@/hooks/useDraftProtection";
+import { TeacherUploadSession, UnconfirmedUpload, UploadSessionChanged, type UploadPhase } from "@/api/submissionTransfer";
 import { useWorkflowInput, type SubmissionInput } from "@/api/workflowInputs";
 import { useParseSubmissions, useStageProviders, useTask } from "@/api/hooks";
 import { ImageRecognitionRecovery, useImageRecoveryReturn } from "@/components/models/ImageRecognitionRecovery";
@@ -76,7 +78,9 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   const navigate = useNavigate();
   const { t, locale } = useI18n();
   const expertsQuery = useStageProviders();
-  const parseSubmissions = useParseSubmissions();
+  // Let the upload report offline errors immediately. A paused mutation
+  // would otherwise send the entire form automatically on reconnect.
+  const parseSubmissions = useParseSubmissions("always");
   const submissionInputRef = useRef<HTMLInputElement>(null);
   const rosterInputRef = useRef<HTMLInputElement>(null);
   const submissionChooseRef = useRef<HTMLDivElement>(null);
@@ -88,7 +92,21 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   const selectionVersion = useRef(0);
   const checking = useRef(false);
   const [checkingZip, setCheckingZip] = useState(false);
-  useEffect(() => () => { selectionVersion.current++; }, []);
+  const owner = useDraftOwner();
+  const [session] = useState(() => new TeacherUploadSession(owner));
+  const [sessionChanged, setSessionChanged] = useState(false);
+  const activeUpload = useRef<AbortController | null>(null);
+  const [phase, setPhase] = useState<UploadPhase | null>(null);
+  const [pendingReceipt, setPendingReceipt] = useState<{ input: typeof draft.value; error: UnconfirmedUpload } | null>(null);
+  const previous = pendingReceipt?.input === draft.value ? pendingReceipt.error : undefined;
+  useEffect(() => {
+    // Release the previous File objects as soon as the teacher changes inputs.
+    if (pendingReceipt && !previous) setPendingReceipt(null);
+  }, [pendingReceipt, previous]);
+  useEffect(() => () => {
+    selectionVersion.current++;
+    activeUpload.current?.abort();
+  }, []);
   const [selectedFile, setSelectedFile] = draft.field("selectedFile");
   const [rosterFile, setRosterFile] = draft.field("rosterFile");
   const [identityMode, setIdentityMode] = draft.field("identityMode");
@@ -139,14 +157,25 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
 
   const retryLabel = localText(locale, "重新识别全部作答", "Recognize All Submissions Again");
   const [applyingModel, setApplyingModel] = useState(false);
-  const isPending = applyingModel || parseSubmissions.isPending;
+  const isPending = applyingModel || parseSubmissions.isPending || phase !== null;
+  const progressLabel = phase === "checking" ? localText(locale, "正在核对收件…", "Checking receipt…")
+    : phase === "waiting" ? localText(locale, "已发送，等待确认…", "Sent, awaiting reply…")
+    : phase === "uploading" ? localText(locale, `正在上传 ${uploadPercent}%`, `Uploading ${uploadPercent}%`)
+    : phase === "preparing" ? localText(locale, "准备上传…", "Preparing upload…")
+    : localText(locale, "正在提交…", "Submitting…");
   const missingSubmissionMessage = localText(locale,
     draft.value.selectedFileName ? `“${draft.value.selectedFileName}” 当前没有可用文件，请重新选择作答文件。其他设置已保留。` : "尚未选择作答文件，请先选择文件。",
     draft.value.selectedFileName ? `“${draft.value.selectedFileName}” is unavailable. Reselect the submission file; other settings are preserved.` : "No submission file is selected. Choose a file first.");
   const missingRosterMessage = localText(locale,
     draft.value.rosterFileName ? `“${draft.value.rosterFileName}” 当前没有可用名单，请重新选择名单文件。` : "尚未选择学生名单，请先选择名单文件。",
     draft.value.rosterFileName ? `“${draft.value.rosterFileName}” is unavailable. Reselect the roster file.` : "No roster is selected. Choose a roster file first.");
-  const actionError = formError ?? (showRosterError ? missingRosterMessage : null);
+  const receiptMessage = previous?.action === "check"
+    ? localText(locale, "暂时无法核对服务器是否收到文件。选择已保留，请稍后核对收件。", "We couldn't check the upload. Your selection is kept. Check again shortly.")
+    : previous ? localText(locale, "尚未查到本次收件记录。重新上传前会再核对一次。", "No receipt found yet. We'll check again before uploading.")
+    : null;
+  const actionError = sessionChanged
+    ? localText(locale, "无法确认仍是原账号。请确认登录账号后刷新页面，查看任务状态再决定是否重传。", "We couldn't verify the same account. Check your login and refresh to review the task before uploading again.")
+    : formError ?? (phase ? null : receiptMessage) ?? (showRosterError ? missingRosterMessage : null);
   const visibleFileName = selectedFile?.name ?? (
     hasStoredFile ? draft.value.selectedFileName : canRetryOriginal ? task?.pending_submission_file_name ?? null : null
   );
@@ -287,7 +316,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   }
 
   async function handleStart() {
-    if (checking.current || submitting.current || isPending) return;
+    if (checking.current || submitting.current || isPending || sessionChanged) return;
     setFormError(null);
     setNeedsModel(false);
     setMissingUpload(null);
@@ -295,11 +324,11 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
       setFormError(t("submissionUploadTaskUnavailable"));
       return;
     }
-    if (isRecognitionRunning && !selectedFile) {
+    if (!previous && isRecognitionRunning && !selectedFile) {
       navigate(`/tasks/${taskId}/submissions/progress`);
       return;
     }
-    if (uploadDisabledReason) {
+    if (!previous && uploadDisabledReason) {
       // Keep roster validation tied to the current input, not a stale message.
       setFormError(uploadDisabledReason === missingRosterMessage ? null : uploadDisabledReason);
       window.alert(uploadDisabledReason);
@@ -316,7 +345,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
       return;
     }
     const replaceConfirmed = needsReplacementConfirmation && !canRetryOriginal
-      ? window.confirm(t("submissionUploadReplaceConfirm"))
+      ? Boolean(previous) || window.confirm(t("submissionUploadReplaceConfirm"))
       : false;
     if (needsReplacementConfirmation && !canRetryOriginal && !replaceConfirmed) return;
     const submissionUncertain = task?.error === "provider_submit_uncertain" || getAPIErrorCode(recognitionError) === "provider_submit_uncertain";
@@ -324,6 +353,12 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
     // that its unfinished request may be submitted again.
     const acknowledgeRestart = submissionUncertain || task?.status === "submissions_paused" || task?.error === "operation_cancelled";
     submitting.current = true;
+    const controller = new AbortController();
+    activeUpload.current = controller;
+    const current = () => activeUpload.current === controller && !controller.signal.aborted
+      && draft.protection.isCurrent();
+    setUploadPercent(0);
+    setRecognitionError(null);
     try {
       const response = await parseSubmissions.mutateAsync({
         taskId,
@@ -337,11 +372,17 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
         rosterFile: identityMode === "roster" ? rosterFile : null,
         recognitionProviderId,
         replaceConfirmed: replaceConfirmed || (canRetryOriginal && Boolean(task?.student_count)),
-        onProgress: setUploadPercent,
+        transfer: {
+          signal: controller.signal, previous, session,
+          onPhase: next => { if (current()) setPhase(next); },
+        },
+        onProgress: percent => { if (current()) setUploadPercent(percent); },
       });
-      if (!draft.protection.isCurrent()) return;
+      await session.confirm(controller.signal);
+      if (!current()) return;
       await draft.clear();
-      if (!draft.protection.isCurrent()) return;
+      await session.confirm(controller.signal);
+      if (!current()) return;
       if (response.status === "already_done") {
         toast.info(t("submissionUploadViewProgress"));
         navigate(`/tasks/${taskId}/submissions`);
@@ -350,6 +391,16 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
         navigate(`/tasks/${taskId}/submissions/progress`);
       }
     } catch (error) {
+      if (!current()) return;
+      if (error instanceof UploadSessionChanged) {
+        setSessionChanged(true);
+        return;
+      }
+      if (error instanceof UnconfirmedUpload) {
+        setPendingReceipt({ input: draft.value, error });
+        return;
+      }
+      setPendingReceipt(null);
       setRecognitionError(error);
       setNeedsModel([
         "no_provider_configured",
@@ -357,6 +408,8 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
       ].includes(submissionErrorCode(error)));
       setFormError(localizeSubmissionError(error, t, locale));
     } finally {
+      activeUpload.current = null;
+      setPhase(null);
       submitting.current = false;
     }
   }
@@ -431,7 +484,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
           <span className="mt-[17px] inline-flex h-10 min-w-[130px] items-center justify-center rounded-[8px] border bg-card px-4 text-[14px] font-semibold text-foreground">
             {visibleFileName ? t("submissionUploadReplace") : t("submissionUploadChoose")}
           </span>
-          {isPending ? (
+          {phase === "uploading" || phase === "waiting" ? (
             <div className="mt-3 h-1 w-[min(300px,70%)] overflow-hidden rounded-full bg-muted" aria-label={`${uploadPercent}%`}>
               <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${uploadPercent}%` }} />
             </div>
@@ -455,7 +508,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
           )}
           experts={enabledExperts}
           value={recognitionProviderId}
-          disabled={parseSubmissions.isPending || expertsQuery.isLoading}
+          disabled={parseSubmissions.isPending || phase !== null || expertsQuery.isLoading}
           locale={locale}
           onChange={(providerId) => {
             setRecognitionProviderId(providerId);
@@ -560,14 +613,16 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
           <button
             type="button"
             className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-[8px] bg-primary px-4 text-[14px] font-semibold leading-[18px] text-primary-foreground outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-[180px]"
-            disabled={checkingZip || isPending || requiresReupload}
+            disabled={sessionChanged || checkingZip || isPending || (requiresReupload && !previous)}
             title={uploadDisabledReason ?? undefined}
             aria-describedby={actionError || hasExistingSubmissions || uploadDisabledReason ? "submission-upload-action-message" : undefined}
             onClick={() => void handleStart()}
           >
-            {isPending ? (
-              <><LoaderCircle aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />{t("submissionUploadStarting")}</>
-            ) : isRecognitionRunning && !selectedFile
+            {isPending || checkingZip ? (
+              <><LoaderCircle aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />{checkingZip ? localText(locale, "正在检查 ZIP…", "Checking ZIP…") : progressLabel}</>
+            ) : previous?.action === "check" ? localText(locale, "核对收件", "Check receipt")
+              : previous ? localText(locale, "重新上传", "Upload again")
+              : isRecognitionRunning && !selectedFile
               ? t("submissionUploadViewProgress")
               : canRetryOriginal
                 ? retryLabel

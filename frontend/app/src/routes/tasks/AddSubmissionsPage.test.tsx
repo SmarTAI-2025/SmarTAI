@@ -8,6 +8,7 @@ import { PageDraftSession } from "@/hooks/usePageDraft";
 import { clearPageDrafts, preparePageDraft, readPageDraft, writePageDrafts } from "@/lib/pageDraftStore";
 import { initialSubmissionDraft, submissionDraftCodec } from "@/lib/taskPageDrafts";
 import { APIError } from "@/api/client";
+import { TeacherUploadSession, UnconfirmedUpload, UploadSessionChanged } from "@/api/submissionTransfer";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { rememberImageReturn } from "@/lib/imageRecoveryNavigation";
 import { AddSubmissionsPage } from "./AddSubmissionsPage";
@@ -114,6 +115,50 @@ describe("AddSubmissionsPage OCR uploads", () => {
       } finally { copy.locale = "zh-CN"; }
     },
   );
+
+  it("keeps a pending receipt with its exact selection, resets progress and ignores late callbacks", async () => {
+    const { container } = renderPage();
+    const picker = container.querySelector('input[type="file"]')!;
+    fireEvent.change(picker, { target: { files: [new File(["first"], "same.txt")] } });
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("provider-default"));
+    const start = screen.getByRole("button", { name: "submissionUploadStart" });
+    const attempt = { taskId: "task-1", id: "a".repeat(32), revision: 0, session: new TeacherUploadSession() };
+    const missing = new UnconfirmedUpload(attempt, "check");
+    let reject!: (error: Error) => void;
+    mutateAsync.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    fireEvent.click(start);
+    fireEvent.click(start);
+    expect(mutateAsync).toHaveBeenCalledOnce();
+    const first = mutateAsync.mock.calls[0][0];
+    act(() => { first.transfer.onPhase("uploading"); first.onProgress(89); });
+    expect(screen.getByRole("button", { name: "正在上传 89%" })).toBeDisabled();
+    await act(async () => reject(missing));
+    expect(screen.getByText("same.txt")).toBeVisible();
+    const retry = new UnconfirmedUpload(attempt, "retry");
+    mutateAsync.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    fireEvent.click(screen.getByRole("button", { name: "核对收件" }));
+    const second = mutateAsync.mock.calls[1][0];
+    expect(second.transfer.previous).toBe(missing);
+    act(() => { second.transfer.onPhase("checking"); first.onProgress(95); first.transfer.onPhase("waiting"); });
+    expect(screen.getByRole("button", { name: "正在核对收件…" })).toBeDisabled();
+    await act(async () => reject(retry));
+    expect(screen.getByRole("button", { name: "重新上传" })).toBeEnabled();
+    fireEvent.change(picker, { target: { files: [new File(["other"], "same.txt")] } });
+    fireEvent.click(screen.getByRole("button", { name: "submissionUploadStart" }));
+    expect(mutateAsync.mock.calls[2][0].transfer.previous).toBeUndefined();
+    expect(await screen.findByText("progress page")).toBeVisible();
+  });
+
+  it("blocks resubmission after an unverified account change", async () => {
+    const { container } = renderPage();
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["work"], "S1.txt")] } });
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("provider-default"));
+    mutateAsync.mockRejectedValueOnce(new UploadSessionChanged());
+    fireEvent.click(screen.getByRole("button", { name: "submissionUploadStart" }));
+    expect(await screen.findByText(/无法确认仍是原账号/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "submissionUploadStart" })).toBeDisabled();
+    expect(screen.getByText("S1.txt")).toBeVisible();
+  });
 
   it("keeps unknown HTTP failures generic instead of exposing raw server details", async () => {
     const { container } = renderPage();

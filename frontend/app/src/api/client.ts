@@ -58,6 +58,7 @@ export interface AuthAwareRequestConfig extends AxiosRequestConfig {
 }
 
 let sessionVersion = 0;
+export function teacherSessionVersion() { return sessionVersion; }
 let refreshFlight: { version: number; promise: Promise<string> } | null = null;
 
 apiClient.interceptors.request.use((config) => {
@@ -362,6 +363,7 @@ export async function postMultipart<T>(
   path: string,
   file: File | null,
   options: UploadOptions = {},
+  request?: Pick<AuthAwareRequestConfig, "timeout" | "signal" | "_skipAuthRefresh" | "_sessionVersion">,
 ): Promise<T> {
   const formData = new FormData();
   if (file) {
@@ -381,6 +383,7 @@ export async function postMultipart<T>(
   try {
     const response = await apiClient.post<T>(path, formData, {
       timeout: 300_000,
+      ...request,
       headers: options.contentType ? { "Content-Type": options.contentType } : undefined,
       onUploadProgress: (event) => {
         if (!options.onProgress) {

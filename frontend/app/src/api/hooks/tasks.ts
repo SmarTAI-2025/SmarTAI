@@ -202,11 +202,12 @@ export function useExtractProblems() {
   return useTaskUploadMutation((taskId, file, options) => tasksApi.extractProblems(taskId, file, options));
 }
 
-export function useParseSubmissions() {
+export function useParseSubmissions(networkMode: "online" | "always" = "online") {
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: tasksApi.parseSubmissions,
+    networkMode,
     onSuccess: (data, variables) => {
       if (data.status === "started" || data.status === "already_running") {
         const activeTaskPatch = {

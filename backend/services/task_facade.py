@@ -2250,6 +2250,7 @@ def _raise_replacement_confirmation_required() -> None:
 def _ensure_no_other_active_operation(
     *, task_id: str, owner_id: str, operation_type: str, input_hash: str,
     allow_supersede: bool = False,
+    expected_revision: int | None = None,
 ):
     workflow = workflow_repository.get_live_workflow(
         task_id, owner_id=owner_id
@@ -2257,6 +2258,8 @@ def _ensure_no_other_active_operation(
     workflow = _reconcile_terminal_active_operation(
         task_id=task_id, owner_id=owner_id, workflow=workflow
     )
+    if expected_revision is not None and workflow.workflow_revision != expected_revision:
+        _raise_stale_revision()
     if operation_type in {"question_preparation", "problem_extraction"}:
         from backend.services.linked_questions import require_replaceable
         require_replaceable(workflow)
@@ -2860,11 +2863,21 @@ def require_current_submission_pipeline(payload):
         raise InvalidTransition("Saved text AI recovery has been retired.", code="saved_text_recovery_retired")
 
 
+def _submission_operation_guard(expected_revision: int | None):
+    """Bind the revision before choosing how to replace an active submission."""
+    from functools import partial
+
+    if expected_revision is None:
+        return _ensure_no_other_active_operation
+    return partial(_ensure_no_other_active_operation, expected_revision=expected_revision)
+
+
 def queue_task_submission_parsing(
     *, task_id: str, owner_id: str, filename: str, content: bytes | None,
     content_type: str | None, registry, identity_mode: str = "filename",
     roster_entries: list[dict[str, str]] | None = None,
     roster_name: str | None = None, recognition_provider_id: str | None = None,
+    upload_id: str | None = None,
     replace_confirmed: bool = False,
     acknowledged_restart_from: str | None = None,
     automatic_recovery_attempt: int = 0,
@@ -2922,6 +2935,10 @@ def queue_task_submission_parsing(
     )
     if expected_workflow_revision is not None and workflow.workflow_revision != expected_workflow_revision:
         _raise_stale_revision()
+    # Recheck the same revision inside the guard, before any cancellation.
+    _ensure_no_other_active_operation = _submission_operation_guard(
+        expected_workflow_revision if upload_id else None
+    )
     replacement_file_ids = (
         source_storage_repository.replacement_source_file_ids(
             assignment_id=task_id,
@@ -3129,6 +3146,9 @@ def queue_task_submission_parsing(
                 "source_ids": source_ids,
                 "submission_structure_version": 2,
                 "base_workflow_revision": workflow.workflow_revision,
+                # Publish the receipt only with the workflow claim. Never use
+                # a caller's correlation ID for authorization or deduplication.
+                **({"upload_receipt": {"id": upload_id, "revision": expected_workflow_revision}} if upload_id else {}),
                 "identity_mode": identity_mode,
                 "roster_entries": roster_entries or [],
                 "roster_name": roster_name,
