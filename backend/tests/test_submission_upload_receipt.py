@@ -81,3 +81,44 @@ async def test_receipt_survives_lost_reply_but_cannot_authorize_or_replay_upload
         newer = (await client.post(url, files=changed, data={**data, "replace_confirmed": "true"})).json()
         assert newer["job_id"] != job
         assert (await client.get(read)).json()["input"]["upload_receipt"]["revision"] == current["workflow_revision"]
+
+@pytest.mark.parametrize("archive", [False, True], ids=["single", "class-zip"])
+def test_late_upload_cannot_supersede_newer_work_after_initial_revision_check(monkeypatch, archive):
+    from backend.domain.errors import VersionConflict
+    from backend.tests.test_archive_content_detection import archive_bytes
+
+    owner, task = _seed_task(with_question=True)
+    registry = _registry(monkeypatch, lambda _: _response())
+    revision = workflow_repository.get_live_workflow(task, owner_id=owner).workflow_revision
+    lookup = task_facade.find_task_operation
+    newer = {}
+
+    def submit(content, upload_id):
+        filename = "S1.txt"
+        if archive:
+            content, filename = archive_bytes("zip", {filename: content})
+        return task_facade.queue_task_submission_parsing(
+            task_id=task, owner_id=owner, registry=registry,
+            filename=filename, content=content, content_type="application/zip" if archive else "text/plain",
+            replace_confirmed=True, expected_workflow_revision=revision, upload_id=upload_id,
+        )
+
+    def publish_during_lookup(**kwargs):
+        # Both tabs passed the initial revision check. The second publishes
+        # before the first is allowed to cancel any existing recognition.
+        result = lookup(**kwargs)
+        monkeypatch.setattr(task_facade, "find_task_operation", lookup)
+        newer.update(submit(b"New answer", "b" * 32))
+        return result
+
+    monkeypatch.setattr(task_facade, "find_task_operation", publish_during_lookup)
+    with pytest.raises(VersionConflict) as error:
+        submit(b"Old answer", "a" * 32)
+    assert error.value.code == "stale_revision"
+    current = workflow_repository.get_live_workflow(task, owner_id=owner)
+    assert current.active_job_id == current.parse_job_id == newer["job_id"]
+    assert current.workflow_revision == newer["workflow_revision"]
+    operation = workflow_repository.get_operation(newer["job_id"], owner_id=owner)
+    assert operation.status == "pending"
+    assert operation.payload["upload_receipt"] == {"id": "b" * 32, "revision": revision}
+    assert len(file_repository.list_files(owner_id=owner, assignment_id=task)) == 1

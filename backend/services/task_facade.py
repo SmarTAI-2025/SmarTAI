@@ -2849,6 +2849,15 @@ def require_current_submission_pipeline(payload):
         raise InvalidTransition("Saved text AI recovery has been retired.", code="saved_text_recovery_retired")
 
 
+def _submission_operation_guard(expected_revision: int | None):
+    """Bind the revision before choosing how to replace an active submission."""
+    from functools import partial
+
+    if expected_revision is None:
+        return _ensure_no_other_active_operation
+    return partial(_ensure_no_other_active_operation, expected_revision=expected_revision)
+
+
 def queue_task_submission_parsing(
     *, task_id: str, owner_id: str, filename: str, content: bytes,
     content_type: str | None, registry, identity_mode: str = "filename",
@@ -2897,6 +2906,10 @@ def queue_task_submission_parsing(
     )
     if expected_workflow_revision is not None and workflow.workflow_revision != expected_workflow_revision:
         _raise_stale_revision()
+    # Recheck the same revision inside the guard, before any cancellation.
+    _ensure_no_other_active_operation = _submission_operation_guard(
+        expected_workflow_revision if upload_id else None
+    )
     replacement_file_ids = (
         source_storage_repository.replacement_source_file_ids(
             assignment_id=task_id,
@@ -2984,7 +2997,6 @@ def queue_task_submission_parsing(
         task_id=task_id, owner_id=owner_id,
         operation_type="submission_recognition", input_hash=digest,
         allow_supersede=replace_confirmed,
-        expected_revision=expected_workflow_revision if upload_id else None,
     )
     if active is not None:
         return {
