@@ -243,8 +243,7 @@ async def test_bad_graph_uses_one_direct_llm_fallback(monkeypatch, provider, sel
     assert call.await_args.kwargs["output_model"] is grading.DirectMathGrade
     if selected:
         first, last = [request.kwargs["user_prompt"] for request in call.await_args_list]
-        assert "Return JSON MathAssessment" in first and "Return JSON MathAssessment" not in last
-        assert "flat JSON object" in last and "Course definition" in last
+        assert "Course definition" in first and "Course definition" in last
         assert first.split("INPUT DATA:\n", 1)[1] == last.split("INPUT DATA:\n", 1)[1]
         assert result.knowledge_citations == [citation]
 
@@ -708,8 +707,8 @@ async def test_equal_totals_opposite_items_reviewed_once_preserving_weights(monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recovered", [False, True])
-async def test_part_evidence_repair_preserves_rejected_branches_without_sources(recovered, monkeypatch):
-    from unittest.mock import AsyncMock
+@pytest.mark.parametrize("selected", [False, True])
+async def test_part_evidence_repair_preserves_rejected_branches_and_retrieved_sources(recovered, selected, monkeypatch):
     from backend.services.part_rubric import PartRubric
     from backend.tests.test_question_material_format_repair import Provider
 
@@ -731,14 +730,15 @@ async def test_part_evidence_repair_preserves_rejected_branches_without_sources(
     provider = Provider([duplicate, duplicate, ungrounded, reply([step]) if recovered else ungrounded])
     citation = {"citation_id": "kb:original", "provenance": "retrieved_reference_not_verified_claim"}
     chunk = grading.kb_tool.KnowledgeChunk("Course terminology", "Notes", .9, citation)
-    monkeypatch.setattr(grading.kb_tool, "retrieve_for_grading", AsyncMock(return_value=[chunk]))
+    if selected:
+        monkeypatch.setattr(grading.kb_tool, "retrieve_for_grading", AsyncMock(return_value=[chunk]))
     with math_plans_context({"q1": plan}):
         result = await CalculationSkill(provider).grade(p, a)
 
     assert len(provider.calls) == 4
     assert "received ['s1', 's1']" in provider.calls[1][-1].content
-    assert result.knowledge_citations == [citation]
-    assert "Course terminology" in provider.calls[2][-1].content
+    assert result.knowledge_citations == ([citation] if selected else [])
+    assert ("Course terminology" in provider.calls[2][-1].content) == selected
     trace = grading.read_math_trace(result)
     if recovered:
         assert not result.error_kind and result.score == 10

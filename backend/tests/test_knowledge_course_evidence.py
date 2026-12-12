@@ -54,6 +54,29 @@ def uploaded_run(who, book=b"finite group even order PRIVATE_SOURCE_MARKER"):
 
 
 @pytest.mark.asyncio
+async def test_local_and_frozen_search_respect_conditions_on_uploaded_text():
+    who = owner()
+    text = "Lab records must not be discarded within six months."
+    _, scope, ref = uploaded_run(who, text.encode())
+    headers = {"Authorization": "Bearer " + create_token(who, "teacher")}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local",
+                                 headers=headers) as client:
+        for query, expected in (
+            ("Records must not be discarded within 6 months", [text]),
+            ("Records may be discarded within six months", []),
+            ("Records must not be discarded within six weeks", []),
+        ):
+            answer = await client.post("/knowledge/search", json={
+                "document_ids": [ref["document_id"]], "query": query,
+            })
+            assert answer.is_success and answer.json()["provider_calls"] == 0
+            matches = answer.json()["matches"]
+            frozen = await knowledge.retrieve_for_grading(query, scope=scope)
+            assert [m["content"] for m in matches] == [c.content for c in frozen] == expected
+            assert [m["citation"] for m in matches] == [c.citation for c in frozen]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("width", [1, 8])
 @pytest.mark.parametrize("personal", [True, False])
 async def test_equivalent_envelopes_share_only_valid_rewrites(monkeypatch, width, personal):

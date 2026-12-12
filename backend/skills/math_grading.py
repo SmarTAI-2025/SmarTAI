@@ -1597,7 +1597,7 @@ class MathGradingSkill(GradingSkill):
             from backend.services.math_grading_context import report_math_progress
             await report_math_progress(self.reporter.substep, unit, name)
 
-    def _prompt(self, problem, answer, plan, context, *, has_references=False, direct=False):
+    def _prompt(self, problem, answer, plan, context):
         # There is one maintained prompt per specialization, no embedded old
         # prompt or legacy scoring branch to become a silent fallback.
         from backend.services.code_output_grading import output_step_instruction
@@ -1607,18 +1607,8 @@ class MathGradingSkill(GradingSkill):
         growth = ordered_growth_classes(problem.stem)
         template = (Path(__file__).resolve().parents[1] / "prompts" /
                     f"{self.template_name}.txt").read_text(encoding="utf-8")
-        if direct:
-            # The opening paragraph is subject guidance. The rest requests a
-            # detailed claims graph and conflicts with DirectMathGrade.
-            template = template.partition("\n\n")[0] + (
-                "\nUse the retrieved definitions only where consistent with the problem and teacher rules. "
-                "Check each allocation against the student's written work. Explain the credit for each "
-                "in rationale, then give the total. Return one flat JSON object with score, rationale, "
-                "comment and confidence. Include binary_correct when binary_rule is present."
-            )
         guidance = output_step_instruction(plan) or _generated_proof_guidance(problem)
         return ("" if plan.part_rubric else template + "\n" + LEDGER_INSTRUCTION) + guidance + "\nINPUT DATA:\n" + _json({
-            **({"retrieved_material": context} if has_references else {}),
             "problem": problem.stem, "reference_answer": problem.reference_answer,
             "student_answer": answer.content,
             **({"source_supplied_correspondence": notation}
@@ -1633,7 +1623,7 @@ class MathGradingSkill(GradingSkill):
                 "step_ids": [step.id for step in part.steps], "deduction_ids": [rule.id for rule in part.deductions],
                 **({} if part.alternative.use_primary else {"alternative_error_id": "alternative"}),
             } for part in plan.part_rubric.parts]} if plan.part_rubric else {}),
-            **({} if has_references else {"retrieved_material": context}),
+            "retrieved_material": context,
             **({"source_growth_order": growth, "growth_order_instruction": "Compare the submitted order to these ordered classes of the original expressions. Terms within the same group have equal asymptotic growth."} if growth else {}),
             **({"source_execution_checks": checks, "submitted_count_checks": submitted_count_checks(answer.content, checks),
                 "execution_check_instruction": "Grade each marked statement against its own source trace. A counterexample refutes a general answer for that part; matching finite samples alone is not a proof. The exact field is a proven count of an input-independent program."} if checks else {}),
@@ -1759,7 +1749,7 @@ class MathGradingSkill(GradingSkill):
                     raise
                 # Reference retrieval is optional evidence, not a grade gate.
                 chunks = []
-            prompt = self._prompt(problem, answer, plan, kb_tool.context_text(chunks), has_references=bool(chunks))
+            prompt = self._prompt(problem, answer, plan, kb_tool.context_text(chunks))
             system = build_system_prompt(
                 "Grade only the submitted work under the frozen rubric. "
                 "For each point item identify the obligation, locate the student's relevant passage, "
@@ -1984,9 +1974,6 @@ class MathGradingSkill(GradingSkill):
                                   "assessment": draft.model_dump(mode="json"), "evidence": [],
                                   **({"fallback": fallback} if fallback else {})}))
         rule = frozen_binary_rule(plan)
-        if chunks:
-            prompt = self._prompt(problem, answer, plan, kb_tool.context_text(chunks),
-                                  has_references=True, direct=True)
         def validate(result):
             if rule:
                 try:

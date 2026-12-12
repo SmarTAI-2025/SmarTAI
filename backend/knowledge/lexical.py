@@ -30,6 +30,7 @@ def windows(text):
         for offset in range(0, len(part), 450):
             yield part[offset:offset + 600]
 
+
 _SUPER = re.compile(r"(?<=[a-zA-Z0-9)])([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
 
 HIERARCHICAL_ID = r"(?<![a-z0-9_.])\d+(?:\.\d+){2,}(?![a-z0-9_]|\.\d)"
@@ -38,6 +39,14 @@ LABELLED_ID = re.compile(
     r"\s*[:：]?\s*(\d+\.\d+)(?![a-z0-9_]|\.\d)"
 )
 _NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_CARDINALS = {word: str(n) for n, word in enumerate((
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen"
+).split())}
+_DURATION = re.compile(
+    rf"(?<![\w.])({_NUMBER}|{'|'.join(_CARDINALS)})[ \t]+"
+    r"(second|minute|hour|day|week|month|year)s?\b", re.IGNORECASE,
+)
 _MEASURE = re.compile(
     rf"(?<![a-zA-Z0-9_.+-])([+-]?{_NUMBER})[ \t]*"
     r"((?:[pnumkMGμ]?)(?:V|A|W|J|Hz|Pa|N|K|F|Ω|g|m|s|L|mol)(?:/[ms](?:\^?2)?)?|°C|%)"
@@ -47,24 +56,31 @@ _RELATION = re.compile(
     rf"(?<![a-zA-Z0-9_])([a-zA-Z_][a-zA-Z_0-9]*)[ \t]*(==|!=|<=|>=|<|>|=|≤|≥|≠)[ \t]*([+-]?{_NUMBER})(?![a-zA-Z0-9_]|\.\d)"
 )
 _OPERATORS = {"≤": "<=", "≥": ">=", "≠": "!="}
-_NEGATED = re.compile(r"\b(?:not|never|without|no)\s+([a-z]+)\b|(?:不|非|无|没有)([\u3400-\u9fff]{2})")
+_NEGATED = re.compile(
+    r"\b(?:not|never|without|no)\s+(?:(?:be|been|being)\s+)?([a-z]+)\b|(?:不|非|无|没有)([\u3400-\u9fff]{2})"
+)
+# Look ahead so a shared operand in a chain participates in both pairs.
 _SYMBOL_PAIR = re.compile(
-    r"(?<![A-Za-z0-9_])([A-Za-z])\s*(==|!=|<=|>=|[+\-*/=<>≤≥≠×÷])\s*([A-Za-z])(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_])([A-Za-z])[ \t]*(==|!=|<=|>=|[+\-*/=<>≤≥≠×÷])[ \t]*"
+    rf"(?=([A-Za-z]|{_NUMBER})(?![A-Za-z0-9_]|\.\d))"
 )
 
 
 def notation(text):
     """Preserve exponent boundaries before NFKC folds x¹ to x1."""
-    return unicodedata.normalize("NFKC", _SUPER.sub(r"^\1", text)).replace("−", "-")
+    value = unicodedata.normalize("NFKC", _SUPER.sub(r"^\1", text)).replace("−", "-")
+    return re.sub(r"(\^[ \t]*[{(]?[ \t]*[+-])[ \t]+(?=\d)", r"\1", value)
 
 
 def literal_terms(text):
     """Case-sensitive quantities and comparisons. No conversion of units or algebra."""
     values = ["qty:" + number + unit for number, unit in _MEASURE.findall(text)]
+    values.extend("qty:" + _CARDINALS.get(n.lower(), n) + unit.lower() for n, unit in _DURATION.findall(text))
     values.extend("rel:" + name + _OPERATORS.get(op, op) + value
                   for name, op, value in _RELATION.findall(text))
     values.extend("pair:" + left + _OPERATORS.get(op, op) + right
-                  for left, op, right in _SYMBOL_PAIR.findall(text))
+                  for left, op, right in _SYMBOL_PAIR.findall(text)
+                  if right.isalpha() or op in "+-*/×÷")
     values.extend("signed:" + n for n in re.findall(
         rf"(?<![A-Za-z0-9_.])([+-]{_NUMBER})(?!\d|\.\d)", text))
     return values

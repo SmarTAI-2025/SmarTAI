@@ -80,6 +80,11 @@ def test_adjacent_problems_and_signed_measurements_are_not_interchangeable():
         ("x=2", "the value x=2", "the value x=-2"),
         ("offset +2", "offset +2", "offset -2"),
         ("value x-y", "value x-y", "value x+y"),
+        ("solve x - 1", "evaluate x-1", "evaluate x+1"),
+        ("x + y - z", "x+y-z", "x+y+z"),
+        ("r⁻²", "r ^ { - 2 }", "r ^ { + 2 }"),
+        ("gases must be separated", "gases must be separated", "gases must not be separated"),
+        ("retain records for six months", "retain records for 6 months", "retain records for six days"),
         ("传递允许", "传递允许", "传递不允许"),
         ("calibration -12 mV", "calibration -12mV", "calibration 12mV"),
         ("calibration +12 mV", "calibration +12 mV", "calibration +12 V"),
@@ -97,3 +102,10 @@ def test_adjacent_problems_and_signed_measurements_are_not_interchangeable():
               for i, label in enumerate(["Exercise 1.1.5", "Exercise 1.1.50"])]
     index = KnowledgeIndex(chunks)
     assert [row.id for row, _ in index.adjacent(index.search("1.1.5", 5), 5)] == ["0"]
+
+
+def test_explicit_durations_do_not_match_an_unspecified_or_different_interval():
+    index = KnowledgeIndex(pages(["Process requests immediately.", "Process requests within 48 hours."]))
+    assert not index.search("Process requests within two weeks", 3)
+    assert not index.search("Process requests within 48 minutes", 3)
+    assert [c.metadata["page_number"] for c, _ in index.search("Process requests within 48 hours", 3)] == [2]

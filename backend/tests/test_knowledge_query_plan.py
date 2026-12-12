@@ -202,6 +202,8 @@ async def test_reject_ambiguous_or_unsafe_replies_then_retry(raw):
     ("velocity -12 mV", "velocity +12 mV"), ("wavelength 5 nm", "wave 5 m"),
     ("x⁻¹", "x¹"), ("return x > 0", "return x < 0"), ("solve x+y", "evaluate x-y"),
     ("y=2", "z=2"), ("not zero", "zero"), ("offset +2", "offset -2"),
+    ("x + y - z", "x + y + z"), ("x - 1", "x + 1"),
+    ("wait two hours", "wait two minutes"), ("retain for 30 days", "retain for 30 weeks"),
 ])
 async def test_fences_do_not_relax_constraints(original, changed):
     provider = Provider(raw="```\n" + json.dumps({"queries": [changed]}) + "\n```")
