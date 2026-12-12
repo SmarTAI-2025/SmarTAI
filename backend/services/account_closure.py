@@ -134,8 +134,8 @@ def process_one_closure(*, raise_errors: bool = False, frontier_only: bool = Fal
                     session.execute(delete(AdminUsageEventRecord).where(AdminUsageEventRecord.user_id == user_id))
                 else:
                     session.execute(update(AdminUsageEventRecord).where(AdminUsageEventRecord.user_id == user_id).values(user_id="closed_" + uuid.uuid4().hex, dimensions=None))
-                from backend.services.shared_keys import detach_unsettled_key_holds
-                detach_unsettled_key_holds(session, user.id)
+                from backend.services.shared_keys import DEMO_POOL_ID, POOL_ID, detach_unsettled_key_holds
+                detach_unsettled_key_holds(session, user.id, scope=DEMO_POOL_ID if is_frontier_user(user) else POOL_ID)
                 session.delete(user)
                 session.flush()
             if closure.mode == "frontier_demo":

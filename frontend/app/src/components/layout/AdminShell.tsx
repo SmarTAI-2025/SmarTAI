@@ -14,6 +14,7 @@ const links = [
   { to: "/admin", label: "概览", icon: BarChart3, end: true },
   { to: "/admin/users", label: "用户管理", icon: Users },
   { to: "/admin/platform-pool", label: "共享 API 密钥", icon: KeyRound },
+  { to: "/admin/demo-pool", label: "Demo API 密钥", icon: KeyRound },
   { to: "/admin/business-config", label: "业务配置", icon: SlidersHorizontal },
   { to: "/admin/monitoring", label: "运行监控", icon: Activity },
   { to: "/admin/analytics", label: "运营统计", icon: TrendingUp },

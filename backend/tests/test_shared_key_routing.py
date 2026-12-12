@@ -12,8 +12,8 @@ from backend.tests.test_provider_response_deadlines import scheduler
 from backend.tests.test_shared_weekly_budget import current_route, usage
 
 
-@pytest.mark.parametrize("rejected", [True, False])
-def test_closure_drops_personal_ledger_and_reconciles_key_once(current_route, client, monkeypatch, tmp_path, rejected):
+@pytest.mark.parametrize("rejected, reset", [(True, False), (False, False), (False, True)])
+def test_closure_drops_personal_ledger_and_reconciles_key_once(current_route, client, monkeypatch, tmp_path, rejected, reset):
     from backend.api.admin_accounts import router
     from backend.db.models import UserRecord
     from backend.db.shared_key_models import ClosedAccountKeyHold
@@ -40,10 +40,17 @@ def test_closure_drops_personal_ledger_and_reconciles_key_once(current_route, cl
         finish("teacher", charge)  # An ambiguous outcome keeps the full anonymous hold.
     with session_scope() as session:
         assert session.get(SharedKey, route.id).held_nano_usd == held > 0
+    if reset:
+        from backend.api.admin_shared_keys import router as keys_router
+        from backend.tests.test_admin_shared_keys import change
+        client.app.include_router(keys_router)
+        assert change(client, {"action": "reset_billing", "id": route.id}, route.version).status_code == 200
+        with session_scope() as session:
+            assert session.scalars(select(ClosedAccountKeyHold)).first() is None
     for _ in range(2):
         with pytest.raises(ModelQuotaError, match="model_quota_owner_unavailable"):
             finish("teacher", charge, usage=None if rejected else usage(), rejected=rejected)
     with session_scope() as session:
         assert session.scalars(select(ClosedAccountKeyHold)).first() is None
         key = session.get(SharedKey, route.id)
-        assert (key.held_nano_usd, key.spent_nano_usd) == (0, 0 if rejected else 139500)
+        assert (key.held_nano_usd, key.spent_nano_usd) == (0, 0 if rejected or reset else 139500)

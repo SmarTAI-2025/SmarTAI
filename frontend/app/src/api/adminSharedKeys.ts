@@ -59,6 +59,11 @@ export interface KeyPool {
   connections?: Connection[];
   providers?: PlatformProvider[];
   published_models?: PublishedModel[];
+  demo_model?: string;
+  demo_managed?: boolean;
+  demo_environment_key_configured?: boolean;
+  copy_source_version?: number;
+  copy_sources?: { id: string; public_name: string; model: string; key_label: string; connection_label: string }[];
 }
 export type KeyCommand =
   | { action: "create_connection"; label: string; provider_type: string; base_url: string | null; wire_protocol: WireProtocol }
@@ -68,21 +73,23 @@ export type KeyCommand =
   | { action: "set_offer"; id: string; model_id: string; enabled: boolean }
   | { action: "unpublish"; id: string; key_id: string }
   | { action: "add"; connection_id: string; label: string; secret: string; limit_cents: number | null }
-  | { action: "edit"; id: string; label: string; secret?: string; limit_cents: number | null }
+  | { action: "edit"; id: string; label: string; secret?: string; connection_id?: string; limit_cents: number | null }
   | { action: "set_enabled"; id: string; enabled: boolean }
+  | { action: "reset_billing"; id: string }
   | { action: "remove"; id: string }
   | { action: "mode"; mode: KeyMode }
   | { action: "reorder_model"; public_name: string; key_ids: string[] | null }
-  | { action: "reorder"; ids: string[] };
+  | { action: "reorder"; ids: string[] }
+  | { action: "copy_model"; offer_id: string; source_version: number };
 
-export async function loadSharedKeys(signal?: AbortSignal) {
-  return (await apiClient.get<KeyPool>("/admin/platform-pool", { signal })).data;
+export async function loadSharedKeys(signal?: AbortSignal, demo = false) {
+  return (await apiClient.get<KeyPool>("/admin/platform-pool", { signal, params: demo ? { scope: "demo" } : undefined })).data;
 }
 
-export async function changeSharedKeys(command: KeyCommand, version: number) {
+export async function changeSharedKeys(command: KeyCommand, version: number, demo = false) {
   const response = await apiClient.post<{ version: number; catalog_status?: string }>(
     "/admin/platform-pool", { expected_version: version, command },
-    { headers: { "Idempotency-Key": crypto.randomUUID() } },
+    { headers: { "Idempotency-Key": crypto.randomUUID() }, params: demo ? { scope: "demo" } : undefined },
   );
   return response.data;
 }

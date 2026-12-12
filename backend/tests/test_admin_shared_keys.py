@@ -75,3 +75,55 @@ def test_private_validation_and_public_route_boundary(tmp_path, monkeypatch):
     for path in ("/api/admin/shared-keys", "/admin/shared-keys"):
         assert private.get(path, headers={"Authorization": "Bearer " + token}).status_code == 404
         assert private.post(path, json={"command": {"action": "add"}}).status_code in {404, 405}
+
+
+def test_key_reset_preserves_user_ledger_and_only_counts_new_requests(keys, monkeypatch):
+    from backend.db.model_quota_models import SharedModelChargeRecord as Charge
+    from backend.services.shared_keys import RouteChanged, select_route
+    from backend.services.shared_weekly_budget import check_owner_dispatch, finish, reserve
+    from backend.tests.shared_pool_fixtures import seed_model
+    from backend.tests.test_shared_weekly_budget import usage
+
+    config, route = seed_model(monkeypatch, limit=100)
+    def balances():
+        with session_scope() as session:
+            row = session.get(SharedKey, route.id)
+            return row.spent_nano_usd, row.held_nano_usd, row.limit_cents
+
+    settled, pending, unknown = [reserve("teacher", "fixture", 1000, key_route=route)[0] for _ in range(3)]
+    finish("teacher", settled, usage=usage())
+    finish("teacher", unknown)
+    spent, held, _ = balances()
+    assert spent == 139500 and held > 0
+    version = route.version
+    for limit in (0, None, 200):
+        edit = {"action": "edit", "id": route.id, "label": "fixture", "limit_cents": limit}
+        result = change(keys, edit, version)
+        assert result.status_code == 200
+        version = result.json()["version"]
+        assert balances() == (spent, held, limit)
+
+    reset = {"action": "reset_billing", "id": route.id}
+    assert change(keys, reset, version, identity="teacher").status_code == 403
+    assert change(keys, reset, version - 1).status_code == 409
+    assert balances() == (spent, held, 200)
+    result = change(keys, reset, version, key="reset-once")
+    assert result.status_code == 200
+    assert balances() == (0, 0, 200)
+    row = keys.get(PATH, headers=headers()).json()["keys"][0]
+    assert row["spent_usd"] == row["held_usd"] == 0
+    with pytest.raises(RouteChanged):
+        check_owner_dispatch("teacher", pending)
+    fresh, _ = reserve("teacher", "fixture", 1000, key_route=select_route(config=config))
+    assert balances() == (0, held // 2, 200)
+    finish("teacher", pending, rejected=True)
+    finish("teacher", unknown, usage=usage())
+    assert balances() == (0, held // 2, 200)
+    finish("teacher", fresh, usage=usage())
+    assert change(keys, reset, version, key="reset-once").json() == result.json()
+    assert balances() == (spent, 0, 200)
+    with session_scope() as session:
+        assert session.get(Charge, pending).state == "released"
+        assert all(session.get(Charge, cid).cost_nano_usd == spent for cid in (settled, unknown, fresh))
+        log = session.scalars(select(AdminAuditLogRecord).where(AdminAuditLogRecord.action == "platform_key_reset_billing")).one()
+        assert log.before_state["held_nano_usd"] == held and log.after_state["held_nano_usd"] == 0
