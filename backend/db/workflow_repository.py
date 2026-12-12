@@ -1388,6 +1388,24 @@ def create_operation(
             return existing_result(session, existing)
 
 
+def operation_claim_active(
+    operation_id: str, *, owner_id: str, attempt: int, lease_token: str,
+) -> bool:
+    """Check cancellation without materializing source, progress or checkpoint JSON."""
+    op = WorkflowOperationRecord
+    with session_scope() as session:
+        row = session.execute(select(op.lease_token, op.lease_expires_at, op.error_code).where(
+            op.id == operation_id, op.owner_id == owner_id,
+            op.attempt == attempt, op.status == "running",
+        )).one_or_none()
+    # A slow database read can itself span the expiry boundary.
+    return (
+        row is not None and lease_token is not None and row.lease_token == lease_token
+        and (row.lease_expires_at or 0) > time.time()
+        and row.error_code not in {"operation_cancelled", "superseded"}
+    )
+
+
 def get_operation(operation_id: str, *, owner_id: str) -> WorkflowOperationRecord:
     with session_scope() as session:
         row = session.scalar(

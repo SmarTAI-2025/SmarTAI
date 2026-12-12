@@ -141,8 +141,9 @@ class ExecutionControl:
                     break
 
     def stop(self) -> None:
-        self.stopped = True
-        self.task.cancel()
+        if not self.stopped:
+            self.stopped = True
+            self.task.cancel()
 
     async def check(self, provider) -> None:
         await self.finish_wait(provider)
@@ -263,6 +264,23 @@ def current_execution() -> ExecutionControl | None:
 def owns_current_execution(job_id: str) -> bool:
     control = _current.get()
     return control is None or control.job_id != job_id or _running.get(job_id) is control
+
+
+def local_claim_id(job_id: str) -> str | None:
+    control = _running.get(job_id)
+    return control.lease_id if control is not None else None
+
+
+def cancel_replaced_local(job_id: str, previous: str | None) -> None:
+    """After a successful claim, wake only the local owner seen before the DB await."""
+    control = _running.get(job_id)
+    if previous is None or control is None or control.lease_id != previous:
+        return
+    loop = control.task.get_loop()
+    if loop is asyncio.get_running_loop():
+        control.stop()
+    elif not loop.is_closed():
+        loop.call_soon_threadsafe(control.stop)
 
 
 def cancel_local(job_id: str) -> None:

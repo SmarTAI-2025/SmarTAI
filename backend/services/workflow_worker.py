@@ -499,10 +499,13 @@ class WorkflowWorker:
             return await self._dispatch_rows(rows, large, reservation)
 
     async def _dispatch_rows(self, rows, large=None, reservation=None) -> int:
+        from backend.services.execution_control import cancel_replaced_local, local_claim_id
+
         dispatched = 0
         for row in rows:
             if self._stopping:
                 break
+            previous = local_claim_id(row.id)
             try:
                 claimed = await run_in_threadpool(workflow_repository.claim_operation,
                     row.id,
@@ -513,6 +516,7 @@ class WorkflowWorker:
             except (LeaseLost, NotFound):
                 # Another worker won the row, or it was removed, since listing.
                 continue
+            cancel_replaced_local(row.id, previous)
             if self._stopping:
                 break  # Shutdown leaves an acquired lease to expire, as on cancellation.
             held = reservation.pop_all() if row is large else None
@@ -585,18 +589,9 @@ class WorkflowWorker:
                 from backend.services.execution_control import run_controlled
 
                 def is_cancelled():
-                    try:
-                        row = workflow_repository.get_operation(operation.id, owner_id=operation.owner_id)
-                    except NotFound:
-                        return True
-                    # Reclaiming an expired lease does not change the attempt.
-                    # Reuse the existing cancellation read before model admission.
-                    return (
-                        row.error_code in {"operation_cancelled", "superseded"}
-                        or row.attempt != operation.attempt
-                        or row.status != "running"
-                        or row.lease_token != operation.lease_token
-                        or (row.lease_expires_at or 0) <= time.time()
+                    return not workflow_repository.operation_claim_active(
+                        operation.id, owner_id=operation.owner_id,
+                        attempt=operation.attempt, lease_token=operation.lease_token,
                     )
 
                 from backend.progress.recognition_activity import observe_recognition
