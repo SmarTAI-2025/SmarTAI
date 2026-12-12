@@ -112,8 +112,9 @@ fi
     assert calls[-1] == last_command
 
 
-@pytest.mark.parametrize("result", ["healthy", "restart_failure", "wrong_live_image", "migration"])
-def test_activate_and_recover_backend_and_image(tmp_path, result):
+@pytest.mark.parametrize("admin", ["active", "inactive"])
+@pytest.mark.parametrize("result", ["healthy", "restart_failure", "wrong_live_image", "migration", "admin_not_ready"])
+def test_activate_and_recover_backend_and_image(tmp_path, result, admin):
     previous = tmp_path / "previous"
     candidate = tmp_path / "candidate"
     current = tmp_path / "current"
@@ -142,7 +143,22 @@ if [[ "$result" == migration ]]; then
 fi
 log() { printf '%s\n' "$*"; }
 sleep() { :; }
-curl() { :; }
+curl() {
+    local url="${!#}"
+    echo "$url" >> "$BASE/probes"
+    if [[ "$url" == *:8001/* && "$result" == admin_not_ready && $(readlink "$CURRENT") == "$RELEASE" ]]; then
+        return 1
+    fi
+}
+systemctl() {
+    case "$4" in
+        LoadState) echo loaded ;;
+        ActiveState) echo "$admin" ;;
+        *) return 1 ;;
+    esac
+}
+admin="$6"
+capture_release_services
 if [[ "$OSTYPE" == darwin* ]]; then
     mv() {
         [[ "$1" == -Tf && "$2" == -- ]]
@@ -150,7 +166,7 @@ if [[ "$OSTYPE" == darwin* ]]; then
     }
 fi
 systemctl() {
-    [[ "$2" == smartai && "$3" == smartai-admin ]] || return 1
+    echo "$*" >> "$BASE/actions"
     local target
     target="$(readlink "$CURRENT")"
     if [[ "$target" == "$RELEASE" ]]; then
@@ -165,9 +181,9 @@ live_runner_image() {
     grep -Fxq "SMARTAI_PROGRAM_RUNNER_IMAGE=$1" "$CURRENT/.runner.env"
 }
 if activate_release; then
-    [[ "$result" == healthy ]]
+    [[ "$result" == healthy || ( "$result" == admin_not_ready && "$admin" == inactive ) ]]
 elif recover_release; then
-    [[ "$result" == restart_failure || "$result" == wrong_live_image ]]
+    [[ "$result" == restart_failure || "$result" == wrong_live_image || "$result" == admin_not_ready ]]
 else
     [[ "$result" == migration ]]
 fi
@@ -177,11 +193,20 @@ fi
         NEW_IMAGE,
         result,
         sys.executable,
+        admin,
     )
-    active = candidate if result in {"healthy", "migration"} else previous
+    rollback = result in {"restart_failure", "wrong_live_image"} or (result == "admin_not_ready" and admin == "active")
+    active = previous if rollback else candidate
+    services = "smartai smartai-admin" if admin == "active" else "smartai"
+    verb = "start" if result == "migration" else "restart"
+    assert (tmp_path / "actions").read_text().splitlines() == [f"{verb} {services}"] * (2 if rollback else 1)
+    if result != "migration":
+        probes = (tmp_path / "probes").read_text()
+        assert ":8000/ready" in probes
+        assert (":8001/ready" in probes) == (admin == "active")
     assert current.resolve() == active
     starts = tmp_path / "starts"
-    if result in {"restart_failure", "wrong_live_image"}:
+    if rollback:
         assert starts.read_text().splitlines()[-1] == str(previous)
     elif result == "migration":
         assert not starts.exists()
@@ -189,9 +214,10 @@ fi
         assert starts.read_text().splitlines() == [str(candidate)]
 
 
+@pytest.mark.parametrize("admin", ["active", "inactive"])
 @pytest.mark.parametrize("outcome", ["stop_failure", "backup_failure", "backup_signal", "migration_failure",
                                      "migration_signal", "success"])
-def test_migration_recovery_only_restarts_the_previous_services_before_alembic(tmp_path, outcome):
+def test_migration_recovery_only_restarts_the_previous_services_before_alembic(tmp_path, outcome, admin):
     previous = tmp_path / "previous"
     candidate = tmp_path / "candidate"
     for release in (previous, candidate):
@@ -202,6 +228,15 @@ def test_migration_recovery_only_restarts_the_previous_services_before_alembic(t
         r"""
 BASE="$1"
 outcome="$2"
+admin="$3"
+systemctl() {
+    case "$4" in
+        LoadState) echo loaded ;;
+        ActiveState) echo "$admin" ;;
+        *) return 1 ;;
+    esac
+}
+capture_release_services
 CURRENT="$BASE/current"
 RELEASE="$BASE/candidate"
 OLD_RUNNER_IMAGE=old-image
@@ -236,7 +271,7 @@ trap 'exit 143' TERM
 migrate_database
 DEPLOY_OK=1
 """,
-        str(tmp_path), outcome, check=False,
+        str(tmp_path), outcome, admin, check=False,
     )
     expected_status = 143 if outcome.endswith("_signal") else 0 if outcome == "success" else 1
     assert result.returncode == expected_status, result.stderr
@@ -247,8 +282,80 @@ DEPLOY_OK=1
     assert candidate.exists() == reached_migration
     assert (tmp_path / "current").resolve() == previous
     actions = (tmp_path / "service-actions").read_text().splitlines()
-    assert actions == ["stop smartai smartai-admin"] + ([] if reached_migration else ["start smartai smartai-admin"])
+    services = "smartai smartai-admin" if admin == "active" else "smartai"
+    assert actions == [f"stop {services}"] + ([] if reached_migration else [f"start {services}"])
     if reached_migration:
         assert ("require manual review" in result.stdout) == (outcome != "success")
     else:
         assert (tmp_path / "verified-images").read_text().strip() == "old-image"
+
+
+@pytest.mark.parametrize("state,failed_port,ok", [
+    ("inactive", 8001, True),
+    ("inactive", 8000, False),
+    ("active", 0, True),
+    ("active", 8001, False),
+    ("active", 8000, False),
+    ("failed", 0, False),
+    ("activating", 0, False),
+    ("deactivating", 0, False),
+    ("missing", 0, False),
+    ("unknown", 0, False),
+])
+def test_self_check_only_allows_a_clean_admin_stop(tmp_path, state, failed_port, ok):
+    result = run_deploy_functions(
+        r"""
+BASE="$1"
+admin="$2"
+failed_port="$3"
+SOURCE_SSH_DIR="$BASE"
+NODE_BIN="$BASE"
+CONDA="$BASE/node"
+RELEASES="$BASE"
+BACKUPS="$BASE"
+VENVS="$BASE/venvs"
+ENV_FILE="$BASE/public.env"
+ADMIN_ENV_FILE="$BASE/admin.env"
+CURRENT="$BASE/release"
+mkdir -p "$CURRENT" "$VENVS/cache/bin"
+ln -s "$VENVS/cache" "$CURRENT/.venv"
+touch "$ENV_FILE" "$ADMIN_ENV_FILE" "$CURRENT/.deploy-success" "$VENVS/cache/.smartai-env-ready"
+for name in id_ed25519 known_hosts node npm venvs/cache/bin/python; do
+    echo fake > "$BASE/$name"
+    chmod +x "$BASE/$name"
+done
+require_command() { :; }
+runuser() { :; }
+log() { echo "$*"; }
+systemctl() {
+    case "$*" in
+        'is-active --quiet smartai') ;;
+        'show smartai -p EnvironmentFiles --value') echo "$CURRENT/$RUNNER_ENV (ignore_errors=yes)" ;;
+        'show smartai-admin -p LoadState --value')
+            if [[ "$admin" == missing ]]; then echo not-found; else echo loaded; fi ;;
+        'show smartai-admin -p ActiveState --value')
+            [[ "$admin" != unknown ]] || return 1
+            echo "$admin" ;;
+        *) return 1 ;;
+    esac
+}
+curl() {
+    echo "${!#}" >> "$BASE/probes"
+    [[ "${!#}" != *":$failed_port/"* ]]
+}
+self_check
+OLD_RELEASE="$CURRENT"
+RELEASE="$CURRENT"
+if current_release_ready; then exit 22; fi
+mkdir -p "$RELEASE/frontend/app/dist-admin"
+echo html > "$RELEASE/frontend/app/dist-admin/admin.html"
+current_release_ready || exit 23
+""",
+        str(tmp_path), state, str(failed_port), check=False,
+    )
+    assert (result.returncode == 0) == ok, result.stdout + result.stderr
+    assert ("SELF-CHECK PASS" in result.stdout) == ok
+    if state == "inactive":
+        assert (tmp_path / "probes").read_text().splitlines() == ["http://127.0.0.1:8000/ready"] * (2 if ok else 1)
+    if state == "active" and ok:
+        assert (tmp_path / "probes").read_text().count(":8001/ready") == 2
