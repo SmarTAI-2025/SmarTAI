@@ -9,6 +9,7 @@ from backend.llm.image_capability import can_attempt_images, image_quality_failu
 from dataclasses import dataclass
 import asyncio
 import hashlib
+import logging
 import re
 import weakref
 from contextlib import asynccontextmanager
@@ -43,9 +44,16 @@ _VISUAL_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/webp", "im
 
 
 async def expire_recognition_cache():
+    from backend.knowledge.index import INDEX_CACHE
     while True:
         await asyncio.sleep(30)
         _CACHE.expire()
+        # Reuse the existing lifespan task. Large indexes can take time to
+        # destruct and builders also take this lock in a worker thread.
+        try:
+            await asyncio.to_thread(INDEX_CACHE.expire)
+        except Exception:
+            logging.getLogger(__name__).warning("Knowledge cache expiry failed")
 
 
 def recognition_capacity():

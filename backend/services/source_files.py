@@ -265,7 +265,10 @@ def _unavailable_descriptor(
 def _open_for_inspection(
     *, storage: StorageBackend, stored: file_repository.StoredFile, task_id: str
 ) -> tuple[bytes, int]:
+    from backend.storage.object import S3Storage
     try:
+        if isinstance(storage, S3Storage):
+            return storage.inspect_prefix(stored.storage_key, _SNIFF_BYTES, expect_empty=stored.size_bytes == 0)
         with closing(storage.open(stored.storage_key)) as stream:
             prefix = stream.read(_SNIFF_BYTES)
             if not isinstance(prefix, bytes):
@@ -274,10 +277,14 @@ def _open_for_inspection(
                 stream.seek(0, 2)
                 size = int(stream.tell())
             except (AttributeError, OSError):
-                remainder = stream.read()
-                if not isinstance(remainder, bytes):
-                    raise StorageUnavailable("storage_unavailable")
-                size = len(prefix) + len(remainder)
+                size = len(prefix)
+                while True:
+                    chunk = stream.read(64 * 1024)
+                    if not isinstance(chunk, bytes):
+                        raise StorageUnavailable("storage_unavailable")
+                    if not chunk:
+                        break
+                    size += len(chunk)
             return prefix, size
     except StorageObjectNotFound:
         raise
@@ -738,9 +745,19 @@ def _read_current_content(
     if current.size_bytes > 64 * 1024 * 1024:
         raise SourcePreviewUnsupportedType("Source exceeds the supported preview byte limit.")
     _raise_if_source_not_available(current)
+    from backend.storage.object import S3Storage
     try:
-        with closing(storage.open(stored.storage_key)) as stream:
-            content = stream.read(64 * 1024 * 1024 + 1)
+        # Bound the read in the adapter and verify the representation size.
+        # A replaced object may begin with the entire old file.
+        if isinstance(storage, S3Storage):
+            content, actual_size = storage.inspect_prefix(
+                stored.storage_key, max(1, current.size_bytes), expect_empty=current.size_bytes == 0
+            )
+            if actual_size != current.size_bytes:
+                raise StorageUnavailable("storage_unavailable")
+        else:
+            with closing(storage.open(stored.storage_key)) as stream:
+                content = stream.read(64 * 1024 * 1024 + 1)
     except StorageObjectNotFound:
         refreshed = file_repository.get_file(
             file_id=current.id, owner_id=current.owner_id

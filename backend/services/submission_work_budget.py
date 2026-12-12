@@ -16,6 +16,7 @@ class SubmissionWorkBudget:
     def __init__(self, job_id, *, code=CODE, operation_type=None):
         self.job_id = job_id
         self.operation_type = operation_type
+        self.page_window = None
         self.code = code
         self.active = 0
         self.waiters = set()
@@ -123,7 +124,9 @@ def submission_work_budget(function):
     @wraps(function)
     async def run(*args, **kwargs):
         if current_budget() is not None:
-            return await function(*args, **kwargs)
+            work = function(*args, **kwargs)
+            del args, kwargs
+            return await work
         operation = kwargs.get("leased_operation")
         from backend.services.workflow_deadlines import processing_budget, CHECKPOINT_KEY as WALL_KEY
         checkpoint = operation.checkpoint_data if operation is not None else {}
@@ -131,5 +134,9 @@ def submission_work_budget(function):
             started_at=(checkpoint.get(WALL_KEY) or {}).get("started_at"),
             deadline_at=(checkpoint.get(WALL_KEY) or {}).get("deadline_at"),
             active_seconds=(checkpoint.get(WALL_KEY) or {}).get("active_seconds"), raise_on_blocked=False):
-            return await function(*args, **kwargs)
+            work = function(*args, **kwargs)
+            # A decorator's kwargs otherwise pin the entire original archive
+            # past unpacking, including all model waits and result writes.
+            del args, kwargs
+            return await work
     return run

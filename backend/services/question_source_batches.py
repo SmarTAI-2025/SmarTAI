@@ -1,6 +1,9 @@
 """Read a complete question PDF with bounded, independently durable page batches."""
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
+from types import SimpleNamespace
+from backend.services.submission_page_window import preparing_page
 from backend.services.submission_work_budget import create_work_task, gather_work
 from backend.domain.errors import RecognitionError
 from backend.llm.image_capability import image_quality_failure
@@ -42,6 +45,14 @@ def saved_page_evidence(page, *, output_targets=None, include_program_native=Fal
                 text="\n".join(span.final_text for span in page.spans if span.final_text),
                 **printed_formula_summary([page]),
                 **({"low_confidence_content": True} if any(getattr(span, "confidence", None) == "low" for span in page.spans) else {}))
+
+
+def _receipt(run):
+    # Keep only the accounting fields for final aggregation. The durable
+    # assembly may include full raw page and repair evidence.
+    return SimpleNamespace(operation_id=run.operation_id, status=run.status,
+                           artifact_ids=run.artifact_ids, current_usage=run.current_usage,
+                           operation_usage=run.operation_usage)
 
 
 def _usage(runs, attribute):
@@ -200,19 +211,28 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         async def read(page_request):
             if len(batch) == 1 and batch[0] in restored:
                 return restored[batch[0]]
-            return await read_with_truncation_recovery(service, page_request, content,
-                                     reserve_recovery=None if batch[0] in saved_rereads else repair_admission, engine=engine, prompt_version=PROMPT_VERSION,
-                                     authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
-                                     acknowledge_pending_retry=acknowledge_pending_retry,
-                                     **({"fresh_failed_retry": True} if fresh_failed_retry else {}),
-                                     **({"repair_admission": repair_admission} if repair_admission is not None else {}))
+            # This wait precedes rendering and the per-read timeout. Native
+            # batches, existing receipts and non-LLM routes keep their path.
+            limited = (request.purpose == "submissions" and repair_admission is not None
+                       and getattr(engine, "provider", None) is not None)
+            async with preparing_page() if limited else nullcontext():
+                return await read_with_truncation_recovery(
+                    service, page_request, content,
+                    reserve_recovery=None if batch[0] in saved_rereads else repair_admission,
+                    engine=engine, prompt_version=PROMPT_VERSION,
+                    authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
+                    acknowledge_pending_retry=acknowledge_pending_retry,
+                    **({"fresh_failed_retry": True} if fresh_failed_retry else {}),
+                    **({"repair_admission": repair_admission} if repair_admission is not None else {}),
+                )
         try:
             run = await read(scoped)
             if repair_admission is not None and _truncated_submission_page(run, scoped):
                 # Each confirmed failed page gets one reread, independently of
                 # semantic empty-response repairs on other pages. The second
                 # policy has a separate durable/cache identity and cannot recurse.
-                runs.append(run)
+                runs.append(_receipt(run))
+                del run
                 await progress.set_current_step("recognition_recheck", message=f"Retrying truncated submission page {batch[0]}")
                 run = await read(_longer_submission_read(scoped))
 
@@ -225,7 +245,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             return
         if run.status == "already_running":
             raise RecognitionError("recognition_already_running")
-        runs.append(run)
+        runs.append(_receipt(run))
         document = run.assembly.document if run.assembly else None
         if document is None:
             code = run.safe_error_code or "recognition_artifact_unavailable"
@@ -346,6 +366,8 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                 if not task.done():
                     task.cancel()
             await gather_work(*tasks, return_exceptions=True)
+        for page in window:
+            restored.pop(page, None)
     failed_pages.difference_update(pages)
     unprocessed_pages.difference_update(pages)
     unprocessed_pages.update(set(requested) - set(pages) - failed_pages)

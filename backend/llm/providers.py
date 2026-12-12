@@ -540,9 +540,15 @@ class BaseProvider(ABC):
                 timing = getattr(self, "_shared_request_timing", None)
                 if timing is not None:
                     timing.mark("capacity_wait_started")
-                async with local_slot(lease):
+                async with local_slot(lease) as permit:
                     if timing is not None:
                         timing.mark("capacity_acquired")
+                        # Observed gates, not exclusive attribution or a timer
+                        # per gate. Never include owners, route keys or content.
+                        if getattr(permit, "blockers", None):
+                            logger.info("shared_admission charge_id=%s gates=%s estimated_kib=%d",
+                                        timing.charge_id, ",".join(sorted(permit.blockers)),
+                                        permit.memory // 1024)
                     if control is not None:
                         await control.check(self)
                     # Time spent waiting for RPM/capacity is not provider

@@ -3938,9 +3938,9 @@ async def run_task_submission_parsing(
             async def report_saved_answers(result, *, source_complete=False):
                 student = result.student
                 if student is not None:
-                    progress_students[result.source_id] = student
-                    progress_answers.setdefault(result.source_id, {}).update({
-                        answer["q_id"]: answer for answer in student.get("stu_ans", [])})
+                    progress_students[result.source_id] = student.get("identity_status")
+                    progress_answers.setdefault(result.source_id, set()).update(
+                        answer["q_id"] for answer in student.get("stu_ans", []))
                 if source_complete:
                     completed_sources.add(result.source_id)
                     if student is not None:
@@ -3960,8 +3960,8 @@ async def run_task_submission_parsing(
                     await reporter.set_completed_units(len(completed_sources))
                 await reporter.update_stage_metrics(
                     submissions_recognized=len(progress_students),
-                    identities_matched=sum(value.get("identity_status") == "matched" for value in progress_students.values()),
-                    identities_needing_review=sum(value.get("identity_status") != "matched" for value in progress_students.values()),
+                    identities_matched=sum(value == "matched" for value in progress_students.values()),
+                    identities_needing_review=sum(value != "matched" for value in progress_students.values()),
                     answers_split=sum(len(value) for value in progress_answers.values()))
                 await reporter.set_current_step("recognizing_submissions", message="Recognized submission answers saved.")
 
@@ -4278,6 +4278,14 @@ async def run_task_submission_parsing(
                 # Count a source once after all of its units and repairs finish,
                 # including failed outcomes; a saved page alone is not a file.
                 await report_saved_answers(result, source_complete=True)
+                # All units for this source have joined, including repairs.
+                # Keep the result and durable receipts, not the page working set.
+                for scratch in (page_texts, incremental_tasks, source_crop_readings,
+                                source_output_lines, verified_program_pages, low_confidence_pages,
+                                boundary_invalidations, partials, source_question_ids):
+                    scratch.pop(source.source_id, None)
+                source_states.pop(source.stored_file_id, None)
+                recovered_ocr_text.pop(source.source_id, None)
                 return result
 
             source_tasks = {}
@@ -4292,7 +4300,7 @@ async def run_task_submission_parsing(
                     message="Saving answers as each submission becomes available.")
 
             try:
-                all_sources = await prepare_submission_sources(
+                preparation = prepare_submission_sources(
                     content=content, filename=filename, content_type=content_type,
                     owner_id=owner_id, task_id=task_id, job_id=job_id, job_attempt=job_attempt,
                     operation_lease_token=leased_operation.lease_token if leased_operation is not None else None,
@@ -4302,10 +4310,14 @@ async def run_task_submission_parsing(
                     prior_archive_members=prior_archive_members,
                     recovered_ocr_text_by_source=recovered_ocr_text, blocked_ocr_source_ids=blocked_source_ids,
                     vision_unavailable_code=None if route.is_baidu_ocr or vision is not None else "provider_vision_not_supported",
-                    reporter=reporter, on_source_ready=on_source_ready,
+                    reporter=reporter, on_source_ready=on_source_ready, retain_payloads=False,
                     source_concurrency=_major_question_generation_concurrency(provider) if provider else 4,
                     large_zip_pdfs=bool(frozen.get("large_zip_pdfs")),
                 )
+                # Allow preparation to release the container as soon as its
+                # members own their input, even while parsing is still busy.
+                del content
+                all_sources = await preparation
                 current_failure_phase = "recognition"
                 values = await gather_work(*source_tasks.values())
             finally:
@@ -4317,6 +4329,10 @@ async def run_task_submission_parsing(
                 await gather_work(*pending_tasks, return_exceptions=True)
             by_source = {**reused, **{result.source_id: result for result in values}}
             individual_results = [by_source[source.source_id] for source in all_sources]
+            del all_sources, by_source, values, pending_tasks
+            source_tasks.clear()
+            retry_results.clear()
+            reused.clear()
             results = finalize_identities(individual_results)
             await reporter.set_current_step("consolidating_submission_results", message="Saving submission results.")
             if leased_operation is not None:
@@ -4336,6 +4352,7 @@ async def run_task_submission_parsing(
                         fence_operation_id=leased_operation.operation_id,
                         fence_operation_attempt=leased_operation.attempt,
                         fence_lease_token=leased_operation.lease_token)
+                del aggregate
                 await leased_operation.checkpoint(
                     stage="submissions_parsed",
                     checkpoint={**leased_operation.checkpoint_data,
@@ -4347,6 +4364,7 @@ async def run_task_submission_parsing(
                     ])),
                 )
 
+            del individual_results
         # Reconcile both a fresh run and an aggregate restored after a worker
         # restart. Use final normalized identities, not pre-merge candidates.
         recognized = [result for result in results if result.student is not None]
@@ -4549,7 +4567,7 @@ async def run_durable_submission_recognition(operation) -> None:
                 raise ValidationError("The saved upload exceeds the supported limit.", code="submission_source_too_large")
             if len(content) != input_file.size_bytes or hashlib.sha256(content).hexdigest() != input_file.sha256:
                 raise InvalidTransition("The saved upload changed.", code="submission_retry_source_unavailable")
-        await run_task_submission_parsing(
+        parsing = run_task_submission_parsing(
             task_id=operation.assignment_id,
             owner_id=operation.owner_id,
             job_id=operation.operation_id,
@@ -4576,6 +4594,8 @@ async def run_durable_submission_recognition(operation) -> None:
             ),
             leased_operation=operation,
         )
+        del content
+        await parsing
     except Exception as exc:
         if isinstance(exc, LeaseLost):
             raise

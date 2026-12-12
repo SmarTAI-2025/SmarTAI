@@ -291,14 +291,22 @@ class KnowledgeIndexCache:
         self._items, self._pending = OrderedDict(), {}
         self.bytes = self.builds = self.hits = 0
 
+    def _expire_locked(self):
+        now = time.monotonic()
+        for old in list(self._items):
+            if now - self._items[old][0] >= self.ttl:
+                self.bytes -= self._items.pop(old)[1].size_bytes
+
+    def expire(self):
+        """Drop only expired cache references, never an in-flight build."""
+        with self._lock:
+            self._expire_locked()
+
     def get(self, owner_id, refs):
         key = (owner_id, tuple(sorted((r["document_id"], r["content_version"], r["chunk_count"], r["source_sha256"],
                                      r.get("index_version", INDEX_VERSION)) for r in refs)))
         with self._lock:
-            now = time.monotonic()
-            for old in list(self._items):
-                if now - self._items[old][0] >= self.ttl:
-                    self.bytes -= self._items.pop(old)[1].size_bytes
+            self._expire_locked()
             if key in self._items:
                 self.hits += 1
                 self._items.move_to_end(key)
