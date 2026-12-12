@@ -1054,6 +1054,8 @@ async def test_extract_endpoint_queues_durable_work_and_returns_started():
 
 @pytest.mark.asyncio
 async def test_submission_upload_is_bounded_before_any_operation_is_created(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
     background = _BackgroundTasks()
     upload = UploadFile(
         file=io.BytesIO(b"four"),
@@ -1061,6 +1063,10 @@ async def test_submission_upload_is_bounded_before_any_operation_is_created(monk
         headers=Headers({"content-type": "application/zip"}),
     )
     monkeypatch.setattr(tasks, "SUBMISSION_UPLOAD_MAX_BYTES", 3)
+    read = AsyncMock(wraps=upload.read)
+    monkeypatch.setattr(upload, "read", read)
+    queue = Mock(side_effect=AssertionError("Oversized uploads must not be queued"))
+    monkeypatch.setattr(tasks.task_facade, "queue_task_submission_parsing", queue)
 
     with pytest.raises(HTTPException) as exc:
         await tasks.parse_submissions_endpoint(
@@ -1076,7 +1082,9 @@ async def test_submission_upload_is_bounded_before_any_operation_is_created(monk
         )
 
     assert exc.value.status_code == 413
-    assert exc.value.detail == {"code": "submission_source_too_large"}
+    assert exc.value.detail == {"code": "submission_source_too_large", "max_bytes": 3}
+    read.assert_awaited_once_with(4)
+    queue.assert_not_called()
     assert background.calls == []
 
 

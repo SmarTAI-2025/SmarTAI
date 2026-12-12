@@ -92,7 +92,7 @@ describe("course material deletion", () => {
     render(<UploadDialog courses={[]} groups={[]} onClose={vi.fn()} onUploaded={vi.fn()} />);
     const input = screen.getByLabelText(/选择一份资料文件/);
     const file = new File([content], name);
-    if (name === "large.pdf") Object.defineProperty(file, "size", { value: 64 * 1024 * 1024 + 1 });
+    if (name === "large.pdf") Object.defineProperty(file, "size", { value: 30 * 1024 * 1024 + 1 });
     fireEvent.change(input, { target: { files: [file] } });
     expect(screen.getByRole("alert")).toHaveTextContent(message);
     await user.click(screen.getByRole("button", { name: "上传资料" }));
@@ -122,6 +122,7 @@ describe("course material deletion", () => {
     const checkbox = screen.getByRole("checkbox", {name:"仅提取已有文字（不调用模型）"});
     await user.click(checkbox);
     const file = new File(["pixels"], "scan.TIFF", {type:"image/tiff"});
+    Object.defineProperty(file, "size", { value: 30 * 1024 ** 2 });
     await user.upload(screen.getByLabelText(/选择一份资料文件/), file);
     await user.click(screen.getByRole("button", {name:"上传资料"}));
     expect(screen.getByRole("alert")).toHaveTextContent("图片没有可直接提取的文字");
@@ -132,12 +133,12 @@ describe("course material deletion", () => {
     expect(mocks.upload).toHaveBeenCalledWith(expect.objectContaining({file, nativeOnly:false, recognitionRouteId:"vision-model"}));
   });
 
-  it("rejects an image above the decoder limit before calling the server", () => {
+  it("rejects an image above the library limit before calling the server", () => {
     render(<UploadDialog courses={[]} groups={[]} onClose={vi.fn()} onUploaded={vi.fn()} />);
     const file = new File(["pixels"], "large.PNG");
-    Object.defineProperty(file, "size", {value:10 * 1024 * 1024 + 1});
+    Object.defineProperty(file, "size", {value:30 * 1024 * 1024 + 1});
     fireEvent.change(screen.getByLabelText(/选择一份资料文件/), {target:{files:[file]}});
-    expect(screen.getByRole("alert")).toHaveTextContent("10 MiB");
+    expect(screen.getByRole("alert")).toHaveTextContent("30 MiB");
     expect(mocks.upload).not.toHaveBeenCalled();
   });
 

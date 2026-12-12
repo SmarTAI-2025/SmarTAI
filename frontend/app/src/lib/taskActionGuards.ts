@@ -1,6 +1,6 @@
 import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy, truncatedTeacherPageCopy } from "@/lib/submissionSourceOutcomes";
 import { isTaskAwaitingGrading } from "@/lib/taskFlow";
-import { pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
+import { imagePreparationLimitCopy, pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
 import { getAPIErrorCode, getAPIErrorDetail, normalizeAPIError } from "@/api/client";
 import type { Locale } from "@/i18n/messages";
 import {
@@ -958,6 +958,13 @@ export function classifyRecoverableError(
     };
   }
 
+  if (code === "image_response_too_large") {
+    return {
+      ...imagePreparationLimitCopy(locale),
+      actionLabel: tx(locale, "重新选择图片", "Choose another image"),
+      actionKind: "reupload", tone: "warning", technicalDetails,
+    };
+  }
   if (code === "pdf_render_limit_exceeded" || code === "pdf_structure_limit_exceeded") {
     const { title, description, nextStep } = pdfLocalLimitCopy[code](locale);
     return {
@@ -1137,6 +1144,19 @@ export function classifyRecoverableError(
     };
   }
 
+  if (code === "submission_retry_source_unavailable") {
+    return {
+      title: tx(locale, "作答原件无法读取", "Original submission unavailable"),
+      description: tx(locale, "无法从已保存的文件恢复作答。请重新选择原文件或班级 ZIP 上传。",
+        "The saved files cannot restore this submission. Upload the original file or class ZIP again."),
+      actionLabel: tx(locale, "重新上传", "Upload again"),
+      actionKind: "reupload",
+      retryUnavailable: true,
+      tone: "warning",
+      technicalDetails,
+    };
+  }
+
   if (code === "submission_source_persistence_failed") {
     return {
       title: tx(locale, "原文件保存未完成", "The original file was not saved"),
@@ -1283,7 +1303,9 @@ export function classifyRecoverableError(
     const copy = knowledgeStorageQuotaCopy(locale);
     return {
       title: copy.title,
-      description: copy.description,
+      description: returnTo?.endsWith("/upload/problems")
+        ? copy.description + tx(locale, " 若只用于本题，可取消勾选“同时保存到课程资料库”。", " To use this file for the question only, uncheck “Also save to course library”.")
+        : copy.description,
       actionLabel: tx(locale, "调整上传资料", "Review upload"),
       actionKind: "reupload",
       tone: "warning",
@@ -1817,7 +1839,7 @@ function fileErrorDescription(
     return tx(locale, "压缩包中没有可处理文件。请确认包含学生作答，且文件没有全部放在系统隐藏目录中。", "The archive contains no processable files. Include student responses and make sure they are not all in hidden system folders.");
   }
   if (code === "submission_archive_member_too_large") {
-    return tx(locale, "压缩包中有文件超过单文件上限。请缩小或拆分该文件后重新打包。", "An archive member exceeds the per-file limit. Reduce or split that file and rebuild the archive.");
+    return tx(locale, "压缩包中有文件超过单文件上限（20 MiB）。请缩小或拆分该文件后重新打包。", "An archive member exceeds the per-file limit of 20 MiB. Reduce or split that file and rebuild the archive.");
   }
   if (code === "submission_archive_member_unreadable") {
     return tx(locale, "压缩包中有文件无法读取，可能已损坏或加密。请检查该文件并重新打包为未加密的 ZIP；原压缩包已保留供核对。", "An archive member could not be read and may be damaged or encrypted. Check that file and rebuild an unencrypted ZIP. The original archive is preserved for review.");
@@ -1860,7 +1882,7 @@ function fileErrorDescription(
     return tx(locale, "名单没有学生记录。请在学号表头下添加学生，再重新上传。", "The roster has no student records. Add students below the student-ID header, then upload it again.");
   }
   if (code === "submission_roster_too_large") {
-    return tx(locale, "名单文件超过上传大小上限，请拆分或导出更小的名单后重新上传。", "The roster exceeds the upload size limit. Split it or export a smaller roster and upload it again.");
+    return tx(locale, "名单文件超过上传大小上限（5 MiB），请拆分或导出更小的名单后重新上传。", "The roster exceeds the upload size limit of 5 MiB. Split it or export a smaller roster and upload it again.");
   }
   if (code === "submission_roster_rows_invalid") {
     return tx(locale, "名单存在缺少学号或列数与表头不一致的记录。请补齐学号，检查分隔符，并用双引号包住包含分隔符的单元格后重新上传。", "A roster record has no student ID or a different column count from the header. Fill in missing IDs, check the delimiters, and double-quote cells containing delimiters, then upload it again.");

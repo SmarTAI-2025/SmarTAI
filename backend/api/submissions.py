@@ -18,8 +18,7 @@ from backend.domain.errors import DomainError
 from backend.llm.registry import ExpertRegistry, get_scoped_expert_registry
 from backend.models import User
 from backend.services import submissions as submission_service
-from backend.services.submission_uploads import MAX_UPLOAD_BYTES
-from backend.services.upload_contract import upload_limit
+from backend.services.submission_uploads import individual_upload_limit
 
 router = APIRouter(prefix="/submissions", tags=["submissions"])
 
@@ -125,7 +124,7 @@ async def submit_upload(current: User = Depends(require_student),
         raise HTTPException(
             503, detail="No LLM provider configured. Add an API key first."
         )
-    maximum = upload_limit("individual_submission_max_bytes", MAX_UPLOAD_BYTES)
+    maximum = individual_upload_limit(file.filename or "", current.id)
     content = await file.read(maximum + 1)
     if len(content) > maximum:
         raise HTTPException(413, detail={"code": "submission_source_too_large", "max_bytes": maximum})
@@ -159,7 +158,7 @@ async def teacher_upload(
         raise HTTPException(
             503, detail="No LLM provider configured. Add an API key first."
         )
-    maximum = upload_limit("individual_submission_max_bytes", MAX_UPLOAD_BYTES)
+    maximum = individual_upload_limit(file.filename or "", current.id)
     content = await file.read(maximum + 1)
     if len(content) > maximum:
         raise HTTPException(413, detail={"code": "submission_source_too_large", "max_bytes": maximum})

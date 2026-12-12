@@ -4,9 +4,8 @@ import type { PreparationSourceRole } from "@/types";
 export const DOCUMENT_SOURCE_EXTENSIONS = [".docx", ".pdf", ".txt", ".md", ".markdown"] as const;
 export const IMAGE_SOURCE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"] as const;
 export const KNOWLEDGE_SOURCE_EXTENSIONS = [...DOCUMENT_SOURCE_EXTENSIONS, ...IMAGE_SOURCE_EXTENSIONS];
-export const MAX_KNOWLEDGE_UPLOAD_BYTES = 64 * 1024 * 1024;
-export const MAX_KNOWLEDGE_IMAGE_BYTES = 10 * 1024 * 1024;
-export const MAX_SOURCE_UPLOAD_BYTES = 5 * 1024 * 1024;
+export const MAX_KNOWLEDGE_UPLOAD_BYTES = 30 * 1024 * 1024;
+export const MAX_SOURCE_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 export function sourceUploadExtensions(role: PreparationSourceRole): string[] {
   return [...DOCUMENT_SOURCE_EXTENSIONS, ...(role === "programming_tests" ? [".json", ".csv"] : []), ...IMAGE_SOURCE_EXTENSIONS];
@@ -47,12 +46,12 @@ export function sourceUploadValidationError(file: File, extensions: readonly str
     : `This file is not supported for the selected material type. Available formats: ${formats}. Export to a supported format; do not just rename the extension.`;
 }
 
-export function knowledgeUploadMaxBytes(filename: string): number {
-  return matchesUploadExtension(filename, IMAGE_SOURCE_EXTENSIONS) ? MAX_KNOWLEDGE_IMAGE_BYTES : MAX_KNOWLEDGE_UPLOAD_BYTES;
+export function knowledgeUploadMaxBytes(_filename: string): number {
+  return MAX_KNOWLEDGE_UPLOAD_BYTES;
 }
 
 export function knowledgeUploadFormatHint(locale: string): string {
   return locale === "zh-CN"
-    ? "DOCX / PDF / TXT / MD / MARKDOWN（64 MiB）；静态 JPG / JPEG / PNG / BMP / TIF / TIFF / WEBP（10 MiB）"
-    : "DOCX / PDF / TXT / MD / MARKDOWN (64 MiB); static JPG / JPEG / PNG / BMP / TIF / TIFF / WEBP (10 MiB)";
+    ? "DOCX / PDF / TXT / MD / MARKDOWN、静态 JPG / JPEG / PNG / BMP / TIF / TIFF / WEBP（每份最多 30 MiB）"
+    : "DOCX / PDF / TXT / MD / MARKDOWN, static JPG / JPEG / PNG / BMP / TIF / TIFF / WEBP (up to 30 MiB per file)";
 }

@@ -59,8 +59,8 @@ def offline_registry(monkeypatch):
     return registry, engines
 
 
-async def library_source(owner, media, registry, title):
-    filename, body, mime = ("lecture.pdf", pdf([TEXT]), "application/pdf") if media == "pdf" else ("lecture.png", pixels(), "image/png")
+async def library_source(owner, media, registry, title, *, image_factory=pixels):
+    filename, body, mime = ("lecture.pdf", pdf([TEXT]), "application/pdf") if media == "pdf" else ("lecture.png", image_factory(), "image/png")
     doc = await ingest_document(owner_id=owner, original_name=filename, content=body,
         content_type=mime, native_only=media == "pdf", registry=registry)
     material, _ = course_library_repository.create_material(owner_id=owner, document_id=doc.id,
@@ -120,7 +120,9 @@ async def test_renamed_library_source_survives_deferred_worker_rehydration(monke
     if media == "pdf":
         registry.provider.supports_vision = False
     owner, task = _seed_task()
-    material, filename, body, mime = await library_source(owner, media, registry, title)
+    from backend.tests.test_library_image_ingestion import large_original
+    material, filename, body, mime = await library_source(owner, media, registry, title,
+        image_factory=large_original if title == "Lecture 1" else pixels)
     # A previous release could persist the editable title as a source name
     # before failing. Matching bytes alone must not reuse that legacy clone.
     legacy = file_repository.save_file(storage=get_storage(), owner_id=owner, assignment_id=task,

@@ -52,11 +52,9 @@ SUBMISSION_RAW_SOURCE_KINDS = frozenset(
     RAW_SOURCE_KINDS - PROBLEM_RAW_SOURCE_KINDS
 )
 
-# Archive members are logical submission sources, but the preserved archive is
-# the sole user-supplied original. Successful members remain available as
-# zero-quota derived preview objects; failed members use small deterministic
-# pointers. Both still belong to the task lifecycle and are retired with a
-# replaced generation and after task completion.
+# Extracted files use artifact write intents. For a new teacher ZIP the
+# expanded charge transfers to verified originals at handoff. Legacy archives
+# retain their container charge. Pointers never represent independent originals.
 TASK_SOURCE_DERIVED_KINDS = frozenset({
     "submission_archive_member",
     "submission_archive_member_reference",

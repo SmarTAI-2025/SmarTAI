@@ -616,7 +616,7 @@ def _resolve_material_sources(
 
 
 def _resolve_submission_sources(
-    *, storage: StorageBackend, task_id: str, owner_id: str, workflow
+    *, storage: StorageBackend, task_id: str, owner_id: str, workflow, requested_id: str | None = None
 ) -> list[_ResolvedSource]:
     if not workflow.parse_job_id:
         return []
@@ -651,6 +651,8 @@ def _resolve_submission_sources(
         if (operation.operation_type == "submission_manual_review"
                 and (operation.checkpoint or {}).get("manual_student_container_source_id") == source.id):
             file_id = (operation.payload or {}).get("input_file_id") or file_id
+        if requested_id and requested_id != file_id:
+            continue
         stored = _owned_assignment_file(
             file_id=file_id, owner_id=owner_id, task_id=task_id
         )
@@ -693,7 +695,7 @@ def _resolve_current_sources(
         storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, file_id=file_id
     )
     submissions = _resolve_submission_sources(
-        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow
+        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, requested_id=file_id
     )
     for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
         submissions.append(_descriptor_for_stored(storage=storage, task_id=task_id,

@@ -597,16 +597,19 @@ async def test_interrupted_batch_restores_uncompacted_units_without_a_model(monk
     source_rows = inc._rows([row(i) for i in range(1, 35)])
     extract = AsyncMock(return_value=source_rows)
     monkeypatch.setattr(inc, "_extract_problems_call", extract)
-    generation_started = asyncio.Event()
+    # Cancel only when every admitted job is waiting on the mock provider.
+    # Cancelling the first one sooner can leave sibling heartbeat threads
+    # writing to SQLite while the next test replaces the database file.
+    batch_waiting = asyncio.Barrier(min(pipeline.concurrency, len(source_rows)) + 1)
 
     async def wait_for_response(*args, **kwargs):
-        generation_started.set()
+        await batch_waiting.wait()
         await asyncio.Future()
 
     monkeypatch.setattr(inc, "generate_missing_question_materials", wait_for_response)
     runner = asyncio.create_task(pipeline.run())
     try:
-        await asyncio.wait_for(generation_started.wait(), 10)
+        await asyncio.wait_for(batch_waiting.wait(), 10)
         saved = workflow_repository.get_operation(operation.operation_id, owner_id=owner)
         assert saved.checkpoint["incremental_view_from_units"] is True
         assert saved.checkpoint["questions_extracted_artifact_id"] is None

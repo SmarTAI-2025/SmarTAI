@@ -477,8 +477,8 @@ async def extract_problems_endpoint(
     # Keep legacy format compatibility while sharing the preparation byte limit.
     from backend.api.task_preparation import MAX_SOURCE_BYTES
 
-    from backend.services.upload_contract import upload_limit
-    max_bytes = upload_limit("question_source_max_bytes", MAX_SOURCE_BYTES)
+    from backend.services.upload_contract import question_source_limit
+    max_bytes = question_source_limit(current.id, MAX_SOURCE_BYTES)
     content = await file.read(max_bytes + 1)
     if not content:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail={"code": "source_empty"})
@@ -522,19 +522,21 @@ async def parse_submissions_endpoint(
     reuse_roster_from_job_id = reuse_roster_from_job_id if isinstance(reuse_roster_from_job_id, str) else None
     expected_workflow_revision = expected_workflow_revision if isinstance(expected_workflow_revision, int) else None
     acknowledge_possible_duplicate_call = acknowledge_possible_duplicate_call is True
-    restart_origin = None
+    restart_origin = saved_zip_job_id = retry_from = None
     from backend.services.workflow_inputs import load_submission_input, load_saved_roster, submission_inputs
     from contextlib import ExitStack
     from backend.services.class_zip_capacity import check_stored_read, large_zip_slot
     from backend.services.upload_contract import submission_upload_limit
     class_zip = getattr(current, "auth_scope", None) == "user" and not current.id.startswith("demo_")
-    maximum = submission_upload_limit(getattr(file, "filename", "") or "", class_zip, SUBMISSION_UPLOAD_MAX_BYTES)
+    from backend.tools.submission_limits import SUBMISSION_ROSTER_MAX_BYTES, demo_submission
+    maximum = submission_upload_limit(getattr(file, "filename", "") or "", class_zip,
+                                      SUBMISSION_UPLOAD_MAX_BYTES, owner_id=current.id)
     with ExitStack() as resources:
         # Bound a new upload before looking up or publishing any workflow state.
         if file is not None and stored_file_id is None:
             size = file.size or 0
             if size > maximum:
-                raise HTTPException(413, detail={"code": "submission_source_too_large"})
+                raise HTTPException(413, detail={"code": "submission_source_too_large", "max_bytes": maximum})
             if size > SUBMISSION_UPLOAD_MAX_BYTES:
                 try:
                     resources.enter_context(large_zip_slot(new_upload=True))
@@ -545,7 +547,7 @@ async def parse_submissions_endpoint(
             if len(body) > maximum:
                 raise HTTPException(
                     status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail={"code": "submission_source_too_large"},
+                    detail={"code": "submission_source_too_large", "max_bytes": maximum},
                 )
             filename, content_type = file.filename or "submissions", file.content_type
         try:
@@ -570,8 +572,21 @@ async def parse_submissions_endpoint(
                             and original.status in {"error", "done"}
                             and (original.payload or {}).get("input_file_id") == stored_file_id):
                         task_facade.require_submission_retryable_sources(operation=original, owner_id=current.id)
-                stored, body = load_submission_input(task_id=task_id, owner_id=current.id, stored_file_id=stored_file_id, class_zip=class_zip)
-                maximum = submission_upload_limit(stored.original_name, class_zip, SUBMISSION_UPLOAD_MAX_BYTES)
+                    if (original.assignment_id == task_id and original.status in {"error", "done"}
+                            and (original.payload or {}).get("class_zip")
+                            and original.payload.get("input_file_id") == stored_file_id):
+                        saved_zip_job_id = original.id
+                        if original.status == "error" and original.operation_type == "submission_recognition":
+                            retry_from = {"operation_id": original.id, "attempt": original.attempt}
+                if saved_zip_job_id:
+                    from backend.db import file_repository
+                    stored = file_repository.get_file(file_id=stored_file_id, owner_id=current.id)
+                    if not stored or stored.assignment_id != task_id:
+                        raise InvalidTransition(code="submission_retry_source_unavailable")
+                    body = None
+                else:
+                    stored, body = load_submission_input(task_id=task_id, owner_id=current.id, stored_file_id=stored_file_id, class_zip=class_zip)
+                maximum = submission_upload_limit(stored.original_name, class_zip, SUBMISSION_UPLOAD_MAX_BYTES, owner_id=current.id)
                 filename, content_type = stored.original_name, stored.content_type
             if workflow.last_failed_job_id == workflow.parse_job_id and workflow.parse_job_id:
                 failed = workflow_repository.get_operation(workflow.parse_job_id, owner_id=current.id)
@@ -585,24 +600,31 @@ async def parse_submissions_endpoint(
                     restart_origin = f"{failed.id}:{failed.attempt}"
         except DomainError as exc:
             return domain_error_response(exc)
-        if len(body) > maximum:
+        if body is not None and len(body) > maximum:
             raise HTTPException(
                 status.HTTP_413_CONTENT_TOO_LARGE,
                 detail={"code": "submission_source_too_large"},
             )
-        await validate_submission_upload(body, filename, content_type)
+        if body is not None:
+            await validate_submission_upload(body, filename, content_type)
         roster_entries: list[dict[str, str]] = []
         roster_name = None
         try:
             if roster_file is not None:
                 roster_name = roster_file.filename or "roster.csv"
-                roster_body = await roster_file.read(SUBMISSION_UPLOAD_MAX_BYTES + 1)
-                if len(roster_body) > SUBMISSION_UPLOAD_MAX_BYTES:
+                roster_limit = SUBMISSION_UPLOAD_MAX_BYTES if demo_submission(current.id) else SUBMISSION_ROSTER_MAX_BYTES
+                roster_body = await roster_file.read(roster_limit + 1)
+                if len(roster_body) > roster_limit:
                     raise ValidationError(code="submission_roster_too_large", status_code=413,
-                                          details={"max_bytes": SUBMISSION_UPLOAD_MAX_BYTES})
+                                          details={"max_bytes": roster_limit})
                 roster_entries = _parse_roster(roster_body, filename=roster_name)
             if roster_file is None and reuse_roster_from_job_id and identity_mode == "roster":
                 roster_entries, roster_name = load_saved_roster(task_id=task_id, owner_id=current.id, job_id=reuse_roster_from_job_id)
+            if retry_from and (original.payload.get("identity_mode") != identity_mode
+                    or (original.payload.get("roster_entries") or []) != roster_entries):
+                # An explicitly changed form starts a new identification pass.
+                # Reuse the verified originals, never identities from a different roster.
+                retry_from = None
             queued = task_facade.queue_task_submission_parsing(
                 task_id=task_id, owner_id=current.id,
                 filename=filename, content=body,
@@ -613,6 +635,7 @@ async def parse_submissions_endpoint(
                 replace_confirmed=replace_confirmed,
                 expected_workflow_revision=expected_workflow_revision,
                 acknowledged_restart_from=restart_origin,
+                saved_zip_job_id=saved_zip_job_id, retry_from=retry_from,
                 large_zip_pdfs=class_zip and filename.lower().endswith(".zip"),
             )
             return queued
@@ -704,7 +727,8 @@ async def _retry_submission_recognition(task_id, job_id, request, background_tas
             owner_id=current.id,
             job_id=job_id,
         )
-        await validate_submission_upload(retry["content"], retry["filename"], retry["content_type"])
+        if retry["content"] is not None:
+            await validate_submission_upload(retry["content"], retry["filename"], retry["content_type"])
         queued = task_facade.queue_task_submission_parsing(
             task_id=task_id,
             owner_id=current.id,

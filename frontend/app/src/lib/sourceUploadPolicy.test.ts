@@ -6,9 +6,9 @@ describe("source upload contracts", () => {
     expect(KNOWLEDGE_SOURCE_EXTENSIONS.filter(ext => IMAGE_SOURCE_EXTENSIONS.some(image => image === ext))).toEqual(IMAGE_SOURCE_EXTENSIONS);
     for (const extension of IMAGE_SOURCE_EXTENSIONS) {
       expect(canSaveSourceToLibrary(`scan${extension.toUpperCase()}`)).toBe(true);
-      expect(knowledgeUploadMaxBytes(`scan${extension}`)).toBe(10 * 1024 * 1024);
+      expect(knowledgeUploadMaxBytes(`scan${extension}`)).toBe(30 * 1024 * 1024);
     }
-    expect(knowledgeUploadMaxBytes("book.pdf")).toBe(64 * 1024 * 1024);
+    expect(knowledgeUploadMaxBytes("book.pdf")).toBe(30 * 1024 * 1024);
     expect(canSaveSourceToLibrary("cases.csv")).toBe(false);
   });
   it.each(["problem", "reference_answer", "rubric", "programming_tests"] as const)("keeps all supported images selectable for %s", role => {
@@ -29,7 +29,7 @@ describe("source upload contracts", () => {
     expect(sourceUploadValidationError(new File([], "empty.txt"), accepted, MAX_SOURCE_UPLOAD_BYTES, locale)).toContain(locale === "zh-CN" ? "0 字节" : "0 bytes");
     const file = new File(["x"], "large.txt");
     Object.defineProperty(file, "size", { value: MAX_SOURCE_UPLOAD_BYTES + 1 });
-    expect(sourceUploadValidationError(file, accepted, MAX_SOURCE_UPLOAD_BYTES, locale)).toContain("5 MiB");
+    expect(sourceUploadValidationError(file, accepted, MAX_SOURCE_UPLOAD_BYTES, locale)).toContain("20 MiB");
   });
 });
 

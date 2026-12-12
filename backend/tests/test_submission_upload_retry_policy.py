@@ -218,9 +218,9 @@ def invalid_image(code):
     if code == "image_input_too_large":
         # A correctly signed image exceeding the byte limit is rejected before
         # decoding, without allocating a huge pixel array.
-        from backend.tools.image_evidence_worker import MAX_INPUT_BYTES
+        from backend.tools.submission_limits import SUBMISSION_SOURCE_MAX_BYTES
         Image.new("RGB", (8, 8), "white").save(output, "PNG")
-        return "answer.png", output.getvalue().ljust(MAX_INPUT_BYTES + 1, b"\0")
+        return "answer.png", output.getvalue().ljust(SUBMISSION_SOURCE_MAX_BYTES + 1, b"\0")
     assert code == "image_pixel_limit_exceeded"
     Image.new("RGB", (8, 8), "white").save(output, "PNG")
     body = bytearray(output.getvalue())

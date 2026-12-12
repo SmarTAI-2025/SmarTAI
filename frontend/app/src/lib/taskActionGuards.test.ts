@@ -9,6 +9,12 @@ import {
 } from "./taskActionGuards";
 
 describe("task contract compatibility", () => {
+  it.each(["zh-CN", "en-US"] as const)("requests an upload when the original cannot be restored (%s)", locale => {
+    const info = classifyRecoverableError("submission_retry_source_unavailable", { locale });
+    expect(info).toMatchObject({ actionKind: "reupload", retryUnavailable: true });
+    expect(info.description).toContain("ZIP");
+  });
+
   it.each([
     ["question_rubric_review_failed", "评分标准未通过复核", "Scoring criteria did not pass review"],
     ["question_materials_not_generated", "标答和评分标准未生成", "Reference answer and rubric were not generated"],
@@ -303,6 +309,12 @@ describe("question source recovery guidance", () => {
     expect(info.description).toContain("稍后重试");
     expect(info.title).not.toContain("模型");
     expect(info.technicalDetails).toContainEqual({ label: "原文件额度", value: "512 MB" });
+  });
+
+  it.each(["zh-CN", "en-US"] as const)("suggests using only the question source if library space is full (%s)", locale => {
+    const error = new APIError(413, "knowledge_storage_quota_exceeded", { error: { code: "knowledge_storage_quota_exceeded" } });
+    const info = classifyRecoverableError(error, { locale, returnTo: "/tasks/t/upload/problems" });
+    expect(info.description).toContain(locale === "zh-CN" ? "取消勾选" : "uncheck");
   });
 
   it("classifies knowledge storage quota before the generic provider quota branch", () => {

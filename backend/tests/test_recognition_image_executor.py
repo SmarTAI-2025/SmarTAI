@@ -130,7 +130,7 @@ async def test_dual_input_ocr_uses_image_without_companion_or_fake_token_reserve
     ("oversize", "image_input_too_large"),
 ])
 async def test_invalid_images_never_dispatch(variant, code):
-    data = b"not an image" if variant == "malformed" else (b"x" * (10 * 1024 * 1024 + 1) if variant == "oversize" else image_data())
+    data = b"not an image" if variant == "malformed" else (b"x" * (30 * 1024 * 1024 + 1) if variant == "oversize" else image_data())
     engine = ImageEngine()
     kwargs = setup(data, engine, content_type="image/jpeg" if variant == "mime" else "image/png")
     result = await read_image_plan(data, **kwargs)

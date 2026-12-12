@@ -306,6 +306,10 @@ async def run_source_replacement_cleanup(operation) -> None:
                 and claim.claim_token
             ):
                 try:
+                    if payload["producer_operation_id"] == f"zip:{claim.file_id}":
+                        from backend.db.class_zip_repository import check_delete_dependencies
+                        await run_in_threadpool(check_delete_dependencies, operation.owner_id,
+                                                operation.assignment_id, claim.file_id, storage)
                     await run_in_threadpool(storage.delete, claim.storage_key)
                 except StorageObjectNotFound:
                     storage_deleted = True

@@ -148,7 +148,7 @@ describe("task material upload validation", () => {
     attachMaterial.mockClear();
     await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File([contents], name));
     expect(screen.getByRole("alert")).toHaveTextContent(message);
-    expect(screen.getByText(/64 MiB/)).toBeInTheDocument();
+    expect(screen.getByText(/30 MiB/)).toBeInTheDocument();
     expect(attachMaterial).not.toHaveBeenCalled();
   });
 });

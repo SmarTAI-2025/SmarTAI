@@ -23,6 +23,7 @@ from backend.domain.errors import PDF_EVIDENCE_STATUS_CODES, PdfEvidenceError, R
 from backend.recognition.models import EvidenceModel, NormalizedRegionV1
 from backend.recognition.planner import PageObservationV1
 from backend.tools import file_processing
+from backend.tools.image_evidence_worker import MAX_INPUT_BYTES as MAX_IMAGE_INPUT_BYTES
 from backend.tools.pdf_render_limits import MAX_RENDER_PIXELS, MAX_RENDER_SIDE, fit_full_page_scale
 from backend.tools.pdf_worker_lifecycle import reap_pdf_worker
 
@@ -30,7 +31,6 @@ if TYPE_CHECKING:
     from backend.progress.tracker import ProgressReporter
 
 MAX_INPUT_BYTES = 100 * 1024 * 1024
-MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024
 INDEX_RESPONSE_BYTES = 512 * 1024
 DETAIL_RESPONSE_BYTES = 8 * 1024 * 1024
 Region = tuple[float, float, float, float]

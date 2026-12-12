@@ -50,6 +50,7 @@ from backend.auth import require_task_teacher as require_teacher
 from backend.db import (
     assignment_repository,
     file_repository,
+    knowledge_storage_repository,
     source_outcome_repository,
     source_storage_repository,
     workflow_repository,
@@ -99,7 +100,7 @@ from backend.services.question_preparation_identity import (
 )
 from backend.services.question_sources import read_question_source, question_recognition_options, attach_recognition_review, recognition_has_failure, recognition_requires_confirmation
 from backend.domain.confidence_policy import confidence_needs_attention, confidence_requires_review
-from backend.services.upload_contract import DOCX_MIME, ROLE_EXTENSIONS, QUESTION_SOURCE_MAX_BYTES, UploadContractError, upload_limit, upload_role_for_purpose, validate_upload
+from backend.services.upload_contract import DOCX_MIME, ROLE_EXTENSIONS, QUESTION_SOURCE_MAX_BYTES, UploadContractError, question_source_limit, upload_limit, upload_role_for_purpose, validate_upload
 from backend.tools.file_processing import (
     IMAGE_MEDIA_TYPES,
     extract_text_from_upload,
@@ -460,7 +461,7 @@ def question_preparation_capabilities(
             "docx": True,
         },
         "limits": {
-            "max_file_bytes": upload_limit("question_source_max_bytes", MAX_SOURCE_BYTES),
+            "max_file_bytes": question_source_limit(current.id, MAX_SOURCE_BYTES),
             "max_text_characters": MAX_SOURCE_CHARACTERS,
             "max_inline_rubric_characters": 12_000,
         },
@@ -735,7 +736,7 @@ async def preflight_problem_source(
         if not isinstance(extraction_hint, str) or len(extraction_hint) > 2000:
             raise ValidationError("Recognition hints exceed the supported length.", code="recognition_request_invalid")
         descriptor = await _select_source(
-            file=file,
+            file=file, save_to_library=save_to_library,
             library_material_id=library_material_id,
             stored_file_id=stored_file_id,
             inline_text=inline_text,
@@ -746,8 +747,6 @@ async def preflight_problem_source(
             document_ocr_available=route.is_baidu_ocr,
             task_id=task_id,
         )
-        if descriptor["kind"] == "upload":
-            _validate_source_library_format(save=save_to_library, filename=descriptor["filename"])
         provisional_payload = {
             "filename": descriptor["filename"],
             "content_type": descriptor.get("content_type"),
@@ -1136,6 +1135,7 @@ async def _select_source(
     role: str,
     provider=None,
     document_ocr_available: bool = False,
+    save_to_library: bool = False,
     task_id: str | None = None,
 ) -> dict:
     _accepted_source_extensions(
@@ -1154,7 +1154,7 @@ async def _select_source(
     if selected != 1:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": "exactly_one_source_required"})
     if file is not None or stored_file_id:
-        max_bytes = upload_limit("question_source_max_bytes", MAX_SOURCE_BYTES)
+        max_bytes = question_source_limit(owner_id, MAX_SOURCE_BYTES)
         if provider is None and not document_ocr_available:
             provider = registry.pick_default()
         vision = registry.pick_vision(provider) if provider is not None else None
@@ -1255,6 +1255,10 @@ async def _select_source(
             "_vision_error_code": vision_error_code,
             "_stored": stored,
         }
+        if save_to_library is True:
+            _validate_source_library_format(save=True, filename=filename)
+            await run_in_threadpool(knowledge_storage_repository.check_upload_space,
+                owner_id=owner_id, sha256=descriptor["sha256"], size_bytes=len(body))
     elif library_material_id:
         from backend.db import course_library_repository
 
@@ -1342,7 +1346,7 @@ async def _read_source(
     stored_file_id: str | None = None, inline_text: str | None, owner_id: str,
     registry: ExpertRegistry, role: str, provider=None, task_id: str | None = None,
     route: StageProviderRoute | None = None, enable_material_ocr: bool = False,
-    extraction_hint: str = "", reporter=None,
+    extraction_hint: str = "", reporter=None, save_to_library: bool = False,
 ) -> tuple[str, dict]:
     if task_id is None:
         raise RecognitionError("recognition_request_invalid")
@@ -1352,6 +1356,7 @@ async def _read_source(
         file=file, library_material_id=library_material_id, stored_file_id=stored_file_id,
         inline_text=inline_text, owner_id=owner_id, registry=registry, role=role,
         provider=route.provider, document_ocr_available=route.is_baidu_ocr, task_id=task_id,
+        save_to_library=save_to_library,
     )
     if descriptor["kind"] == "upload" or descriptor.get("_recognition_original"):
         stored_file_id = descriptor.get("stored_file_id") if descriptor["kind"] == "upload" else None
@@ -1547,7 +1552,7 @@ def _validated_question_source_ref(
     if ref.get("stored_file_id"):
         original = file_repository.get_file(file_id=ref["stored_file_id"], owner_id=owner_id)
         maximum = (upload_limit("knowledge_max_bytes") if source_kind == "library"
-                   else upload_limit("question_source_max_bytes", MAX_SOURCE_BYTES))
+                   else question_source_limit(owner_id, MAX_SOURCE_BYTES))
         if original is None or original.size_bytes > maximum:
             raise ValidationError("The saved source exceeds the supported limit.", code="source_too_large")
         with get_storage().open(original.storage_key) as stream:
@@ -2491,7 +2496,7 @@ async def _recognize_saved_question_sources(sources, *, operation, route, regist
                 or stored.kind != "problem_source" or stored.sha256 != draft.content_sha256):
             raise RecognitionError("recognition_source_unavailable")
         maximum = (upload_limit("knowledge_max_bytes") if draft.source_kind == "library"
-                   else upload_limit("question_source_max_bytes", MAX_SOURCE_BYTES))
+                   else question_source_limit(operation.owner_id, MAX_SOURCE_BYTES))
         if stored.size_bytes > maximum:
             raise RecognitionError("source_too_large")
         def read_original():
@@ -2516,6 +2521,9 @@ async def _recognize_saved_question_sources(sources, *, operation, route, regist
             filename, content_type = original.original_name, original.content_type
         # Only legacy, wrongly named clones need their owner/hash-bound library
         # original. New sources use frozen metadata, not a live library lookup.
+        if draft.source_kind == "upload" and payload.get("save_to_library") is True:
+            await run_in_threadpool(knowledge_storage_repository.check_upload_space,
+                owner_id=operation.owner_id, sha256=stored.sha256, size_bytes=len(body))
         prior_page_runs = (getattr(operation, "checkpoint_data", {}).get("incremental_page_runs") or {}).get(
             draft.source_token, ())
         result = await read_question_source(
@@ -2896,7 +2904,7 @@ async def preflight_material_import(
         if file is not None:
             _validate_source_library_format(save=save_to_library, filename=file.filename or "source")
         text, descriptor = await _read_source(
-            file=file, library_material_id=library_material_id,
+            file=file, library_material_id=library_material_id, save_to_library=save_to_library,
             inline_text=None, owner_id=current.id, registry=registry,
             role=_material_import_source_role(requested_targets),
             provider=route.provider, route=route, task_id=task_id,
@@ -3262,7 +3270,7 @@ async def _revalidate_material_original(payload, *, owner_id: str, task_id: str)
             raise RecognitionError("recognition_source_unavailable")
     from_library = payload.get("source_kind") == "library"
     maximum = (upload_limit("knowledge_max_bytes") if from_library
-               else upload_limit("question_source_max_bytes", MAX_SOURCE_BYTES))
+               else question_source_limit(owner_id, MAX_SOURCE_BYTES))
     if stored.size_bytes > maximum:
         raise RecognitionError("source_too_large")
     def read_original():

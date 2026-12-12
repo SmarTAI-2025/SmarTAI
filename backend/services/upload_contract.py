@@ -15,11 +15,15 @@ import zipfile
 import zlib
 from xml.parsers import expat
 
+from backend.tools.submission_limits import SUBMISSION_ROSTER_MAX_BYTES, SUBMISSION_SOURCE_MAX_BYTES, demo_submission
+
 
 MIB = 1024 * 1024
-KNOWLEDGE_MAX_BYTES = 64 * MIB
-QUESTION_SOURCE_MAX_BYTES = 5 * MIB
-INDIVIDUAL_SUBMISSION_MAX_BYTES = 64 * MIB
+KNOWLEDGE_MAX_BYTES = 30 * MIB
+QUESTION_SOURCE_MAX_BYTES = 20 * MIB
+INDIVIDUAL_SUBMISSION_MAX_BYTES = SUBMISSION_SOURCE_MAX_BYTES
+INDIVIDUAL_ARCHIVE_MAX_BYTES = 64 * MIB
+DOCX_MEMBER_MAX_BYTES = 5 * MIB
 COURSE_MATERIAL_FILENAME_MAX_CHARACTERS = 240
 
 DOCUMENT_EXTENSIONS = frozenset({"pdf", "txt", "md", "markdown", "docx",
@@ -78,19 +82,26 @@ def _limits() -> dict[str, int]:
     from backend.rag import chunker
     from backend.tools import file_processing as files
     from backend.config import settings
+    from backend.tools.image_evidence_worker import MAX_INPUT_BYTES as decoder_limit
+
+    # The standard 10 MiB OCR payload budget applies after preparation. Keep
+    # any explicitly stricter legacy installation ceiling on originals too.
+    image_limit = settings.ocr_max_image_bytes if settings.ocr_max_image_bytes < 10 * MIB else decoder_limit
 
     return {
         "knowledge_max_bytes": min(KNOWLEDGE_MAX_BYTES, chunker.MAX_FILE_BYTES),
         "question_source_max_bytes": QUESTION_SOURCE_MAX_BYTES,
-        "individual_submission_max_bytes": INDIVIDUAL_SUBMISSION_MAX_BYTES,
-        "image_max_bytes": min(10 * MIB, settings.ocr_max_image_bytes),
+        "individual_submission_max_bytes": min(INDIVIDUAL_SUBMISSION_MAX_BYTES, files.SUBMISSION_UPLOAD_MAX_BYTES),
+        "individual_archive_max_bytes": INDIVIDUAL_ARCHIVE_MAX_BYTES,
+        "submission_roster_max_bytes": SUBMISSION_ROSTER_MAX_BYTES,
+        "image_max_bytes": min(image_limit, decoder_limit),
         "submission_upload_max_bytes": min(100 * MIB, files.SUBMISSION_UPLOAD_MAX_BYTES),
         "class_zip_upload_max_bytes": files.CLASS_ZIP_UPLOAD_MAX_BYTES,
         "class_zip_max_expanded_bytes": files.CLASS_ZIP_MAX_EXPANDED_BYTES,
         "class_zip_pdf_max_bytes": files.CLASS_ZIP_PDF_MAX_BYTES,
         "archive_max_files": min(500, files.SUBMISSION_ARCHIVE_MAX_FILES),
         "archive_max_expanded_bytes": min(100 * MIB, files.SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES),
-        "archive_max_member_bytes": min(5 * MIB, files.SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES),
+        "archive_max_member_bytes": min(SUBMISSION_SOURCE_MAX_BYTES, files.SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES),
         "source_filename_max_characters": min(512, files.MAX_SOURCE_FILENAME_CHARACTERS),
         "course_material_filename_max_characters": min(COURSE_MATERIAL_FILENAME_MAX_CHARACTERS, files.MAX_SOURCE_FILENAME_CHARACTERS),
     }
@@ -100,7 +111,7 @@ def _role_max_bytes(role: str, limits: dict[str, int]) -> int:
     if role == "course_knowledge":
         return limits["knowledge_max_bytes"]
     if role == "student_submission":
-        return limits["submission_upload_max_bytes"]
+        return limits["individual_submission_max_bytes"]
     return limits["question_source_max_bytes"]
 
 
@@ -108,6 +119,10 @@ def upload_limit(name: str, maximum: int | None = None) -> int:
     """Effective canonical ceiling, preserving a caller's stricter legacy cap."""
     value = _limits()[name]
     return min(value, maximum) if maximum is not None else value
+
+
+def question_source_limit(owner_id: str, maximum: int = QUESTION_SOURCE_MAX_BYTES) -> int:
+    return upload_limit("question_source_max_bytes", min(maximum, 5 * MIB) if demo_submission(owner_id) else maximum)
 
 
 def get_upload_contract() -> dict:
@@ -200,7 +215,7 @@ def validate_docx_package(data: bytes) -> None:
             if sum(info.file_size for info in infos) > limits["archive_max_expanded_bytes"]:
                 raise UploadContractError("source_docx_limit_exceeded")
             for info in infos:
-                if info.file_size > limits["archive_max_member_bytes"]:
+                if info.file_size > DOCX_MEMBER_MAX_BYTES:
                     raise UploadContractError("source_docx_limit_exceeded")
                 path = info.filename.rstrip("/")
                 if (not path or path.casefold() in names or info.filename != info.orig_filename
@@ -240,7 +255,7 @@ def _validate_json(data: bytes) -> None:
 
 
 def validate_upload(role: str, file_name: str, data: bytes, *, from_library: bool = False,
-                    content_type: str | None = None) -> ValidatedUpload:
+                    content_type: str | None = None, owner_id: str = "") -> ValidatedUpload:
     """Validate one ordinary file. ZIP container handling is a separate boundary."""
     extensions = ROLE_EXTENSIONS.get(role)
     if role == "legacy_problem":
@@ -256,8 +271,17 @@ def validate_upload(role: str, file_name: str, data: bytes, *, from_library: boo
     if not data:
         raise UploadContractError("submission_source_empty" if role == "student_submission" else "source_empty")
     max_bytes = limits["knowledge_max_bytes"] if from_library else _role_max_bytes(role, limits)
+    if from_library and role == "course_knowledge":
+        # Recovery only, after checking the stored owner, length and digest.
+        from backend.rag.chunker import MAX_STORED_FILE_BYTES
+        max_bytes = MAX_STORED_FILE_BYTES
+    submission = role == "student_submission" and not from_library
+    if submission and demo_submission(owner_id):
+        max_bytes = limits["submission_upload_max_bytes"]
     if extension in {"png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"}:
         max_bytes = min(max_bytes, limits["image_max_bytes"])
+        if demo_submission(owner_id):
+            max_bytes = min(max_bytes, 10 * MIB)
     if len(data) > max_bytes:
         raise UploadContractError("submission_source_too_large" if role == "student_submission" else "source_too_large", max_bytes=max_bytes)
 
@@ -288,18 +312,20 @@ def validate_upload(role: str, file_name: str, data: bytes, *, from_library: boo
     return ValidatedUpload(file_name, media_type, extension, hashlib.sha256(data).hexdigest())
 
 
-def submission_upload_limit(file_name: str, class_zip: bool, ordinary_max: int | None = None) -> int:
-    from backend.tools.file_processing import CLASS_ZIP_UPLOAD_MAX_BYTES
+def submission_upload_limit(file_name: str, class_zip: bool, ordinary_max: int | None = None, *, owner_id: str = "") -> int:
+    from backend.tools.file_processing import ARCHIVE_EXTENSIONS, CLASS_ZIP_UPLOAD_MAX_BYTES
     if class_zip and file_name.lower().endswith(".zip"):
         return CLASS_ZIP_UPLOAD_MAX_BYTES
+    if not file_name.lower().endswith(ARCHIVE_EXTENSIONS) and not demo_submission(owner_id):
+        return upload_limit("individual_submission_max_bytes", ordinary_max)
     return upload_limit("submission_upload_max_bytes", ordinary_max)
 
 
-def validate_submission_upload(file_name: str, data: bytes, *, class_zip: bool = False) -> int | None:
+def validate_submission_upload(file_name: str, data: bytes, *, class_zip: bool = False, owner_id: str = "") -> int | None:
     """Validate supported legacy archives separately from ordinary sources."""
     from backend.tools.file_processing import ARCHIVE_EXTENSIONS, inspect_upload_content
     if not file_name.lower().endswith(ARCHIVE_EXTENSIONS):
-        validate_upload("student_submission", file_name, data)
+        validate_upload("student_submission", file_name, data, owner_id=owner_id)
         return
     limits = _limits()
     if len(file_name) > limits["source_filename_max_characters"]:

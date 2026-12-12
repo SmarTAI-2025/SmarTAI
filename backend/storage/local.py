@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from io import BufferedReader
 from pathlib import Path
 
@@ -38,6 +39,13 @@ class LocalStorage(StorageBackend):
             raise StorageObjectNotFound("storage_object_not_found") from None
         except OSError:
             raise StorageUnavailable("storage_unavailable") from None
+
+    def verification_token(self, key: str, *, stream=None) -> str | None:
+        try:
+            stat = os.fstat(stream.fileno()) if stream is not None else self._path(key).stat()
+        except (OSError, AttributeError):
+            return None
+        return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_ctime_ns}:{stat.st_mtime_ns}"
 
     def delete(self, key: str) -> None:
         path = self._path(key)

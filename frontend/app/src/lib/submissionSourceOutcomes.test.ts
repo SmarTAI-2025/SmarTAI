@@ -3,6 +3,14 @@ import type { SubmissionSourceOutcome } from "@/types";
 import { getSubmissionPageErrorLabel, getSubmissionSourceReasonCopy } from "./submissionSourceOutcomes";
 import { classifyRecoverableError } from "./taskActionGuards";
 
+it.each(["zh-CN", "en-US"] as const)("explains the separate lossless preparation limit in %s", locale => {
+  const copy = getSubmissionSourceReasonCopy(source({ reason_code: "image_response_too_large" }), locale);
+  expect(copy.description).toContain("8 MiB");
+  expect(copy.description).toMatch(/裁去|crop/i);
+  const upload = classifyRecoverableError("image_response_too_large", { locale });
+  expect(upload.description).toBe(copy.description);
+});
+
 function source(overrides: Partial<SubmissionSourceOutcome>): SubmissionSourceOutcome {
   return {
     source_id: "src-1",

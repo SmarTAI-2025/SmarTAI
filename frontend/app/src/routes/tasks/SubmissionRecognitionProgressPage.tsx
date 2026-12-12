@@ -63,7 +63,8 @@ export function SubmissionRecognitionProgressPage() {
   const uncertain = taskState?.error === "provider_submit_uncertain" || getAPIErrorCode(retryError) === "provider_submit_uncertain";
   // Use the retry endpoint's classification of errors that need another upload;
   // mixed batches may still recover other files, including with another model.
-  const requiresReupload = getAPIErrorCode(retryError) === "submission_retry_requires_reupload"
+  const requiresReupload = taskState?.error === "submission_retry_source_unavailable"
+    || ["submission_retry_source_unavailable", "submission_retry_requires_reupload"].includes(getAPIErrorCode(retryError) ?? "")
     || submissionRequiresReupload(taskState?.submission_sources);
   async function continueManually() {
     if (!taskId || !failedJobId || !taskState || openingManual || manualRecognition.isPending) return;

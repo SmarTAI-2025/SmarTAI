@@ -22,7 +22,9 @@ logger = logging.getLogger(__name__)
 
 
 # ─── Limits (per CLAUDE plan) ─────────────────────────────────────────────────
-MAX_FILE_BYTES = 64 * 1024 * 1024
+MAX_FILE_BYTES = 30 * 1024 * 1024
+# Existing, hash-verified originals remain downloadable and recoverable.
+MAX_STORED_FILE_BYTES = 64 * 1024 * 1024
 MAX_CHUNKS_PER_DOC = 500  # Legacy display constant, no longer a truncation limit.
 MAX_CHARS_PER_CHUNK = 2000          # safety belt against runaway docs
 DEFAULT_CHUNK_WORDS = 500

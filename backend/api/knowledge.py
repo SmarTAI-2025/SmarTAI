@@ -280,8 +280,8 @@ def _download_original(document_id, current, *, chunk_id=None):
     try:
         stream = get_storage().open(stored.storage_key)
         try:
-            from backend.rag.chunker import MAX_FILE_BYTES
-            body = stream.read(MAX_FILE_BYTES + 1)
+            from backend.rag.chunker import MAX_STORED_FILE_BYTES
+            body = stream.read(MAX_STORED_FILE_BYTES + 1)
         finally:
             stream.close()
     except (FileNotFoundError, ValueError):

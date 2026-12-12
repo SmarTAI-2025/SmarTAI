@@ -33,12 +33,15 @@ import { cn } from "@/lib/cn";
 import { getTaskDestination, hasTaskReachedStep } from "@/lib/taskFlow";
 import type { SubmissionIdentityMode } from "@/types";
 
+const ARCHIVE_SUFFIXES = [".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2"] as const;
 const SUBMISSION_SUFFIXES = [
-  ".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2",
+  ...ARCHIVE_SUFFIXES,
   ".txt", ".md", ".markdown", ".docx", ".pdf", ".jpg", ".jpeg", ".png",
   ".bmp", ".tif", ".tiff", ".webp", ".py", ".c", ".cc", ".cpp",
 ] as const;
-const SUBMISSION_UPLOAD_MAX_BYTES = 100 * 1024 * 1024;
+const ANSWER_LIMIT = 20 * 1024 * 1024;
+const ROSTER_LIMIT = 5 * 1024 * 1024;
+const OTHER_ARCHIVE_LIMIT = 100 * 1024 * 1024;
 const ROSTER_SUFFIXES = [".csv", ".tsv", ".txt"] as const;
 
 const IDENTITY_OPTIONS: Array<{ mode: SubmissionIdentityMode; label: MessageKey }> = [
@@ -158,7 +161,10 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
     draft.adoptDefault("recognitionProviderId", defaultProvider);
   }, [draft.protection.loaded, expertsQuery.data, expertsQuery.isError, expertsQuery.isLoading, task?.submission_recognition_provider_id]);
 
-  const sourceFileError = selectedFile
+  const rosterSizeError = localText(locale, "名单超过 5 MiB，请精简名单后重新选择。", "The roster exceeds 5 MiB. Reduce its size and select it again.");
+  const sourceFileError = identityMode === "roster" && rosterFile && rosterFile.size > ROSTER_LIMIT
+    ? rosterSizeError
+    : selectedFile
     ? submissionFileError(selectedFile)
     : visibleFileName && !hasSuffix(visibleFileName, SUBMISSION_SUFFIXES)
       ? t("submissionUploadUnsupported")
@@ -195,7 +201,10 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
     if (file.name.toLowerCase().endsWith(".zip")) {
       return file.size > CLASS_ZIP_UPLOAD_LIMIT ? localText(locale, "ZIP 压缩后超过 150 MiB，请拆分后重新选择。", "The ZIP exceeds 150 MiB compressed. Split it into smaller files.") : null;
     }
-    if (file.size > SUBMISSION_UPLOAD_MAX_BYTES) {
+    if (!hasSuffix(file.name, ARCHIVE_SUFFIXES)) {
+      return file.size > ANSWER_LIMIT ? localText(locale, "单份作答超过 20 MiB，请减小文件后重新选择。", "Each answer file can be up to 20 MiB. Reduce the file size and select it again.") : null;
+    }
+    if (file.size > OTHER_ARCHIVE_LIMIT) {
       return localText(locale, "所选作答文件超过 100 MiB 上传上限。请拆分或压缩后重新选择。", "The selected submission exceeds the 100 MiB upload limit. Split or compress it before selecting it again.");
     }
     return null;
@@ -249,6 +258,10 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
     }
     if (file.size === 0) {
       setFormError(localText(locale, "所选名单文件为空（0 字节），请填写学生名单后重新上传。", "The selected roster is empty (0 bytes). Add student records before uploading again."));
+      return;
+    }
+    if (file.size > ROSTER_LIMIT) {
+      setFormError(rosterSizeError);
       return;
     }
     setRosterFile(file);

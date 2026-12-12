@@ -10,7 +10,7 @@ GitHub Actions 继续使用现有的 `Deploy AWS backend`、部署 SSH 密钥和
 
 ## 班级作答 ZIP 上传入口
 
-正式教师 ZIP 文件上限为 150 MiB。发布此功能时，将同目录的 `class-submission-upload.nginx.conf` 安装到 `/etc/nginx/snippets/`，在正式 API 的 HTTPS `server` 内、与 `location /` 同级的位置添加 `include /etc/nginx/snippets/class-submission-upload.nginx.conf;`。作答上传路由采用现有的转发地址、请求头和超时，整条请求限 152 MiB，给表单等额外内容留出空间。先运行 `sudo nginx -t`，成功后运行 `sudo systemctl reload nginx`。可用一份超过 100 MiB 的合成班级 ZIP 从教师页面核验端到端上传。
+正式教师 ZIP 文件上限为 150 MiB。发布此功能时，将同目录的 `class-submission-upload.nginx.conf` 安装到 `/etc/nginx/snippets/`，在正式 API 的 HTTPS `server` 内、与 `location /` 同级的位置添加 `include /etc/nginx/snippets/class-submission-upload.nginx.conf;`。作答上传路由采用现有的转发地址、请求头和超时，整条请求限 160 MiB，其中 ZIP 最多 150 MiB，名单最多 5 MiB，另留 5 MiB 给 multipart 边界和其他表单字段。ZIP 解压后合计最多 200 MiB、500 个文件，每份作答最多 20 MiB。先运行 `sudo nginx -t`，成功后运行 `sudo systemctl reload nginx`。可用一份超过 100 MiB 的合成班级 ZIP 从教师页面核验端到端上传。
 
 ## 首次启用
 
