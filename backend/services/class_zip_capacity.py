@@ -58,21 +58,49 @@ def read_stored_submission(storage, stored, maximum: int) -> bytes:
         return stream.read(maximum + 1)
 
 
-@contextmanager
-def large_zip_slot(*, new_upload: bool = False):
+def try_zip_permit(*, new_upload: bool = False):
+    """None means contention. A broken host lock is a real processing error."""
     code = "submission_upload_server_busy" if new_upload else "submission_archive_processing_unavailable"
     try:
         capacity = HostCapacity()
         try:
-            permit = capacity.try_acquire_model("smartai:class-zip-upload" if new_upload else "smartai:class-zip-recognition", 1)
+            return capacity.try_acquire_model("smartai:class-zip-upload" if new_upload else "smartai:class-zip-recognition", 1)
         finally:
             capacity.close()
     except (OSError, RuntimeError):
         raise DomainError(code=code, status_code=503) from None
+
+
+@contextmanager
+def large_zip_slot(*, new_upload: bool = False):
+    permit = try_zip_permit(new_upload=new_upload)
     if permit is None:
+        code = "submission_upload_server_busy" if new_upload else "submission_archive_processing_unavailable"
         raise DomainError(code=code, status_code=503)
     with permit:
         token = LARGE_CLASS_ZIP.set(not new_upload)
+        try:
+            yield
+        finally:
+            LARGE_CLASS_ZIP.reset(token)
+
+
+@asynccontextmanager
+async def recognition_slot(operation):
+    # The normal worker reserves before claiming. A directly claimed operation
+    # must still wait cooperatively, with its existing deadline and cancellation.
+    reservation = getattr(operation, "zip_reservation", None)
+    if reservation is not None:
+        operation.zip_reservation = None
+        permit = reservation.pop_all()
+    else:
+        from backend.services.submission_work_budget import wait_for_admission
+        permit = try_zip_permit()
+        while permit is None:
+            await wait_for_admission(asyncio.sleep(0.5))
+            permit = try_zip_permit()
+    with permit:
+        token = LARGE_CLASS_ZIP.set(True)
         try:
             yield
         finally:

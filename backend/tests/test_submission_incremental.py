@@ -188,6 +188,144 @@ async def test_large_pdf_zip_keeps_completed_work_after_memory_pressure_and_retr
     assert registry.provider.ainvoke.await_count == 2
 
 
+def _queued_class_zip(monkeypatch):
+    owner, task = _seed_task(with_question=True)
+    registry = _registry(monkeypatch, lambda _: _response())
+    monkeypatch.setattr(task_facade, "SUBMISSION_UPLOAD_MAX_BYTES", 100)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as pack:
+        pack.writestr("S1_Student One.txt", "Student One S1. 1. A synthetic answer.")
+    job = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
+        filename="class.zip", content=archive.getvalue(), content_type="application/zip", registry=registry)
+    return owner, job["job_id"], registry
+
+
+@pytest.mark.asyncio
+async def test_busy_large_zip_stays_pending_and_does_not_block_other_work(monkeypatch):
+    from backend.services.class_zip_capacity import large_zip_slot
+    from backend.services.workflow_worker import WorkflowWorker
+    from backend.tests.test_workflow_worker import _drain, _seed_operation
+
+    owner, job, registry = _queued_class_zip(monkeypatch)
+    completed = []
+
+    async def ordinary(ctx):
+        completed.append(ctx.operation_id)
+        await ctx.complete(status="done", summary={})
+
+    worker = WorkflowWorker(handlers={"submission_recognition": task_facade.run_durable_submission_recognition,
+                                      "problem_extraction": ordinary}, claim_batch_size=1, max_in_flight=1)
+    try:
+        with large_zip_slot():
+            assert await worker.poll_once() == 0
+            _, _, other = _seed_operation()
+            assert await worker.poll_once() == 1
+            await _drain(worker)
+            assert completed == [other.id]
+            pending = workflow_repository.get_operation(job, owner_id=owner)
+            assert pending.status == "pending" and pending.lease_token is None
+            assert pending.error_code is None
+            assert pending.checkpoint == {"input_file_id": pending.payload["input_file_id"]}
+            assert registry.provider.ainvoke.await_count == 0
+        assert await worker.poll_once() == 1
+        await _drain(worker)
+        done = workflow_repository.get_operation(job, owner_id=owner)
+        assert done.status == "done" and done.attempt == pending.attempt
+        assert registry.provider.ainvoke.await_count == 1
+    finally:
+        await worker.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_waiter", [False, True])
+async def test_two_teachers_share_one_zip_slot(monkeypatch, cancel_waiter):
+    from backend.services.workflow_worker import WorkflowWorker
+    from backend.tests.test_workflow_worker import _drain
+
+    first, job_a, _ = _queued_class_zip(monkeypatch)
+    second, job_b, registry = _queued_class_zip(monkeypatch)
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def recognize(_):
+        entered.set()
+        await finish.wait()
+        return _response()
+
+    registry.provider.ainvoke.side_effect = recognize
+    worker = WorkflowWorker(handlers={"submission_recognition": task_facade.run_durable_submission_recognition},
+                            claim_batch_size=2, max_in_flight=2)
+    try:
+        assert await worker.poll_once() == 1
+        await asyncio.wait_for(entered.wait(), 5)
+        assert await worker.poll_once() == 0
+        waiting = workflow_repository.get_operation(job_b, owner_id=second)
+        assert waiting.status == "pending" and waiting.lease_token is None
+        if cancel_waiter:
+            workflow = workflow_repository.get_workflow(waiting.assignment_id, owner_id=second)
+            stop_task_run(task_id=waiting.assignment_id, owner_id=second, job_id=job_b,
+                          expected_revision=workflow.workflow_revision)
+        finish.set()
+        await _drain(worker)
+        assert workflow_repository.get_operation(job_a, owner_id=first).status == "done"
+        assert await worker.poll_once() == (0 if cancel_waiter else 1)
+        await _drain(worker)
+        result = workflow_repository.get_operation(job_b, owner_id=second)
+        assert result.status == ("error" if cancel_waiter else "done")
+        assert result.error_code == ("operation_cancelled" if cancel_waiter else None)
+        assert registry.provider.ainvoke.await_count == (1 if cancel_waiter else 2)
+    finally:
+        finish.set()
+        await worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_broken_zip_lock_is_not_treated_as_contention(monkeypatch):
+    from backend.services.class_zip_capacity import HostCapacity
+    from backend.services.workflow_worker import WorkflowWorker
+    from backend.tests.test_workflow_worker import _drain
+
+    owner, job, registry = _queued_class_zip(monkeypatch)
+
+    def broken_lock(self, key, limit):
+        raise OSError("lock unavailable")
+
+    monkeypatch.setattr(HostCapacity, "try_acquire_model", broken_lock)
+    worker = WorkflowWorker(handlers={"submission_recognition": task_facade.run_durable_submission_recognition})
+    try:
+        assert await worker.poll_once() == 1
+        await _drain(worker)
+        result = workflow_repository.get_operation(job, owner_id=owner)
+        assert result.error_code == "submission_archive_processing_unavailable"
+        assert registry.provider.ainvoke.await_count == 0
+    finally:
+        await worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_already_claimed_zip_waits_without_reading_or_retrying(monkeypatch):
+    from backend.services import class_zip_capacity as capacity
+
+    owner, job, registry = _queued_class_zip(monkeypatch)
+    operation = _claim(owner, job)
+    attempted = asyncio.Event()
+    acquire = capacity.try_zip_permit
+
+    def observe():
+        attempted.set()
+        return acquire()
+
+    with capacity.large_zip_slot():
+        monkeypatch.setattr(capacity, "try_zip_permit", observe)
+        running = asyncio.create_task(task_facade.run_durable_submission_recognition(operation))
+        await asyncio.wait_for(attempted.wait(), 2)
+        assert not running.done()
+        assert registry.provider.ainvoke.await_count == 0
+        assert workflow_repository.get_operation(job, owner_id=owner).status == "running"
+    await asyncio.wait_for(running, 10)
+    assert workflow_repository.get_operation(job, owner_id=owner).status == "done"
+    assert registry.provider.ainvoke.await_count == 1
+
+
 def test_running_archive_counts_discovered_members_before_registration(monkeypatch):
     owner, task = _seed_task(with_question=True)
     registry = _registry(monkeypatch, lambda _: None)

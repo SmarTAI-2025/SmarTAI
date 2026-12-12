@@ -4393,9 +4393,9 @@ async def run_task_submission_parsing(
 
 async def run_durable_submission_recognition(operation) -> None:
     """Recover one persisted submission archive and commit it under its lease."""
-    from contextlib import ExitStack
-    from backend.services.class_zip_capacity import large_zip_slot, read_stored_submission
-    resources = ExitStack()
+    from contextlib import AsyncExitStack
+    from backend.services.class_zip_capacity import recognition_slot, read_stored_submission
+    resources = AsyncExitStack()
     try:
         require_current_submission_pipeline(operation.payload)
         input_file_id = str(
@@ -4410,7 +4410,7 @@ async def run_durable_submission_recognition(operation) -> None:
         payload = operation.payload or {}
         maximum = submission_upload_limit(input_file.original_name, bool(payload.get("large_zip_pdfs")), SUBMISSION_UPLOAD_MAX_BYTES)
         if payload.get("large_class_zip"):
-            resources.enter_context(large_zip_slot())
+            await resources.enter_async_context(recognition_slot(operation))
         if input_file.size_bytes > maximum:
             raise ValidationError("The saved upload exceeds the supported limit.", code="submission_source_too_large")
         content = read_stored_submission(get_storage(), input_file, maximum)
@@ -4458,7 +4458,7 @@ async def run_durable_submission_recognition(operation) -> None:
             operation.attempt, code, expected_lease_token=operation.lease_token,
         )
     finally:
-        resources.close()
+        await resources.aclose()
 
 
 def apply_question_patches_atomic(
