@@ -17,11 +17,26 @@ from backend.tests.test_workflow_gemini_cleanup import workflow_call
 from backend.tools import structured_llm
 
 
+def _shorten_status_saves(monkeypatch, module, seconds):
+    # Required steps, including worker-thread cancellation checks, must keep
+    # their real deadline even when testing a hanging advisory status save.
+    original = module.provider_local_step
+
+    async def local_step(awaitable, *, best_effort=False):
+        if not best_effort:
+            return await original(awaitable)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(request_timeouts, "_LOCAL_STEP_SECONDS", seconds)
+            return await original(awaitable, best_effort=True)
+
+    monkeypatch.setattr(module, "provider_local_step", local_step)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("outcome", ["success", "failure"])
 async def test_workflow_status_save_hang_preserves_model_outcome(route, outcome, scheduler, monkeypatch):
-    monkeypatch.setattr(request_timeouts, "_LOCAL_STEP_SECONDS", .02)
+    _shorten_status_saves(monkeypatch, providers, .02)
     monkeypatch.setattr(structured_llm._ainvoke_with_retry.retry, "wait", wait_fixed(0))
     calls = []
     saving, released = asyncio.Event(), asyncio.Event()
@@ -68,9 +83,7 @@ async def test_workflow_status_save_hang_preserves_model_outcome(route, outcome,
 @pytest.mark.parametrize("outcome", ["error", "hang"])
 @pytest.mark.parametrize("response_only", [False, True])
 async def test_rate_wait_status_save_does_not_abort_retry(route, outcome, response_only, scheduler, monkeypatch):
-    # Required cancellation checks also use this allowance to enter a worker
-    # thread. Leave CI scheduling headroom while bounding hanging status saves.
-    monkeypatch.setattr(request_timeouts, "_LOCAL_STEP_SECONDS", .1)
+    _shorten_status_saves(monkeypatch, request_timeouts, .1)
     monkeypatch.setattr(settings, "llm_timeout", .01)
     monkeypatch.setattr(structured_llm._ainvoke_with_retry.retry, "wait", wait_fixed(0))
     async def advance_shared_wait(_seconds):
@@ -115,16 +128,7 @@ async def test_rate_wait_status_save_does_not_abort_retry(route, outcome, respon
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("stage", ["queued", "responding"])
 async def test_status_save_before_request_has_its_own_deadline(route, stage, scheduler, monkeypatch):
-    # Shorten only the advisory save. Required operations (including the
-    # cancellation check on a worker thread) retain their real local deadline.
-    async def local_step(awaitable, *, best_effort=False):
-        if not best_effort:
-            return await request_timeouts.provider_local_step(awaitable)
-        with monkeypatch.context() as scoped:
-            scoped.setattr(request_timeouts, "_LOCAL_STEP_SECONDS", .02)
-            return await request_timeouts.provider_local_step(awaitable, best_effort=True)
-
-    monkeypatch.setattr(providers, "provider_local_step", local_step)
+    _shorten_status_saves(monkeypatch, providers, .02)
     # Advisory persistence has its own allowance, even if the configured
     # model-response budget is shorter. No model call has started yet.
     monkeypatch.setattr(settings, "llm_timeout", .01)
@@ -200,7 +204,7 @@ async def test_stop_during_status_save_remains_cancellation(route, stage, schedu
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["openai", "gemini_proxy"])
 async def test_repeated_stop_keeps_request_cancelled_when_final_status_save_hangs(route, scheduler, monkeypatch):
-    monkeypatch.setattr(request_timeouts, "_LOCAL_STEP_SECONDS", .05)
+    _shorten_status_saves(monkeypatch, providers, .05)
     calls = []
     started, saving, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
