@@ -147,7 +147,7 @@ def issue_user() -> User:
         if row.sessions >= settings.frontier_demo_daily_session_limit:
             raise HTTPException(429, detail={"code": "frontier_demo_daily_limit_reached"})
         remaining = settings.frontier_demo_session_cooldown_seconds - (now - row.last_session_at)
-        if remaining > 0:
+        if settings.frontier_demo_session_cooldown_seconds > 0 and remaining > 0:
             raise HTTPException(429, detail={"code": "frontier_demo_session_cooldown"},
                                 headers={"Retry-After": str(int(remaining) + 1)})
         row.sessions += 1
