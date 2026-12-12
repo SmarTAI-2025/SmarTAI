@@ -238,11 +238,23 @@ describe("ExpertsPage editable vendor Base URL", () => {
   it.each([
     ["passed", "已通过"], ["unsupported", "明确不支持"], ["inconclusive", "本次未能确认"],
   ])("displays the evidence state %s with its time and reason", (status, label) => {
-    hookState.experts = [{ provider_id: "pc-image", provider_type: "moonshot", model: "arbitrary", enabled: true, rpm: 0, max_concurrent: 1, image_capability_status: "unsupported" }];
-    hookState.imageProbe = { provider: "pc-image", result: { image_capability_status: status, image_checked_at: "2026-10-03T13:50:00Z", image_reason: "image_probe_answer_incorrect" } };
+    const model = { provider_type: "moonshot", enabled: true, rpm: 0, max_concurrent: 1,
+      image_capability_status: "passed", image_checked_at: "2026-10-02T13:50:00Z" };
+    hookState.experts = [
+      { ...model, provider_id: "pc-other", model: "other" },
+      { ...model, provider_id: "pc-image", model: "arbitrary", image_checked_at: status === "passed" ? "2026-10-03T13:50:00Z" : model.image_checked_at },
+    ];
+    if (status !== "passed") {
+      hookState.imageProbe = { provider: "pc-image", result: { image_capability_status: status, image_checked_at: "2026-10-03T13:50:00Z", image_reason: "image_probe_answer_incorrect" } };
+    }
     renderPage();
+    expect(document.querySelector('[data-image-provider="pc-other"]')).toHaveTextContent("已通过");
+    expect(document.querySelector('[data-image-provider="pc-other"]')).toHaveTextContent("10/02");
     expect(document.querySelector('[data-image-provider="pc-image"]')).toHaveTextContent(label);
     expect(document.querySelector('[data-image-provider="pc-image"]')).toHaveTextContent("10/03");
+    if (status !== "passed") {
+      expect(document.querySelector('[data-image-provider="pc-image"]')).toHaveTextContent("上次通过 10/02");
+    }
     expect(verifyImage).not.toHaveBeenCalled();
   });
 

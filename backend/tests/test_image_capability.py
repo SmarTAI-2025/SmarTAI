@@ -142,8 +142,90 @@ async def test_opt_in_probe_is_single_and_checks_answer(outcome, state, reason, 
     stored = get_provider_config(user.id, provider_id, master_key=settings.provider_encryption_key)
     with session_scope() as session:
         row = session.get(ProviderConfigRecord, provider_id)
-        assert (row.image_capability_status, row.image_reason, row.image_checked_at) == ("unverified", None, None)
+        if state == "passed":
+            assert (row.image_capability_status, row.image_reason) == (state, reason)
+            assert row.image_checked_at is not None
+        else:
+            assert (row.image_capability_status, row.image_reason, row.image_checked_at) == ("unverified", None, None)
     assert stored.verification_status == "unverified"
+
+
+def test_model_checks_survive_other_probes_and_logout(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend.llm.model_discovery import ModelCatalog
+    from backend.llm.providers import OpenAIProvider
+    from backend.llm.registry import _GuardedSharedProvider
+    from backend.main import app
+    from backend.tests.shared_pool_fixtures import seed_model
+    from backend.tests.test_auth_entry import credentials, seed
+
+    seed(user_id="teacher")
+    other = _teacher("other")
+    shared = [seed_model(monkeypatch, public=name)[0].shared_model_id for name in ("A", "B")]
+    monkeypatch.setattr(settings, "custom_provider_verification_cooldown_seconds", 0)
+    monkeypatch.setattr(experts, "make_image_challenge", lambda: (b"pixels", "correct"))
+    for provider in (_GuardedSharedProvider, OpenAIProvider):
+        monkeypatch.setattr(provider, "ainvoke", AsyncMock(return_value=SimpleNamespace(content="OK")))
+        monkeypatch.setattr(provider, "ainvoke_vision", AsyncMock(return_value=SimpleNamespace(content="correct")))
+    models = ["gpt-4.1", "gpt-5.4"]
+    catalog = ModelCatalog([{"id": model, "reasoning_efforts": []} for model in models], "ready")
+    monkeypatch.setattr(experts, "discover_models", lambda *_: catalog)
+    client = TestClient(app)
+
+    def login():
+        token = client.post("/auth/login", json=credentials("username")).json()["token"]
+        return {"Authorization": f"Bearer {token}"}
+
+    def listed(headers):
+        rows = client.get("/experts/available", headers=headers).json()
+        return {row["provider_id"]: row for row in rows}
+
+    headers = login()
+    key = client.post("/experts/connections", headers=headers, json={
+        "provider_type": "openai", "api_key": "synthetic-personal",
+    }).json()["id"]
+    path = f"/experts/connections/{key}"
+    personal = [client.post(path + "/model", headers=headers, json={
+        "model": model, "save_preset": True,
+    }).json()["provider_id"] for model in models]
+
+    passed = {}
+    for provider_id in shared + personal:
+        url = f"/experts/{provider_id}"
+        assert client.post(url + "/verify", headers=headers).status_code == 200
+        result = client.post(url + "/verify-image", headers=headers).json()
+        assert result["image_capability_status"] == "passed"
+        passed[provider_id] = result["image_checked_at"]
+
+    # A later inconclusive attempt is shown immediately but cannot erase a prior pass.
+    for provider, pid in ((_GuardedSharedProvider, shared[0]), (OpenAIProvider, personal[0])):
+        monkeypatch.setattr(provider, "ainvoke_vision", AsyncMock(return_value=SimpleNamespace(content="wrong")))
+        attempt = client.post(f"/experts/{pid}/verify-image", headers=headers).json()
+        assert attempt["image_capability_status"] == "inconclusive"
+
+    assert client.post("/auth/logout", headers=headers).status_code == 200
+    assert client.get("/experts/available", headers=headers).status_code == 401
+    foreign = listed(other)
+    assert set(foreign) == set(shared)
+    assert all(row["image_capability_status"] == row["verification_status"] == "unverified"
+               for row in foreign.values())
+    headers = login()
+    restored = listed(headers)
+    for provider_id, checked_at in passed.items():
+        assert restored[provider_id]["image_capability_status"] == "passed"
+        assert restored[provider_id]["image_checked_at"] == checked_at
+        assert restored[provider_id]["verification_status"] == "verified"
+
+    assert client.put(path, headers=headers, json={"api_key": "synthetic-replacement"}).status_code == 200
+    rotated = listed(headers)
+    assert all(rotated[pid]["image_capability_status"] == "unverified" for pid in personal)
+    assert all(rotated[pid]["image_capability_status"] == "passed" for pid in shared)
+
+    # Replacing one published source invalidates only that public model's evidence.
+    seed_model(monkeypatch, public="A", secret="second-source")
+    changed = listed(headers)
+    assert changed[shared[0]]["image_capability_status"] == "unverified"
+    assert changed[shared[1]]["image_capability_status"] == "passed"
 
 
 @pytest.mark.asyncio
@@ -154,7 +236,8 @@ async def test_probe_cannot_overwrite_edited_configuration_or_cross_owner(monkey
     monkeypatch.setattr(settings, "custom_provider_verification_cooldown_seconds", 0)
     async def edit_during_call(*args, **kwargs):
         update_provider_config(user.id, provider_id, old.config.model_copy(update={"api_key": "changed"}), master_key=settings.provider_encryption_key)
-        return SimpleNamespace(content="wrong")
+        return SimpleNamespace(content="correct")
+    monkeypatch.setattr(experts, "make_image_challenge", lambda: (b"pixels", "correct"))
     registry.get(provider_id).ainvoke_vision = edit_during_call
     monkeypatch.setattr("backend.llm.registry.build_provider", lambda config: registry.get(provider_id))
     with pytest.raises(HTTPException) as rejected:

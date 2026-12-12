@@ -7,12 +7,12 @@ import json
 import time
 from dataclasses import dataclass
 
-from sqlalchemy import case, update
+from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.config import settings
 from backend.db.models import SharedProviderImageRecord
-from backend.db.provider_repository import _route_identity
+from backend.db.provider_repository import _route_identity, lock_provider_owner
 from backend.db.session import session_scope
 from backend.models import ProviderConfig
 
@@ -32,6 +32,31 @@ def shared_image_fingerprint(config: ProviderConfig) -> str:
     content = json.dumps([config.provider_type, config.model, endpoint, protocol, config.shared_evidence_revision or config.api_key]).encode()
     # Persist only an irreversible keyed identity, never the shared credential.
     return hmac.new(settings.jwt_secret.encode(), content, hashlib.sha256).hexdigest()
+
+
+def record_shared_image_pass(owner: str, provider_id: str, config: ProviderConfig, checked_at: float) -> None:
+    # Keep explicit successes separate from text tests and retired capability flags.
+    with session_scope() as session:
+        lock_provider_owner(session, owner)
+        session.merge(SharedProviderImageRecord(
+            owner_id=owner, provider_type="img:" + provider_id,
+            fingerprint=shared_image_fingerprint(config), status="passed",
+            checked_at=checked_at, updated_at=checked_at, reason="image_probe_answer_correct",
+        ))
+
+
+def shared_image_passes(owner: str, configs: dict[str, ProviderConfig]) -> dict[str, float]:
+    slots = {"img:" + pid: config for pid, config in configs.items()}
+    if not slots:
+        return {}
+    with session_scope() as session:
+        rows = session.scalars(select(SharedProviderImageRecord).where(
+            SharedProviderImageRecord.owner_id == owner,
+            SharedProviderImageRecord.provider_type.in_(slots),
+            SharedProviderImageRecord.status == "passed",
+        ))
+        return {row.provider_type.removeprefix("img:"): row.checked_at for row in rows
+                if row.checked_at is not None and row.fingerprint == shared_image_fingerprint(slots[row.provider_type])}
 
 
 def _next_text_probe_version():

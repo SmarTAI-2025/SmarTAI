@@ -21,6 +21,8 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
       base_url: "https://api.openai.com/v1", endpoint_descriptor: "api.openai.com/v1",
       is_shared: false, scope: "owner", editable: true, is_default: true, verification_status: "unverified" }];
     let probes = 0;
+    let finishSecond!: () => void;
+    const secondProbe = new Promise<void>(resolve => { finishSecond = resolve; });
     let published = true;
     await page.setViewportSize({ width, height: 1000 });
     page.on("pageerror", error => errors.push(error.message));
@@ -49,8 +51,11 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
 
         const model = all.find(item => path.includes(item.provider_id))!;
         if (path.endsWith("verify-image")) {
-          return json({ provider_id: model.provider_id, image_capability_status: "passed",
-            image_checked_at: "2026-11-16T12:00:00Z", image_reason: "image_probe_answer_correct" });
+          if (model === models[1]) await secondProbe;
+          const result = { provider_id: model.provider_id, image_capability_status: "passed",
+            image_checked_at: "2026-11-16T12:00:00Z", image_reason: "image_probe_answer_correct" };
+          Object.assign(model, result);
+          return json(result);
         }
         model.verification_status = "verified";
         model.last_checked_at = "2026-11-16T12:00:00Z";
@@ -109,9 +114,24 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await expect(target).toContainText(zh ? "已通过" : "Passed");
     await expect(quota).toContainText("$0.02 / $5.00");
     await expect(quota).toContainText(zh ? "每周一 UTC+8 00:00" : "Monday at 00:00 UTC+8");
+    const second = row(models[1]!.model);
+    const passed = zh ? "已通过" : "Passed";
+    await second.getByRole("button", { name: zh ? "验证视觉能力" : "Verify vision capability" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: zh ? "发起图像测试" : "Run image test" }).click();
+    try {
+      await expect.poll(() => probes).toBe(3);
+      await expect(target.getByText(passed, { exact: true })).toBeVisible();
+    } finally {
+      finishSecond();
+    }
+    await expect(second.getByText(passed, { exact: true })).toBeVisible();
+    await expect(target.getByText(passed, { exact: true })).toBeVisible();
     await page.reload();
-    await expect(target.getByText(zh ? "已通过" : "Passed", { exact: true })).toHaveCount(0);
-    await expect(row(models[1]!.model)).toContainText(zh ? "未验证" : "Unverified");
+    await expect(target.getByText(passed, { exact: true })).toBeVisible();
+    await expect(second.getByText(passed, { exact: true })).toBeVisible();
+    await expect(target.getByText(zh ? "验证通过" : "Verified", { exact: true })).toBeVisible();
+    await expect(row(models[0]!.model)).toContainText(zh ? "未验证" : "Unverified");
+    expect(probes).toBe(3);
     await row("My personal model").getByRole("button", { name: zh ? "编辑" : "Edit", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }).click();
@@ -142,7 +162,9 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390]) {
     await expect(keys.getByText("My personal model", { exact: true }).filter({ visible: true })).toBeVisible();
     published = true;
     await shared.getByRole("button", { name: zh ? "刷新" : "Refresh", exact: true }).click();
-    await expect(target).toBeVisible();
+    await expect(target.getByText(passed, { exact: true })).toBeVisible();
+    await expect(second.getByText(passed, { exact: true })).toBeVisible();
+    expect(probes).toBe(3);
     expect(errors).toEqual([]);
   });
 }
