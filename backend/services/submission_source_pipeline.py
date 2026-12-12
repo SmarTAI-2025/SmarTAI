@@ -616,6 +616,7 @@ async def prepare_submission_sources(
     on_source_ready: Callable[[PreparedSubmissionSource], Awaitable[None]] | None = None,
     prior_archive_members=None,
     source_concurrency: int = 1,
+    large_zip_pdfs: bool = False,
 ) -> list[PreparedSubmissionSource]:
     """Persist originals, then OCR/read each source without batch-wide collapse."""
     container_file: StoredFile | None = None
@@ -647,6 +648,7 @@ async def prepare_submission_sources(
             content,
             filename,
             content_type=content_type,
+            large_zip_pdfs=large_zip_pdfs,
         )
     except Exception as exc:
         logger.warning(

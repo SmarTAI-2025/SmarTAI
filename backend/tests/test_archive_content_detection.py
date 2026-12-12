@@ -15,6 +15,41 @@ from backend.tools import file_processing as files
 
 PDF = b"%PDF-1.7\nsynthetic archive member\n%%EOF\n"
 FORMATS = ("zip", "zip-deflate", "rar", "7z", "tar", "tar.gz", "tgz", "tar.bz2", "tbz2")
+MIB = 1024 * 1024
+
+
+def test_class_zip_pdf_limit_preserves_other_member_limits():
+    exact = PDF.ljust(20 * MIB, b" ")
+    body, name = archive_bytes("zip", {
+        "exact.PDF": exact,
+        "oversized.pdf": exact + b" ",
+        "oversized.txt": b"a" * (5 * MIB + 1),
+        "healthy.txt": b"answer",
+    })
+
+    sources = files.extract_raw_files_from_archive(body, name, large_zip_pdfs=True)
+    assert sources[0].content == exact and sources[0].pre_error_code is None
+    assert [source.pre_error_code for source in sources[1:]] == [
+        "submission_archive_member_too_large", "submission_archive_member_too_large", None,
+    ]
+    for kind in ("zip", "tar"):
+        old_body, old_name = archive_bytes(kind, {"large.pdf": exact})
+        default, = files.extract_raw_files_from_archive(old_body, old_name)
+        assert default.pre_error_code == "submission_archive_member_too_large"
+        if kind == "tar":
+            same, = files.extract_raw_files_from_archive(old_body, old_name, large_zip_pdfs=True)
+            assert same.pre_error_code == "submission_archive_member_too_large"
+
+
+def test_class_zip_pdf_limit_keeps_expansion_limit():
+    pdf = PDF.ljust(15 * MIB, b" ")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for student in range(7):
+            archive.writestr(f"{student}.pdf", pdf)
+
+    with pytest.raises(RuntimeError, match="submission_archive_limit_exceeded"):
+        files.extract_raw_files_from_archive(buffer.getvalue(), "class.zip", large_zip_pdfs=True)
 
 
 @pytest.mark.parametrize("level", range(1, 10))

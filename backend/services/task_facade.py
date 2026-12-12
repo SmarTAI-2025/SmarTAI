@@ -2851,9 +2851,14 @@ def queue_task_submission_parsing(
     retry_from: dict | None = None,
     expected_workflow_revision: int | None = None,
     manual_saved_sources: dict | None = None,
+    large_zip_pdfs: bool | None = None,
 ) -> dict:
     if manual_saved_sources is not None:
         raise InvalidTransition("Saved text AI recovery has been retired.", code="saved_text_recovery_retired")
+    # Freeze the archive policy for the durable runner and its recovery paths.
+    if large_zip_pdfs is None:
+        from backend.services.frontier_demo import USER_PREFIX
+        large_zip_pdfs = (filename or "").lower().endswith(".zip") and not owner_id.startswith((USER_PREFIX, "demo_"))
     assignment = assignment_repository.get_assignment(task_id, actor_id=owner_id)
     from backend.services.upload_contract import UploadContractError, validate_submission_upload
     try:
@@ -3076,6 +3081,7 @@ def queue_task_submission_parsing(
                 "provider_configuration_fingerprint": route_fingerprint,
                 "question_snapshot": question_snapshot,
                 "replace_confirmed": replace_confirmed,
+                **({"large_zip_pdfs": True} if large_zip_pdfs else {}),
                 **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
                 **({"acknowledged_restart_from": acknowledged_restart_from} if acknowledged_restart_from else {}),
                 **({"retry_from": retry_from} if retry_from else {}),
@@ -4173,6 +4179,7 @@ async def run_task_submission_parsing(
                     vision_unavailable_code=None if route.is_baidu_ocr or vision is not None else "provider_vision_not_supported",
                     reporter=reporter, on_source_ready=on_source_ready,
                     source_concurrency=_major_question_generation_concurrency(provider) if provider else 4,
+                    large_zip_pdfs=bool(frozen.get("large_zip_pdfs")),
                 )
                 current_failure_phase = "recognition"
                 values = await gather_work(*source_tasks.values())

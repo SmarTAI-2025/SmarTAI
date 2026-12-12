@@ -1803,7 +1803,7 @@ function fileErrorDescription(
     return tx(locale, "压缩包中没有可处理文件。请确认包含学生作答，且文件没有全部放在系统隐藏目录中。", "The archive contains no processable files. Include student responses and make sure they are not all in hidden system folders.");
   }
   if (code === "submission_archive_member_too_large") {
-    return tx(locale, "压缩包中有文件超过 5 MiB。请缩小或拆分该文件后重新打包；其他文件的成功结果会保留。", "An archive member exceeds 5 MiB. Reduce or split that file and rebuild the archive. Successful results from other files are preserved.");
+    return tx(locale, "压缩包中有文件超过单文件上限。请缩小或拆分该文件后重新打包。", "An archive member exceeds the per-file limit. Reduce or split that file and rebuild the archive.");
   }
   if (code === "submission_archive_member_unreadable") {
     return tx(locale, "压缩包中有文件无法读取，可能已损坏或加密。请检查该文件并重新打包为未加密的 ZIP；原压缩包已保留供核对。", "An archive member could not be read and may be damaged or encrypted. Check that file and rebuild an unencrypted ZIP. The original archive is preserved for review.");

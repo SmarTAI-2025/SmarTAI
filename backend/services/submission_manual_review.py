@@ -104,6 +104,7 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                 content=upload["content"], filename=upload["filename"], content_type=upload["content_type"],
                 owner_id=owner_id, task_id=task_id, job_id=row.id, job_attempt=row.attempt,
                 operation_lease_token=row.lease_token, ocr_skill=None,
+                large_zip_pdfs=bool((origin.payload or {}).get("large_zip_pdfs")),
                 reuse_source=lambda raw, *_: not may_contain_source(raw.filename, problems))
             # The container fallback means enumeration failed; it is not one student.
             unknown_count = bool(len(sources) == 1 and sources[0].pre_error_code

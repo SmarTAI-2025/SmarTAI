@@ -90,7 +90,7 @@ describe("AddSubmissionsPage OCR uploads", () => {
     ["submission_source_content_type_mismatch", "内容与扩展名", "contents do not match"],
     ["submission_archive_empty", "没有可处理文件", "no processable files"],
     ["submission_archive_invalid", "重新打包", "clean ZIP"],
-    ["submission_archive_member_too_large", "5 MiB", "5 MiB"],
+    ["submission_archive_member_too_large", "单文件上限", "per-file limit"],
     ["submission_archive_member_unreadable", "未加密", "unencrypted"],
     ["submission_archive_limit_exceeded", "安全上限", "safe file-count"],
     ["pdf_encrypted", "本地解锁", "Unlock it locally"],

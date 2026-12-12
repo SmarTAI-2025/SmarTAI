@@ -3,6 +3,7 @@ from backend.tests.rubric_fixtures import add_reviewed_question
 
 import io
 import json
+import random
 import zipfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -113,6 +114,37 @@ def _response(q_id="q1", content="Saved answer"):
 def _claim(owner, job):
     row = workflow_repository.claim_operation(job, owner_id=owner, worker_id="test", lease_seconds=60)
     return LeasedOperation(row, worker_id="test", lease_seconds=60)
+
+
+@pytest.mark.asyncio
+async def test_durable_class_zip_recognizes_a_15_mib_pdf(monkeypatch):
+    import fitz
+
+    owner, task = _seed_task(with_question=True)
+    registry = _registry(monkeypatch, lambda _: _response())
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((50, 50), "Student One S1\n1. Synthetic answer written for an upload test.")
+        pdf.embfile_add("synthetic.bin", random.Random(150).randbytes(15 * 1024 * 1024 - 4096))
+        content = pdf.tobytes()
+    assert 14 * 1024 * 1024 < len(content) <= 15 * 1024 * 1024
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("S1_Student One.pdf", content)
+
+    queued = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
+        filename="class.zip", content=buffer.getvalue(), content_type="application/zip", registry=registry)
+    operation = _claim(owner, queued["job_id"])
+    assert operation.payload["large_zip_pdfs"] is True
+    await task_facade.run_durable_submission_recognition(operation)
+
+    result = task_facade.get_task(task_id=task, owner_id=owner)
+    assert result["status"] == "submissions_ready"
+    assert result["submission_source_summary"]["parsed"] == 1
+    assert registry.provider.ainvoke.await_count == 1
+    original, = [stored for stored in file_repository.list_files(owner_id=owner, assignment_id=task)
+                 if stored.kind == "submission_archive_member"]
+    assert original.size_bytes == len(content)
 
 
 def test_running_archive_counts_discovered_members_before_registration(monkeypatch):

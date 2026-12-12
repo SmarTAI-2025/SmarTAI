@@ -44,6 +44,10 @@ describe("interface translations", () => {
 
   it("states the one-file-per-student boundary in both upload languages", () => {
     expect(messages["zh-CN"].submissionUploadFileContract).toContain("每位学生一份文件");
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      expect(messages[locale].submissionUploadFileContract).toContain("20 MiB");
+      expect(messages[locale].submissionUploadFileContract).toContain("100 MiB");
+    }
     expect(messages["zh-CN"].submissionUploadFileContract).toContain("打包为 ZIP");
     expect(messages["zh-CN"].submissionUploadFileContract).toContain("合并 PDF 请先按学生拆分");
     expect(messages["en-US"].submissionUploadFileContract).toContain("one file per student");

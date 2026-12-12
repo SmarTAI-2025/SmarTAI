@@ -693,6 +693,7 @@ async def _retry_submission_recognition(task_id, job_id, request, background_tas
             recognition_provider_id=request.recognition_provider_id,
             replace_confirmed=retry["replace_confirmed"] or legacy_partial,
             retry_from=retry["retry_from"],
+            large_zip_pdfs=bool((failed.payload or {}).get("large_zip_pdfs")),
             automatic_recovery_attempt=(failed.payload or {}).get("automatic_recovery_attempt", 0) + 1 if automatic else 0,
             acknowledged_restart_from=(f"{failed.id}:{failed.attempt}" if uncertain or
                 (failed.error_code == "operation_cancelled" and request.acknowledge_possible_duplicate_call) else None),

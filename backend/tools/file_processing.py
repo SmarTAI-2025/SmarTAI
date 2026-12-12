@@ -64,6 +64,7 @@ BAIDU_OCR_MAX_IMAGE_SIDE = 8192
 SUBMISSION_ARCHIVE_MAX_FILES = 500
 SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES = 100 * 1024 * 1024
 SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES = 5 * 1024 * 1024
+CLASS_ZIP_PDF_MAX_BYTES = 20 * 1024 * 1024
 SUBMISSION_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
 MAX_SOURCE_FILENAME_CHARACTERS = 512
 
@@ -955,14 +956,16 @@ def _validate_archive_members(sizes: List[int]) -> None:
         raise _ArchiveLimitExceeded("submission_archive_limit_exceeded")
 
 
-def _validate_extracted_member(data: bytes) -> None:
-    if len(data) > SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES:
+def _validate_extracted_member(data: bytes, maximum: int | None = None) -> None:
+    if len(data) > (SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES if maximum is None else maximum):
         raise ValueError("Submission archive contains an oversized file")
 
 
-def _read_archive_member(stream) -> bytes:
-    data = stream.read(SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES + 1)
-    _validate_extracted_member(data)
+def _read_archive_member(stream, maximum: int | None = None) -> bytes:
+    if maximum is None:
+        maximum = SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES
+    data = stream.read(maximum + 1)
+    _validate_extracted_member(data, maximum)
     return data
 
 
@@ -978,9 +981,11 @@ def _archive_infrastructure_error(exc: Exception) -> bool:
 
 
 def extract_raw_files_from_archive(file_bytes: bytes, filename: str, *,
-                                   content_type: str | None = None) -> list[RawUploadSource]:
+                                   content_type: str | None = None,
+                                   large_zip_pdfs: bool = False) -> list[RawUploadSource]:
     try:
-        return _extract_raw_files_from_archive(file_bytes, filename, content_type=content_type)
+        return _extract_raw_files_from_archive(file_bytes, filename, content_type=content_type,
+                                               large_zip_pdfs=large_zip_pdfs)
     except Exception as exc:
         if _archive_infrastructure_error(exc):
             raise RuntimeError("submission_archive_processing_unavailable") from exc
@@ -992,6 +997,7 @@ def _extract_raw_files_from_archive(
     filename: str,
     *,
     content_type: str | None = None,
+    large_zip_pdfs: bool = False,
 ) -> list[RawUploadSource]:
     """Unpack original bytes without performing OCR or text parsing.
 
@@ -1019,9 +1025,9 @@ def _extract_raw_files_from_archive(
         leaf = PurePosixPath(raw_name.replace("\\", "/")).name
         return _bounded_source_name(leaf or f"archive-member-{index + 1}")
 
-    def add(clean: str, data: bytes) -> None:
+    def add(clean: str, data: bytes, maximum: int | None = None) -> None:
         nonlocal expanded_bytes
-        _validate_extracted_member(data)
+        _validate_extracted_member(data, maximum)
         expanded_bytes += len(data)
         if expanded_bytes > SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES:
             raise _ArchiveLimitExceeded("submission_archive_limit_exceeded")
@@ -1087,12 +1093,14 @@ def _extract_raw_files_from_archive(
                 except (TypeError, ValueError):
                     add_failure(repaired_name, index, "submission_archive_member_unsafe_path")
                     continue
-                if item.file_size > SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES:
+                maximum = (CLASS_ZIP_PDF_MAX_BYTES if large_zip_pdfs and clean.lower().endswith(".pdf")
+                           else SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES)
+                if item.file_size > maximum:
                     add_failure(clean, index, "submission_archive_member_too_large")
                     continue
                 try:
                     with archive.open(item, "r") as extracted:
-                        add(clean, _read_archive_member(extracted))
+                        add(clean, _read_archive_member(extracted, maximum), maximum)
                 except _ArchiveLimitExceeded:
                     raise
                 except Exception as exc:
