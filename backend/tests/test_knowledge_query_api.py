@@ -109,8 +109,11 @@ def test_teacher_retries_same_published_model_after_failure_then_reuses_success(
             if failure == "daily_quota":
                 return httpx.Response(429, json={"error": {"message": "Daily quota exhausted"}})
             return httpx.Response(429, json={"error": {"code": "insufficient_quota"}})
+        reply = '{"queries":["finite group even order"]}'
+        if failure == "credit":
+            reply = "```json\n" + reply + "\n```"
         return httpx.Response(200, json={
-            "model": config.model, "choices": [{"message": {"content": '{"queries":["finite group even order"]}'},
+            "model": config.model, "choices": [{"message": {"content": reply},
                                                 "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
                       "prompt_tokens_details": {"cached_tokens": 0}},
@@ -158,7 +161,13 @@ def test_teacher_retries_same_published_model_after_failure_then_reuses_success(
                 denied = client.post("/knowledge/search", headers=headers, json=search)
                 assert denied.status_code == 404 and len(sent) == 1
                 assert save(admin_client, {field: restored_value}, user=who).status_code == 200
-            for cached in (False, True):
+            if failure == "credit":
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    batch = list(pool.map(lambda _: client.post("/knowledge/search", headers=headers, json=search).json(), range(8)))
+                assert sum(r["provider_calls"] for r in batch) == 1
+                assert all(r["query_plan"]["status"] == "rewritten" and r["matches"] for r in batch)
+            for cached in ((True,) if failure == "credit" else (False, True)):
                 response = client.post("/knowledge/search", headers=headers, json=search)
                 assert response.status_code == 200, response.text
                 result = response.json()

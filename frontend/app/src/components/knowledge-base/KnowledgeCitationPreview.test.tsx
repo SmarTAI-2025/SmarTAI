@@ -45,3 +45,17 @@ it("opens the original at its cited page and revokes the blob on close", async (
   expect(revoke).toHaveBeenCalledWith("blob:original");
   view.unmount(); vi.unstubAllGlobals();
 });
+
+it("preserves source spacing and checks access at download time", async () => {
+  api.getJSON.mockResolvedValue({ content: "a\t-12 mV\n    b", content_version: "v1", source_sha256: "sha" });
+  api.getBlob.mockRejectedValue(new Error("revoked"));
+  render(<KnowledgeCitationPreview citation={{ ...citation, original_name: "Table.docx", warning_codes: ["knowledge_layout_unverified"] }} />);
+  expect(screen.getByText(/Columns, tables/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button"));
+  const download = await screen.findByRole("button", { name: "Download original" });
+  expect(document.querySelector("pre")?.textContent).toBe("a\t-12 mV\n    b");
+  expect(api.getBlob).not.toHaveBeenCalled();
+  await userEvent.click(download);
+  expect(api.getBlob).toHaveBeenCalledWith("/knowledge/documents/book/citations/chunk/download", { _authScope: "teacher" });
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+});

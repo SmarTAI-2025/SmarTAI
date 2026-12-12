@@ -336,9 +336,10 @@ describe("one-click grading review", () => {
 
   it("keeps retrieval references with their own model when switching tabs", async () => {
     state.result.results = [{ student_id: "S1", corrections: [correction("Q1", { expert_results: ["first", "second"].map(provider => ({
-      provider, score: 7, max_score: 10, confidence: .9, comment: provider, steps: [], knowledge_citations: [{ citation_id: `${provider}-reference` }],
+      provider, score: 7, max_score: 10, confidence: .9, comment: provider, steps: [], knowledge_citations: [{ citation_id: `${provider}-reference`, coverage_complete: provider === "first" }],
     })) })] }];
     show(true);
+    expect(screen.getByText(/Some retrieved material needs checking/)).toBeVisible();
     await userEvent.click(screen.getByText("View Expert Grading Details"));
     expect(within(screen.getByRole("tabpanel")).getByText("first-reference")).toBeVisible();
     await userEvent.click(screen.getByRole("tab", { name: "second" }));

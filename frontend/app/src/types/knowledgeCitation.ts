@@ -20,3 +20,8 @@ export interface KnowledgeMatch {
   score: number;
   citation: KnowledgeCitation;
 }
+
+export function citationNeedsReview(citation: KnowledgeCitation) {
+  return citation.coverage_complete === false || Boolean(citation.warning_codes?.length)
+    || citation.confidence === "low" || citation.confidence === "unverified";
+}

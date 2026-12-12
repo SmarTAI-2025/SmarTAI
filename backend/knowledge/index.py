@@ -17,10 +17,12 @@ from sqlalchemy import func, or_, select
 
 from backend.db.models import KnowledgeChunkRecord
 from backend.db.session import session_scope
-from backend.knowledge.snapshots import INDEX_VERSION, LEGACY_INDEX_VERSION, SUPPORTED_INDEX_VERSIONS
+from backend.knowledge.snapshots import INDEX_VERSION, LEGACY_INDEX_VERSION, STRUCTURE_INDEX_VERSION, SUPPORTED_INDEX_VERSIONS
 from backend.domain.errors import InvalidTransition
 from backend.knowledge.terms import concept_terms, QUERY_BOILERPLATE
-from backend.knowledge.lexical import stems, windows
+from backend.knowledge.lexical import (
+    HIERARCHICAL_ID, LABELLED_ID, literal_terms, negated_words, notation, stems, table_row_conflict, windows,
+)
 from backend.knowledge.structure import exercise_hints
 
 LEGACY_STOP_WORDS = frozenset("the a an of is are to in on and or for with that this prove show let find given using determine".split())
@@ -28,9 +30,13 @@ STOP_WORDS = frozenset(("the a an of is are to in on and or for with that this p
     "what why how does do can please explain definition theorem exercise chapter textbook about it its be as by from").split())
 
 
-def tokenize(text, *, legacy=False):
-    normalized = unicodedata.normalize("NFKC", text).lower().replace("−", "-")
+def tokenize(text, *, legacy=False, precise=True):
+    precise = precise and not legacy
+    value = notation(text) if precise else unicodedata.normalize("NFKC", text).replace("−", "-")
+    normalized = value.lower()
     identifier_pattern = r"(?<![\w.])\d+(?:\.\d+)+(?![\w.])" if legacy else r"(?<![\w.])\d+(?:\.\d+){2,}(?![\w.])"
+    if precise:
+        identifier_pattern = HIERARCHICAL_ID
     stop_words = LEGACY_STOP_WORDS if legacy else STOP_WORDS
     words = [word for word in re.findall(r"[a-z0-9_]+", re.sub(identifier_pattern, " ", normalized)) if word not in stop_words]
     # Bigrams distinguish terms such as 同态/同构 without a large dictionary.
@@ -43,18 +49,21 @@ def tokenize(text, *, legacy=False):
     # A bare 1.2 or an explicitly labelled exercise may be an ID; 9.8 in
     # ordinary prose/equations is a decimal, not an exercise constraint.
     if not legacy:
-        words.extend("id:" + value for value in re.findall(
-            r"(?:exercise|problem|例题|习题|练习|题号)\s*[:：]?\s*(\d+\.\d+)(?![\w.])", normalized))
+        labels = LABELLED_ID if precise else r"(?:exercise|problem|例题|习题|练习|题号)\s*[:：]?\s*(\d+\.\d+)(?![\w.])"
+        words.extend("id:" + code for code in re.findall(labels, normalized))
         if re.fullmatch(r"\s*\d+\.\d+\s*", normalized):
             words.append("id:" + normalized.strip())
     words.extend("math:" + variable + "^" + exponent for variable, exponent in
                  re.findall(r"([a-z])\s*\^\s*[{(]?\s*([+-]?\d+)\s*[})]?", normalized))
+    if precise:
+        words.extend(literal_terms(value))
+        words.extend("neg:" + word for word in sorted(negated_words(normalized)))
     return words
 
 
-def index_terms(text, *, structured=False):
+def index_terms(text, *, structured=False, precise=True):
     normalized = unicodedata.normalize("NFKC", text).lower()
-    terms = tokenize(normalized) + sorted(concept_terms(normalized))
+    terms = tokenize(text, precise=precise) + sorted(concept_terms(normalized))
     if structured:
         noise = {"have", "has", "had", "which", "when", "where", "whose", "their", "them", "these", "those", "proof"}
         terms = [term for term in terms if term not in noise]
@@ -76,7 +85,8 @@ class KnowledgeIndex:
             raise InvalidTransition("Unknown knowledge index version.", code="knowledge_content_version_unavailable")
         self.version = version
         self.legacy = version == LEGACY_INDEX_VERSION
-        self.structured = version == INDEX_VERSION
+        self.precise = version == INDEX_VERSION
+        self.structured = version in (INDEX_VERSION, STRUCTURE_INDEX_VERSION)
         self.chunks = tuple(chunks)
         self.positions = {chunk.id: i for i, chunk in enumerate(self.chunks)}
         hints, self.continuations = exercise_hints(self.chunks) if self.structured else ({}, {})
@@ -85,13 +95,15 @@ class KnowledgeIndex:
         passage_pool = {}
         def corpus():
             for chunk in chunks:
-                terms = tokenize(chunk.content, legacy=True) if self.legacy else index_terms(chunk.content, structured=self.structured)
+                terms = tokenize(chunk.content, legacy=True) if self.legacy else index_terms(
+                    chunk.content, structured=self.structured, precise=self.precise)
                 terms += sorted(hints.get(chunk.id, ()))
                 if self.structured:
                     # Compact immutable tuples avoid one oversized hash table
                     # per sentence in non-repetitive, whole-book corpora.
-                    passages = {tuple(sorted({pool.setdefault(t, t) for t in index_terms(part, structured=True)}))
-                                for part in windows(chunk.content)}
+                    passages = {tuple(sorted({pool.setdefault(t, t) for t in index_terms(
+                        part, structured=True, precise=False)}))
+                        for part in windows(notation(chunk.content) if self.precise else chunk.content)}
                     self.passages.append(tuple(passage_pool.setdefault(p, p) for p in passages))
                 yield [pool.setdefault(term, term) for term in (terms or ["__empty__"])]
         self.bm25 = BM25Okapi(corpus()) if chunks else None
@@ -109,12 +121,12 @@ class KnowledgeIndex:
     def search(self, query, k):
         if self.bm25 is None or not query.strip() or k <= 0:
             return []
-        terms = set(index_terms(QUERY_BOILERPLATE.sub(" ", query), structured=self.structured))
-        terms.update(term for term in tokenize(query) if term.startswith("id:"))
+        terms = set(index_terms(QUERY_BOILERPLATE.sub(" ", query), structured=self.structured, precise=self.precise))
+        terms.update(term for term in tokenize(query, precise=self.precise) if term.startswith("id:"))
         if self.legacy:
             terms = set(tokenize(query, legacy=True))
         salient = sorted((term for term in terms if term in self.bm25.idf),
-                         key=lambda term: (term.startswith(("id:", "math:")), self.bm25.idf[term]), reverse=True)[:96]
+                         key=lambda term: (term.startswith(("id:", "math:")), self.bm25.idf[term], term), reverse=True)[:96]
         if not salient:
             return []
         raw = self.bm25.get_scores(salient)
@@ -123,6 +135,20 @@ class KnowledgeIndex:
         identifiers = {term for term in terms if term.startswith("id:")}
         formulas = {term for term in terms if term.startswith("math:")}
         concepts = {term for term in terms if term.startswith("term:")}
+        required = {t for t in terms if t.startswith(("math:", "qty:", "rel:", "neg:", "pair:", "signed:"))}
+        quantities = {t for t in required if t.startswith("qty:")}
+        # General explanations can omit a variable's value. An explicit
+        # conflicting assignment, however, is not matching evidence.
+        assignments = {t for t in required if re.match(r"rel:\w+=[+-]?[.\d]", t)}
+        required -= assignments
+        stems_in_query = {t for t in terms if t.startswith("stem:")}
+        # A single incidental English word is weak evidence for a multi-keyword
+        # query. Concept bridges and literal anchors already supply stronger evidence.
+        need_pair = (self.precise and not (identifiers or concepts or required)
+                     and len(stems_in_query) >= 3 and not any(t.startswith("c:") for t in terms))
+        focused = {term for term in salient if term.startswith(("stem:", "c:", "term:", "math:"))}
+        weights = {t: max(.1, self.bm25.idf[t]) for t in focused}
+        total = sum(weights.values()) or 1
         lexical = {term for term in terms if not term.startswith(("id:", "math:", "term:", "stem:"))}
         formula_only = formulas and not concepts and not identifiers and all(
             len(t) <= 1 or t.lstrip("+-").isdigit() for t in lexical)
@@ -130,6 +156,19 @@ class KnowledgeIndex:
             if score <= 0:
                 continue
             frequencies = self.bm25.doc_freqs[i]
+            if self.precise:
+                if not required.issubset(frequencies):
+                    continue
+                if any(t not in frequencies and any(f.startswith(t.partition("=")[0] + "=") for f in frequencies)
+                       for t in assignments):
+                    continue
+                if table_row_conflict(self.chunks[i].content, query, quantities):
+                    continue
+                if need_pair and len(stems_in_query.intersection(frequencies)) < 2:
+                    continue
+                if any("neg:" + word in frequencies and "neg:" + word not in terms
+                       for word in (term.removeprefix("c:") for term in terms) if word.isalpha()):
+                    continue
             # An explicit exercise ID must not degrade to an unrelated lexical
             # hit. Likewise, incidental words cannot substitute for a named
             # technical concept when none of those concepts occurs here.
@@ -145,13 +184,10 @@ class KnowledgeIndex:
             exact_formula = sum(term in frequencies for term in formulas) / max(1, len(formulas))
             passage = 0
             if self.structured:
-                focused = {term for term in salient if term.startswith(("stem:", "c:", "term:", "math:"))}
-                weights = {t: max(.1, self.bm25.idf[t]) for t in focused}
-                total = sum(weights.values()) or 1
                 passage = max((sum(weights[t] for t in focused.intersection(p)) / total
                                for p in self.passages[i]), default=0)
             ranked.append((.6 * float(score) / maximum + .4 * covered + .6 * passage + 2 * exact_id + exact_formula, i))
-        ranked.sort(key=lambda item: (-item[0], self.chunks[item[1]].id))
+        ranked.sort(key=lambda item: (-item[0], item[1] if self.precise else self.chunks[item[1]].id))
         if self.structured:
             expanded = []
             for rank, (score, index) in enumerate(ranked):
@@ -201,6 +237,23 @@ class KnowledgeIndex:
                 if not (type(left.metadata.get("end")) is int and type(right.metadata.get("start")) is int
                         and right.metadata["start"] <= left.metadata["end"] <= right.metadata["start"] + 512):
                     continue
+                if self.precise:
+                    # Do not pad the result with an entire adjacent span of
+                    # repeated boilerplate that the anchor already contains.
+                    # A permutation of the same lines can be different code.
+                    # Only ignore a repeated line if even the boundary fragments
+                    # match that repetition (chunks can start/end mid-line).
+                    lines = other.content.split("\n")
+                    if other.content in chunk.content or (
+                        len(lines) >= 4 and len(set(lines[1:-1])) == 1
+                        and lines[1].endswith(lines[0]) and lines[1].startswith(lines[-1])
+                        and "\n".join(lines[1:3]) in chunk.content
+                    ):
+                        continue
+                    anchor_ids = {t for t in self.bm25.doc_freqs[position] if t.startswith("id:")}
+                    neighbor_ids = {t for t in self.bm25.doc_freqs[target] if t.startswith("id:")}
+                    if anchor_ids and neighbor_ids and anchor_ids.isdisjoint(neighbor_ids):
+                        continue
                 selected.append((other, score * .5))
                 seen.add(other.id)
                 page_counts[key] = page_counts.get(key, 0) + 1

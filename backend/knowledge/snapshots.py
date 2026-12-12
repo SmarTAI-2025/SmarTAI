@@ -11,8 +11,9 @@ from backend.domain.errors import InvalidTransition, ValidationError
 
 LEGACY_INDEX_VERSION = "bm25-cjk2-ids-v1"
 TERMS_INDEX_VERSION = "bm25-cjk2-terms-v2"
-INDEX_VERSION = "bm25-structure-stems-v3"
-SUPPORTED_INDEX_VERSIONS = frozenset({LEGACY_INDEX_VERSION, TERMS_INDEX_VERSION, INDEX_VERSION})
+STRUCTURE_INDEX_VERSION = "bm25-structure-stems-v3"
+INDEX_VERSION = "bm25-literals-v4"
+SUPPORTED_INDEX_VERSIONS = frozenset({LEGACY_INDEX_VERSION, TERMS_INDEX_VERSION, STRUCTURE_INDEX_VERSION, INDEX_VERSION})
 
 
 def freeze_in_session(session, owner_id, document_ids, expected=None):

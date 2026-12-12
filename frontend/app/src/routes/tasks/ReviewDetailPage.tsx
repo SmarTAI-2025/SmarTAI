@@ -9,6 +9,7 @@ import { type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
 import { ResultQuestionQuery, useResultQuestionFilter } from "@/components/tasks/ResultQuestionQuery";
 import { KnowledgeCitationPreview } from "@/components/knowledge-base/KnowledgeCitationPreview";
+import { citationNeedsReview } from "@/types/knowledgeCitation";
 import {
   AlertTriangle,
   ArrowDown,
@@ -768,6 +769,11 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
                       </div>
                     ))}
                   </dl>
+                ) : null}
+                {correction.expert_results?.some(expert => expert.knowledge_citations?.some(citationNeedsReview)) ? (
+                  <p className="mt-3 text-xs text-amber-700 dark:text-amber-300">
+                    {tx(locale, "检索到的资料有待核对内容。请展开专家结果，点击文件名查看原件。", "Some retrieved material needs checking. Expand the expert details and select a file to check the original.")}
+                  </p>
                 ) : null}
                 {correction.expert_results?.length ? (
                   <details open={Boolean(pausedMessage)} className="mt-3 text-xs text-muted-foreground">

@@ -79,8 +79,8 @@ def _validate_request(request: object) -> dict:
         raise EvidenceFailure("pdf_invalid_request")
     operation = request["operation"]
     allowed = {
-        "index": {"operation", "start_page", "window_pages", "targets"},
-        "detail": {"operation", "pages", "verify_program_text"},
+        "index": {"operation", "start_page", "window_pages", "targets", "inspect_knowledge_layout"},
+        "detail": {"operation", "pages", "verify_program_text", "inspect_knowledge_layout"},
         "render": {"operation", "page_number", "region", "scale"},
         "export_pages": {"operation", "pages"},
         "contact_sheet": {"operation", "pages", "tile_long_edge"},
@@ -91,6 +91,9 @@ def _validate_request(request: object) -> dict:
     result = dict(request)
     if "verify_program_text" in request and (type(request["verify_program_text"]) is not bool
             or not isinstance(request.get("pages"), list) or len(request["pages"]) != 1):
+        raise EvidenceFailure("pdf_invalid_request")
+    if (type(request.get("inspect_knowledge_layout", False)) is not bool
+            or request.get("inspect_knowledge_layout") and request.get("verify_program_text")):
         raise EvidenceFailure("pdf_invalid_request")
     if operation == "index":
         result["start_page"] = _integer(request.get("start_page", 1), 1, MAX_PAGES)
@@ -189,7 +192,30 @@ def _target_pattern(target: str) -> re.Pattern:
     return re.compile(r"(?<!\w)" + re.escape(target) + r"(?!\w)")
 
 
-def _page_evidence(page, targets: list[str], *, detail: bool) -> dict:
+_RAISED_DIGITS = str.maketrans("0123456789-−+", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁻⁺")
+
+
+def _knowledge_line(spans, risks):
+    """Transcribe explicit raised glyphs one for one, without interpreting the math."""
+    parts = []
+    for i, span in enumerate(spans):
+        raw = span.get("text", "")
+        if span.get("flags", 0) & 1 and raw.strip():
+            previous = spans[i - 1] if i else None
+            if (previous and not previous.get("flags", 0) & 1
+                    and re.search(r"(?<![A-Za-z])[A-Za-z]$", parts[-1])
+                    and re.fullmatch(r"[+−-]?[0-9]+", raw)
+                    and span["size"] < previous["size"]
+                    and 0 < previous["origin"][1] - span["origin"][1] < previous["size"]
+                    and abs(span["origin"][0] - previous["bbox"][2]) < previous["size"] * .25):
+                raw = raw.translate(_RAISED_DIGITS)
+            else:
+                risks.add("layout")
+        parts.append(raw)
+    return "".join(parts)
+
+
+def _page_evidence(page, targets: list[str], *, detail: bool, inspect_knowledge_layout=False) -> dict:
     visual, result = _geometry(page)
     # Do not decode/embed images in text dictionaries; image_info supplies geometry only.
     text_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES, sort=False)
@@ -202,21 +228,33 @@ def _page_evidence(page, targets: list[str], *, detail: bool) -> dict:
     item_count = 0
     risks: set[str] = set()
     short_lines = line_count = 0
+    split_rows = 0
     text_boxes = []
     for block in raw_blocks:
         if block.get("type") != 0:
             continue
         lines = []
+        previous_box = None
         for line in block.get("lines", []):
             spans = line.get("spans", [])
             item_count += 1 + len(spans)
             if item_count > MAX_STRUCTURE_ITEMS:
                 raise EvidenceFailure("pdf_structure_limit_exceeded")
-            content = "".join(span.get("text", "") for span in spans)
+            content = (_knowledge_line(spans, risks) if inspect_knowledge_layout
+                       else "".join(span.get("text", "") for span in spans))
             if content:
                 lines.append(content)
                 line_count += 1
                 short_lines += len(content.strip()) < 4
+                if detail and inspect_knowledge_layout:
+                    # PDF writers can place both columns in a single block.
+                    # Repeated, widely separated lines on the same baseline can
+                    # also be table cells. Do not guess or reorder native text.
+                    box = line["bbox"]
+                    if (previous_box and min(previous_box[3], box[3]) > max(previous_box[1], box[1])
+                            and max(box[0] - previous_box[2], previous_box[0] - box[2]) > visual.width * .12):
+                        split_rows += 1
+                    previous_box = box
             if tuple(line.get("dir", (1, 0))) != (1, 0):
                 risks.add("layout")
             if any(span.get("flags", 0) & 1 or any(name in span.get("font", "").lower()
@@ -307,6 +345,10 @@ def _page_evidence(page, targets: list[str], *, detail: bool) -> dict:
     result["target_matches"] = [target for target in targets if _target_pattern(target).search(native_text)]
     if detail:
         result.update(page_index=page.number, native_text=native_text, blocks=blocks)
+        if split_rows >= 2:
+            # This ambiguity alone is not a missing layer. Keep the native
+            # order and flag it for review without overriding visual risks.
+            result["reading_order_unverified"] = True
         # Some tablet exports use one PDF point per source pixel. Verify every
         # painted layer before treating the original pixel grid as sufficient.
         if (images and not (page.rotation or raw_blocks or drawings or annotation_refs)
@@ -424,13 +466,16 @@ def _process(request: dict, body: bytes) -> dict:
             end = min(total, start + request["window_pages"] - 1)
             return {"total_pages": total, "window_start": start, "window_end": end,
                     "complete_window": True,
-                    "pages": [_page_evidence(document[number - 1], request["targets"], detail=False)
+                    "pages": [_page_evidence(document[number - 1], request["targets"], detail=False,
+                                             inspect_knowledge_layout=request.get("inspect_knowledge_layout", False))
                               for number in range(start, end + 1)]}
         numbers = request.get("pages", [request.get("page_number")])
         if any(number > total for number in numbers):
             raise EvidenceFailure("pdf_page_out_of_range")
         if operation == "detail":
-            pages = [_page_evidence(document[n - 1], [], detail=True) for n in numbers]
+            pages = [_page_evidence(document[n - 1], [], detail=True,
+                                    inspect_knowledge_layout=request.get("inspect_knowledge_layout", False))
+                     for n in numbers]
             if request.get("verify_program_text"):
                 page = pages[0]
                 page["verified_program_lines"] = verified_monospace_lines(document[numbers[0] - 1], page["native_text"])

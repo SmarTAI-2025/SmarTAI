@@ -83,7 +83,7 @@ async def search_knowledge(request: KnowledgeSearchRequest, current: User = Depe
                 raise HTTPException(status.HTTP_404_NOT_FOUND, detail={"code":"knowledge_query_provider_unavailable"})
             if refs:
                 plan = await QUERY_PLANNER.plan(request.query, provider=provider, scope="owner:" + current.id,
-                                                allow_shared=allow_shared)
+                                                allow_shared=allow_shared, references=refs)
                 groups = [chunks]
                 for query in plan.queries:
                     groups.append(await retriever.retrieve_documents(query, request.limit,
@@ -93,6 +93,8 @@ async def search_knowledge(request: KnowledgeSearchRequest, current: User = Depe
                 from backend.knowledge.retriever import live_references
                 visible = await run_in_threadpool(live_references, current.id, refs)
                 chunks = [c for c in chunks if c.citation.get("document_id") in visible]
+                if not chunks:
+                    QUERY_PLANNER.discard_unmatched(plan)
         return dict(matches=[asdict(chunk) for chunk in chunks], documents=[doc.public() for doc in documents],
                     matched=bool(chunks), retrieval="query_expansion_rrf" if plan.queries else "local_bm25",
                     provider_calls=plan.provider_calls, query_plan=asdict(plan))

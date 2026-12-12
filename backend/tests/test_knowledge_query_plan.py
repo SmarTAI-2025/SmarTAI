@@ -172,3 +172,77 @@ def test_actual_google_errors_reach_safe_background_codes(status, payload, expec
     wrapper = RuntimeError("provider call failed")
     wrapper.__cause__ = original
     assert classify_background_error(wrapper, "provider_request_failed") == expected
+
+_GOOD = '{"queries":["finite group even order"]}'
+_WRAPPED = "```json\n" + _GOOD + "\n```"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [
+    "Answer:\n" + _WRAPPED, _WRAPPED + "\nDone.", _WRAPPED + "\n" + _WRAPPED,
+    "```json\n" + _WRAPPED + "\n```", _WRAPPED[:-1], _WRAPPED.replace("json", "python"),
+    _GOOD + _GOOD, '{"queries":["a"],"queries":["b"]}', r'{"queries":["a"],"quer\u0069es":["b"]}',
+    _GOOD[:-1] + ',"answer":"value"}', _GOOD[:-2], '{"queries":[]}', '{"queries":[""]}',
+    '{"queries":["HTTPS://bad.example"]}', r'{"queries":["\ud800"]}', r'{"queries":["\u0060\u0060\u0060"]}',
+    _WRAPPED.ljust(8193), _WRAPPED.replace(_GOOD, _GOOD + "\n" + _GOOD),
+    _WRAPPED.replace(_GOOD, '{"queries":["first"],"queries":["second"]}'),
+])
+async def test_reject_ambiguous_or_unsafe_replies_then_retry(raw):
+    planner, provider = QueryPlanner(), Provider(raw=raw)
+    for attempt in (raw, "   ```JSON\r\n" + _GOOD + "\r\n```\n"):
+        provider.raw = attempt
+        result = await planner.plan("偶数阶有限群", provider=provider, scope="owner")
+        assert not result.cached
+        assert bool(result.queries) == (attempt != raw)
+    assert provider.calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("original,changed", [
+    ("velocity -12 mV", "velocity +12 mV"), ("wavelength 5 nm", "wave 5 m"),
+    ("x⁻¹", "x¹"), ("return x > 0", "return x < 0"), ("solve x+y", "evaluate x-y"),
+    ("y=2", "z=2"), ("not zero", "zero"), ("offset +2", "offset -2"),
+])
+async def test_fences_do_not_relax_constraints(original, changed):
+    provider = Provider(raw="```\n" + json.dumps({"queries": [changed]}) + "\n```")
+    plan = await QueryPlanner().plan(original, provider=provider, scope="owner")
+    assert not plan.queries and not plan.cached
+
+
+@pytest.mark.asyncio
+async def test_owner_purpose_route_version_and_late_miss_are_independent():
+    planner, provider = QueryPlanner(), Provider(raw=_WRAPPED)
+    ref = dict(document_id="a", content_version="1", source_sha256="file", index_version="index", chunk_count=1)
+
+    async def request(scope="owner:a", version="1"):
+        return await planner.plan("偶数阶有限群", provider=provider, scope=scope,
+                                  references=[dict(ref, content_version=version)])
+
+    first = await request()
+    assert (await request()).cached
+    assert not (await request(scope="grading:a")).cached
+    assert not (await request(version="2")).cached
+    planner.discard_unmatched(first)
+    assert not (await request()).cached
+    planner.discard_unmatched(first)
+    assert (await request()).cached and (await request(version="2")).cached
+    provider.config = provider.config.model_copy(update={"byok_connection_id": "other"})
+    assert not (await request()).cached
+    assert provider.calls == 5
+
+
+def test_singleflight_across_worker_event_loops():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    planner, provider = QueryPlanner(), Provider(raw=_WRAPPED)
+    ready = threading.Barrier(8)
+
+    def search(_):
+        ready.wait(timeout=10)
+        return asyncio.run(planner.plan("偶数阶有限群", provider=provider, scope="grading:run"))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        batch = list(pool.map(search, range(8)))
+    assert provider.calls == sum(plan.provider_calls for plan in batch) == 1
+    assert all(plan.queries == ("finite group even order",) for plan in batch)

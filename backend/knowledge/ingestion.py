@@ -113,9 +113,13 @@ def _page_result(run):
         return "", "failed", evidence
     warnings = list(document.warning_codes)
     if assembly.raw.read_batch:
+        if any(getattr(p, "reading_order_unverified", False) for p in assembly.raw.read_batch.pages):
+            warnings.append("knowledge_layout_unverified")
         for decision in assembly.raw.read_batch.plan.decisions:
             if "knowledge_native_math_unverified" in decision.reason_codes:
                 warnings.append("knowledge_native_math_unverified")
+            if "risk_layout" in decision.reason_codes:
+                warnings.append("knowledge_layout_unverified")
     evidence.update(confidence=document.confidence, warning_codes=sorted(set(warnings)))
     if not document.coverage.complete:
         state = "failed"

@@ -39,6 +39,7 @@ PageNumber = Annotated[int, Field(strict=True, ge=1, le=10000)]
 
 class PdfIndexRequest(EvidenceModel):
     operation: Literal["index"] = "index"
+    inspect_knowledge_layout: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     start_page: PageNumber = 1
     window_pages: int = Field(default=500, strict=True, ge=1, le=500)
     targets: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=list, max_length=64)
@@ -54,11 +55,14 @@ class PdfIndexRequest(EvidenceModel):
 
 class PdfPagesRequest(EvidenceModel):
     operation: Literal["detail", "export_pages"] = "detail"
+    inspect_knowledge_layout: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     verify_program_text: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     pages: list[PageNumber] = Field(min_length=1, max_length=24)
 
     @model_validator(mode="after")
     def ordered_pages(self):
+        if self.inspect_knowledge_layout and (self.operation != "detail" or self.verify_program_text):
+            raise ValueError("Knowledge layout requires a separate detail read.")
         if self.verify_program_text and (self.operation != "detail" or len(self.pages) != 1):
             raise ValueError("Program text verification requires one detail page.")
         if self.pages != sorted(set(self.pages)):
@@ -141,6 +145,7 @@ class PdfIndexPage(EvidenceModel):
 
 
 class PdfDetailPage(PdfIndexPage):
+    reading_order_unverified: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     verified_program_lines: list[Annotated[str, Field(max_length=180)]] = Field(default_factory=list, max_length=180, exclude_if=lambda value: not value)
     page_index: int = Field(ge=0, le=9999)
     native_size_raster: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
