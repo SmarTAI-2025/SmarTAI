@@ -642,7 +642,7 @@ async def test_submission_queue_persists_archive_and_has_no_request_task():
         task_id=task_id, background_tasks=background, file=upload,
         identity_mode="filename", roster_file=None,
         recognition_provider_id=None, replace_confirmed=False,
-        current=type("User", (), {"id": owner_id})(), registry=_Registry(),
+        current=type("User", (), {"id": owner_id, "auth_scope": "user"})(), registry=_Registry(),
     )
 
     assert response["status"] == "started"

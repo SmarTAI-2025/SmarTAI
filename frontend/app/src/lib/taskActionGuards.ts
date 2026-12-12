@@ -1397,6 +1397,13 @@ export function classifyRecoverableError(
     };
   }
 
+  if (code === "submission_upload_server_busy") {
+    return {
+      title: tx(locale, "服务器暂时无法接收大压缩包", "The server is busy with a large upload"),
+      description: tx(locale, "请保留当前选择，稍后重新提交。", "Keep your file selected and submit it again shortly."),
+      actionLabel: tx(locale, "重新尝试", "Try again"), actionKind: "retry", tone: "warning", technicalDetails,
+    };
+  }
   if (code === "submission_archive_processing_unavailable") {
     return {
       title: tx(locale, "服务器暂时无法解压", "Archive processing is temporarily unavailable"),

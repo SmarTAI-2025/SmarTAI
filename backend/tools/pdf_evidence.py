@@ -16,6 +16,7 @@ import struct
 import sys
 from typing import Annotated, Callable, Literal, TYPE_CHECKING
 
+from fastapi import HTTPException
 from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from backend.domain.errors import PDF_EVIDENCE_STATUS_CODES, PdfEvidenceError, RecognitionError
@@ -549,6 +550,10 @@ async def _read_evidence(
     failure: BaseException | None = None
     work_started = False
     try:
+        try:
+            worker_args = file_processing.class_zip_worker_args()
+        except HTTPException:
+            raise PdfEvidenceError("pdf_processing_unavailable") from None
         if budget is not None:
             budget.start()
             work_started = True
@@ -560,7 +565,7 @@ async def _read_evidence(
                                                 message="Preparing image evidence" if image else "Reading PDF page evidence")
             launch_task = asyncio.create_task(asyncio.create_subprocess_exec(
                 sys.executable, str(file_processing._PDF_WORKER_PATH), "evidence-v1",
-                request.model_dump_json(), stdin=asyncio.subprocess.PIPE,
+                request.model_dump_json(), *worker_args, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             ))
             process = await asyncio.shield(launch_task)

@@ -85,7 +85,7 @@ async def validate_media_content(
         async with asyncio.timeout(timeout_seconds):
             launch_task = asyncio.create_task(asyncio.create_subprocess_exec(
                 sys.executable, str(file_processing._PDF_WORKER_PATH), "inspect-upload",
-                detected_content_type, str(max_pdf_pages or 0),
+                detected_content_type, str(max_pdf_pages or 0), *file_processing.class_zip_worker_args(),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             ))

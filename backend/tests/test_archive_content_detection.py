@@ -60,6 +60,69 @@ def test_class_zip_expansion_boundary_and_memory_admission(monkeypatch):
     assert files.extract_raw_files_from_archive(small, name, large_zip_pdfs=True)[0].content == b"a" * 100
 
 
+@pytest.mark.asyncio
+async def test_large_pdf_readers_wait_or_run_together_as_memory_permits(monkeypatch):
+    import asyncio
+    from backend.llm import concurrency
+    from backend.services.class_zip_capacity import ClassZipReaders
+
+    available = 920 * MIB
+    monkeypatch.setattr(concurrency, "read_memory", lambda: (available, 1906 * MIB))
+    readers = ClassZipReaders()
+    entered = asyncio.Event()
+
+    async def second():
+        async with readers.slot():
+            entered.set()
+
+    async with readers.slot():
+        waiting = asyncio.create_task(second())
+        await asyncio.sleep(0)
+        assert not entered.is_set()
+    await asyncio.wait_for(waiting, 2)
+    available = 1024 * MIB
+    entered.clear()
+    async with readers.slot():
+        await asyncio.wait_for(second(), 2)
+        assert entered.is_set()
+
+
+def test_large_stored_zip_read_bounds_the_object_request_and_body(monkeypatch):
+    from types import SimpleNamespace
+    from backend.storage.object import S3Storage
+    from backend.services import class_zip_capacity as capacity
+
+    monkeypatch.setattr(capacity, "SUBMISSION_UPLOAD_MAX_BYTES", 8)
+    calls = []
+    class Body(io.BytesIO):
+        def read(self, size=-1):
+            assert size == 13
+            return super().read(size)
+    def get_object(**kwargs):
+        calls.append(kwargs)
+        return {"Body": Body(b"test archive")}
+    storage = S3Storage.__new__(S3Storage)
+    storage.bucket = "test-bucket"
+    storage.client = SimpleNamespace(get_object=get_object)
+    stored = SimpleNamespace(storage_key="test.zip", size_bytes=12)
+    assert capacity.read_stored_submission(storage, stored, 20) == b"test archive"
+    assert calls == [{"Bucket": "test-bucket", "Key": "test.zip", "Range": "bytes=0-12"}]
+
+
+def test_class_zip_directory_is_checked_at_admission_without_inflating_members(monkeypatch):
+    from backend.services.upload_contract import UploadContractError, validate_submission_upload
+    monkeypatch.setattr(files, "CLASS_ZIP_MAX_EXPANDED_BYTES", 200)
+    exact, name = archive_bytes("zip-deflate", {"a.txt": b"a" * 200, "__MACOSX/meta": b"ignored"})
+    over, _ = archive_bytes("zip-deflate", {"a.txt": b"a" * 201})
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda *a, **k: pytest.fail("inflated at admission"))
+    assert validate_submission_upload(name, exact, class_zip=True) == 200
+    with pytest.raises(UploadContractError, match="submission_archive_limit_exceeded"):
+        validate_submission_upload(name, over, class_zip=True)
+    monkeypatch.setattr(files, "CLASS_ZIP_UPLOAD_MAX_BYTES", len(exact) - 1)
+    with pytest.raises(UploadContractError, match="submission_source_too_large"):
+        validate_submission_upload(name, exact, class_zip=True)
+
+
 @pytest.mark.parametrize("level", range(1, 10))
 @pytest.mark.parametrize("suffix", [b"", b" is plain text\n", b"1AY&SY describes a block header\n"])
 def test_submission_bzip_header_text_remains_a_single_text_source(level, suffix):

@@ -37,10 +37,17 @@ class S3Storage(StorageBackend):
     def save(self, key: str, content: bytes) -> None:
         self.client.put_object(Bucket=self.bucket, Key=key, Body=content)
 
-    def open(self, key: str) -> BinaryIO:
+    def open(self, key: str, *, read_limit: int | None = None) -> BinaryIO:
         try:
-            response = self.client.get_object(Bucket=self.bucket, Key=key)
-            return BytesIO(response["Body"].read())
+            request = {"Range": f"bytes=0-{read_limit - 1}"} if read_limit is not None else {}
+            response = self.client.get_object(Bucket=self.bucket, Key=key, **request)
+            body = response["Body"]
+            if read_limit is None:
+                return BytesIO(body.read())
+            try:
+                return BytesIO(body.read(read_limit))
+            finally:
+                body.close()
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
             if code in {"404", "NoSuchKey", "NotFound"}:

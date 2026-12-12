@@ -234,6 +234,21 @@ describe("AddSubmissionsPage OCR uploads", () => {
     expect(screen.queryByText("oversized.txt")).not.toBeInTheDocument();
     expect(mutateAsync).not.toHaveBeenCalled();
   });
+  it("checks the 150 MiB ZIP upload boundary and retains an earlier selection", async () => {
+    const { container } = renderPage();
+    const input = container.querySelector('input[type="file"]')!;
+    const selected = new File(["selection"], "class.zip");
+    Object.defineProperty(selected, "size", { value: 150 * 1024 ** 2 });
+    fireEvent.change(input, { target: { files: [selected] } });
+    expect(await screen.findByText("class.zip")).toBeInTheDocument();
+    const over = new File(["selection"], "oversized.zip");
+    Object.defineProperty(over, "size", { value: 150 * 1024 ** 2 + 1 });
+    fireEvent.change(input, { target: { files: [over] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("150 MiB");
+    expect(screen.getByText("class.zip")).toBeInTheDocument();
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
   it.each(["roster.csv", "roster.tsv", "roster.txt"])("keeps %s available only in the roster selector and sends its bytes", async filename => {
     const { container } = renderPage();
     const submissionInput = container.querySelector('input[type="file"]')!;
@@ -541,7 +556,7 @@ describe("AddSubmissionsPage OCR uploads", () => {
     fireEvent.click(screen.getByRole("radio", { name: "submissionUploadIdentityManual" }));
     fireEvent.click(screen.getByRole("radio", { name: "submissionUploadIdentityRoster" }));
     expect(screen.getByText("roster.csv")).toBeInTheDocument();
-    expect(screen.getByText("answers.zip")).toBeInTheDocument();
+    expect(await screen.findByText("answers.zip")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: label }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("provider-default"));
     let finish!: (result: unknown) => void;

@@ -147,6 +147,47 @@ async def test_durable_class_zip_recognizes_a_15_mib_pdf(monkeypatch):
     assert original.size_bytes == len(content)
 
 
+@pytest.mark.asyncio
+async def test_large_pdf_zip_keeps_completed_work_after_memory_pressure_and_retry(monkeypatch):
+    import fitz
+    from backend.tools import file_processing as files
+    from backend.services import submission_source_pipeline as pipeline
+    from backend.llm import concurrency
+
+    # This host has room for exactly one PDF reader at a time.
+    monkeypatch.setattr(concurrency, "read_memory", lambda: (828 * 1024**2, 1906 * 1024**2))
+    owner, task = _seed_task(with_question=True)
+    registry = _registry(monkeypatch, lambda _: _response())
+    monkeypatch.setattr(files, "SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES", 100)
+    monkeypatch.setattr(task_facade, "SUBMISSION_UPLOAD_MAX_BYTES", 100)
+    checks = iter([True, True, False])
+    monkeypatch.setattr(pipeline, "class_zip_memory_available", lambda _: next(checks, True))
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as pack:
+        for name in ("S1_Student One", "S2_Student Two"):
+            with fitz.open() as pdf:
+                pdf.new_page().insert_text((72, 72), f"{name}. 1. Answer for this class.")
+                pack.writestr(f"{name}.pdf", pdf.tobytes())
+
+    queued = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
+        filename="class.zip", content=archive.getvalue(), content_type="application/zip", registry=registry)
+    first = _claim(owner, queued["job_id"])
+    assert first.payload["large_class_zip"]
+    await task_facade.run_durable_submission_recognition(first)
+    snapshot = task_facade.get_task(task_id=task, owner_id=owner)
+    assert snapshot["submission_source_summary"]["parsed"] == 1
+    assert snapshot["submission_source_summary"]["failed"] == 1
+    assert registry.provider.ainvoke.await_count == 1
+
+    retry = await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=queued["job_id"],
+        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=snapshot["workflow_revision"]),
+        background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
+    await task_facade.run_durable_submission_recognition(_claim(owner, retry["job_id"]))
+    final = task_facade.get_task(task_id=task, owner_id=owner)
+    assert final["submission_source_summary"]["failed"] == 0
+    assert registry.provider.ainvoke.await_count == 2
+
+
 def test_running_archive_counts_discovered_members_before_registration(monkeypatch):
     owner, task = _seed_task(with_question=True)
     registry = _registry(monkeypatch, lambda _: None)
