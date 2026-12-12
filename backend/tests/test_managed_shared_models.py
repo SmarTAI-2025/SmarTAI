@@ -230,6 +230,52 @@ def test_gemini_tier_includes_cached_prompt_and_reasoning_in_the_thresholds():
     assert actual_charge("m", measured, tariff)[0] == 38540
 
 
+@pytest.mark.parametrize("prompt_tokens", [1200, 200])
+def test_gemini_compatible_receipts_with_explicit_cache_split_use_total_input(prompt_tokens):
+    model = "gemini-4-hydrogen"
+    tariff = {**PRICE, "input_rate": 1500, "cached_rate": 75, "write_rate": 0, "output_rate": 7500}
+    body = {"model": model, "usage": {
+        "prompt_tokens": prompt_tokens, "completion_tokens": 50, "total_tokens": 1250,
+        "prompt_cache_miss_tokens": 200, "prompt_tokens_details": {"cached_tokens": 1000},
+        "completion_tokens_details": {"reasoning_tokens": 30},
+    }}
+    receipt = normalized_usage("openai_chat_completions", body, model, tariff, provider_type="gemini")
+    cost, facts = actual_charge(model, receipt, tariff)
+    assert cost == 750_000
+    assert facts["input_tokens"] == 1200 and facts["cached_tokens"] == 1000
+    assert facts["cache_write_tokens"] == 0
+
+
+@pytest.mark.parametrize(("provider_type", "fields"), [
+    ("openai", {"prompt_cache_miss_tokens": 200}),
+    ("gemini", {}),
+    ("gemini", {"prompt_cache_miss_tokens": 199}),
+    ("gemini", {"prompt_cache_miss_tokens": 200, "total_tokens": 1249}),
+    ("gemini", {"prompt_cache_miss_tokens": 200, "prompt_cache_hit_tokens": 999}),
+    ("gemini", {"prompt_cache_miss_tokens": 200, "prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 2}}),
+])
+def test_ambiguous_or_conflicting_compatible_cache_usage_stays_unknown(provider_type, fields):
+    body = {"model": "m", "usage": {
+        "prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 1250,
+        "prompt_tokens_details": {"cached_tokens": 1000}, **fields,
+    }}
+    with pytest.raises(ModelQuotaError, match="shared_pool_usage_unavailable"):
+        receipt = normalized_usage("openai_chat_completions", body, "m", PRICE, provider_type=provider_type)
+        actual_charge("m", receipt, PRICE)
+
+
+def test_native_hydrogen_with_cache_reads_settles_with_zero_write_rate():
+    model = "gemini-4-hydrogen"
+    tariff = {**PRICE, "input_rate": 1500, "cached_rate": 75, "write_rate": 0, "output_rate": 7500}
+    body = {"modelVersion": model, "usageMetadata": {
+        "promptTokenCount": 1200, "cachedContentTokenCount": 1000, "candidatesTokenCount": 20,
+        "thoughtsTokenCount": 30, "totalTokenCount": 1250,
+    }}
+    receipt = normalized_usage("gemini_generate_content", body, model, tariff)
+    cost, facts = actual_charge(model, receipt, tariff)
+    assert cost == 750_000 and facts["cache_write_tokens"] == 0
+
+
 def test_exact_key_offers_and_privacy(admin, keys):
     view, write = admin
     conn, (first, second) = add(admin, count=2)
