@@ -36,6 +36,7 @@ from backend.db.provider_repository import (
     set_provider_enabled,
     set_provider_verification,
     provider_revision_matches,
+    record_image_pass,
     update_provider_config,
     upsert_provider_config,
 )
@@ -831,6 +832,11 @@ async def verify_provider_image(
     checked_at = time.time()
     if shared:
         current_config = _shared_probe_still_current(current, provider_id, provider.config)
+        if current_config and state == "passed":
+            from backend.db.shared_image_repository import record_shared_image_pass
+            record_shared_image_pass(current.id, provider_id, provider.config, checked_at)
+    elif state == "passed":
+        current_config = record_image_pass(current.id, provider_id, stored.updated_at, checked_at)
     else:
         current_config = provider_revision_matches(current.id, provider_id, stored.updated_at)
     if not current_config:

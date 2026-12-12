@@ -86,7 +86,7 @@ def _matches_billed_model(protocol, returned_model, requested_model, served_mode
     )
 
 
-def normalized_usage(protocol, body, model, tariff):
+def normalized_usage(protocol, body, model, tariff, *, provider_type=None):
     """Output uses inclusive totals and disjoint cached input buckets."""
     if not isinstance(body, dict) or not _matches_billed_model(
         protocol, body.get("model", body.get("modelVersion")), model, tariff.get("served_model"),
@@ -116,16 +116,24 @@ def normalized_usage(protocol, body, model, tariff):
         outputs = _integer(usage.get(output_field))
         total = _integer(usage.get("total_tokens"))
         detail = _details(usage, input_field + "_details")
+        cached = _integer(detail.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0)))
+        if "prompt_cache_hit_tokens" in usage and _integer(usage["prompt_cache_hit_tokens"]) != cached:
+            raise ModelQuotaError("shared_pool_usage_unavailable")
+        # Some Chat-compatible providers expose both aliases for one count.
+        written, write_split = _cache_writes(detail, ("cache_write_tokens", "cache_creation_input_tokens"))
+        if "prompt_cache_miss_tokens" in usage:
+            uncached = _integer(usage["prompt_cache_miss_tokens"])
+            # A Gemini relay may put only misses in prompt_tokens. Require the
+            # explicit split and matching total before reconstructing full input.
+            if (provider_type == "gemini" and protocol == "openai_chat_completions"
+                    and not written and uncached == inputs and total == inputs + cached + outputs):
+                inputs += cached
+            if uncached + cached != inputs:
+                raise ModelQuotaError("shared_pool_usage_unavailable")
         rates = rates_for(tariff, inputs, outputs)
         if rates["cached_rate"] != rates["input_rate"] and not (
                 "cached_tokens" in detail or "prompt_cache_hit_tokens" in usage):
             raise ModelQuotaError("shared_pool_usage_unavailable")
-        cached = _integer(detail.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0)))
-        if ("prompt_cache_hit_tokens" in usage and _integer(usage["prompt_cache_hit_tokens"]) != cached
-                or "prompt_cache_miss_tokens" in usage and _integer(usage["prompt_cache_miss_tokens"]) + cached != inputs):
-            raise ModelQuotaError("shared_pool_usage_unavailable")
-        # Some Chat-compatible providers expose both aliases for one count.
-        written, write_split = _cache_writes(detail, ("cache_write_tokens", "cache_creation_input_tokens"))
         thoughts = _integer(_details(usage, output_field + "_details").get("reasoning_tokens", 0))
     input_details = {"cached_tokens": cached, "cache_write_tokens": written}
     if write_split is not None:
@@ -211,7 +219,7 @@ class ManagedSharedProvider(SafeRelayProvider):
 
     def _parse_response(self, payload, duration_ms):
         protocol = _OPENAI_RESPONSES if self._uses_responses else self.wire_protocol
-        usage = normalized_usage(protocol, payload, self.model, self.route.tariff)
+        usage = normalized_usage(protocol, payload, self.model, self.route.tariff, provider_type=self.provider_type)
         finish(self.owner, self.charge_id, usage=usage, response_id=payload.get("id") or payload.get("responseId"))
         response = (self._parse_openai_response(payload, duration_ms) if self._uses_responses
                     else super()._parse_response(payload, duration_ms))

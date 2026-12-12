@@ -172,6 +172,7 @@ for (const width of [1280, 390]) {
     const form=relayCard.locator("form");
     const model=form.getByRole("combobox",{name:"Model ID"});
     const effort=form.getByRole("combobox",{name:"Reasoning effort"});
+    await expect(model.locator("option")).toHaveText(["Choose a model", "anthropic/relay-unknown", longModel]);
     await model.selectOption(longModel);
     await expect(effort.locator("option")).toHaveText(["Provider default","Low","High"]);
     await effort.selectOption("high");
@@ -233,6 +234,9 @@ for (const width of [1280, 390]) {
     const grokCard = page.locator("article").filter({ has: page.getByRole("button", { name: /xAI Grok.*presets/ }) });
     await expect(grokCard.getByRole("button", { name: /xAI Grok.*presets/ })).toHaveAttribute("aria-expanded", "true");
     await expect(grokCard.getByText("1 model available")).toBeVisible();
+    const keys = page.getByRole("region", { name: "My API keys" });
+    await expect(keys.locator("button[aria-expanded] strong")).toHaveText(["Manual relay", "MiniMax", "School relay", "xAI Grok"]);
+    await expect(keys.locator(":scope > :last-child summary")).toContainText("Unlimited-OCR");
     expect(saved[1]).toMatchObject({ provider_type: "xai", base_url: "https://api.x.ai/v1" });
     await page.goto("/tasks/byok-fixture/grading-setup");
     const picker=page.locator("#grading-byok").locator("xpath=ancestor::fieldset[1]");
@@ -247,6 +251,8 @@ for (const width of [1280, 390]) {
     const addExpert = page.getByRole("button", { name: "Add expert model" });
     await expect(saveGrading).toBeEnabled();
     await expect(picker.getByRole("combobox", { name: "Key name" })).toHaveValue("relay");
+    await expect(picker.getByRole("combobox", { name: "Key name" }).locator("option:not([value=''])"))
+      .toHaveText(["Manual relay", "MiniMax", "School relay", "xAI Grok"]);
     await addExpert.click();
     await expect(saveGrading).toBeDisabled();
     const second = page.getByRole("group", { name: "Expert model 1", exact: true });
@@ -356,7 +362,7 @@ test("platform models use the same selector as personal API keys", async ({ page
     await picker.getByRole("combobox", { name: "Select by" }).selectOption("key");
     await picker.getByRole("combobox", { name: "Key name" }).selectOption("platform-shared");
     const model = picker.getByRole("combobox", { name: "Model ID" });
-    await expect(model.locator("option")).toHaveText(["Choose a model", "Reading", "Fixed"]);
+    await expect(model.locator("option")).toHaveText(["Choose a model", "Fixed", "Reading"]);
     const effort = picker.getByRole("combobox", { name: "Reasoning effort" });
     await model.selectOption(fixed.provider_id);
     await expect(effort).toBeDisabled();
