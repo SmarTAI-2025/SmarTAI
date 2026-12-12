@@ -22,6 +22,7 @@ const hookState = vi.hoisted(() => ({
   imageProbe: null as null | { provider: string; result: Record<string, unknown> },
   catalog: [] as Array<Record<string, unknown>>,
   experts: [] as Array<Record<string, unknown>>,
+  connections: [] as Array<Record<string, unknown>>,
   baiduOCR: {
     credential_id: null as string | null,
     provider_type: "baidu_unlimited_ocr" as const,
@@ -62,7 +63,7 @@ vi.mock("@/api/hooks", () => ({
 }));
 
 vi.mock("@/api/hooks/byok", () => ({
-  useByokConnections: () => ({ data: [] }),
+  useByokConnections: () => ({ data: hookState.connections }),
   useRefreshByokConnection: () => ({ isPending: false }),
   useSaveByokConnection: () => ({ isPending: false, mutateAsync: addExpert }),
 }));
@@ -136,6 +137,7 @@ describe("ExpertsPage editable vendor Base URL", () => {
     hookState.imagePending = false;
     hookState.catalog = providerCatalog(true);
     hookState.experts = [];
+    hookState.connections = [];
     hookState.baiduOCR = {
       credential_id: null,
       provider_type: "baidu_unlimited_ocr",
@@ -334,6 +336,29 @@ describe("ExpertsPage editable vendor Base URL", () => {
       expect(screen.queryByText(locale === "zh-CN" ? "验证通过" : "Verified")).not.toBeInTheDocument();
       view.unmount();
     }
+  });
+
+  it("orders shared models, keys and saved presets by visible name without moving test results", async () => {
+    const key = { provider_type: "openai", models: [], catalog_status: "ready" };
+    hookState.connections = [{ ...key, id: "first", display_name: "Key 10" }, { ...key, id: "next", display_name: "key 2" }];
+    const base = { enabled: true, rpm: 0, max_concurrent: 1 };
+    hookState.experts = [
+      ...["Model 10", "model 2"].map(model => ({ ...base, model, provider_id: model, provider_type: "platform", is_shared: true })),
+      ...["配置 10", "配置 2"].map((name, i) => ({ ...base, provider_id: name, provider_type: "openai",
+        model: i ? "alpha-z" : "alpha-a", byok_connection_id: "next", resolved_display_name: name,
+        image_capability_status: i ? "passed" : "unverified" })),
+    ];
+    renderPage();
+    const keys = screen.getByRole("region", { name: "我的 API 密钥" });
+    const cards = within(keys).getAllByRole("button", { expanded: false });
+    expect(cards[0]).toHaveTextContent("key 2");
+    await userEvent.click(cards[0]!);
+    const rows = document.querySelectorAll("tbody tr");
+    expect(Array.from(rows, row => row.querySelector("[data-image-provider]")?.getAttribute("data-image-provider")))
+      .toEqual(["model 2", "Model 10", "配置 2", "配置 10"]);
+    expect(rows[2]).toHaveTextContent("已通过");
+    expect(rows[3]).not.toHaveTextContent("已通过");
+    expect(hookState.connections[0]!.id).toBe("first");
   });
 
   it("shows published models beside editable personal BYOK and their shared weekly allowance", async () => {

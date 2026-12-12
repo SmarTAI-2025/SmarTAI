@@ -53,7 +53,7 @@ import { cn } from "@/lib/cn";
 import {
   modelChoices, modelDisplayName,
   modelSecondaryLabel,
-  sortByProvider,
+  sortByName, sortByProvider,
 } from "@/lib/modelPresentation";
 import type {
   ByokConnection,
@@ -472,9 +472,9 @@ export function ExpertsPage() {
       <section aria-labelledby="my-api-keys" className="min-w-0 overflow-hidden rounded-[10px] border bg-card">
         <h2 id="my-api-keys" className="px-4 py-3.5 text-xl font-semibold">{zh ? "我的 API 密钥" : "My API keys"}</h2>
         {connectionsQuery.isError && <InlineError message={zh ? "暂时无法读取个人密钥。" : "Could not load your API keys."} />}
-        {connectionsQuery.data?.map(key => {
+        {sortByName(connectionsQuery.data ?? [], byokConnectionLabel).map(key => {
           const rows = allExperts.filter(e => !isSharedModel(e) && e.byok_connection_id === key.id);
-          const presets = rows.filter(e => e.byok_saved_preset !== false);
+          const presets = sortByName(rows.filter(e => e.byok_saved_preset !== false), modelDisplayName);
           return <ApiKeyCard key={key.id} connection={key} experts={rows} locale={locale}
             expanded={expandedKeys.includes(key.id) || Boolean(targetId && rows.some(e => e.provider_id === targetId))}
             disabled={controlsPending} onToggle={() => setExpandedKeys(keys => keys.includes(key.id)
