@@ -1,3 +1,5 @@
+import { postSubmissionUpload, type SubmissionTransfer } from "./submissionTransfer";
+import { frontierTaskRequestGeneration } from "@/lib/frontierSession";
 import { runGroundedAsk } from "./analytics";
 import { deleteJSON, getBlob, getJSON, postJSON, postMultipart, putJSON, type UploadOptions, type AuthAwareRequestConfig } from "./client";
 import type {
@@ -143,6 +145,7 @@ export function extractProblems(taskId: string, file: File, options?: UploadOpti
 }
 
 export interface ParseSubmissionsInput extends UploadOptions {
+  transfer?: SubmissionTransfer;
   taskId: string;
   file: File | null;
   storedFileId?: string | null;
@@ -168,9 +171,11 @@ export function parseSubmissions({
   reuseRosterFromJobId,
   expectedWorkflowRevision,
   acknowledgePossibleDuplicateCall,
+  transfer,
   ...options
 }: ParseSubmissionsInput): Promise<TaskMutationResponse> {
-  return postMultipart<TaskMutationResponse>(`/tasks/${taskId}/parse_submissions`, file, {
+  const path = `/tasks/${taskId}/parse_submissions`;
+  const upload = {
     ...options,
     fields: {
       ...options.fields,
@@ -187,7 +192,11 @@ export function parseSubmissions({
       ...options.files,
       roster_file: rosterFile,
     },
-  });
+  };
+  if ((file || rosterFile) && expectedWorkflowRevision != null && frontierTaskRequestGeneration(path) === null) {
+    return postSubmissionUpload(taskId, path, expectedWorkflowRevision, file, upload, transfer);
+  }
+  return postMultipart<TaskMutationResponse>(path, file, upload);
 }
 
 export function retrySubmissionRecognition(input: {

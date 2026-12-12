@@ -96,6 +96,11 @@ def submission_inputs(*, task_id: str, owner_id: str) -> dict:
         "roster_count": len(data.get("roster_entries") or []),
         "recognition_provider_id": workflow.submission_recognition_provider_id or data.get("recognition_provider_id"),
     }
+    receipt = data.get("upload_receipt")
+    if receipt and operation.operation_type == "submission_recognition" and operation.status != "preparing":
+        result["input"]["upload_receipt"] = {
+            "id": receipt["id"], "revision": receipt["revision"], "done": operation.status == "done",
+        }
     return result
 
 

@@ -16,6 +16,7 @@ export interface ProblemInput {
   }>;
 }
 export interface SubmissionInput {
+  upload_receipt?: { id: string; revision: number; done: boolean };
   job_id: string; stored_file_id: string | null; filename: string | null; available: boolean;
   identity_mode: SubmissionIdentityMode; roster_name: string | null; roster_count: number;
   recognition_provider_id: string;

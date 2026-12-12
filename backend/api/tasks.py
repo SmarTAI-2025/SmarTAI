@@ -515,12 +515,16 @@ async def parse_submissions_endpoint(
     acknowledge_possible_duplicate_call: bool = Form(default=False),
     current: User = Depends(require_teacher),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
+    upload_id: str | None = Form(default=None, pattern=r"^[0-9a-f]{32}$"),
 ):
     # Form defaults are Param objects in direct Python calls used by workers/tests.
+    upload_id = upload_id if isinstance(upload_id, str) else None
     stored_file_id = stored_file_id if isinstance(stored_file_id, str) else None
     reuse_input_from_job_id = reuse_input_from_job_id if isinstance(reuse_input_from_job_id, str) else None
     reuse_roster_from_job_id = reuse_roster_from_job_id if isinstance(reuse_roster_from_job_id, str) else None
     expected_workflow_revision = expected_workflow_revision if isinstance(expected_workflow_revision, int) else None
+    if upload_id and (expected_workflow_revision is None or (file is None and roster_file is None)):
+        raise HTTPException(422, detail={"code": "invalid_submission_upload"})
     acknowledge_possible_duplicate_call = acknowledge_possible_duplicate_call is True
     restart_origin = None
     from backend.services.workflow_inputs import load_submission_input, load_saved_roster, submission_inputs
@@ -609,12 +613,21 @@ async def parse_submissions_endpoint(
                 content_type=content_type, registry=registry,
                 identity_mode=identity_mode, roster_entries=roster_entries,
                 roster_name=roster_name,
+                upload_id=upload_id if class_zip else None,
                 recognition_provider_id=recognition_provider_id,
                 replace_confirmed=replace_confirmed,
                 expected_workflow_revision=expected_workflow_revision,
                 acknowledged_restart_from=restart_origin,
                 large_zip_pdfs=class_zip and filename.lower().endswith(".zip"),
             )
+            if upload_id and class_zip and queued["status"] != "started":
+                # An identical request can still be staging files or belong to
+                # another tab. Only a published attempt can confirm receipt.
+                saved = submission_inputs(task_id=task_id, owner_id=current.id)["input"]
+                receipt = (saved or {}).get("upload_receipt", {})
+                if (receipt.get("id") != upload_id or receipt.get("revision") != expected_workflow_revision
+                        or saved["job_id"] != queued["job_id"]):
+                    raise VersionConflict("Upload not confirmed.", code="stale_revision")
             return queued
         except DomainError as exc:
             return domain_error_response(exc)
