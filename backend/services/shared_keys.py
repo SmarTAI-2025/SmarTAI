@@ -7,18 +7,29 @@ from sqlalchemy import select, text
 from backend.config import settings
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.session import session_scope
-from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyModelOffer, SharedKeyPool
+from backend.db.shared_key_models import ClosedAccountKeyHold, SharedConnection, SharedKey, SharedKeyModelOffer, SharedKeyPool
 from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
 from backend.models import ProviderConfig
 from backend.security.secrets import EncryptedSecret, decrypt_secret
 from backend.services.model_quota import ModelQuotaError
 
 POOL_ID = "platform"
+DEMO_POOL_ID = "demo"
+DEMO_PRICE_VERSION = "demo-contract-v1"
 NANO_PER_CENT = 10_000_000
 
 
-def inventory(session):
-    return list(session.scalars(select(SharedKey).where(SharedKey.connection_id.is_not(None)).order_by(SharedKey.position, SharedKey.id)))
+def demo_pool_managed():
+    with session_scope() as session:
+        pool = session.get(SharedKeyPool, DEMO_POOL_ID)
+        return bool(pool and pool.demo_managed)
+
+
+def inventory(session, pool_id=POOL_ID):
+    return list(session.scalars(
+        select(SharedKey).join(SharedConnection).where(SharedConnection.pool_id == pool_id)
+        .order_by(SharedKey.position, SharedKey.id)
+    ))
 
 
 def available(row):
@@ -50,6 +61,7 @@ class KeyRoute:
     model_id: str
     config: ProviderConfig = field(repr=False)
     avoid_route_wait: bool = False
+    scope: str = POOL_ID
 
 
 class RouteChanged(Exception):
@@ -58,18 +70,18 @@ class RouteChanged(Exception):
         self.minimum = minimum
 
 
-def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=None):
+def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=None, scope=POOL_ID):
     from backend.services.shared_connections import active_offers, offer_config, prioritized_keys, public_model_id
 
     with session_scope() as session:
         if session.bind.dialect.name == "sqlite":
             session.execute(text("BEGIN IMMEDIATE"))
-        pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+        pool = session.get(SharedKeyPool, scope, with_for_update=True)
         if not pool or not config.shared_model_id or not config.display_name:
             raise ModelQuotaError("shared_pool_billing_unavailable")
         effort = config.reasoning_effort
         eligibility = dict(public_name=config.display_name, effort=effort, legacy=not config.shared_model_id.startswith("sg_"),
-                           minimums=minimums, rejected_ids=rejected_ids)
+                           minimums=minimums, rejected_ids=rejected_ids, scope=scope)
         # One Key gets one position in the rotation even if it publishes
         # multiple upstream presets under the same name.
         candidates = {}
@@ -82,7 +94,7 @@ def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=No
                 raise ModelQuotaError("provider_quota_exceeded")
             raise ModelQuotaError("shared_pool_billing_unavailable")
         deferred = deferred or {}
-        identity = public_model_id(config.display_name)
+        identity = public_model_id(config.display_name, scope=scope)
         ordered_ids = prioritized_keys(pool, identity, candidates)
         ready_ids = [key_id for key_id in ordered_ids if key_id not in deferred]
         key_ids = ready_ids or [min(ordered_ids, key=deferred.__getitem__)]
@@ -94,21 +106,25 @@ def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=No
                 index = (key_ids.index(previous) + 1) % len(key_ids)
             pool.last_used_keys = {**last_used, identity: key_ids[index]}
         row, offer, connection = candidates[key_ids[index]]
-        selected = offer_config(offer, connection, config.shared_model_id, effort or offer.reasoning_effort).model_copy(
+        selected = offer_config(offer, connection, config.shared_model_id, effort or offer.reasoning_effort,
+                                scope=scope).model_copy(
             update={"scheduling_owner": config.scheduling_owner},
         )
         # If all sources are busy, queue on the one with the shortest known
         # wait. The usual admission checks still decide when it may send.
         return KeyRoute(row.id, pool.version, credential(row), offer.tariff, offer.id, selected,
-                        avoid_route_wait=bool(ready_ids and len(candidates) > 1))
+                        avoid_route_wait=bool(ready_ids and len(candidates) > 1), scope=scope)
 
 
 def check_dispatch_route(route):
     # The per-credential scheduler can queue for minutes. Recheck eligibility
     # after all queue/authorization waits for both counting and generation.
     with session_scope() as session:
-        pool = session.get(SharedKeyPool, POOL_ID)
-        if route and route.model_id and (not settings.shared_pool_enabled or settings.shared_pool_quota_mode != "weekly_usd"):
+        scope = route.scope if route else POOL_ID
+        pool = session.get(SharedKeyPool, scope)
+        enabled = (settings.frontier_demo_enabled if scope == DEMO_POOL_ID else
+                   settings.shared_pool_enabled and settings.shared_pool_quota_mode == "weekly_usd")
+        if route and route.model_id and not enabled:
             raise ModelQuotaError("shared_pool_disabled")
         if (pool.version if pool else None) != (route.version if route else None):
             raise RouteChanged()
@@ -119,8 +135,8 @@ def check_dispatch_route(route):
 
 
 def reserve_key(session, route, price, minimum, owner_remaining):
-    pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
-    if route is None or pool is None or pool.version != route.version:
+    pool = session.get(SharedKeyPool, route.scope, with_for_update=True) if route else None
+    if pool is None or pool.version != route.version:
         raise RouteChanged()
     offer = session.get(SharedKeyModelOffer, route.model_id)
     if (not offer or not offer.enabled or offer.key_id != route.id
@@ -144,7 +160,8 @@ def settle_key(session, charge):
     # Held balances survive account deletion. Deleted credentials cannot route again.
     if not charge.shared_key_id or charge.state not in {"released", "settled"}:
         return
-    session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+    scope = DEMO_POOL_ID if charge.price_version == DEMO_PRICE_VERSION else POOL_ID
+    session.get(SharedKeyPool, scope, with_for_update=True)
     apply_key_cost(session, charge.shared_key_id, charge.reserved_nano_usd, charge.cost_nano_usd or 0)
 
 
@@ -162,10 +179,10 @@ def closed_hold_id(owner, charge_id):
     return sha256(f"{owner}\0{charge_id}".encode()).hexdigest()
 
 
-def detach_unsettled_key_holds(session, owner):
+def detach_unsettled_key_holds(session, owner, *, scope=POOL_ID):
     # Account closure already holds the user lock. Serialize key deletion in
     # the same owner -> pool order used for reservation and settlement.
-    pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+    pool = session.get(SharedKeyPool, scope, with_for_update=True)
     if pool is None:
         return
     charges = select(Charge).join(SharedKey, Charge.shared_key_id == SharedKey.id).where(

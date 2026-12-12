@@ -4,13 +4,15 @@ import type { PublishedModel } from "@/api/adminSharedKeys";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 
-export function SharedModelRouting({ models, locked, edit }: {
+export function SharedModelRouting({ models, locked, edit, demo = false }: {
   models: PublishedModel[];
   locked: boolean;
   edit: (model: PublishedModel) => void;
+  demo?: boolean;
 }) {
-  return <Card className="overflow-hidden p-0" role="region" aria-label="用户可见共享模型">
-    <h2 className="p-4 font-semibold">用户可见共享模型</h2>
+  const title = demo ? "Demo 可见共享模型" : "用户可见共享模型";
+  return <Card className="overflow-hidden p-0" role="region" aria-label={title}>
+    <h2 className="p-4 font-semibold">{title}</h2>
     {models.length ? <table className="w-full table-fixed border-t text-left text-sm">
       <thead className="bg-muted text-muted-foreground">
         <tr>

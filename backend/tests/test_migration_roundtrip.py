@@ -57,7 +57,7 @@ def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkey
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0049_linked_question_material"]
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0050_demo_shared_keys"]
     assert {
         "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
         "user_storage_configuration", "byok_connections", "shared_keys",
@@ -83,6 +83,31 @@ def test_upgrade_clears_only_historical_shared_key_rejections(tmp_path, monkeypa
             "SELECT id, enabled, upstream_exhausted, limit_cents, held_nano_usd, spent_nano_usd "
             "FROM shared_keys ORDER BY id"
         )).all() == [("a", 1, 0, 100, 23, 45), ("b", 0, 0, 0, 0, 55)]
+    engine.dispose()
+
+
+def test_demo_scope_backfills_platform_connections_and_guards_rollback(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    url = f"sqlite:///{tmp_path / 'demo-keys.db'}"
+    config = _alembic_config(url, monkeypatch)
+    previous = "0049_linked_question_material"
+    command.upgrade(config, previous)
+    engine = create_engine(url)
+    with engine.begin() as db:
+        db.execute(text(
+            "INSERT INTO shared_connections (id, label, provider_type, endpoint_identity, wire_protocol, cursor) "
+            "VALUES ('existing', 'Formal', 'gemini', 'https://gemini.example', 'gemini_generate_content', 0)"
+        ))
+    command.upgrade(config, "head")
+    with engine.begin() as db:
+        assert db.execute(text("SELECT pool_id FROM shared_connections WHERE id='existing'")).scalar_one() == "platform"
+        db.execute(text("INSERT INTO shared_key_pool (id, version, mode, cursor, demo_managed) "
+                        "VALUES ('demo', 3, 'sequential', 0, true)"))
+    with pytest.raises(RuntimeError, match="configured Demo pool"):
+        command.downgrade(config, previous)
+    with engine.begin() as db:
+        assert db.execute(text("SELECT demo_managed FROM shared_key_pool WHERE id='demo'")).scalar_one()
     engine.dispose()
 
 
@@ -284,7 +309,7 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0049_linked_question_material"
+        "0050_demo_shared_keys"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")

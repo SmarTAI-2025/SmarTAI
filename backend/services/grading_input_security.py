@@ -88,12 +88,13 @@ def _shared_provider_row(provider_id: str, *, frontier_demo: bool = False) -> di
     from backend.llm.registry import shared_provider_configs
     for config in shared_provider_configs(frontier_demo=frontier_demo, include_legacy=True):
         provider_type, model = config.provider_type, config.model
-        expected_ids = ({f"{provider_type}:{model}", f"{provider_type}/{model}"} if frontier_demo
-                        else {config.shared_model_id})
+        expected_ids = ({config.shared_model_id} if config.shared_model_id
+                        else {f"{provider_type}:{model}", f"{provider_type}/{model}"})
         if provider_id not in expected_ids:
             continue
-        if not frontier_demo and provider_id.startswith("sg_"):
-            return {"provider_id": provider_id, "public_name": config.display_name, "scope": "shared"}
+        if provider_id.startswith("sg_"):
+            return {"provider_id": provider_id, "public_name": config.display_name,
+                    "scope": "demo" if frontier_demo else "shared"}
         return {
             "provider_id": provider_id,
             "provider_type": provider_type,

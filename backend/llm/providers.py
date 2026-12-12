@@ -1305,6 +1305,10 @@ class SafeRelayProvider(BaseProvider):
 
     can_encode_vision = True
 
+    def _structured_rejection(self, status_code, body):
+        from backend.llm.provider_errors import structured_error_code
+        return structured_error_code(body, self.provider_type)
+
     @staticmethod
     def _response_timeout_override() -> float | None:
         from backend.services.execution_control import current_execution
@@ -1493,12 +1497,11 @@ class SafeRelayProvider(BaseProvider):
                     timing.mark("response_received", status=response.status_code)
         if response.status_code >= 400:
             code = _response_error_code(response.status_code)
-            from backend.llm.provider_errors import structured_error_code
             try:
                 body = response.json()
             except ValueError:
                 body = None
-            code = structured_error_code(body, self.provider_type) or code
+            code = self._structured_rejection(response.status_code, body) or code
             if timing is not None and response.status_code in {400, 413, 415, 422}:
                 timing.rejection(response.status_code, body)
             if response.status_code == 402 and self.provider_type == "deepseek":

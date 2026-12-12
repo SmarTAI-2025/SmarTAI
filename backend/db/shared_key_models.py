@@ -13,6 +13,7 @@ class SharedKeyPool(Base):
     cursor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_used_keys: Mapped[dict | None] = mapped_column(JSON)
     model_key_orders: Mapped[dict[str, list[str]] | None] = mapped_column(JSON)
+    demo_managed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     __table_args__ = (CheckConstraint("mode IN ('sequential','round_robin')", name="ck_shared_key_mode"),)
 
 
@@ -20,6 +21,7 @@ class SharedConnection(Base):
     """A destination stays immutable for the lifetime of its credentials."""
     __tablename__ = "shared_connections"
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    pool_id: Mapped[str] = mapped_column(String(16), nullable=False, server_default="platform")
     label: Mapped[str] = mapped_column(String(80))
     provider_type: Mapped[str] = mapped_column(String(32))
     base_url: Mapped[str | None] = mapped_column(String(512))

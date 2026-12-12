@@ -10,7 +10,10 @@ from backend.db.model_quota_models import SharedModelChargeRecord as Charge
 from backend.db.models import UserRecord
 from backend.db.shared_key_models import ClosedAccountKeyHold, SharedKey, SharedKeyPool
 from backend.db.session import get_session
-from backend.services.shared_keys import POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, reserve_key, settle_key
+from backend.services.frontier_demo import USER_PREFIX, active_demo_user
+from backend.services.shared_keys import (
+    DEMO_POOL_ID, DEMO_PRICE_VERSION, POOL_ID, RouteChanged, apply_key_cost, closed_hold_id, reserve_key, settle_key,
+)
 from backend.services.business_config import read_business_config
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_tariffs import (
@@ -150,6 +153,23 @@ def _limit(config, now=None):
     return int(config.values["shared_pool_weekly_limit_cents"]) * (NANO_USD // 100)
 
 
+def _platform_funds(session, owner, moment, minimum):
+    config = read_business_config(session, owner)
+    window = quota_window(config.values["shared_pool_quota_period"], moment)
+    limit = _limit(config, moment)
+    if limit <= 0:
+        raise ModelQuotaError("shared_pool_weekly_limit_reached")
+    spent, pending, _, _, unknown_amount = _totals(session, owner, window)
+    remaining = limit - spent - pending
+    if remaining < minimum:
+        if pending and limit - spent >= minimum:
+            # Only in-flight calls can free enough without touching unknown holds.
+            can_wait = limit - spent - unknown_amount >= minimum
+            raise ModelQuotaError("shared_pool_budget_pending" if can_wait else "shared_pool_usage_unavailable")
+        raise ModelQuotaError("shared_pool_weekly_limit_reached")
+    return remaining
+
+
 def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, now=None):
     """Reserve the worst priced input and bounded output before sending."""
     inputs = None if input_tokens is None else _number(input_tokens)
@@ -163,28 +183,21 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
     minimum = price.minimum
     with get_session() as session:
         try:
-            _lock_owner(session, owner)
+            user = _lock_owner(session, owner)
             moment = now or datetime.now(timezone.utc)
-            config = read_business_config(session, owner)
-            window = quota_window(config.values["shared_pool_quota_period"], moment)
             week, _ = week_window(moment)
-            limit = _limit(config, moment)
-            if limit <= 0:
-                raise ModelQuotaError("shared_pool_weekly_limit_reached")
-            spent, pending, _, _, unknown_amount = _totals(session, owner, window)
-            remaining = limit - spent - pending
-            if remaining < minimum:
-                if pending and limit - spent >= minimum:
-                    # Unknown holds stay reserved. Wait if ordinary in-flight
-                    # calls could free enough balance without touching them.
-                    can_wait = limit - spent - unknown_amount >= minimum
-                    raise ModelQuotaError("shared_pool_budget_pending" if can_wait else "shared_pool_usage_unavailable")
-                raise ModelQuotaError("shared_pool_weekly_limit_reached")
+            demo = key_route.scope == DEMO_POOL_ID
+            if demo and not active_demo_user(user, moment.timestamp()):
+                raise ModelQuotaError("model_quota_owner_unavailable")
+            # Demo admission already consumes the visitor quota. Apply only the
+            # selected Demo Key's USD cap here, independently of teacher limits.
+            remaining = 2**63 - 1 if demo else _platform_funds(session, owner, moment, minimum)
             maximum, hold = reserve_key(session, key_route, price, minimum, remaining)
             charge_id = uuid4().hex
             session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model, shared_key_id=key_route.id,
                 state="reserved", reserved_nano_usd=hold,
-                tariff=tariff, price_version="platform-contract-v1", created_at=moment.timestamp()))
+                tariff=tariff, price_version=DEMO_PRICE_VERSION if demo else "platform-contract-v1",
+                created_at=moment.timestamp()))
             session.commit()
             return charge_id, maximum
         except BaseException:
@@ -195,7 +208,8 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
 def _finish_after_closure(session, owner, charge_id, usage, rejected):
     if usage is None and not rejected:
         return
-    session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+    scope = DEMO_POOL_ID if owner.startswith(USER_PREFIX) else POOL_ID
+    session.get(SharedKeyPool, scope, with_for_update=True)
     hold = session.get(ClosedAccountKeyHold, closed_hold_id(owner, charge_id))
     if hold:
         cost = 0 if rejected else actual_charge(hold.model, usage, hold.tariff)[0]
@@ -266,13 +280,17 @@ def check_owner_dispatch(owner, charge_id, *, now=None):
         if not user or not user.is_active or not charge or charge.owner_id != owner or charge.state != "reserved":
             raise ModelQuotaError("model_quota_owner_unavailable")
         moment = now or datetime.now(timezone.utc)
-        config = read_business_config(session, owner)
-        window = quota_window(config.values["shared_pool_quota_period"], moment)
-        start, end = window
-        if not start.timestamp() <= charge.created_at < end.timestamp():
-            # Dispatch has not started. The normal route retry releases this hold
-            # before making a fresh reservation in the current period.
-            raise RouteChanged()
+        demo = charge.price_version == DEMO_PRICE_VERSION
+        if demo:
+            if not active_demo_user(user, moment.timestamp()):
+                raise ModelQuotaError("model_quota_owner_unavailable")
+        else:
+            config = read_business_config(session, owner)
+            window = quota_window(config.values["shared_pool_quota_period"], moment)
+            start, end = window
+            if not start.timestamp() <= charge.created_at < end.timestamp():
+                # This dispatch has not started. Retry with a hold in the current period.
+                raise RouteChanged()
         key = session.get(SharedKey, charge.shared_key_id)
         if key is None:
             raise RouteChanged()
@@ -283,6 +301,8 @@ def check_owner_dispatch(owner, charge_id, *, now=None):
             ):
                 # Another owner's settlement may invalidate this Key's holds.
                 raise RouteChanged()
+        if demo:
+            return
         limit = _limit(config, moment)
         spent, held, *_ = _totals(session, owner, window)
         if limit <= 0 or spent >= limit or spent + held > limit:

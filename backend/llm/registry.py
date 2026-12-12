@@ -135,12 +135,18 @@ def _shared_input_estimate(messages: List[Any], *, image_count: int = 0) -> int:
 
 
 def shared_provider_configs(*, frontier_demo: bool = False, owner=None, include_legacy=False) -> list[ProviderConfig]:
+    from backend.services.shared_connections import published_configs
+
     if frontier_demo:
-        if not settings.frontier_demo_enabled or not settings.gemini_api_key:
+        if not settings.frontier_demo_enabled:
+            return []
+        from backend.services.shared_keys import DEMO_POOL_ID, demo_pool_managed
+        if demo_pool_managed():
+            return published_configs(scope=DEMO_POOL_ID)
+        if not settings.gemini_api_key:
             return []
         return [ProviderConfig(provider_type="gemini", api_key=settings.gemini_api_key,
                                model=settings.gemini_model)]
-    from backend.services.shared_connections import published_configs
     return published_configs(owner, include_legacy=include_legacy)
 
 
@@ -169,21 +175,27 @@ class _GuardedSharedProvider:
         admit_model_call(self._owner_id, _shared_input_estimate(messages, image_count=image_count))
 
     async def ainvoke(self, messages: List[Any], *, max_output_tokens: int | None = None) -> LLMResponse:
-        if not self._frontier_demo:
-            if not settings.shared_pool_enabled:
+        from backend.services.shared_keys import DEMO_POOL_ID, POOL_ID, demo_pool_managed
+        if self._frontier_demo:
+            self._admit_demo(messages)
+        if not self._frontier_demo or self.config.shared_model_id:
+            if not (settings.frontier_demo_enabled if self._frontier_demo else settings.shared_pool_enabled):
                 raise SharedPoolLimitError("shared_pool_disabled")
             from backend.llm.shared_weekly import invoke_weekly
             from backend.services.model_quota import ModelQuotaError
+            scope = DEMO_POOL_ID if self._frontier_demo else POOL_ID
             try:
-                return await invoke_weekly(self._provider, self._owner_id, messages, max_output_tokens=max_output_tokens)
+                return await invoke_weekly(self._provider, self._owner_id, messages,
+                                           max_output_tokens=max_output_tokens, scope=scope)
             except ModelQuotaError as exc:
                 raise SharedPoolLimitError(str(exc)) from None
-        self._admit_demo(messages)
+        if demo_pool_managed():
+            raise ProviderRequestError("provider_capacity_unavailable")
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         return await self._provider.ainvoke(messages, **options)
 
     async def ainvoke_vision(self, prompt: str, images: List[VisionImage], *, max_output_tokens: int | None = None) -> LLMResponse:
-        if not self._frontier_demo:
+        if not self._frontier_demo or self.config.shared_model_id:
             from backend.llm.providers import _build_vision_messages, _validate_output_limit
             from backend.llm.image_capability import is_explicit_image_rejection
             if not self._provider.can_attempt_vision:
@@ -199,6 +211,9 @@ class _GuardedSharedProvider:
                     raise ProviderRequestError(code, status_code=getattr(exc, "status_code", None) or 400) from exc
                 raise
         self._admit_demo([HumanMessage(content=prompt)], image_count=len(images))
+        from backend.services.shared_keys import demo_pool_managed
+        if demo_pool_managed():
+            raise ProviderRequestError("provider_capacity_unavailable")
         options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
         # Delegate on the underlying instance: its internal self.ainvoke and
         # SDK retries belong to this admission, rather than charging again.
@@ -606,6 +621,9 @@ class ExpertRegistry:
 
     def pick_default(self) -> Optional[BaseProvider]:
         """Prefer an owner configuration; otherwise use the platform default."""
+        if self._frontier_demo:
+            default = self.pick_default_id()
+            return self.get(default) if default else None
         available = self.list_available()
         owned = [provider for provider in available if not getattr(provider, "is_shared_pool", False)]
         if owned:
@@ -621,6 +639,9 @@ class ExpertRegistry:
         and frozen grading setup must store the registry key.
         """
         with self._lock:
+            if self._frontier_demo:
+                return next((pid for pid in self._configs
+                             if self._is_default_candidate(pid) and self._is_text_available_unlocked(pid)), None)
             enabled = sorted(
                 (
                     (provider_id, config)

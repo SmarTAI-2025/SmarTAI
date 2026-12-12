@@ -6,7 +6,7 @@ from backend.llm.concurrency import AdmissionRouteBusy
 from backend.llm.providers import ProviderRequestError
 from backend.llm.request_timeouts import current_response_scope, provider_local_step
 from backend.progress.recognition_activity import report_provider_state
-from backend.services.shared_keys import RouteChanged, check_dispatch_route, select_route
+from backend.services.shared_keys import POOL_ID, RouteChanged, check_dispatch_route, select_route
 from backend.services.model_quota import ModelQuotaError
 from backend.services.shared_weekly_budget import reserve
 from backend.services.submission_work_budget import wait_for_admission
@@ -33,7 +33,7 @@ class _UpstreamRouteRejected(ProviderRequestError):
     pass
 
 
-async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
+async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None, scope=POOL_ID):
     if not getattr(provider.config, "shared_model_id", None):
         raise ModelQuotaError("shared_pool_billing_unavailable")
     minimums = {}
@@ -44,7 +44,7 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
     while True:
         try:
             route = select_route(config=provider.config, minimums=minimums, rejected_ids=rejected_ids,
-                                 deferred=deferred)
+                                 deferred=deferred, scope=scope)
         except ModelQuotaError as exc:
             if str(exc) == "provider_quota_exceeded" and last_rejection is not None:
                 raise last_rejection from None
@@ -73,7 +73,7 @@ async def invoke_weekly(provider, owner, messages, *, max_output_tokens=None):
             deferred[route.id] = monotonic() + exc.retry_after
         except _UpstreamRouteRejected as exc:
             last_rejection = exc.__cause__ or exc
-            scope = current_response_scope()
-            if scope and (scope.submission_may_exist or scope.had_uncertain_attempt):
+            response_scope = current_response_scope()
+            if response_scope and (response_scope.submission_may_exist or response_scope.had_uncertain_attempt):
                 raise last_rejection from None
             rejected_ids.add(route.id)
