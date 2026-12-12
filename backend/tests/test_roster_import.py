@@ -7,6 +7,7 @@ import pytest
 from fastapi import UploadFile
 
 from backend.api import tasks
+from backend.tools import submission_limits
 from backend.domain.errors import ValidationError
 from backend.tests.test_task_background_workflows import _BackgroundTasks, _Registry, _seed_task
 
@@ -144,7 +145,7 @@ async def test_oversized_roster_is_bounded_and_never_queued(monkeypatch):
     def forbidden(**kwargs):
         pytest.fail("An oversized roster must not queue recognition")
     monkeypatch.setattr(tasks.task_facade, "queue_task_submission_parsing", forbidden)
-    monkeypatch.setattr(tasks, "SUBMISSION_UPLOAD_MAX_BYTES", 32)
+    monkeypatch.setattr(submission_limits, "SUBMISSION_ROSTER_MAX_BYTES", 32)
     roster = UploadFile(filename="roster.tsv", file=io.BytesIO(b"x" * 33))
     read = AsyncMock(wraps=roster.read)
     monkeypatch.setattr(roster, "read", read)
@@ -154,5 +155,7 @@ async def test_oversized_roster_is_bounded_and_never_queued(monkeypatch):
         roster_file=roster, identity_mode="roster", current=SimpleNamespace(id=owner), registry=_Registry(),
     )
     assert result.status_code == 413
-    assert json.loads(result.body)["error"]["code"] == "submission_roster_too_large"
+    error = json.loads(result.body)["error"]
+    assert error["code"] == "submission_roster_too_large"
+    assert error["details"] == {"max_bytes": 32}
     read.assert_awaited_once_with(33)
