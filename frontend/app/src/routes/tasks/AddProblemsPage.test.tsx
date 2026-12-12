@@ -30,7 +30,7 @@ const capabilityState = vi.hoisted(() => ({
       programming_tests: { accepted_extensions: [".pdf", ".txt", ".md", ".markdown", ".json"] },
     },
     reader: { ocr: true },
-    limits: { max_file_bytes: 5 * 1024 * 1024 },
+    limits: { max_file_bytes: 20 * 1024 * 1024 },
     score_policy: {
       maximum_max_score: 10_000,
       per_question_text_max_characters: 12_000,
@@ -134,7 +134,7 @@ beforeEach(async () => {
   capabilityState.data.source_roles.rubric.accepted_extensions = [".pdf", ".txt", ".md", ".markdown", ".jpg", ".jpeg", ".png", ".webp"];
   capabilityState.data.source_roles.programming_tests.accepted_extensions = [".pdf", ".txt", ".md", ".markdown", ".json"];
   capabilityState.data.reader.ocr = true;
-  capabilityState.data.limits.max_file_bytes = 5 * 1024 * 1024;
+  capabilityState.data.limits.max_file_bytes = 20 * 1024 * 1024;
   preflightMutateAsync.mockReset();
   startMutateAsync.mockReset();
   taskRefetch.mockReset();
@@ -310,17 +310,31 @@ describe("AddProblemsPage score configuration", () => {
 });
 
 describe("AddProblemsPage upload capability contract", () => {
+  it.each([12, 20])("preserves the original %i MiB image when also saving to the library", async size => {
+    const user = userEvent.setup();
+    renderPage();
+    const photo = new File(["pixels"], "paper.png", { type: "image/png" });
+    Object.defineProperty(photo, "size", { value: size * 1024 ** 2 });
+    await user.upload(screen.getByLabelText("选择文件"), photo);
+    const save = screen.getByLabelText(/同时保存到课程资料库/);
+    if (!(save as HTMLInputElement).checked) await user.click(save);
+    await user.click(screen.getByRole("button", { name: /^(直接)?开始准备题目$/ }));
+    await waitFor(() => expect(preflightMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+      file: photo, saveToLibrary: true,
+    })));
+  });
+
   it("shows and enforces the backend file-size limit before preflight", () => {
     renderPage();
-    expect(screen.getByText(/单个文件最大 5 MiB/)).toBeInTheDocument();
+    expect(screen.getByText(/单个文件最大 20 MiB/)).toBeInTheDocument();
 
     const oversized = new File(["x"], "oversized.pdf", { type: "application/pdf" });
-    Object.defineProperty(oversized, "size", { value: 5 * 1024 * 1024 + 1 });
+    Object.defineProperty(oversized, "size", { value: 20 * 1024 * 1024 + 1 });
     fireEvent.change(screen.getByLabelText("选择文件"), {
       target: { files: [oversized] },
     });
 
-    expect(screen.getByRole("alert")).toHaveTextContent("超过单个文件 5 MiB 的上传上限");
+    expect(screen.getByRole("alert")).toHaveTextContent("超过单个文件 20 MiB 的上传上限");
     expect(preflightMutateAsync).not.toHaveBeenCalled();
   });
 

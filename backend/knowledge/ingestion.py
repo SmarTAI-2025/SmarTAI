@@ -26,8 +26,8 @@ from backend.services.stage_provider_routing import resolve_stage_provider_route
 from backend.skills.recognition_reader import PROMPT_VERSION
 from backend.storage import get_storage
 from backend.tools.pdf_evidence import PdfIndexRequest, read_pdf_evidence
-from backend.rag.chunker import MAX_FILE_BYTES
-from backend.services.upload_contract import UploadContractError, upload_limit, validate_upload
+from backend.rag.chunker import MAX_STORED_FILE_BYTES
+from backend.services.upload_contract import UploadContractError, validate_upload
 
 logger = logging.getLogger(__name__)
 POLICY = "knowledge-economy-v1"
@@ -59,7 +59,7 @@ def frozen_configuration(owner_id, registry, requested_route_id=None, *, native_
 
 
 def _read_source(job):
-    maximum = upload_limit("knowledge_max_bytes", MAX_FILE_BYTES)
+    maximum = MAX_STORED_FILE_BYTES
     document = get_document(job.document_id, job.owner_id)
     if document is None:
         raise RecognitionError("recognition_source_unavailable")
@@ -74,7 +74,7 @@ def _read_source(job):
     if len(body) != stored.size_bytes or hashlib.sha256(body).hexdigest() != document.sha256:
         raise RecognitionError("recognition_source_mismatch")
     try:
-        validate_upload("course_knowledge", stored.original_name, body)
+        validate_upload("course_knowledge", stored.original_name, body, from_library=True)
     except UploadContractError as exc:
         raise RecognitionError(exc.code) from None
     return document, body

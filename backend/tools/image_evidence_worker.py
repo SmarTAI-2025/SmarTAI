@@ -8,7 +8,8 @@ import io
 import math
 import warnings
 
-MAX_INPUT_BYTES = 10 * 1024 * 1024
+# Decoder ceiling for library originals. Task uploads are bounded before dispatch.
+MAX_INPUT_BYTES = 30 * 1024 * 1024
 MAX_PIXELS = 30_000_000
 MAX_SIDE = 8192
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024

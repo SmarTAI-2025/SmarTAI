@@ -218,22 +218,39 @@ describe("AddSubmissionsPage OCR uploads", () => {
     expect(screen.getByText("answers.zip")).toBeInTheDocument();
   });
 
-  it.each(["choose", "drop"])("rejects files over 100 MiB via %s while keeping the previous selection", async method => {
+  it.each(["choose", "drop"])("rejects answers over 20 MiB via %s while keeping the previous selection", async method => {
     const { container } = renderPage();
     const input = container.querySelector('input[type="file"]')!;
     const allowed = new File(["small fixture, reported boundary size"], "limit.txt");
-    Object.defineProperty(allowed, "size", { value: 100 * 1024 * 1024 });
+    Object.defineProperty(allowed, "size", { value: 20 * 1024 * 1024 });
     fireEvent.change(input, { target: { files: [allowed] } });
     expect(screen.getByText("limit.txt")).toBeInTheDocument();
     const oversized = new File(["small fixture, reported oversize"], "oversized.txt");
-    Object.defineProperty(oversized, "size", { value: 100 * 1024 * 1024 + 1 });
+    Object.defineProperty(oversized, "size", { value: 20 * 1024 * 1024 + 1 });
     if (method === "drop") fireEvent.drop(screen.getByRole("button", { name: "submissionUploadChoose" }), { dataTransfer: { files: [oversized] } });
     else fireEvent.change(input, { target: { files: [oversized] } });
-    expect(screen.getByRole("alert")).toHaveTextContent("100 MiB");
+    expect(screen.getByRole("alert")).toHaveTextContent("20 MiB");
     expect(screen.getByText("limit.txt")).toBeInTheDocument();
     expect(screen.queryByText("oversized.txt")).not.toBeInTheDocument();
     expect(mutateAsync).not.toHaveBeenCalled();
   });
+  it("uses the 5 MiB roster limit for TXT rosters and 20 MiB for an answer photo", async () => {
+    const { container } = renderPage();
+    fireEvent.click(screen.getByRole("radio", { name: "submissionUploadIdentityRoster" }));
+    const inputs = container.querySelectorAll('input[type="file"]');
+    for (const [index, name, bytes] of [[0, "answer.jpg", 20], [1, "roster.txt", 5]] as const) {
+      const file = new File(["fixture"], name);
+      Object.defineProperty(file, "size", { value: bytes * 1024 ** 2 });
+      fireEvent.change(inputs[index]!, { target: { files: [file] } });
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+    const over = new File(["fixture"], "large.txt");
+    Object.defineProperty(over, "size", { value: 5 * 1024 ** 2 + 1 });
+    fireEvent.change(inputs[1]!, { target: { files: [over] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("5 MiB");
+    expect(screen.getByText("roster.txt")).toBeInTheDocument();
+  });
+
   it("checks the 150 MiB ZIP upload boundary and retains an earlier selection", async () => {
     const { container } = renderPage();
     const input = container.querySelector('input[type="file"]')!;

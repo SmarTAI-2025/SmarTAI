@@ -35,7 +35,7 @@ describe("bulk material upload contracts", () => {
   it.each(["json", "csv"])("updates %s acceptance by target and preserves a now-incompatible selection without submitting", extension => {
     const input = openUpload();
     expect(input.accept).not.toContain(`.${extension}`);
-    expect(screen.getByText(/单个文件最大 5 MiB/)).toBeInTheDocument();
+    expect(screen.getByText(/单个文件最大 20 MiB/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "编程题测试样例" }));
     expect(input.accept).toContain(`.${extension}`);
     fireEvent.change(input, { target: { files: [new File([extension === "json" ? "{}" : "input,expected\n1,2"], `cases.${extension}`)] } });
@@ -54,9 +54,9 @@ describe("bulk material upload contracts", () => {
     fireEvent.change(input, { target: { files: [new File([], "empty.txt")] } });
     expect(screen.getByRole("alert")).toHaveTextContent("0 字节");
     const file = new File(["x"], "large.pdf");
-    Object.defineProperty(file, "size", { value: 5 * 1024 * 1024 + 1 });
+    Object.defineProperty(file, "size", { value: 20 * 1024 * 1024 + 1 });
     fireEvent.change(input, { target: { files: [file] } });
-    expect(screen.getByRole("alert")).toHaveTextContent("5 MiB");
+    expect(screen.getByRole("alert")).toHaveTextContent("20 MiB");
     expect(preflight).not.toHaveBeenCalled();
   });
   it("allows images for every target and preserves the explicit save-to-library choice", () => {

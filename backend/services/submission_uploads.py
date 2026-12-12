@@ -16,13 +16,14 @@ from backend.services.recognition_artifacts import RecognitionArtifactBindingV1
 from backend.services.question_sources import read_question_source
 from backend.services.programming_submission_mapping import is_source_file, native_source
 from backend.services.submission_archive_ownership import MULTIPLE_SOURCE_FILES, PROJECT_MESSAGE, archive_code_paths
-from backend.services.upload_contract import INDIVIDUAL_SUBMISSION_MAX_BYTES, UploadContractError, upload_limit, validate_submission_upload
+from backend.services.upload_contract import INDIVIDUAL_ARCHIVE_MAX_BYTES, UploadContractError, upload_limit, validate_submission_upload
+from backend.tools.submission_limits import demo_submission
 from backend.services.stage_provider_routing import StageProviderRoute, stage_provider_configuration_fingerprint
 from backend.storage import get_storage
 from backend.tools.file_processing import ARCHIVE_EXTENSIONS, extract_raw_files_from_archive, inspect_upload_content
 from backend.progress.tracker import ProgressReporter
 
-MAX_UPLOAD_BYTES = INDIVIDUAL_SUBMISSION_MAX_BYTES
+MAX_UPLOAD_BYTES = INDIVIDUAL_ARCHIVE_MAX_BYTES
 MAX_TRANSCRIPT_CHARS = 200_000
 MAX_CANDIDATE_BYTES = 4 * 1024 * 1024
 
@@ -63,11 +64,17 @@ async def _individual_project(members, problems):
     return sum(item.filename in codes for item in members) > 1
 
 
+def individual_upload_limit(filename, actor_id):
+    if filename.lower().endswith(ARCHIVE_EXTENSIONS) or demo_submission(actor_id):
+        return upload_limit("individual_archive_max_bytes", MAX_UPLOAD_BYTES)
+    return upload_limit("individual_submission_max_bytes", MAX_UPLOAD_BYTES)
+
+
 async def recognize_submission_upload(*, assignment_id, student_id, actor_id, source,
                                       filename, content, content_type, provider, registry=None):
     from backend.services.submissions import _build_answers, _problem_store
 
-    if not content or len(content) > upload_limit("individual_submission_max_bytes", MAX_UPLOAD_BYTES):
+    if not content or len(content) > individual_upload_limit(filename, actor_id):
         raise ValidationError("Upload exceeds the supported byte limit.", code="submission_upload_limit_exceeded")
     await run_in_threadpool(submission_repository.validate_submission_access,
                             assignment_id, student_id=student_id)
@@ -76,7 +83,7 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
     if actor_id not in {teacher_id, student_id}:
         raise ValidationError("Upload actor is not authorized.")
     try:
-        validate_submission_upload(filename, content)
+        validate_submission_upload(filename, content, owner_id=actor_id)
     except UploadContractError as exc:
         raise ValidationError("The submission upload is not allowed.", code=exc.code, details=exc.details) from None
     questions = await run_in_threadpool(assignment_repository.get_questions_by_assignment, assignment_id=assignment_id)
@@ -132,7 +139,8 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                 # Pre-policy staged candidates may have merged several source files
                 # into one transcript. Check the immutable ZIP before publication.
                 if filename.lower().endswith(ARCHIVE_EXTENSIONS) and not (operation.checkpoint or {}).get("single_source_checked"):
-                    members = await run_in_threadpool(extract_raw_files_from_archive, content, filename, content_type=content_type)
+                    members = await run_in_threadpool(extract_raw_files_from_archive, content, filename,
+                                                      content_type=content_type, owner_id=actor_id)
                     if await _individual_project(members, problems):
                         raise ValidationError(PROJECT_MESSAGE, code=MULTIPLE_SOURCE_FILES)
                 answers = await run_in_threadpool(_read_candidate, storage, candidate)
@@ -141,7 +149,7 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                     raise ValidationError("The previous parser submission cannot safely be replayed.",
                                           code="provider_submit_uncertain")
                 raw_sources = await run_in_threadpool(extract_raw_files_from_archive,
-                    content, filename, content_type=content_type)
+                    content, filename, content_type=content_type, owner_id=actor_id)
                 project = await _individual_project(raw_sources, problems)
                 if not raw_sources or (len(raw_sources) > 24 and not project):
                     raise ValidationError("A single student upload supports up to 24 source files.",

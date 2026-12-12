@@ -104,7 +104,7 @@ def load_submission_input(*, task_id: str, owner_id: str, stored_file_id: str, c
     if not stored or stored.assignment_id != task_id or stored.kind not in {"submission_source", "submission_container"} or stored.availability_status != "available":
         raise NotFound("submission_source")
     from backend.services.class_zip_capacity import read_stored_submission
-    maximum = submission_upload_limit(stored.original_name, class_zip, SUBMISSION_UPLOAD_MAX_BYTES)
+    maximum = submission_upload_limit(stored.original_name, class_zip, SUBMISSION_UPLOAD_MAX_BYTES, owner_id=owner_id)
     if stored.size_bytes > maximum:
         raise InvalidTransition(code="submission_retry_source_unavailable")
     try:
@@ -118,7 +118,7 @@ def load_submission_input(*, task_id: str, owner_id: str, stored_file_id: str, c
     if not content or len(content) > maximum or hashlib.sha256(content).hexdigest() != stored.sha256:
         raise InvalidTransition("The saved upload is unavailable.", code="submission_retry_source_unavailable")
     try:
-        validate_submission_upload(stored.original_name, content, class_zip=class_zip)
+        validate_submission_upload(stored.original_name, content, class_zip=class_zip, owner_id=owner_id)
     except UploadContractError as exc:
         raise ValidationError("The saved upload is not allowed.", code=exc.code, details=exc.details) from None
     return stored, content

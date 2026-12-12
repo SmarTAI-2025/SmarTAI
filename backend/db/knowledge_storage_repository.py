@@ -372,6 +372,36 @@ def fence_grading_knowledge_in_session(
     return tuple(_entry(by_document[document_id]) for document_id in ids)
 
 
+def _check_new_bytes(session: Session, owner_id: str, size_bytes: int) -> None:
+    usage = _usage_in_session(session, owner_id)
+    if usage.used_bytes + size_bytes > usage.limit_bytes:
+        raise KnowledgeStorageQuotaExceeded(
+            "The knowledge-library storage allocation is full.",
+            details={
+                **usage.as_dict(),
+                "requested_bytes": size_bytes,
+            },
+        )
+
+
+def check_upload_space(*, owner_id: str, sha256: str, size_bytes: int) -> None:
+    """Early feedback before question OCR. reserve_upload still checks atomically at write time."""
+    with session_scope() as session:
+        state = session.scalar(select(KnowledgeStorageRecord.state).where(
+            KnowledgeStorageRecord.owner_id == owner_id,
+            KnowledgeStorageRecord.sha256 == sha256,
+        ))
+        if state == KNOWLEDGE_STORAGE_AVAILABLE:
+            return
+        if state is not None:
+            raise KnowledgeStorageReservationConflict(
+                "The matching knowledge upload is not yet available.",
+                code=("knowledge_storage_cleanup_pending" if state == KNOWLEDGE_STORAGE_CLEANUP_PENDING
+                      else "knowledge_storage_upload_in_progress"),
+            )
+        _check_new_bytes(session, owner_id, size_bytes)
+
+
 def reserve_upload(
     *,
     owner_id: str,
@@ -484,15 +514,7 @@ def reserve_upload(
                 disposition=disposition,
             )
 
-        usage = _usage_in_session(session, owner_id)
-        if usage.used_bytes + size_bytes > usage.limit_bytes:
-            raise KnowledgeStorageQuotaExceeded(
-                "The knowledge-library storage allocation is full.",
-                details={
-                    **usage.as_dict(),
-                    "requested_bytes": size_bytes,
-                },
-            )
+        _check_new_bytes(session, owner_id, size_bytes)
 
         document_id = f"doc_{uuid.uuid4().hex[:24]}"
         entry_id = f"kfile_{uuid.uuid4().hex[:24]}"

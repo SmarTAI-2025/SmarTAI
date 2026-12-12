@@ -645,7 +645,7 @@ async def prepare_submission_sources(
 
     archive_error: str | None = None
     try:
-        validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
+        validate_submission_upload(filename, content, class_zip=large_zip_pdfs, owner_id=owner_id)
         raw_sources = await run_in_threadpool(
             extract_raw_files_from_archive,
             content,
@@ -653,6 +653,7 @@ async def prepare_submission_sources(
             content_type=content_type,
             large_zip_pdfs=large_zip_pdfs,
             defer_class_pdfs=large_zip_pdfs,
+            owner_id=owner_id,
         )
     except Exception as exc:
         logger.warning(

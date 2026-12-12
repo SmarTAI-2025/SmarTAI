@@ -290,7 +290,7 @@ async def test_pdf_over_five_mib_is_persisted_and_queued():
         page = book.new_page()
         page.insert_image(page.rect, stream=stream.getvalue())
         body = book.tobytes(deflate=False)
-    assert 5 * 1024 * 1024 < len(body) < 64 * 1024 * 1024
+    assert 5 * 1024 * 1024 < len(body) < 30 * 1024 * 1024
     doc = await ingest_document(owner_id=owner(), original_name="scanned.pdf", content=body, registry=Registry())
     assert doc.ingestion_summary["status"] == "queued" and doc.size_bytes == len(body)
 

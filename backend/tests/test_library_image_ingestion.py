@@ -44,6 +44,15 @@ class Registry:
         return self.provider
 
 
+def large_original():
+    output = BytesIO()
+    image = Image.new("RGB", (3000, 2900), "white")
+    image.putpixel((100, 120), (12, 12, 12))
+    image.save(output, "PNG", compress_level=0)
+    assert 20 * 1024**2 < output.tell() < 30 * 1024**2
+    return output.getvalue()
+
+
 def pixels(format="PNG", *, multi=False):
     image = Image.new("RGB", (80, 40), "white")
     image.putpixel((0, 0), (0, 0, 0))
@@ -83,7 +92,12 @@ def offline_model(monkeypatch):
 async def test_every_static_format_becomes_searchable_persistent_knowledge(extension, format, mime, offline_model):
     registry, engines = offline_model
     who = owner()
-    body = pixels(format)
+    body = pixels(format).ljust(30 * 1024**2, b"\0")
+    from backend.services.upload_contract import validate_upload, UploadContractError
+    validate_upload("course_knowledge", f"lecture.{extension}", body[:-1])
+    with pytest.raises(UploadContractError) as too_big:
+        validate_upload("course_knowledge", f"lecture.{extension}", body + b"x")
+    assert too_big.value.details == {"max_bytes": 30 * 1024**2}
     doc = await service.ingest_document(owner_id=who, original_name=f"lecture.{extension}", content=body,
                                         content_type="application/octet-stream", registry=registry)
     assert doc.content_type == mime and doc.status == "processing"
@@ -149,11 +163,23 @@ async def test_image_extension_must_agree_with_real_media(name, body):
     assert caught.value.status_code == 415 and caught.value.detail["code"] == "source_content_type_not_allowed"
 
 
+@pytest.mark.asyncio
+async def test_new_upload_rejects_legacy_size_but_old_verified_original_still_reads():
+    from backend.tests.test_knowledge_ingestion import pdf, queued
+    body = pdf().ljust(30 * 1024**2 + 1, b" ")
+    with pytest.raises(HTTPException) as caught:
+        await service.ingest_document(owner_id=owner(), original_name="too-large.pdf", content=body)
+    assert caught.value.status_code == 413 and caught.value.detail["max_bytes"] == 30 * 1024**2
+    who, document_id, _ = queued(body)
+    _, recovered = ingestion._read_source(SimpleNamespace(owner_id=who, document_id=document_id))
+    assert recovered == body
+
+
 def test_course_library_http_upload_keeps_model_selection_and_original_bytes(offline_model):
     registry, engines = offline_model
     who = owner()
     headers = {"Authorization": "Bearer " + create_token(who, "teacher")}
-    body = pixels()
+    body = large_original()
     with TestClient(app) as client:
         response = client.post("/course-materials/", headers=headers,
                                data={"recognition_route_id": registry.provider.provider_id},
@@ -208,7 +234,7 @@ async def test_corrupt_and_multiframe_images_are_rejected_without_persistence(na
 async def test_changed_image_route_pauses_without_call_and_retry_can_recover(offline_model):
     registry, engines = offline_model
     who = owner()
-    doc = await service.ingest_document(owner_id=who, original_name="scan.png", content=pixels(), registry=registry)
+    doc = await service.ingest_document(owner_id=who, original_name="scan.png", content=large_original(), registry=registry)
     registry.list_configs = lambda: [dict(provider_id=registry.provider.provider_id, enabled=True, model="changed-offline-model")]
     worker = ingestion.KnowledgeIngestionWorker(registry_factory=lambda _: registry)
     await worker.run_once(doc.ingestion_summary["id"])
@@ -232,8 +258,14 @@ def test_task_knowledge_image_upload_and_library_reuse_remain_durable(offline_mo
                                   idempotency_key="image-task")
     headers = {"Authorization": "Bearer " + create_token(who, "teacher")}
     with TestClient(app) as client:
-        response = client.post(f"/tasks/{task['task_id']}/kb", headers=headers, data={"save_to_library":"true"},
-                               files={"file":("task.png", pixels(), "image/png")})
+        path = f"/tasks/{task['task_id']}/kb"
+        for url in (path, "/course-materials/", "/knowledge/documents"):
+            response = client.post(url, headers=headers,
+                                   files={"file": ("book.pdf", b"x" * (30 * 1024**2 + 1), "application/pdf")})
+            assert response.status_code == 413, (url, response.text)
+            assert str(30 * 1024**2) in response.text and not engines
+        response = client.post(path, headers=headers, data={"save_to_library":"true"},
+                               files={"file":("task.png", large_original(), "image/png")})
         assert response.status_code == 200, response.text
         payload = response.json()
         assert payload["saved_to_library"] and payload["chunk_count"] == 0 and not engines

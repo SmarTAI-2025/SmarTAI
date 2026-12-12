@@ -47,6 +47,7 @@ from fastapi import HTTPException
 
 from backend.config import settings
 from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES
+from backend.tools.submission_limits import DEMO_MEMBER_MAX_BYTES, SUBMISSION_SOURCE_MAX_BYTES, demo_submission
 from backend.tools.pdf_worker_lifecycle import reap_pdf_worker
 from backend.skills.ocr_ingest import OCRImage, OCRIngestSkill, OCRPurpose
 
@@ -65,10 +66,10 @@ BAIDU_OCR_MAX_PDF_PAGES = 500
 BAIDU_OCR_MAX_IMAGE_SIDE = 8192
 SUBMISSION_ARCHIVE_MAX_FILES = 500
 SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES = 100 * 1024 * 1024
-SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES = 5 * 1024 * 1024
+SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES = SUBMISSION_SOURCE_MAX_BYTES
 CLASS_ZIP_UPLOAD_MAX_BYTES = 150 * 1024 * 1024
 CLASS_ZIP_MAX_EXPANDED_BYTES = 200 * 1024 * 1024
-CLASS_ZIP_PDF_MAX_BYTES = 20 * 1024 * 1024
+CLASS_ZIP_PDF_MAX_BYTES = SUBMISSION_SOURCE_MAX_BYTES
 SUBMISSION_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
 MAX_SOURCE_FILENAME_CHARACTERS = 512
 
@@ -341,8 +342,11 @@ async def validate_upload_content(content: bytes, filename: str, *, content_type
                                      *({".csv", ".json"} if purpose == "test_cases" else {".csv", ".rst"} if purpose == "problems" else set())}))
     if _ext(filename) not in allowed_extensions:
         raise HTTPException(415, detail={"code": "submission_source_unsupported" if purpose == "submissions" else "source_type_not_allowed"})
-    inspection = inspect_upload_content(content, filename, content_type)
     suffix = _ext(filename)
+    if purpose == "submissions" and len(content) > SUBMISSION_SOURCE_MAX_BYTES:
+        code = "image_input_too_large" if suffix in IMAGE_MEDIA_TYPES else "submission_source_too_large"
+        raise HTTPException(413, detail={"code": code, "max_bytes": SUBMISSION_SOURCE_MAX_BYTES})
+    inspection = inspect_upload_content(content, filename, content_type)
     if suffix == ".docx":
         from backend.services.upload_contract import validate_docx_package, UploadContractError
         if inspection.mismatch:
@@ -1023,9 +1027,11 @@ def validate_class_zip_directory(data: bytes) -> int:
 
 def extract_raw_files_from_archive(file_bytes: bytes, filename: str, *,
                                    content_type: str | None = None,
+                                   owner_id: str = "",
                                    large_zip_pdfs: bool = False, defer_class_pdfs: bool = False) -> list[RawUploadSource]:
     try:
-        return _extract_raw_files_from_archive(file_bytes, filename, content_type=content_type,
+        member_limit = DEMO_MEMBER_MAX_BYTES if demo_submission(owner_id) else SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES
+        return _extract_raw_files_from_archive(file_bytes, filename, content_type=content_type, member_limit=member_limit,
                                                large_zip_pdfs=large_zip_pdfs, defer_class_pdfs=defer_class_pdfs)
     except Exception as exc:
         if _archive_infrastructure_error(exc):
@@ -1038,6 +1044,7 @@ def _extract_raw_files_from_archive(
     filename: str,
     *,
     content_type: str | None = None,
+    member_limit: int,
     large_zip_pdfs: bool = False,
     defer_class_pdfs: bool = False,
 ) -> list[RawUploadSource]:
@@ -1134,17 +1141,20 @@ def _extract_raw_files_from_archive(
             sizes = [item.file_size for item in members]
             _validate_archive_members(sizes, expanded_limit)
             large_batch = large_zip_pdfs and (sum(sizes) > SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES or len(file_bytes) > SUBMISSION_UPLOAD_MAX_BYTES)
-            deferred = large_batch and defer_class_pdfs and all(i.filename.lower().endswith(".pdf") for i in members)
+            # Code/TXT ownership checks need their bytes up front. Images and
+            # PDFs share the memory-gated, per-student reader.
+            media = (".pdf", *IMAGE_MEDIA_TYPES)
+            deferred = large_batch and defer_class_pdfs and all(i.filename.lower().endswith(media) for i in members)
             if large_batch and not class_zip_memory_available((256 if deferred else 512) * 1024**2):
                 raise RuntimeError("submission_archive_processing_unavailable")
 
-            def read_pdf(info, name):
+            def read_media(info, name):
                 # One member at a time. ZipExtFile also checks its CRC. The actual
                 # bytes may never exceed this member's share of the declared total.
                 with zipfile.ZipFile(io.BytesIO(file_bytes)) as reader, reader.open(info) as stream:
-                    data = _read_archive_member(stream, min(info.file_size, CLASS_ZIP_PDF_MAX_BYTES))
+                    data = _read_archive_member(stream, min(info.file_size, member_limit))
                 if len(data) != info.file_size:
-                    raise zipfile.BadZipFile("Incomplete PDF member")
+                    raise zipfile.BadZipFile("Incomplete media member")
                 return inspect_member(name, data)
             for index, item in enumerate(members):
                 repaired_name = _repair_zip_member_name(item)
@@ -1153,8 +1163,7 @@ def _extract_raw_files_from_archive(
                 except (TypeError, ValueError):
                     add_failure(repaired_name, index, "submission_archive_member_unsafe_path")
                     continue
-                maximum = (CLASS_ZIP_PDF_MAX_BYTES if large_zip_pdfs and clean.lower().endswith(".pdf")
-                           else SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES)
+                maximum = member_limit
                 if item.file_size > maximum:
                     add_failure(clean, index, "submission_archive_member_too_large")
                     continue
@@ -1163,7 +1172,8 @@ def _extract_raw_files_from_archive(
                     add_failure(clean, index, "submission_archive_member_unreadable")
                     continue
                 if deferred:
-                    sources.append(RawUploadSource(clean, None, "application/pdf", load_pdf=partial(read_pdf, item, clean)))
+                    media_type = IMAGE_MEDIA_TYPES.get(_ext(clean), "application/pdf")
+                    sources.append(RawUploadSource(clean, None, media_type, load_pdf=partial(read_media, item, clean)))
                     continue
                 if large_batch and not class_zip_memory_available(maximum * 2):
                     add_failure(clean, index, "submission_archive_processing_unavailable")
@@ -1198,12 +1208,12 @@ def _extract_raw_files_from_archive(
                     except (TypeError, ValueError):
                         add_failure(item.filename, index, "submission_archive_member_unsafe_path")
                         continue
-                    if item.file_size > SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES:
+                    if item.file_size > member_limit:
                         add_failure(clean, index, "submission_archive_member_too_large")
                         continue
                     try:
                         with archive.open(item) as extracted:
-                            add(clean, _read_archive_member(extracted))
+                            add(clean, _read_archive_member(extracted, member_limit), member_limit)
                     except _ArchiveLimitExceeded:
                         raise
                     except Exception as exc:
@@ -1237,7 +1247,7 @@ def _extract_raw_files_from_archive(
                 except (TypeError, ValueError):
                     add_failure(item.filename, index, "submission_archive_member_unsafe_path")
                     continue
-                if int(item.uncompressed) > SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES:
+                if int(item.uncompressed) > member_limit:
                     add_failure(clean, index, "submission_archive_member_too_large")
                     continue
                 try:
@@ -1249,7 +1259,7 @@ def _extract_raw_files_from_archive(
                         raise ValueError("unsafe extracted member")
                     extracted.chmod(0o600)
                     with extracted.open("rb") as handle:
-                        add(clean, _read_archive_member(handle))
+                        add(clean, _read_archive_member(handle, member_limit), member_limit)
                 except _ArchiveLimitExceeded:
                     raise
                 except Exception as exc:
@@ -1274,7 +1284,7 @@ def _extract_raw_files_from_archive(
                 except (TypeError, ValueError):
                     add_failure(item.name, index, "submission_archive_member_unsafe_path")
                     continue
-                if item.size > SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES:
+                if item.size > member_limit:
                     add_failure(clean, index, "submission_archive_member_too_large")
                     continue
                 try:
@@ -1282,7 +1292,7 @@ def _extract_raw_files_from_archive(
                     if extracted is None:
                         raise ValueError("archive member is unreadable")
                     with extracted:
-                        add(clean, _read_archive_member(extracted))
+                        add(clean, _read_archive_member(extracted, member_limit), member_limit)
                 except _ArchiveLimitExceeded:
                     raise
                 except Exception as exc:

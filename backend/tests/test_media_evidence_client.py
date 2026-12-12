@@ -124,7 +124,7 @@ async def test_image_input_and_response_limits_are_enforced_by_parent(monkeypatc
     with pytest.raises(PdfEvidenceError, match="image_input_too_large"):
         await read_image_evidence(encoded_image(), ImagePrepareRequest(content_type="image/png"))
     launch.assert_not_awaited()
-    monkeypatch.setattr(pdf_evidence, "MAX_IMAGE_INPUT_BYTES", 10 * 1024 * 1024)
+    monkeypatch.setattr(pdf_evidence, "MAX_IMAGE_INPUT_BYTES", 30 * 1024 * 1024)
     monkeypatch.setattr(pdf_evidence, "DETAIL_RESPONSE_BYTES", 100)
     process, _ = install_process(monkeypatch, b"x" * 101)
     with pytest.raises(PdfEvidenceError, match="pdf_response_too_large"):

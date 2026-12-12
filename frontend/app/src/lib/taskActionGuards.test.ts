@@ -305,6 +305,12 @@ describe("question source recovery guidance", () => {
     expect(info.technicalDetails).toContainEqual({ label: "原文件额度", value: "512 MB" });
   });
 
+  it.each(["zh-CN", "en-US"] as const)("suggests using only the question source if library space is full (%s)", locale => {
+    const error = new APIError(413, "knowledge_storage_quota_exceeded", { error: { code: "knowledge_storage_quota_exceeded" } });
+    const info = classifyRecoverableError(error, { locale, returnTo: "/tasks/t/upload/problems" });
+    expect(info.description).toContain(locale === "zh-CN" ? "取消勾选" : "uncheck");
+  });
+
   it("classifies knowledge storage quota before the generic provider quota branch", () => {
     const info = classifyRecoverableError(
       new APIError(413, "knowledge_storage_quota_exceeded", {

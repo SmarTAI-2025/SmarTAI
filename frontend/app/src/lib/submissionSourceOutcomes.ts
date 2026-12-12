@@ -147,6 +147,11 @@ export function getSubmissionPageErrorLabel(source: SubmissionSourceOutcome, err
   return tx(locale, `第 ${error.page} 页：${reason}${status}`, `Page ${error.page}: ${reason}${status}`);
 }
 
+export const imagePreparationLimitCopy = (locale: Locale) => ({
+  title: tx(locale, "图片无损处理后过大", "Image too large after lossless processing"),
+  description: tx(locale, "图片无损转换后的识别数据超过 8 MiB 安全上限。请裁去无关背景或重新扫描，保留完整作答后再上传。", "The lossless image preparation result exceeds the 8 MiB safety limit. Crop unnecessary background or rescan, keeping all answers visible, then upload again."),
+});
+
 export const pdfLocalLimitCopy = {
   pdf_render_limit_exceeded: (locale: Locale) => ({
     title: tx(locale, "PDF 页面转图超出限制", "PDF page rendering exceeded its limit"),
@@ -277,7 +282,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
     description: tx(locale, "请缩小图片尺寸后重新上传。", "Resize the image to smaller dimensions, then upload it again."),
   }),
   image_processing_failed: recognitionProcessingCopy,
-  image_response_too_large: recognitionLimitCopy,
+  image_response_too_large: imagePreparationLimitCopy,
   material_ocr_confirmation_required: recognitionOptInCopy,
   material_parser_provider_required: recognitionProviderCopy,
   material_recognition_review_required: recognitionReviewCopy,
@@ -625,7 +630,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   submission_archive_nested_unsupported: (locale) => archiveMemberCopy(locale, "压缩包内仍是压缩包，暂不支持继续解压", "This archive member is another archive and cannot be unpacked", "请先解压内层压缩包，再将其中的 PDF 等受支持文件重新打包上传；可以保留普通文件夹。", "Unpack the inner archive first, then repack its supported files, such as PDFs, and upload again. Ordinary folders can be retained."),
   submission_archive_invalid: (locale) => archiveCopy(locale, "压缩包损坏或结构不安全", "The archive is damaged or unsafe", "请重新打包为未加密的 ZIP 后上传。", "Create a new, unencrypted ZIP and upload it again."),
   submission_archive_limit_exceeded: (locale) => archiveCopy(locale, "压缩包超过安全上限", "The archive exceeds a safety limit", "减少文件数量、单文件大小或解压后总体积，再重新上传。", "Reduce file count, member size, or total expanded size, then upload again."),
-  submission_archive_member_too_large: (locale) => archiveMemberCopy(locale, "压缩包中的这份文件过大", "This archive member is too large", "只压缩或拆分这份文件后重新打包；同包其他健康文件已经继续处理。", "Compress or split only this member, then rebuild the archive. Other healthy members continued processing."),
+  submission_archive_member_too_large: (locale) => archiveMemberCopy(locale, "压缩包中的这份文件过大", "This archive member is too large", "每份作答最多 20 MiB。只压缩或拆分这份文件后重新打包；同包其他健康文件已经继续处理。", "Each answer can be up to 20 MiB. Compress or split only this member, then rebuild the archive. Other healthy members continued processing."),
   submission_archive_member_unreadable: (locale) => archiveMemberCopy(locale, "压缩包中的这份文件无法读取", "This archive member could not be read", "重新导出这份文件并重新打包；系统保留了整个原始压缩包供核对。", "Export this member again and rebuild the archive. The original container was preserved for review."),
   submission_archive_member_unsafe_path: (locale) => archiveMemberCopy(locale, "压缩包成员路径不安全", "This archive member has an unsafe path", "压缩包无法读取，请将学生文件重新打包为 ZIP 后上传。", "The archive could not be read. Repack the student files as a ZIP and upload it again."),
 };

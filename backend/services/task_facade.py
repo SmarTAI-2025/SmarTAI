@@ -2868,7 +2868,7 @@ def queue_task_submission_parsing(
     assignment = assignment_repository.get_assignment(task_id, actor_id=owner_id)
     from backend.services.upload_contract import UploadContractError, validate_submission_upload
     try:
-        expanded_size = validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
+        expanded_size = validate_submission_upload(filename, content, class_zip=large_zip_pdfs, owner_id=owner_id)
     except UploadContractError as exc:
         raise ValidationError("The submission upload is not allowed.", code=exc.code, details=exc.details) from None
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
@@ -3191,7 +3191,7 @@ def load_submission_retry_upload(
     from backend.services.upload_contract import UploadContractError, submission_upload_limit, validate_submission_upload
     from backend.services.class_zip_capacity import read_stored_submission
     class_zip = bool(payload.get("large_zip_pdfs"))
-    maximum = submission_upload_limit(stored.original_name if stored else "", class_zip, SUBMISSION_UPLOAD_MAX_BYTES)
+    maximum = submission_upload_limit(stored.original_name if stored else "", class_zip, SUBMISSION_UPLOAD_MAX_BYTES, owner_id=owner_id)
     if stored is None or stored.size_bytes > maximum:
         raise InvalidTransition(
             "The original upload is not available for retry.",
@@ -3205,7 +3205,7 @@ def load_submission_retry_upload(
             code="submission_retry_source_unavailable",
         )
     try:
-        validate_submission_upload(stored.original_name, content, class_zip=class_zip)
+        validate_submission_upload(stored.original_name, content, class_zip=class_zip, owner_id=owner_id)
     except UploadContractError as exc:
         raise ValidationError("The saved upload is not allowed.", code=exc.code, details=exc.details) from None
     return {
@@ -4414,7 +4414,8 @@ async def run_durable_submission_recognition(operation) -> None:
             raise NotFound("stored_file")
         from backend.services.upload_contract import submission_upload_limit
         payload = operation.payload or {}
-        maximum = submission_upload_limit(input_file.original_name, bool(payload.get("large_zip_pdfs")), SUBMISSION_UPLOAD_MAX_BYTES)
+        maximum = submission_upload_limit(input_file.original_name, bool(payload.get("large_zip_pdfs")),
+                                          SUBMISSION_UPLOAD_MAX_BYTES, owner_id=operation.owner_id)
         if payload.get("large_class_zip"):
             await resources.enter_async_context(recognition_slot(operation))
         if input_file.size_bytes > maximum:

@@ -147,7 +147,8 @@ async def test_problem_upload_ocr_persists_normalized_questions(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_student_upload_ocr_creates_answer_revision(monkeypatch):
+@pytest.mark.parametrize("actor", ["student", "student_large", "teacher_large"])
+async def test_student_upload_ocr_creates_answer_revision(monkeypatch, actor):
     _teacher_id, student_id, assignment_id = _published_assignment(
         "student_upload"
     )
@@ -182,8 +183,14 @@ async def test_student_upload_ocr_creates_answer_revision(monkeypatch):
     })))
     registry = SimpleNamespace(list_configs=lambda: [dict(provider_id=provider.provider_id, enabled=True)])
     image, _ = source_file()
-
-    revision = await submission_service.submit_student_file_with_ocr(
+    if actor.endswith("_large"):
+        from backend.tests.test_submission_original_limits import large_png
+        image = large_png()
+    teacher = actor == "teacher_large"
+    submit = (submission_service.teacher_import_file_with_ocr if teacher
+              else submission_service.submit_student_file_with_ocr)
+    revision = await submit(
+        **({"teacher_id": _teacher_id} if teacher else {}),
         student_id=student_id,
         assignment_id=assignment_id,
         filename="answer.png",
@@ -193,16 +200,23 @@ async def test_student_upload_ocr_creates_answer_revision(monkeypatch):
         registry=registry,
     )
 
-    assert revision.source == "online"
+    assert revision.source == ("teacher_import" if teacher else "online")
     assert revision.answers[0].q_id == "q1"
     assert revision.answers[0].content == "OCR answer text"
     assert "OCR answer text" in provider.ainvoke.call_args.args[0][1].content
     assert "student" in provider.ainvoke_vision.call_args.args[0].lower()
     assert provider.ainvoke_vision.await_count == 1
     stored_files = list_files(
-        owner_id=student_id, submission_revision_id=revision.id
+        owner_id=_teacher_id if teacher else student_id, submission_revision_id=revision.id
     )
+    # The teacher also owns the OCR evidence linked to the same revision.
+    if teacher:
+        assert any(item.kind != "submission" for item in stored_files)
+        stored_files = [item for item in stored_files if item.kind == "submission"]
     assert [item.original_name for item in stored_files] == ["answer.png"]
+    assert stored_files[0].size_bytes == len(image)
+    import hashlib
+    assert stored_files[0].sha256 == hashlib.sha256(image).hexdigest()
 
 
 @pytest.mark.asyncio

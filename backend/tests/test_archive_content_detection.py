@@ -18,27 +18,59 @@ FORMATS = ("zip", "zip-deflate", "rar", "7z", "tar", "tar.gz", "tgz", "tar.bz2",
 MIB = 1024 * 1024
 
 
-def test_class_zip_pdf_limit_preserves_other_member_limits():
+def test_class_zip_uses_one_submission_limit_and_preserves_valid_siblings():
     exact = PDF.ljust(20 * MIB, b" ")
     body, name = archive_bytes("zip", {
         "exact.PDF": exact,
         "oversized.pdf": exact + b" ",
-        "oversized.txt": b"a" * (5 * MIB + 1),
+        "code.py": b"#" + b"a" * (20 * MIB - 1),
+        "oversized.txt": b"a" * (20 * MIB + 1),
         "healthy.txt": b"answer",
     })
 
     sources = files.extract_raw_files_from_archive(body, name, large_zip_pdfs=True)
     assert sources[0].content == exact and sources[0].pre_error_code is None
     assert [source.pre_error_code for source in sources[1:]] == [
-        "submission_archive_member_too_large", "submission_archive_member_too_large", None,
+        "submission_archive_member_too_large", None, "submission_archive_member_too_large", None,
     ]
-    for kind in ("zip", "tar"):
-        old_body, old_name = archive_bytes(kind, {"large.pdf": exact})
-        default, = files.extract_raw_files_from_archive(old_body, old_name)
-        assert default.pre_error_code == "submission_archive_member_too_large"
-        if kind == "tar":
-            same, = files.extract_raw_files_from_archive(old_body, old_name, large_zip_pdfs=True)
-            assert same.pre_error_code == "submission_archive_member_too_large"
+    assert len(sources[2].content) == 20 * MIB
+    assert sources[4].content == b"answer"
+
+
+@pytest.mark.parametrize("kind", FORMATS)
+def test_submission_member_size_across_containers(kind):
+    answer = b"A" * (20 * MIB)
+    body, name = archive_bytes(kind, {"exact.txt": answer, "oversize.txt": answer + b"x"})
+    members = {m.filename: m for m in files.extract_raw_files_from_archive(body, name)}
+    assert members["exact.txt"].content == answer
+    assert members["oversize.txt"].pre_error_code == "submission_archive_member_too_large"
+
+
+def test_large_image_zip_defers_reads_and_mixed_code_keeps_larger_memory_guard(monkeypatch):
+    from backend.llm import concurrency
+    from backend.tests.test_upload_contract import payload
+    monkeypatch.setattr(files, "SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES", 100)
+    monkeypatch.setattr(concurrency, "read_memory", lambda: (900 * MIB, 2048 * MIB))
+    image = payload("png").ljust(20 * MIB, b"\0")
+    options = dict(large_zip_pdfs=True, defer_class_pdfs=True)
+    body, name = archive_bytes("zip", {"photo.PNG": image, "work.pdf": PDF})
+    photo, pdf = files.extract_raw_files_from_archive(body, name, **options)
+    assert photo.content is pdf.content is None
+    assert photo.load_pdf().content == image and pdf.load_pdf().content == PDF
+    body, name = archive_bytes("zip", {"photo.png": image, "answer.py": b"print(1)"})
+    with pytest.raises(RuntimeError, match="submission_archive_processing_unavailable"):
+        files.extract_raw_files_from_archive(body, name, **options)
+    monkeypatch.setattr(concurrency, "read_memory", lambda: (1024 * MIB, 2048 * MIB))
+    photo, code = files.extract_raw_files_from_archive(body, name, **options)
+    assert photo.content == image and code.content == b"print(1)"
+
+
+def test_demo_archive_member_limit_stays_at_five_mib():
+    data = b"a" * (5 * MIB + 1)
+    body, name = archive_bytes("zip", {"answer.txt": data})
+    for owner in ("demo_teacher", "frontier_demo_user"):
+        member, = files.extract_raw_files_from_archive(body, name, owner_id=owner)
+        assert member.pre_error_code == "submission_archive_member_too_large"
 
 
 def test_class_zip_expansion_boundary_and_memory_admission(monkeypatch):
