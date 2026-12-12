@@ -204,36 +204,49 @@ def _queued_class_zip(monkeypatch):
 async def test_busy_large_zip_stays_pending_and_does_not_block_other_work(monkeypatch):
     from backend.services.class_zip_capacity import large_zip_slot
     from backend.services.workflow_worker import WorkflowWorker
-    from backend.tests.test_workflow_worker import _drain, _seed_operation
+    from backend.tests.test_workflow_worker import _drain
 
     owner, job, registry = _queued_class_zip(monkeypatch)
-    completed = []
-
-    async def ordinary(ctx):
-        completed.append(ctx.operation_id)
-        await ctx.complete(status="done", summary={})
-
-    worker = WorkflowWorker(handlers={"submission_recognition": task_facade.run_durable_submission_recognition,
-                                      "problem_extraction": ordinary}, claim_batch_size=1, max_in_flight=1)
+    worker = WorkflowWorker(handlers={"submission_recognition": task_facade.run_durable_submission_recognition},
+                            claim_batch_size=1, max_in_flight=1)
     try:
         with large_zip_slot():
             assert await worker.poll_once() == 0
-            _, _, other = _seed_operation()
+            ordinary, task = _seed_task(with_question=True)
+            other = task_facade.queue_task_submission_parsing(task_id=task, owner_id=ordinary,
+                filename="S1_Student One.txt", content=b"Student One S1. 1. A synthetic answer.",
+                content_type="text/plain", registry=registry)
             assert await worker.poll_once() == 1
             await _drain(worker)
-            assert completed == [other.id]
+            assert workflow_repository.get_operation(other["job_id"], owner_id=ordinary).status == "done"
             pending = workflow_repository.get_operation(job, owner_id=owner)
             assert pending.status == "pending" and pending.lease_token is None
             assert pending.error_code is None
             assert pending.checkpoint == {"input_file_id": pending.payload["input_file_id"]}
-            assert registry.provider.ainvoke.await_count == 0
+            assert registry.provider.ainvoke.await_count == 1
         assert await worker.poll_once() == 1
         await _drain(worker)
         done = workflow_repository.get_operation(job, owner_id=owner)
         assert done.status == "done" and done.attempt == pending.attempt
-        assert registry.provider.ainvoke.await_count == 1
+        assert registry.provider.ainvoke.await_count == 2
     finally:
         await worker.shutdown()
+
+
+def test_only_blocked_zips_yield_priority_to_grading(monkeypatch):
+    from backend.domain.errors import LeaseLost
+    from backend.services.class_zip_capacity import large_zip_slot
+    from backend.tests.test_task_execution_control import claim_workload, seed_queued_workload
+
+    _queued_class_zip(monkeypatch)
+    owner, _, grading = seed_queued_workload("grading")
+    later_owner, _, later = seed_queued_workload("question_preparation")
+    with pytest.raises(LeaseLost, match="earlier queued workload"):
+        claim_workload("grading", owner, grading)
+    with large_zip_slot():
+        with pytest.raises(LeaseLost, match="earlier queued workload"):
+            claim_workload("question_preparation", later_owner, later)
+        assert claim_workload("grading", owner, grading).status == "running"
 
 
 @pytest.mark.asyncio

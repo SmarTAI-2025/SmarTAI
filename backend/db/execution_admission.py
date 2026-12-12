@@ -2,7 +2,7 @@
 import hashlib
 import time
 
-from sqlalchemy import exists, func, select, text, union_all, update
+from sqlalchemy import exists, false, func, select, text, union_all, update
 from sqlalchemy.orm import aliased
 
 from backend.domain.errors import LeaseLost
@@ -45,6 +45,11 @@ def owner_is_running(session, owner_id: str, *, exclude_id: str = "") -> bool:
     return bool(session.scalar(select(owner_running_predicate(owner_id, exclude_id=exclude_id))))
 
 
+def needs_class_zip_slot(op):
+    return ((op.operation_type == "submission_recognition")
+            & op.payload["large_class_zip"].as_boolean().is_(True))
+
+
 def _earlier_workload_is_waiting(session, workload_id: str, now: float) -> bool:
     from backend.db.models import AssignmentRecord as Task, GradingRunRecord as Run
     from backend.db.workflow_repository import AssignmentWorkflowRecord as Workflow, WorkflowOperationRecord as Op
@@ -52,7 +57,7 @@ def _earlier_workload_is_waiting(session, workload_id: str, now: float) -> bool:
     # Only published workflow jobs participate. Publication and explicit
     # retries refresh updated_at, while grading retries create a new run.
     operations = (
-        select(Op.id, Op.owner_id, Op.updated_at.label("queued_at"))
+        select(Op.id, Op.owner_id, Op.updated_at.label("queued_at"), needs_class_zip_slot(Op).label("needs_zip"))
         .join(Workflow, (Workflow.assignment_id == Op.assignment_id)
               & (Workflow.owner_id == Op.owner_id)
               & (Workflow.active_job_id == Op.id))
@@ -64,7 +69,7 @@ def _earlier_workload_is_waiting(session, workload_id: str, now: float) -> bool:
     )
     # The standalone grading API can queue a run without a workflow pointer.
     grading = (
-        select(Run.id, Run.teacher_id, Run.created_at)
+        select(Run.id, Run.teacher_id, Run.created_at, false())
         .join(Task, (Task.id == Run.assignment_id) & (Task.teacher_id == Run.teacher_id))
         .where(Task.deletion_requested_at.is_(None),
                Run.status.in_(("queued", "running")),
@@ -73,11 +78,22 @@ def _earlier_workload_is_waiting(session, workload_id: str, now: float) -> bool:
     )
     queue = union_all(operations, grading).cte("queued_workloads")
     # Live lease renewals and non-queue claims keep their existing path.
-    queued_at = select(queue.c.queued_at).where(queue.c.id == workload_id).scalar_subquery()
-    return bool(session.scalar(select(exists().where(
-        queue.c.queued_at < queued_at,
-        ~owner_running_predicate(queue.c.owner_id, now=now),
-    ))))
+    current = queue.alias("current_workload")
+    # Any earlier runnable non-ZIP job retains priority. Only check the host
+    # if every earlier candidate needs the same exclusive recognition slot.
+    earlier = session.execute(
+        select(queue.c.needs_zip, current.c.needs_zip)
+        .join(current, queue.c.queued_at < current.c.queued_at)
+        .where(current.c.id == workload_id, ~owner_running_predicate(queue.c.owner_id, now=now))
+        .order_by(queue.c.needs_zip).limit(1)
+    ).first()
+    if earlier is None:
+        return False
+    earlier_zip, current_zip = earlier
+    if not earlier_zip or current_zip:
+        return True
+    from backend.services.class_zip_capacity import recognition_slot_busy
+    return not recognition_slot_busy()
 
 
 def admit_owner(session, owner_id: str, *, exclude_id: str) -> None:

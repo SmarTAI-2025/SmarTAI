@@ -2074,14 +2074,13 @@ def list_claimable_operations(
         )
     now = time.time()
     with session_scope() as session:
-        from backend.db.execution_admission import owner_running_predicate, workflow_past_deadline
+        from backend.db.execution_admission import needs_class_zip_slot, owner_running_predicate, workflow_past_deadline
         filters = []
         if QUESTION_STEM_SAVE_OPERATION in types:
             filters.append(or_(WorkflowOperationRecord.operation_type != QUESTION_STEM_SAVE_OPERATION,
                                _review_save_has_turn(now)))
         if exclude_large_class_zip:
-            filters.append(or_(WorkflowOperationRecord.operation_type != "submission_recognition",
-                               WorkflowOperationRecord.payload["large_class_zip"].as_boolean().is_not(True)))
+            filters.append(~needs_class_zip_slot(WorkflowOperationRecord))
         rows = session.scalars(
             select(WorkflowOperationRecord)
             .where(

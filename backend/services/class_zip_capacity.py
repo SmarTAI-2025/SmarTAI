@@ -71,6 +71,18 @@ def try_zip_permit(*, new_upload: bool = False):
         raise DomainError(code=code, status_code=503) from None
 
 
+def recognition_slot_busy() -> bool:
+    """Non-blocking probe for the shared grading/recognition queue."""
+    try:
+        permit = try_zip_permit()
+    except DomainError:
+        return False  # Let the earlier ZIP publish its real error.
+    if permit is None:
+        return True
+    permit.release()
+    return False
+
+
 @contextmanager
 def large_zip_slot(*, new_upload: bool = False):
     permit = try_zip_permit(new_upload=new_upload)

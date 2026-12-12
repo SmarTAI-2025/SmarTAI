@@ -91,6 +91,11 @@ def test_postgres_shared_slot_is_claimed_in_queue_order(pg_database, monkeypatch
     ]) == ["server_capacity_full", "running"]
 
 
+def test_postgres_only_blocked_zips_yield_priority_to_grading(pg_database, monkeypatch):
+    from backend.tests.test_submission_incremental import test_only_blocked_zips_yield_priority_to_grading
+    test_only_blocked_zips_yield_priority_to_grading(monkeypatch)
+
+
 @pytest.mark.asyncio
 async def test_postgres_expired_demo_work_does_not_block_last_worker_slot(
     pg_database, tmp_path, monkeypatch,
