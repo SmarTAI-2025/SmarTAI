@@ -412,6 +412,30 @@ class HostCapacity:
                 held.enter_context(lease)
             return held.pop_all()
 
+    def try_acquire_recovered(self, local_active: int) -> HostLease | None:
+        """Reject a peak increase if any other scheduler has a model slot.
+
+        Our live leases cannot change during this synchronous probe. Retain
+        every free slot until the count is known, then keep just the new one.
+        """
+        held = []
+        try:
+            for slot in range(MAX_HOST_CONCURRENCY):
+                try:
+                    lease = self._try_acquire_slot(slot)
+                except _NoFileDescriptors:
+                    return None
+                if lease is not None:
+                    held.append(lease)
+                elif slot + 1 - len(held) > local_active:
+                    return None
+            if held and len(held) == MAX_HOST_CONCURRENCY - local_active:
+                return held.pop()
+            return None
+        finally:
+            for lease in held:
+                lease.release()
+
     def try_acquire_model(self, key: str, limit: int) -> HostLease | None:
         model = hashlib.sha256(key.encode()).hexdigest()
         for slot in range(min(limit, MAX_HOST_CONCURRENCY)):

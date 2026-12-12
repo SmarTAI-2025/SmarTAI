@@ -172,6 +172,9 @@ async def worker_loop(*, worker_id: str, poll_seconds: int | None = None,
             raise
         except Exception:
             logger.exception("grading run failed; run_id=%s", run_id)
+        finally:
+            from backend.llm.concurrency import workload_finished
+            workload_finished()
 
     try:
         while True:

@@ -527,8 +527,12 @@ class WorkflowWorker:
         return dispatched
 
     def _claim_finished(self, task):
-        if self._in_flight.pop(task) == QUESTION_STEM_SAVE_OPERATION:
+        kind = self._in_flight.pop(task)
+        if kind == QUESTION_STEM_SAVE_OPERATION:
             self.wake()  # The next edit of this assignment may now be eligible.
+        elif kind in {"submission_recognition", "question_preparation"}:
+            from backend.llm.concurrency import workload_finished
+            workload_finished()
 
     async def run_forever(self) -> None:
         """Poll until :meth:`stop` or cancellation. One loop per process."""

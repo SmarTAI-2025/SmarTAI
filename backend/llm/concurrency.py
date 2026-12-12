@@ -15,7 +15,7 @@ import time
 from bisect import insort_right
 from collections import Counter, deque
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from itertools import count
@@ -23,12 +23,14 @@ from pathlib import Path
 from typing import Any
 
 from backend.llm.adaptive_admission import AdaptiveAdmission, valid_profile
-from backend.llm.memory_reclaim import reclaim_idle_memory
+from backend.llm.memory_reclaim import reclaim_idle_memory, trim_idle_pages
 
 HARD_LIMIT = 50
 INITIAL_SECONDS = 120.0
 MEMORY_PER_CALL = 32 * 1024 * 1024
 MEMORY_SAMPLE_SECONDS = 5.0
+RECLAIM_INTERVAL = 30.0
+RECOVERY_SAMPLES = 3
 _MIB = 1024**2
 logger = logging.getLogger(__name__)
 
@@ -262,11 +264,17 @@ class _Waiter:
     ready: Any = None
     model_limit: int = 0
     avoid_route_wait: bool = False
+    # Bounded, fixed categories only. Several gates can affect a single wait.
+    blockers: set[str] = field(default_factory=set)
 
 
 class _Lease:
     def __init__(self, scheduler: "ModelScheduler", waiter: _Waiter, host: Any, model_slot=None):
-        self.scheduler, self.waiter, self.host = scheduler, waiter, host
+        # The waiter owns its future and provider readiness callback. Holding
+        # it here would create a future -> lease -> waiter -> future cycle.
+        self.scheduler, self.host = scheduler, host
+        self.key, self.rpm, self.endpoint = waiter.key, waiter.rpm, waiter.endpoint
+        self.memory, self.blockers = waiter.memory, waiter.blockers
         self.model_slot = model_slot
         self.released = False
 
@@ -276,10 +284,17 @@ class _Lease:
         self.released = True
         scheduler = self.scheduler
         scheduler.active -= 1
-        scheduler.memory_active -= self.waiter.memory
-        scheduler.budgets[self.waiter.key].active -= 1
-        scheduler._forget_request(self.waiter.key, self.waiter.rpm)
-        scheduler.endpoints[self.waiter.endpoint] -= 1
+        scheduler.memory_active -= self.memory
+        if scheduler.active == 0:
+            scheduler._forget_recovery()
+            # A reading taken while leases existed includes their allocations
+            # and cannot establish idle capacity or host exclusivity. Refresh
+            # on the next eligible waiter, even when the queue never empties.
+            if scheduler.memory_sample_active:
+                scheduler.memory_at = -math.inf
+        scheduler.budgets[self.key].active -= 1
+        scheduler._forget_request(self.key, self.rpm)
+        scheduler.endpoints[self.endpoint] -= 1
         if self.model_slot is not None:
             self.model_slot.release()
         self.host.release()
@@ -297,6 +312,7 @@ class ModelScheduler:
         self.memory_reader = memory_reader
         self.memory_reclaimer = memory_reclaimer
         self.memory_reclaimed_at = -math.inf
+        self.memory_trimmed_at = -math.inf
         self.pressure_clear = pressure_clear
         self.quiet_small_host = False
         self.clock = clock
@@ -306,6 +322,11 @@ class ModelScheduler:
         self.active = 0
         self.memory_active = 0
         self.memory_peak_budget: int | None = None
+        # Never add existing leases to MemAvailable: their response buffers
+        # may still be entirely unallocated. Grow only from measured surplus.
+        self._recovered_peak = 0
+        self._recovered_slots = 0
+        self._healthy_headroom: deque[int] = deque(maxlen=RECOVERY_SAMPLES)
         self.memory_sample_active = 0
         self.memory_at = -math.inf
         self.memory_sample: tuple[int, int] | None = None
@@ -535,45 +556,121 @@ class ModelScheduler:
                 budget.blocked_until = max(budget.blocked_until, until)
         return None if until is None else max(0.0, until - self.clock())
 
+    def _forget_recovery(self):
+        self._healthy_headroom.clear()
+        self._recovered_peak = 0
+        self._recovered_slots = 0
+
+    def _sample_memory(self, now: float, cost: int, *, handoff: bool = False) -> None:
+        sample = self.memory_reader()
+        full_gc = now - self.memory_reclaimed_at >= RECLAIM_INTERVAL
+        # A startup GC may find little free space. A short job can finish
+        # inside its cooldown with newly freed arenas worth trimming.
+        trim_only = handoff and now - self.memory_trimmed_at >= MEMORY_SAMPLE_SECONDS
+        if not self.active and sample is not None and (full_gc or trim_only):
+            available, total = sample
+            # Reclaim before the ordinary five-call starting window is squeezed.
+            # A large outlier cannot turn every idle sample into a full GC.
+            target = 5 * min(2 * MEMORY_PER_CALL, max(cost, MEMORY_PER_CALL))
+            if handoff:
+                # Before the next workload starts, MemAvailable doesn't yet
+                # reflect its first PDF reader (256 MiB working allowance).
+                # This only triggers cleanup. Never credit unobserved savings.
+                target += 256 * _MIB
+            if available < max(512 * _MIB, total // 4) + target:
+                self.memory_trimmed_at = now
+                if full_gc:
+                    self.memory_reclaimed_at = now
+                try:
+                    reclaim = self.memory_reclaimer if full_gc else trim_idle_pages
+                    if reclaim():
+                        sample = self.memory_reader()
+                        if sample is not None:
+                            logger.info("model_memory_reclaim full_gc=%s before_mib=%d after_mib=%d",
+                                        full_gc, available // _MIB, sample[0] // _MIB)
+                except Exception:
+                    logger.warning("Idle memory reclaim unavailable; retaining admission guard")
+        if now - self.memory_at > 2 * MEMORY_SAMPLE_SECONDS:
+            # The endpoint may simply have been full. Stale readings cannot
+            # authorize growth. Reusing an established lane still requires a
+            # fresh host, memory and pressure check in _try_recovery().
+            self._healthy_headroom.clear()
+        self.memory_at = now
+        self.memory_sample = sample
+        self.memory_sample_active = self.memory_active
+        self.quiet_small_host = False
+        if sample is None:
+            self._forget_recovery()
+            return
+        available, total = sample
+        headroom = max(0, available - max(512 * _MIB, total // 4))
+        if not self.active or self.memory_peak_budget is None:
+            self._forget_recovery()
+            self.memory_peak_budget = headroom
+            if headroom < 2 * MEMORY_PER_CALL and _small_request_fits(sample, MEMORY_PER_CALL):
+                self.quiet_small_host = self.pressure_clear()
+        elif headroom > self.memory_peak_budget and self.pressure_clear():
+            self._healthy_headroom.append(headroom)
+            self._recovered_peak = min(self._recovered_peak, headroom)
+        else:
+            self._forget_recovery()
+
+    def after_workload(self) -> None:
+        # Called after the handler has unwound. Leave busy jobs and their
+        # reservations alone. Re-read at the next grant, even within five seconds.
+        if not self.active:
+            self._sample_memory(self.clock(), MEMORY_PER_CALL, handoff=True)
+            self.memory_at = -math.inf
+        self.wake.set()
+
     def _memory_slot_limit(self, cost: int, now: float) -> int:
         if now - self.memory_at >= MEMORY_SAMPLE_SECONDS:
-            self.memory_sample = self.memory_reader()
-            if self.memory_sample is not None and self.active == 0 and now - self.memory_reclaimed_at >= 30:
-                available, total = self.memory_sample
-                if available < max(512 * 1024**2, total // 4) + 2 * MEMORY_PER_CALL:
-                    self.memory_reclaimed_at = now
-                    try:
-                        if self.memory_reclaimer():
-                            self.memory_sample = self.memory_reader()
-                    except Exception:
-                        logger.warning("Idle memory reclaim unavailable; retaining admission guard")
-            self.memory_at = now
-            self.memory_sample_active = self.memory_active
-            self.quiet_small_host = False
-            if self.memory_sample is not None:
-                available, total = self.memory_sample
-                reserve = max(512 * 1024**2, total // 4)
-                if available < reserve + 2 * MEMORY_PER_CALL and _small_request_fits(self.memory_sample, MEMORY_PER_CALL):
-                    self.quiet_small_host = self.pressure_clear()
-                if self.active == 0 or self.memory_peak_budget is None:
-                    self.memory_peak_budget = max(0, available - reserve)
+            self._sample_memory(now, cost)
         if self.memory_sample is None:
             # Local non-Linux validation retains the hard host cap. Production
             # Lightsail/Linux additionally uses the whole-host memory guard.
             return HARD_LIMIT
         available, total = self.memory_sample
         reserve = max(512 * 1024**2, total // 4)
-        # Keep the idle-sampled peak budget until the active batch drains:
-        # waiting SDK calls may not have allocated their response buffers yet.
-        # The live check is separate, so existing RSS is not subtracted twice.
+        # Retain the original independent peak and live checks for ordinary
+        # grants. A busy increase must additionally fit *all* outstanding costs.
         unsampled = max(0, self.memory_active - self.memory_sample_active)
-        if self.memory_active + cost <= self.memory_peak_budget and available - unsampled - cost >= reserve:
-            return HARD_LIMIT
+        needed = self.memory_active + cost
+        if available - unsampled - cost >= reserve:
+            if needed <= self.memory_peak_budget:
+                return HARD_LIMIT
+            reuse = self.active < self._recovered_slots and needed <= self._recovered_peak
+            grow = len(self._healthy_headroom) == RECOVERY_SAMPLES and needed <= min(self._healthy_headroom)
+            if self.active and (reuse or grow):
+                return HARD_LIMIT
         # A lower-reserve request must be the only model call on this host.
         # Other workers can have reserved buffers not yet reflected in RSS.
         if self.active == 0 and self.quiet_small_host and _small_request_fits(self.memory_sample, cost):
             return 1
         return 0
+
+    def _try_recovery(self, cost: int):
+        # Only extend while this scheduler accounts for every live host model
+        # slot. Unknown host adapters cannot opt into a larger peak.
+        acquire = getattr(self.host_capacity, "try_acquire_recovered", None)
+        host = acquire(self.active) if acquire is not None else None
+        if host is None:
+            self._forget_recovery()
+            return None
+        try:
+            sample = self.memory_reader()
+            needed = self.memory_active + cost
+            if (sample is not None and sample[1] == self.memory_sample[1]
+                    and sample[0] - needed >= max(512 * _MIB, sample[1] // 4)
+                    and self.pressure_clear()):
+                return host
+        except BaseException:
+            host.release()
+            raise
+        host.release()
+        self._forget_recovery()
+        self.memory_at = -math.inf
+        return None
 
     async def acquire(self, *, key: str, rpm: int, owner: str, endpoint: str,
                       endpoint_limit: int, memory: int, ready=None, model_limit: int = 0,
@@ -592,7 +689,9 @@ class ModelScheduler:
         insort_right(self.queue, waiter, key=lambda item: (not item.review_save, item.order))
         self.wake.set()
         if self.pump is None or self.pump.done():
-            self.pump = asyncio.create_task(self._run())
+            # Long-lived scheduler tasks must not inherit a request's evidence,
+            # progress reporter, transaction state or cancellation context.
+            self.pump = asyncio.create_task(self._run(), context=Context())
         try:
             return await asyncio.shield(future)
         except BaseException:
@@ -611,21 +710,25 @@ class ModelScheduler:
         finally:
             self.pending.discard(future)
 
-    def _eligible(self, waiter: _Waiter, now: float) -> bool:
+    def _blocker(self, waiter: _Waiter, now: float) -> str | None:
         if waiter.ready is not None and not waiter.ready():
-            return False
+            return "endpoint_unavailable"
         budget = self.budgets[waiter.key]
         if now < budget.blocked_until:
-            return False
+            return "cooldown"
         if waiter.model_limit and budget.active >= waiter.model_limit:
-            return False
-        if budget.active >= budget.limit or self.endpoints.get(waiter.endpoint, 0) >= waiter.endpoint_limit:
-            return False
+            return "model_concurrency"
+        if budget.active >= budget.limit:
+            return "quota_concurrency"
+        if self.endpoints.get(waiter.endpoint, 0) >= waiter.endpoint_limit:
+            return "endpoint_concurrency"
         while budget.starts and budget.starts[0] <= now - 60:
             budget.starts.popleft()
-        if now < budget.next_start or (budget.rpm > 0 and len(budget.starts) >= budget.rpm):
-            return False
-        return True
+        if budget.rpm > 0 and len(budget.starts) >= budget.rpm:
+            return "rpm"
+        if now < budget.next_start:
+            return "pacing"
+        return None
 
     def _defer_route(self, waiter, now):
         budget = self.budgets[waiter.key]
@@ -637,6 +740,8 @@ class ModelScheduler:
 
     def _dispatch(self) -> bool:
         if self.active >= HARD_LIMIT:
+            if self.queue:
+                self.queue[0].blockers.add("host_concurrency")
             return False
         self.queue[:] = [waiter for waiter in self.queue if not waiter.future.cancelled()]
         # Eligible saves precede batch calls. FIFO (including retry tickets)
@@ -644,24 +749,35 @@ class ModelScheduler:
         now = self.clock()
         idle_host_busy = False
         for candidate in self.queue:
-            if not self._eligible(candidate, now):
+            if blocker := self._blocker(candidate, now):
+                candidate.blockers.add(blocker)
                 if candidate.avoid_route_wait:
                     self._defer_route(candidate, now)
                     return True
                 continue
             limit = self._memory_slot_limit(candidate.memory, now)
             if not limit:
+                candidate.blockers.add("memory")
                 continue
             if limit == 1:
                 if idle_host_busy:
+                    candidate.blockers.add("host_exclusive")
                     continue
                 host = self.host_capacity.try_acquire_idle()
                 if host is None:
+                    candidate.blockers.add("host_exclusive")
                     idle_host_busy = True
                     continue  # A smaller request may still fit the ordinary reserve.
+            elif (self.memory_sample is not None
+                  and self.memory_active + candidate.memory > self.memory_peak_budget):
+                host = self._try_recovery(candidate.memory)
+                if host is None:
+                    candidate.blockers.add("recovery_guard")
+                    continue
             else:
                 host = self.host_capacity.try_acquire(limit)
                 if host is None:
+                    candidate.blockers.add("host_concurrency")
                     return False
             budget = self.budgets[candidate.key]
             model_slot = None
@@ -669,12 +785,14 @@ class ModelScheduler:
                 if limit == 1 and not (_small_request_fits(self.memory_reader(), candidate.memory)
                                        and self.pressure_clear()):
                     self.quiet_small_host = False
+                    candidate.blockers.add("memory")
                     host.release()
                     continue
                 try_start = getattr(self.host_capacity, "try_start", None)
                 if candidate.model_limit:
                     model_slot = self.host_capacity.try_acquire_model(candidate.key, candidate.model_limit)
                     if model_slot is None:
+                        candidate.blockers.add("host_model_concurrency")
                         host.release()
                         if candidate.avoid_route_wait:
                             self._defer_route(candidate, now)
@@ -687,6 +805,7 @@ class ModelScheduler:
                 host.release()
                 raise
             if not allowed:
+                candidate.blockers.add("host_pacing")
                 if model_slot is not None:
                     model_slot.release()
                 host.release()
@@ -700,6 +819,16 @@ class ModelScheduler:
             budget.last_start = now
             self.active += 1
             self.memory_active += candidate.memory
+            if (limit != 1 and self.memory_sample is not None and self.memory_active > self.memory_peak_budget
+                    and (self.active > self._recovered_slots or self.memory_active > self._recovered_peak)):
+                # Track both sustained bytes and actual concurrency. A slightly
+                # larger replacement still needs a fresh check, but not another
+                # three samples. A smaller replacement cannot create new slots.
+                self._recovered_peak = min(self._healthy_headroom)
+                self._recovered_slots = self.active
+                self._healthy_headroom.clear()
+                logger.info("model_memory_recovered active=%d peak_mib=%d", self.active,
+                            self._recovered_peak // _MIB)
             self.endpoints[candidate.endpoint] = self.endpoints.get(candidate.endpoint, 0) + 1
             candidate.future.set_result(_Lease(self, candidate, host, model_slot))
             return True
@@ -711,7 +840,7 @@ class ModelScheduler:
                 self.wake.clear()
                 if (self._adaptive_sources and self.clock() >= self._adaptive_refresh_after
                         and (self._adaptive_refresh_task is None or self._adaptive_refresh_task.done())):
-                    self._adaptive_refresh_task = asyncio.create_task(self.refresh_adaptive())
+                    self._adaptive_refresh_task = asyncio.create_task(self.refresh_adaptive(), context=Context())
                 if self._dispatch():
                     # Yield between grants so cancellations and cooldowns are visible.
                     await asyncio.sleep(0)
@@ -731,9 +860,15 @@ class ModelScheduler:
     async def lease(self, **kwargs):
         permit = await self.acquire(**kwargs)
         try:
-            yield
+            yield permit
         finally:
             permit.release()
+
+
+def workload_finished() -> None:
+    scheduler = getattr(asyncio.get_running_loop(), "_smartai_model_scheduler", None)
+    if scheduler is not None:
+        scheduler.after_workload()
 
 
 def get_scheduler() -> ModelScheduler:

@@ -623,6 +623,7 @@ async def prepare_submission_sources(
     on_archive_members=None,
     reuse_source=None,
     on_source_ready: Callable[[PreparedSubmissionSource], Awaitable[None]] | None = None,
+    retain_payloads: bool = True,
     prior_archive_members=None,
     source_concurrency: int = 1,
     large_zip_pdfs: bool = False,
@@ -720,6 +721,9 @@ async def prepare_submission_sources(
             await on_source_ready(source)
         return [source]
 
+    # Eager members own their bytes. A deferred loader retains the container
+    # for exactly as long as it needs it.
+    del content
     prepared: list[PreparedSubmissionSource] = []
     if is_archive and on_archive_members is not None:
         await on_archive_members(raw_sources)
@@ -735,7 +739,10 @@ async def prepare_submission_sources(
         await reporter.set_stage_metrics(files_total=len(raw_sources), files_processed=0)
     async def source_ready(source):
         check_lease()
-        prepared.append(source)
+        # Streaming consumers take ownership of the full source below. They
+        # only need the ordered source IDs once the rest of the batch finishes.
+        prepared.append(source if retain_payloads or on_source_ready is None else
+                        replace(source, text=None, recognition=None))
         if reporter:
             await reporter.increment_stage_metrics(files_processed=1)
         if on_source_ready is not None:
@@ -756,8 +763,7 @@ async def prepare_submission_sources(
                 scopes={name: sorted(ids) for name, ids in document_scopes.items()})
 
     async def prepare_one(order_index, raw):
-        if zip_manifest:
-            raw_sources[order_index] = None  # Release each deferred ZIP reference as its reader takes ownership.
+        raw_sources[order_index] = None  # The reader now owns this member.
         if raw.load_pdf is not None:
             try:
                 if not class_zip_memory_available(PDF_READER_BYTES):
@@ -848,6 +854,7 @@ async def prepare_submission_sources(
             data = await run_in_threadpool(class_zip_sources.read_member, original, container_file,
                                            zip_manifest, order_index, fence)
             raw = replace(raw, content=data)
+            del data
             await member_ready(order_index)
         document_ocr_checkpointed = False
         recognition = None

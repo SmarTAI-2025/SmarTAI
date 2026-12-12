@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+from contextlib import contextmanager
 from io import BytesIO
 from typing import BinaryIO
 
@@ -38,17 +40,14 @@ class S3Storage(StorageBackend):
     def save(self, key: str, content: bytes) -> None:
         self.client.put_object(Bucket=self.bucket, Key=key, Body=content)
 
-    def open(self, key: str, *, read_limit: int | None = None) -> BinaryIO:
+    @contextmanager
+    def _read_response(self, key: str, read_limit: int | None):
         try:
             request = {"Range": f"bytes=0-{read_limit - 1}"} if read_limit is not None else {}
             response = self.client.get_object(Bucket=self.bucket, Key=key, **request)
             body = response["Body"]
-            if read_limit is None:
-                return BytesIO(body.read())
             try:
-                stream = BytesIO(body.read(read_limit))
-                stream.verification_token = self._response_token(response)
-                return stream
+                yield response, body
             finally:
                 body.close()
         except ClientError as exc:
@@ -58,6 +57,41 @@ class S3Storage(StorageBackend):
             raise StorageUnavailable("storage_unavailable") from None
         except BotoCoreError:
             raise StorageUnavailable("storage_unavailable") from None
+
+    def open(self, key: str, *, read_limit: int | None = None) -> BinaryIO:
+        with self._read_response(key, read_limit) as (response, body):
+            if read_limit is None:
+                return BytesIO(body.read())
+            stream = BytesIO(body.read(read_limit))
+            stream.verification_token = self._response_token(response)
+            return stream
+
+    def inspect_prefix(self, key: str, limit: int, *, expect_empty: bool = False) -> tuple[bytes, int]:
+        """Sniff only the prefix and measure the same representation in one GET."""
+        if limit <= 0:
+            raise ValueError("positive prefix length required")
+        # No byte range is satisfiable for an empty object. Still bound the
+        # body read in case the object was replaced since registration.
+        with self._read_response(key, None if expect_empty else limit) as (response, body):
+            length = response.get("ContentLength")
+            status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            content_range = response.get("ContentRange")
+            if type(length) is not int or length < 0:
+                raise StorageUnavailable("storage_unavailable")
+            if status == 200 and content_range is None:
+                # Some compatible stores ignore Range. Never buffer the rest.
+                size = length
+            else:
+                match = re.fullmatch(r"bytes 0-([0-9]+)/([0-9]+)", content_range or "")
+                if not match or status not in (None, 206):
+                    raise StorageUnavailable("storage_unavailable")
+                size = int(match[2])
+                if not length or length != min(limit, size) or int(match[1]) + 1 != length:
+                    raise StorageUnavailable("storage_unavailable")
+            prefix = body.read(limit)
+            if not isinstance(prefix, bytes) or len(prefix) != min(limit, size):
+                raise StorageUnavailable("storage_unavailable")
+            return prefix, size
 
     @staticmethod
     def _response_token(response):

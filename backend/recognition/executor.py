@@ -354,7 +354,9 @@ checks here do not replace the caller's storage ACL and operation lease.
             else:
                 command = recognition_page_render(by_number[numbers[0]], region.as_tuple(), plan.purpose, math_crop=math_read == "crop")
                 try:
-                    rendered = await pdf_read(command)
+                    from backend.services.submission_page_window import rendering_page
+                    async with rendering_page():
+                        rendered = await pdf_read(command)
                 except PdfEvidenceError as exc:
                     if exc.code == "pdf_render_limit_exceeded":
                         failed.add(command.page_number)
@@ -367,10 +369,14 @@ checks here do not replace the caller's storage ACL and operation lease.
                 document_pages=numbers if mode == "document" else [],
                 content_type=rendered.content_type, payload=payload, max_output_tokens=token_limit,
             )
+            # The validated payload is sufficient through any follow-up crop.
+            # Drop the worker's base64 envelope before queuing for a model.
+            del rendered
             if call_session is not None:
                 request = call_session.initial_request(request, policy=plan.policy, capabilities=plan.engine_capabilities, budget=budget)
                 if request is None:
                     failed.update(numbers)
+                    del payload
                     continue
             if progress:
                 await progress.set_current_step("recognition_read", message="Reading source evidence")
@@ -421,6 +427,7 @@ checks here do not replace the caller's storage ACL and operation lease.
                     view = submission_fraction.chain_view(units[-1], payload, detail.native_text)
                     if view:
                         submission_views[units[-1].unit_id] = view
+            del request, payload
             if candidate.status == "error":
                 failed.update(numbers)
                 stops.append(candidate.safe_error_code or "recognition_response_invalid")

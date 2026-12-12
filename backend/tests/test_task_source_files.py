@@ -61,6 +61,34 @@ PNG = _real_image("PNG")
 WEBP = _real_image("WEBP")
 
 
+@pytest.mark.parametrize("status", [200, 206])
+@pytest.mark.parametrize("actual", [b"abc", b"xyz", b"abc-more", b"ab"])
+def test_object_preview_validates_full_length_and_digest(monkeypatch, status, actual):
+    from backend.storage.object import S3Storage
+
+    stored = SimpleNamespace(id="f", owner_id="o", storage_key="k", size_bytes=3,
+                             availability_status=source_files.SOURCE_FILE_AVAILABLE,
+                             sha256=hashlib.sha256(b"abc").hexdigest())
+    monkeypatch.setattr(file_repository, "get_file", lambda **_: stored)
+    response = actual if status == 200 else actual[:3]
+    body = io.BytesIO(response)
+
+    def get_object(**options):
+        assert options["Range"] == "bytes=0-2"
+        return dict(Body=body, ContentLength=len(response), ResponseMetadata={"HTTPStatusCode": status},
+                    ContentRange=f"bytes 0-{len(response)-1}/{len(actual)}" if status == 206 else None)
+
+    storage = S3Storage.__new__(S3Storage)
+    storage.bucket, storage.client = "bucket", SimpleNamespace(get_object=get_object)
+    args = dict(storage=storage, stored=stored, task_id="job")
+    if actual == b"abc":
+        assert source_files._read_current_content(**args) == actual
+    else:
+        with pytest.raises(source_files.SourcePreviewStorageUnavailable):
+            source_files._read_current_content(**args)
+    assert body.closed
+
+
 class _Registry:
     provider = SimpleNamespace(
         provider_id="test-provider",

@@ -18,12 +18,20 @@ def _malloc_trim():
         return None  # Other allocators retain the existing admission guard.
 
 
+def trim_idle_pages():
+    """Return allocator-owned pages without another full Python heap scan."""
+    trim = _malloc_trim()
+    if trim is None:
+        return False
+    trim(0)
+    return True
+
+
 def reclaim_idle_memory():
     trim = _malloc_trim()
     if trim is not None:
         # Python cycles and native free arenas are separate retention layers.
         # Neither operation drops live grading data or alters a frozen rubric.
         gc.collect()
-        trim(0)
-        return True
+        return trim_idle_pages()
     return False
