@@ -2,7 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getAPIErrorCode } from "@/api/client";
 import { useBindByokModel, useRefreshByokConnection } from "@/api/hooks/byok";
-import { modelChoices, modelDisplayName, providerDisplayName } from "@/lib/modelPresentation";
+import { modelChoices, modelDisplayName, providerDisplayName, sortByName } from "@/lib/modelPresentation";
 import type { ByokConnection, ExpertConfig, ReasoningEffort } from "@/types";
 
 type Locale = "zh-CN" | "en-US";
@@ -113,7 +113,7 @@ export function ModelFields({ connection, choice, experts, locale, onChoose, onR
           onChange={e => onChoose({model:e.target.value, effort:""}, Boolean(e.target.value))}>
           <option value="">{zh ? "选择模型" : "Choose a model"}</option>
           {choice.model && !listed && <option disabled value={choice.model}>{choice.model}</option>}
-          {connection.models.map(m => <option key={m.id}>{m.id}</option>)}
+          {sortByName(connection.models, m => m.id).map(m => <option key={m.id}>{m.id}</option>)}
         </select>}
       {invalid && <span role="alert" className="text-xs text-danger">{zh ? "此模型已不在可用目录中。" : "Model unavailable in this catalog."}</span>}
       {canType && connection.models.length > 0 && <button type="button" className="mt-1 text-xs text-primary underline"
@@ -257,7 +257,7 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
           </option>}
           {draft.mode === "key" ? <>
             {sharedModels.length > 0 && <option value={PLATFORM_SHARED_KEY}>{zh ? "平台共享" : "Platform shared"}</option>}
-            {connections.map(c => <option key={c.id} value={c.id} disabled={c.enabled === false}>
+            {sortByName(connections, byokConnectionLabel).map(c => <option key={c.id} value={c.id} disabled={c.enabled === false}>
               {byokConnectionLabel(c)}{connections.filter(x => byokConnectionLabel(x) === byokConnectionLabel(c)).length > 1 ? " · " + c.id.slice(-6) : ""}
             </option>)}
           </> : modelChoices(presets).map(p => <option key={p.provider_id} value={p.provider_id}>

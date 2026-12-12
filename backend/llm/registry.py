@@ -240,6 +240,11 @@ class ExpertRegistry:
         for config in shared_provider_configs(frontier_demo=self._frontier_demo, owner=self._shared_owner_id,
                                               include_legacy=True):
             self._register_shared_setting(config)
+        if self._shared_owner_id and self._shared_owner_id != "anonymous" and not self._frontier_demo:
+            from backend.db.shared_image_repository import shared_image_passes
+            visible = {pid: self._configs[pid] for pid in self._shared_ids - self._legacy_shared_ids}
+            for pid, checked_at in shared_image_passes(self._shared_owner_id, visible).items():
+                self._verification[pid]["image_passed_at"] = checked_at
 
     def _register_shared_setting(self, config: ProviderConfig) -> None:
         try:
@@ -320,6 +325,7 @@ class ExpertRegistry:
                         else None
                     ),
                     "verification_error_code": verification_error_code,
+                    "image_passed_at": getattr(stored, "image_passed_at", None),
                 }
             return registry_id
         config = config.model_copy(update={
@@ -341,6 +347,7 @@ class ExpertRegistry:
                     last_checked_at if verification_status == "verified" else None
                 ),
                 "verification_error_code": verification_error_code,
+                "image_passed_at": getattr(stored, "image_passed_at", None),
             }
         logger.info("Registered expert configuration; provider_type=%s", config.provider_type)
         return registry_id
@@ -519,6 +526,7 @@ class ExpertRegistry:
             for pid, c in listed.items():
                 shared = pid in self._shared_ids
                 verification = self._verification.get(pid, {})
+                image_passed_at = verification.get("image_passed_at")
                 provider = self._providers.get(pid)
                 # Fixed platform names stay short even beside a same-model
                 # BYOK; only owner configurations need route/ID disambiguation.
@@ -552,9 +560,9 @@ class ExpertRegistry:
                     "is_shared": shared,
                     "editable": not shared and c.byok_connection_id is None,
                     "supports_vision": getattr(provider, "supports_vision", None),
-                    "image_capability_status": "unverified",
-                    "image_checked_at": None,
-                    "image_reason": None,
+                    "image_capability_status": "passed" if image_passed_at is not None else "unverified",
+                    "image_checked_at": _iso_utc_timestamp(image_passed_at),
+                    "image_reason": "image_probe_answer_correct" if image_passed_at is not None else None,
                     "verification_status": verification.get("verification_status", "unverified"),
                     "last_checked_at": _iso_utc_timestamp(
                         verification.get("last_checked_at")

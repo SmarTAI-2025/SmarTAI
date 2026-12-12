@@ -53,7 +53,7 @@ import { cn } from "@/lib/cn";
 import {
   modelChoices, modelDisplayName,
   modelSecondaryLabel,
-  sortByProvider,
+  sortByName, sortByProvider,
 } from "@/lib/modelPresentation";
 import type {
   ByokConnection,
@@ -145,11 +145,14 @@ export function ExpertsPage() {
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 
-  // Only the image test requested on this page has a result to display.
+  // The list holds each model's last pass. Only overlay a current unsuccessful attempt.
   const allExperts = sortByProvider(expertsQuery.data ?? []).map(expert => {
     const result = verifyImage.variables === expert.provider_id ? verifyImage.data : undefined;
-    return { ...expert, image_capability_status: result?.image_capability_status,
-      image_checked_at: result?.image_checked_at, image_reason: result?.image_reason };
+    if (!result || result.image_capability_status === "passed") return expert;
+    const previousPass = expert.image_capability_status === "passed" ? expert.image_checked_at : null;
+    if (previousPass && result.image_checked_at && Date.parse(previousPass) > Date.parse(result.image_checked_at)) return expert;
+    return { ...expert, previousPass, image_capability_status: result.image_capability_status,
+      image_checked_at: result.image_checked_at, image_reason: result.image_reason };
   });
   const experts = modelChoices(allExperts).filter(e => !e.byok_connection_id || e.byok_saved_preset !== false);
   const sharedModels = experts.filter(e => isSharedModel(e) && e.enabled);
@@ -469,9 +472,9 @@ export function ExpertsPage() {
       <section aria-labelledby="my-api-keys" className="min-w-0 overflow-hidden rounded-[10px] border bg-card">
         <h2 id="my-api-keys" className="px-4 py-3.5 text-xl font-semibold">{zh ? "我的 API 密钥" : "My API keys"}</h2>
         {connectionsQuery.isError && <InlineError message={zh ? "暂时无法读取个人密钥。" : "Could not load your API keys."} />}
-        {connectionsQuery.data?.map(key => {
+        {sortByName(connectionsQuery.data ?? [], byokConnectionLabel).map(key => {
           const rows = allExperts.filter(e => !isSharedModel(e) && e.byok_connection_id === key.id);
-          const presets = rows.filter(e => e.byok_saved_preset !== false);
+          const presets = sortByName(rows.filter(e => e.byok_saved_preset !== false), modelDisplayName);
           return <ApiKeyCard key={key.id} connection={key} experts={rows} locale={locale}
             expanded={expandedKeys.includes(key.id) || Boolean(targetId && rows.some(e => e.provider_id === targetId))}
             disabled={controlsPending} onToggle={() => setExpandedKeys(keys => keys.includes(key.id)
@@ -821,7 +824,7 @@ function ExpertTableRow({
 }
 
 interface ExpertRowProps {
-  expert: ExpertConfig;
+  expert: ExpertConfig & { previousPass?: string | null };
   locale: "zh-CN" | "en-US";
   disabled: boolean;
   verificationDisabled: boolean;
@@ -931,6 +934,9 @@ function ImageVerification({ expert, locale, disabled, onVerifyImage }: Pick<Exp
     <div className="flex min-h-[45px] flex-col items-center justify-center">
       <span className={cn("inline-flex rounded-full px-3 py-1 font-semibold", tone)} title={expert.image_reason ? imageReasonLabel(expert.image_reason, zh) : undefined}>{imageCapabilityLabel(expert, zh)}</span>
       {expert.image_checked_at ? <p className="mt-1 text-[10px] text-muted-foreground">{formatCheckedAt(expert.image_checked_at, locale)}</p> : null}
+      {expert.previousPass && <p className="mt-1 text-[10px] text-muted-foreground">
+        {zh ? "上次通过" : "Last passed"} {formatCheckedAt(expert.previousPass, locale)}
+      </p>}
     </div>
     <RowAction label={zh ? "验证视觉能力" : "Verify vision capability"} onClick={onVerifyImage} disabled={disabled}><ShieldCheck aria-hidden="true" size={14} /></RowAction>
     {expert.image_reason && status !== "passed" ? <VerificationReason reason={expert.image_reason} zh={zh} detail={imageReasonLabel(expert.image_reason, zh)} className="text-muted-foreground" /> : null}

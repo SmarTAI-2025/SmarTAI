@@ -31,6 +31,7 @@ class StoredProviderConfig:
     model_limit_id: str | None = None
     model_limit_updated_at: float | None = None
     selection_error: str | None = None
+    image_passed_at: float | None = None
 
 
 class CustomProviderLimitReached(RuntimeError):
@@ -267,6 +268,8 @@ def upsert_provider_config(
         record.verification_status = "unverified"
         record.last_checked_at = None
         record.verification_error_code = None
+        record.image_capability_status = "unverified"
+        record.image_checked_at = record.image_reason = None
         record.updated_at = now
         session.flush()
         if record.enabled:
@@ -308,6 +311,7 @@ def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | Non
         model_limit_id=limits.id if limits else None,
         model_limit_updated_at=limits.updated_at if limits else None,
         selection_error=selection_error,
+        image_passed_at=record.image_checked_at if record.image_capability_status == "passed" else None,
     )
 
 
@@ -382,6 +386,8 @@ def update_provider_config(
         record.verification_status = "unverified"
         record.last_checked_at = None
         record.verification_error_code = None
+        record.image_capability_status = "unverified"
+        record.image_checked_at = record.image_reason = None
         record.updated_at = now
         session.flush()
         return StoredProviderConfig(
@@ -413,6 +419,18 @@ def set_provider_verification(
             verification_status=verification_status, last_checked_at=checked_at,
             verification_error_code=error_code, updated_at=ProviderConfigRecord.updated_at,
         ))
+        return result.rowcount == 1
+
+
+def record_image_pass(owner_id: str, provider_id: str, expected_updated_at: float, checked_at: float) -> bool:
+    # A probe is display history, not an edit to the route or its scheduling revision.
+    with session_scope() as session:
+        result = session.execute(update(ProviderConfigRecord).where(
+            ProviderConfigRecord.id == provider_id,
+            ProviderConfigRecord.owner_id == owner_id,
+            ProviderConfigRecord.updated_at == expected_updated_at,
+        ).values(image_capability_status="passed", image_checked_at=checked_at,
+                 image_reason="image_probe_answer_correct", updated_at=ProviderConfigRecord.updated_at))
         return result.rowcount == 1
 
 

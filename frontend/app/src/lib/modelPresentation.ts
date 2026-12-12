@@ -63,10 +63,21 @@ export function modelSecondaryLabel(expert: ModelPresentationSource): string {
   return endpoint ? `${identity} · ${endpoint}` : identity;
 }
 
-export function modelChoices<T extends { provider_id: string; shared_model_group_id?: string | null }>(
+const nameOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+export function sortByName<T>(items: readonly T[], label: (item: T) => string): T[] {
+  return [...items].sort((a, b) => nameOrder.compare(label(a), label(b)));
+}
+
+export function modelChoices<T extends ModelPresentationSource & { shared_model_group_id?: string | null }>(
   models: readonly T[],
 ): T[] {
-  return models.filter(model => !model.shared_model_group_id || model.provider_id === model.shared_model_group_id);
+  const choices = models.filter(model => !model.shared_model_group_id || model.provider_id === model.shared_model_group_id);
+  // Keep personal entries in place and the original reasoning variants in provider order.
+  const shared = (model: T) => model.is_shared || model.provider_type === "platform" || model.shared_model_group_id;
+  const ordered = sortByName(choices.filter(shared), modelDisplayName);
+  let index = 0;
+  return choices.map(model => shared(model) ? ordered[index++] : model);
 }
 
 // Model availability comes from the user's registry. Only recognition stages can use dedicated OCR.
@@ -79,7 +90,7 @@ export function enabledStageProviders<T extends { enabled: boolean; provider_kin
 // Stable within each provider; sorting must not change the selected/default model.
 export const PROVIDER_ORDER = [
   "gemini", "openai", "anthropic", "xai", "deepseek", "zhipu",
-  "moonshot", "qwen", "tencent", "doubao", "minimax", "baidu_unlimited_ocr",
+  "moonshot", "qwen", "tencent", "doubao", "minimax", "platform", "baidu_unlimited_ocr",
 ] as const;
 
 export function sortByProvider<T extends { provider_type?: string | null }>(items: readonly T[]): T[] {
