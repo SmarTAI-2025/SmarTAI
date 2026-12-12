@@ -50,8 +50,8 @@ def enabled(monkeypatch):
     monkeypatch.setattr(settings, "gemini_model", "demo-model")
     monkeypatch.setattr(settings, "frontier_demo_daily_session_limit", 20)
     monkeypatch.setattr(settings, "frontier_demo_session_cooldown_seconds", 0)
-    monkeypatch.setattr(settings, "frontier_demo_daily_request_limit", 500)
-    monkeypatch.setattr(settings, "frontier_demo_daily_estimated_token_limit", 500000)
+    monkeypatch.setattr(settings, "frontier_demo_daily_request_limit", 1_500)
+    monkeypatch.setattr(settings, "frontier_demo_daily_estimated_token_limit", 6_000_000)
     monkeypatch.setattr(settings, "shared_pool_enabled", False)
     # Reused wrapper tests use FakeProvider, not the OpenAI usage transport.
     # Weekly billing and Demo isolation in weekly mode are tested explicitly.
@@ -339,6 +339,22 @@ def test_expired_demo_cleanup_keeps_identity_revocation_checks(enabled, invalid)
     assert enabled.post("/auth/frontier-demo-session/end", headers=headers(token)).status_code == 401
     with session_scope() as db:
         assert db.get(AssignmentRecord, created["task_id"]).deletion_requested_at is None
+
+
+def test_zero_cooldown_allows_sessions_when_requests_acquire_the_lock_out_of_order(enabled, monkeypatch):
+    from types import SimpleNamespace
+
+    now = time.time()
+    monkeypatch.setattr(frontier_demo, "time", SimpleNamespace(time=lambda: now))
+    issue(enabled)
+    with session_scope() as db:
+        # A request with a later timestamp committed first.
+        db.scalar(select(FrontierDemoDailyUsageRecord)).last_session_at += 10
+    issue(enabled)
+    monkeypatch.setattr(settings, "frontier_demo_session_cooldown_seconds", 5)
+    response = enabled.post("/auth/frontier-demo-session")
+    assert response.status_code == 429
+    assert response.json()["detail"]["code"] == "frontier_demo_session_cooldown"
 
 
 def test_session_admission_is_durable_and_concurrent(enabled, monkeypatch):

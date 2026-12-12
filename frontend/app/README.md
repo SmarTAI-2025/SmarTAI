@@ -112,8 +112,8 @@ configure the existing AWS service environment using the root `.env.example`:
   demo model configuration or legacy provider implementation. No secret belongs
   in Cloudflare's `VITE_*` settings.
 - Demo admission has its own durable global daily session, request and estimated
-  input-token limits. Defaults are 20 sessions, 500 logical model calls and
-  500,000 estimated input tokens, with a 5-second session issuance cooldown.
+  input-token limits. Defaults are 20 sessions, 1,500 logical model calls and
+  6,000,000 estimated input tokens, with no cooldown between new sessions.
   Daily limits reset at UTC midnight. Access tokens last 20 minutes by default
   and can renew within the same guest session, up to its fixed two-hour limit.
   These are application admission limits, not provider billing totals.
