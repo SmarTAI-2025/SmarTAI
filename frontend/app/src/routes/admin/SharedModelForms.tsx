@@ -13,7 +13,9 @@ const protocols: Record<WireProtocol, string> = {
   openai_chat_completions: "OpenAI Chat Completions", anthropic_messages: "Anthropic Messages", gemini_generate_content: "Gemini generateContent",
 };
 
-export function ConnectionForm({ providers, busy, submit, cancel }: Actions & { providers: PlatformProvider[] }) {
+export function ConnectionForm({ providers, busy, submit, cancel, demo = false }: Actions & {
+  providers: PlatformProvider[]; demo?: boolean;
+}) {
   const [label, setLabel] = useState("");
   const [type, setType] = useState(providers[0]?.provider_type ?? "");
   const [address, setAddress] = useState("");
@@ -31,6 +33,7 @@ export function ConnectionForm({ providers, busy, submit, cancel }: Actions & { 
     <label>接口协议<select disabled={!provider?.base_url_editable} className={selectClass} value={wire || provider?.wire_protocol} onChange={e => setWire(e.target.value as WireProtocol)}>
       {Object.entries(protocols).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label>
     <p className="text-sm text-muted-foreground">留空使用官方地址。更换站点请新建连接，并为该站点添加 Key。</p>
+    {demo && <p className="text-sm text-muted-foreground">自定义地址的服务商会收到该连接的 Key 和 Demo 模型请求。</p>}
     <div className="flex gap-2"><Button type="submit" disabled={busy || !label.trim()}>保存连接</Button><Button variant="secondary" disabled={busy} onClick={cancel}>取消</Button></div>
   </form></Card>;
 }
@@ -98,7 +101,9 @@ function RateInputs({ prefix, existing, wire }: { prefix: string; existing?: Tar
   </>;
 }
 
-export function ModelForm({ connection, row, existing, busy, submit, cancel }: Actions & { connection: Connection; row: SharedKey; existing?: PlatformModel }) {
+export function ModelForm({ connection, row, existing, busy, submit, cancel, demo = false }: Actions & {
+  connection: Connection; row: SharedKey; existing?: PlatformModel; demo?: boolean;
+}) {
   const [model, setModel] = useState(existing?.model ?? "");
   const [policy, setPolicy] = useState(existing ? (existing.allow_user_effort ? "user" : existing.reasoning_effort ?? "default") : "");
   const [tiers, setTiers] = useState<{ id: number; existing?: TariffTier }[]>(() =>
@@ -153,8 +158,8 @@ export function ModelForm({ connection, row, existing, busy, submit, cancel }: A
         <option value="">选择模型</option>{catalog.map(m => <option key={m.id}>{m.id}</option>)}</select>
       : <Input list="shared-catalog" required value={model} disabled={!!existing} maxLength={200} onChange={e => { setModel(e.target.value); setPolicy(""); }} />}
     </label><datalist id="shared-catalog">{catalog.map(m => <option key={m.id} value={m.id}/>)}</datalist>
-    <label>教师可见模型名称<Input required name="public_name" defaultValue={existing?.public_name} maxLength={200} placeholder="仅填模型名称，隐藏内部站点或部署别名" /></label>
-    <p className="text-sm text-muted-foreground">不同 Key 上的同名模型在教师端只显示一次，可使用各自的模型 ID 和价格。</p>
+    <label>{demo ? "Demo 可见模型名称" : "教师可见模型名称"}<Input required name="public_name" defaultValue={existing?.public_name} maxLength={200} placeholder="仅填模型名称，隐藏内部站点或部署别名" /></label>
+    <p className="text-sm text-muted-foreground">不同 Key 上的同名模型在{demo ? " Demo " : "教师端"}只显示一次，可使用各自的模型 ID 和价格。</p>
     <label>推理强度<select aria-label="推理强度" className={selectClass} value={validPolicy ? selectedPolicy : ""} required onChange={e => setPolicy(e.target.value)}>
       {!validPolicy && <option value="" disabled>原档位不可用，请重新选择</option>}
       {canOfferChoices && <option value="user">由用户选择（不固定）</option>}

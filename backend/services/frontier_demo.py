@@ -1,7 +1,7 @@
 """Narrow anonymous task capabilities; all work uses the normal task pipeline.
 
-Only admission and identity are special. Credentials are deployment-owned and
-every logical model call consumes one durable, global daily allowance before
+Only admission and identity are special. Every logical model call consumes
+one durable, global daily allowance before
 dispatch, including failed calls. These counts are not vendor billing tokens.
 """
 from __future__ import annotations
@@ -29,6 +29,11 @@ def is_frontier_user(user) -> bool:
     # recovery where request-local auth_scope is intentionally not persisted.
     return bool(user and str(user.id).startswith(USER_PREFIX)
                 and user.role == "teacher" and not user.email and not user.password_hash)
+
+
+def active_demo_user(user, now: float) -> bool:
+    return (is_frontier_user(user) and user.is_active and not user.is_read_only
+            and user.created_at + SESSION_SECONDS > now)
 
 
 def queue_cleanup(*, owner_id: str | None = None) -> int:
@@ -161,8 +166,7 @@ def admit_model_call(owner_id: str, estimated_input_tokens: int) -> None:
     with get_session() as session:
         row = _daily_row(session, now)
         owner = session.get(UserRecord, owner_id)
-        if (owner is None or not is_frontier_user(owner) or not owner.is_active
-                or owner.is_read_only or owner.created_at + SESSION_SECONDS <= now):
+        if not active_demo_user(owner, now):
             raise SharedPoolLimitError("shared_pool_disabled")
         if (row.requests + 1 > settings.frontier_demo_daily_request_limit
                 or row.estimated_input_tokens + estimated_input_tokens > settings.frontier_demo_daily_estimated_token_limit):

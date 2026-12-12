@@ -1661,6 +1661,34 @@ def test_shared_budget_reservations_and_settlements_are_atomic(pg_database, monk
         assert weekly_usage(session, owner)["quota_period"] == period
 
 
+def test_key_reset_after_receipt_read_before_settlement(pg_database, monkeypatch):
+    from backend.db.model_quota_models import SharedModelChargeRecord
+    from backend.db.session import session_scope
+    from backend.db.shared_key_models import SharedKey, SharedKeyPool
+    from backend.services import shared_weekly_budget
+    from backend.services.shared_keys import POOL_ID, reset_key_billing, settle_key
+    from backend.tests.shared_pool_fixtures import seed_model
+    from backend.tests.test_shared_weekly_budget import usage
+
+    owner = _seed_user("teacher")
+    _, route = seed_model(monkeypatch)
+    charge_id, _ = shared_weekly_budget.reserve(owner, "fixture", 1000, key_route=route)
+
+    def reset_then_settle(session, charge):
+        # Commit a reset in another transaction while finish holds stale charge data.
+        with session_scope() as admin:
+            admin.get(SharedKeyPool, POOL_ID, with_for_update=True)
+            reset_key_billing(admin, admin.get(SharedKey, route.id))
+        settle_key(session, charge)
+
+    monkeypatch.setattr(shared_weekly_budget, "settle_key", reset_then_settle)
+    shared_weekly_budget.finish(owner, charge_id, usage=usage())
+    with session_scope() as session:
+        row = session.get(SharedKey, route.id)
+        assert row.held_nano_usd == row.spent_nano_usd == 0
+        assert session.get(SharedModelChargeRecord, charge_id).cost_nano_usd == 139500
+
+
 def test_weekly_unknown_hold_does_not_block_waiting_for_live_reservations(pg_database, monkeypatch):
     from backend.config import settings
     from backend.db.model_quota_models import SharedModelChargeRecord

@@ -2,7 +2,7 @@
 import asyncio
 from datetime import date
 
-from backend.llm.endpoint_policy import is_user_defined_provider_endpoint
+from backend.llm.endpoint_policy import ProviderEndpointError, is_user_defined_provider_endpoint
 from backend.llm.official_reasoning import (
     OPENAI_RESPONSES_EFFORTS, anthropic_reasoning_fields, compatible_reasoning_fields, gemini_thinking_config,
 )
@@ -13,7 +13,7 @@ from backend.llm.providers import (
     _request_definitely_rejected,
 )
 from backend.services.model_quota import ModelQuotaError
-from backend.services.shared_keys import check_dispatch_route
+from backend.services.shared_keys import DEMO_POOL_ID, check_dispatch_route
 from backend.services.shared_tariffs import CACHE_WRITE_LIFETIMES, rates_for
 from backend.services.shared_weekly_budget import check_owner_dispatch, finish
 
@@ -197,6 +197,16 @@ class ManagedSharedProvider(SafeRelayProvider):
                 payload.update(compatible_reasoning_fields(self.provider_type, self.model, effort))
         return headers, payload
 
+    def _structured_rejection(self, status_code, body):
+        code = super()._structured_rejection(status_code, body)
+        if code is None and (route := getattr(self, "route", None)) and route.scope == DEMO_POOL_ID:
+            if status_code == 402:
+                return "provider_quota_exceeded"
+            if status_code == 400 and self.provider_type == "gemini":
+                from backend.llm.provider_errors import google_configuration_error
+                return google_configuration_error(body)
+        return code
+
     async def _invoke_response(self, invoke, **kwargs):
         def validate():
             check_dispatch_route(self.route)
@@ -256,7 +266,8 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
 
     from backend.llm.shared_token_count import count_free_input
     from backend.services.shared_weekly_budget import check_count_eligibility
-    check_count_eligibility(owner)
+    if route.scope != DEMO_POOL_ID:
+        check_count_eligibility(owner)
     if route.avoid_route_wait:
         delay = max(selected._endpoint_breaker().cooldown_remaining, selected._shared_cooldown_remaining() or 0.0)
         if delay:
@@ -286,6 +297,9 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
         timing.mark("cancelled" if isinstance(exc, asyncio.CancelledError) else "failed")
         rejected = not selected.submitted or _request_definitely_rejected(exc)
         finish(owner, charge_id, rejected=rejected)
+        if route.scope == DEMO_POOL_ID and not selected.submitted and isinstance(exc, ProviderEndpointError):
+            error = ProviderRequestError(exc.code)
+            raise _UpstreamRouteRejected(error.code) from error
         if isinstance(exc, ProviderRequestError) and rejected and (
                 is_preconnection_error(exc) or configuration_failure_code(exc) or quota_error_code(exc) in LIMIT_CODES
                 or exc.code in {"provider_overloaded", "provider_vision_not_supported"}
