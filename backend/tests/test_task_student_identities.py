@@ -171,5 +171,5 @@ def test_migration_accounts_for_every_remaining_user_foreign_key():
     # These tables were created after the 0027 placeholder cleanup and
     # cannot appear in its historical SQL snapshot.
     later_references = {("shared_model_charges", "owner_id"), ("byok_connections", "owner_id"),
-                        ("byok_model_limits", "owner_id")}
+                        ("byok_model_limits", "owner_id"), ("prepared_question_groups", "owner_id")}
     assert references == set(migration.USER_REFERENCES) | {("course_enrollments", "student_id")} | later_references

@@ -77,7 +77,7 @@ def test_three_way_edits_stale_writes_and_group_freeze():
         publish(owner, second, "problem_extraction")
     assert locked.value.code == "linked_questions_locked"
     publish(owner, third, "problem_extraction")
-    assert "linked_questions_locked" not in task(owner, third)
+    assert task(owner, third)["linked_questions_locked"] is False
     assert task(owner, first)["problem_data"] == task(owner, second)["problem_data"]
 
 
@@ -120,6 +120,9 @@ async def test_delete_source_task_keeps_shared_object_and_last_delete_removes_it
     await _finish_task_delete(_task_delete_worker(), source)
     assert source_files.read_source_file_content(task_id=linked, owner_id=owner, storage=storage,
                                                 file_id=selected.stored.id).content == PDF
+    from backend.db.source_storage_repository import replacement_source_file_ids
+    assert replacement_source_file_ids(assignment_id=linked, owner_id=owner, operation_id=None,
+                                       family="problem") == (selected.stored.id,)
     task_facade.delete_task(task_id=linked, owner_id=owner)
     await _finish_task_delete(_task_delete_worker(), linked)
     assert selected.stored.storage_key not in storage.list_keys("assignments/" + source + "/")
@@ -153,6 +156,10 @@ def test_grading_preserves_peer_original_and_frozen_question_basis(monkeypatch):
         task_facade.update_problem(task_id=linked, owner_id=owner, q_id="q1", patch={"number": "changed"})
     assert locked.value.code == "linked_questions_locked"
     assert file_repository.get_file(file_id=selected.stored.id, owner_id=owner).assignment_id == linked
+    later = reuse(owner, source)
+    assert task(owner, later)["linked_questions_locked"]
+    assert source_files.read_source_file_content(task_id=later, owner_id=owner, storage=storage,
+                                                file_id=selected.stored.id).content == PDF
 
 
 def test_concurrent_peer_edits_publish_one_consistent_basis():

@@ -92,6 +92,12 @@ def attach_prepared_questions(session, target, source_id):
     for field in ("problem_file_name", "reference_file_name", "test_cases_file_name",
                   "question_recognition_provider_id", "initial_content_language"):
         setattr(target, field, getattr(source, field))
+    if source.extract_job_id:
+        preparation = session.get(WorkflowOperationRecord, source.extract_job_id)
+        if preparation and preparation.assignment_id == source_id and preparation.operation_type == "question_preparation":
+            language = (preparation.payload or {}).get("generation_language")
+            if language in {"zh", "en"}:
+                target.initial_content_language = language
     session.get(AssignmentRecord, target.assignment_id).status = "ready"
     attach_originals(session, source, target)
 
@@ -133,7 +139,11 @@ def before_input_publication(session, task_id, owner_id, stage, keep=(), *, work
         return set()
     if has_started_answers(session, current):
         raise InvalidTransition("This task has started answer recognition.", code="linked_questions_locked")
-    current.question_group_id = None
+    # This generation is independent of all former peers, but must still
+    # become read-only when this task starts recognizing student answers.
+    fresh = PreparedQuestionGroup(id=uuid.uuid4().hex, owner_id=owner_id, locked=False)
+    session.add(fresh)
+    current.question_group_id = fresh.id
     return release_originals(session, task_id, owner_id, reason="replaced", keep=keep)
 
 

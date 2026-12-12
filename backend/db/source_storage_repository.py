@@ -454,8 +454,6 @@ def replacement_source_file_ids(
     them as artifacts or source items.  This keeps a multi-file replacement
     from repeatedly treating its own newly staged files as quota credit.
     """
-    if operation_id is None:
-        return ()
     if family == "problem":
         kinds = PROBLEM_RAW_SOURCE_KINDS
     elif family == "submission":
@@ -467,28 +465,23 @@ def replacement_source_file_ids(
     from backend.db.workflow_repository import WorkflowOperationRecord
 
     with session_scope() as session:
-        operation = session.scalar(select(WorkflowOperationRecord).where(
-            WorkflowOperationRecord.id == operation_id,
-            WorkflowOperationRecord.assignment_id == assignment_id,
-            WorkflowOperationRecord.owner_id == owner_id,
-        ))
-        if operation is None:
-            return ()
-        candidate_ids = {
-            str(file_id)
-            for file_id in session.scalars(
-                select(WorkflowSourceItemRecord.stored_file_id).where(
-                    WorkflowSourceItemRecord.operation_id == operation_id,
-                    WorkflowSourceItemRecord.assignment_id == assignment_id,
-                    WorkflowSourceItemRecord.owner_id == owner_id,
-                )
-            )
-        }
-        candidate_ids.update(
-            str(file_id)
-            for file_id in (operation.artifact_refs or [])
-            if isinstance(file_id, str) and file_id
-        )
+        from backend.services.linked_question_originals import linked_file_ids
+        candidate_ids = linked_file_ids(session, assignment_id) if family == "problem" else set()
+        if operation_id:
+            operation = session.scalar(select(WorkflowOperationRecord).where(
+                WorkflowOperationRecord.id == operation_id,
+                WorkflowOperationRecord.assignment_id == assignment_id,
+                WorkflowOperationRecord.owner_id == owner_id,
+            ))
+            if operation is None:
+                return ()
+            candidate_ids.update(session.scalars(select(WorkflowSourceItemRecord.stored_file_id).where(
+                WorkflowSourceItemRecord.operation_id == operation_id,
+                WorkflowSourceItemRecord.assignment_id == assignment_id,
+                WorkflowSourceItemRecord.owner_id == owner_id,
+            )))
+            candidate_ids.update(file_id for file_id in (operation.artifact_refs or [])
+                                 if isinstance(file_id, str) and file_id)
         if not candidate_ids:
             return ()
         if family == "problem" and for_replacement:
@@ -2048,7 +2041,8 @@ def enqueue_finalized_source_cleanup_in_session(
     if linked_ids and completion_inputs_are_recoverable(session, assignment_id=assignment_id,
             owner_id=owner_id, grading_run_id=grading_run_id, source_file_ids=tuple(linked_ids)):
         release_originals(session, assignment_id, owner_id, reason=SOURCE_REASON_TASK_FINALIZED, file_ids=linked_ids)
-        candidates = [row for row in candidates if row.assignment_id == assignment_id or row.submission_revision_id]
+        # A concurrent finisher may have just transferred its last live file to this task.
+        candidates = list(session.scalars(candidate_stmt))
     if active_match is not None and all(
         row.availability_status == SOURCE_FILE_CLEANUP_PENDING
         and row.cleanup_operation_id == active_match.id

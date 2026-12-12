@@ -44,9 +44,6 @@ def _capture(session, source):
                 CourseMaterialRecord.document_id == KnowledgeDocumentRecord.id).where(
                 StoredFileRecord.id == ref.get("stored_file_id"), StoredFileRecord.owner_id == source.owner_id,
                 CourseMaterialRecord.id == ref["library_material_id"], StoredFileRecord.assignment_id.is_(None)))
-        # A replacement preflight may have claimed credit against this object.
-        if file and file.replacement_claim_group_id and (file.replacement_claim_expires_at or 0) > time.time():
-            raise VersionConflict("The question originals are being replaced.", code="stale_revision")
         yield dict(role=ref["role"], library_material_id=ref.get("library_material_id") if ref.get("source_kind") == "library" else None, file_id=file.id if file else None, source_id=item.id if item and file else None,
                    display_name=(file.original_name if file else ref.get("display_name") or source.problem_file_name or "source"),
                    unavailable_reason=None if file else "not_persisted")
@@ -59,6 +56,13 @@ def attach_originals(session, source, target):
             link = Link(assignment_id=source.assignment_id, position=position, **values)
             session.add(link)
             links.append(link)
+    # A replacement preflight can hold quota credit on a last-reader object.
+    # Serialize registration with both new claims and final releases.
+    file_ids = {link.file_id for link in links if link.file_id}
+    for stored in session.scalars(select(StoredFileRecord).where(StoredFileRecord.id.in_(file_ids))
+                                  .order_by(StoredFileRecord.id).with_for_update()):
+        if stored.replacement_claim_group_id and (stored.replacement_claim_expires_at or 0) > time.time():
+            raise VersionConflict("The question originals are being replaced.", code="stale_revision")
     for link in links:
         reason = link.unavailable_reason
         if reason == "task_finalized" and link.file_id and session.scalar(select(Link.assignment_id).where(

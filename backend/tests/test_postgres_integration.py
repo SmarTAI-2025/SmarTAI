@@ -231,6 +231,17 @@ def test_postgres_detail_and_row_mutation_share_revision(pg_database, kind, acti
     assert_detail_and_row_mutation_share_revision(kind, action)
 
 
+def test_postgres_linked_question_concurrent_edits(pg_database):
+    from backend.tests.test_linked_questions import test_concurrent_peer_edits_publish_one_consistent_basis
+    test_concurrent_peer_edits_publish_one_consistent_basis()
+
+
+@pytest.mark.asyncio
+async def test_postgres_linked_question_original_lifetime(pg_database):
+    from backend.tests.test_linked_questions import test_delete_source_task_keeps_shared_object_and_last_delete_removes_it
+    await test_delete_source_task_keeps_shared_object_and_last_delete_removes_it()
+
+
 def test_postgres_task_identity_migration_preserves_existing_results(pg_database, monkeypatch):
     from sqlalchemy import select
     from alembic import command
