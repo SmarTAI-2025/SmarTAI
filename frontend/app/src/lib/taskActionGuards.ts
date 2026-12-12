@@ -1144,6 +1144,19 @@ export function classifyRecoverableError(
     };
   }
 
+  if (code === "submission_retry_source_unavailable") {
+    return {
+      title: tx(locale, "作答原件无法读取", "Original submission unavailable"),
+      description: tx(locale, "无法从已保存的文件恢复作答。请重新选择原文件或班级 ZIP 上传。",
+        "The saved files cannot restore this submission. Upload the original file or class ZIP again."),
+      actionLabel: tx(locale, "重新上传", "Upload again"),
+      actionKind: "reupload",
+      retryUnavailable: true,
+      tone: "warning",
+      technicalDetails,
+    };
+  }
+
   if (code === "submission_source_persistence_failed") {
     return {
       title: tx(locale, "原文件保存未完成", "The original file was not saved"),

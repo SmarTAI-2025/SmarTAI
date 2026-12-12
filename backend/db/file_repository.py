@@ -132,7 +132,8 @@ def save_file(*, storage: StorageBackend, owner_id: str, kind: str,
               fence_operation_attempt: int | None = None,
               fence_lease_token: str | None = None,
               replacement_file_ids: tuple[str, ...] = (),
-              replacement_group_id: str | None = None) -> StoredFile:
+              replacement_group_id: str | None = None,
+              class_zip_entry: tuple[int, str, str | None, str | None] | None = None) -> StoredFile:
     if (fence_operation_id is None) != (fence_operation_attempt is None):
         raise ValueError("Operation artifact fence requires id and attempt.")
     if fence_lease_token is not None and fence_operation_id is None:
@@ -181,6 +182,7 @@ def save_file(*, storage: StorageBackend, owner_id: str, kind: str,
                 "A task artifact cannot link an assignment and revision together."
             )
         return _save_task_artifact_with_intent(
+            class_zip_entry=class_zip_entry,
             storage=storage,
             file_id=file_id,
             owner_id=owner_id,
@@ -371,11 +373,16 @@ def save_file(*, storage: StorageBackend, owner_id: str, kind: str,
 def _verify_source_object(
     *, storage: StorageBackend, storage_key: str, expected_size: int,
     expected_sha256: str,
-) -> None:
+) -> str | None:
     actual_size = 0
     digest = hashlib.sha256()
     try:
-        with storage.open(storage_key) as stream:
+        member = "/class-zips/" in storage_key
+        options = {}
+        if member and expected_size and storage.name == "object":
+            options["read_limit"] = expected_size + 1
+        with storage.open(storage_key, **options) as stream:
+            token = storage.verification_token(storage_key, stream=stream) if member else None
             while True:
                 chunk = stream.read(1024 * 1024)
                 if chunk in (b"", None):
@@ -396,6 +403,7 @@ def _verify_source_object(
         raise SourceStorageIntegrityFailed(
             "Stored source bytes failed integrity verification."
         )
+    return token
 
 
 def _cleanup_failed_source_reservation(
@@ -432,6 +440,42 @@ def _cleanup_failed_source_reservation(
             "Deleted source reservation could not yet be released; file_id=%s",
             reservation_id,
         )
+
+
+def stage_class_zip(*, storage, owner_id, assignment_id, filename, content, expanded_bytes,
+                    replacement_file_ids, replacement_group_id):
+    """Leave an expiring intent until queue publication commits in the same transaction."""
+    from backend.db import source_storage_repository
+
+    file_id = uuid.uuid4().hex
+    key = f"assignments/{assignment_id}/class-zips/{file_id}/input.zip"
+    intent = source_storage_repository.reserve_source_upload(
+        file_id=file_id, file_owner_id=owner_id, assignment_id=assignment_id,
+        submission_revision_id=None, kind="submission_container", original_name=_bounded_original_name(filename),
+        storage_backend=storage.name, storage_key=key, content_type="application/zip",
+        requested_bytes=expanded_bytes, object_size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest(),
+        replacement_file_ids=replacement_file_ids, replacement_group_id=replacement_group_id,
+    )
+    try:
+        storage.save(key, content)
+        source_storage_repository.mark_reservation_object_written(file_id)
+        _verify_source_object(storage=storage, storage_key=key, expected_size=len(content), expected_sha256=intent.sha256)
+    except Exception as exc:
+        _cleanup_failed_source_reservation(storage=storage, reservation_id=file_id, storage_key=key,
+                                           error_code="source_storage_write_failed")
+        if isinstance(exc, SourceStorageIntegrityFailed):
+            raise
+        raise SourceStorageWriteFailed("Could not verify the class upload.") from exc
+    return intent
+
+
+def discard_unpublished_zip(intent, storage):
+    # A lost commit response is not proof that activation rolled back.
+    with session_scope() as session:
+        if session.get(SourceStorageReservationRecord, intent.id) is None:
+            return
+    _cleanup_failed_source_reservation(storage=storage, reservation_id=intent.id,
+        storage_key=intent.storage_key, error_code="source_storage_write_failed")
 
 
 def _save_quota_managed_source(
@@ -557,6 +601,7 @@ def _save_task_artifact_with_intent(
     fence_operation_attempt: int | None,
     fence_lease_token: str | None,
     submission_revision_id: str | None = None,
+    class_zip_entry: tuple[int, str, str | None, str | None] | None = None,
 ) -> StoredFile:
     """Persist a derived task object behind a restart-safe exact-key intent."""
 
@@ -592,13 +637,14 @@ def _save_task_artifact_with_intent(
         ) from exc
     try:
         source_storage_repository.mark_reservation_object_written(reservation.id)
-        _verify_source_object(
+        verified_token = _verify_source_object(
             storage=storage,
             storage_key=storage_key,
             expected_size=len(content),
             expected_sha256=digest,
         )
         row = source_storage_repository.publish_task_artifact_reservation(
+            class_zip_entry=(*class_zip_entry, verified_token) if class_zip_entry else None,
             reservation_id=reservation.id,
             assignment_id=reservation.assignment_id,
             fence_operation_id=fence_operation_id,
@@ -666,6 +712,7 @@ def create_archive_member_reference(
     assignment_id: str,
     member_name: str,
     source_order_index: int | None = None,
+    class_zip_error: str | None = None,
     fence_operation_id: str | None = None,
     fence_operation_attempt: int | None = None,
     fence_lease_token: str | None = None,
@@ -703,6 +750,8 @@ def create_archive_member_reference(
         storage=storage,
         owner_id=owner_id,
         kind="submission_archive_member_reference",
+        class_zip_entry=((source_order_index, member_name, class_zip_error, "archive")
+                         if class_zip_error and source_order_index is not None else None),
         original_name=f"{container_name} :: {member_name}",
         content=content,
         content_type="application/vnd.smartai.archive-member-reference+json",

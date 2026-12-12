@@ -52,7 +52,8 @@ def read_stored_submission(storage, stored, maximum: int) -> bytes:
     from backend.storage.object import S3Storage
     check_stored_read(stored.size_bytes)
     options = {}
-    if isinstance(storage, S3Storage) and stored.size_bytes > SUBMISSION_UPLOAD_MAX_BYTES:
+    if isinstance(storage, S3Storage) and (
+            stored.size_bytes > SUBMISSION_UPLOAD_MAX_BYTES or "/class-zips/" in stored.storage_key):
         options["read_limit"] = min(stored.size_bytes, maximum) + 1
     with storage.open(stored.storage_key, **options) as stream:
         return stream.read(maximum + 1)

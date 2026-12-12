@@ -186,6 +186,48 @@ def large_png():
     return output.getvalue()
 
 
+@pytest.mark.asyncio
+async def test_large_answer_retry_after_class_zip_cleanup(offline_registry, monkeypatch):
+    from backend.tests import test_class_zip_lifecycle as lifecycle
+    from backend.tests import test_library_source_display_names as fixture
+
+    _, engines = offline_registry
+    case = lifecycle.teacher(monkeypatch, fail=2)
+    case.registry.provider.supports_vision = True
+    case.registry.pick_vision = lambda *_: case.registry.provider
+    monkeypatch.setattr(fixture, "TEXT", "S2 Student2\nStudentCode2. 1. Answer 2")
+    text, photo = b"StudentCode1. 1. Answer 1", large_png()
+    total = len(text) + len(photo)
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("S1_Student1.txt", text)
+        archive.writestr("S2_Student2.png", photo)
+
+    storage = get_storage()
+    reads, unpacked = lifecycle.watch_reads(monkeypatch)
+    job = (await lifecycle.submit(case, package.getvalue()))["job_id"]
+    container = lifecycle.originals(case)[lifecycle.operation(case, job).payload["input_file_id"]]
+    assert container.source_quota_bytes == total > package.tell()
+    manifest = await lifecycle.run(case, job)
+    assert manifest["complete"] and lifecycle.state(case)["submission_source_summary"]["failed"] == 1
+    await lifecycle.retire()
+    assert not storage.exists(container.storage_key)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+
+    reads.clear()
+    unpacked.clear()
+    await lifecycle.run(case, await lifecycle.retry(case, job))
+    member = manifest["members"]["1"]
+    assert reads == [member["key"]] and not unpacked
+    assert case.calls == {1: 1, 2: 2}
+    assert sum(len(engine.requests) for engine in engines) == 1
+    assert lifecycle.state(case)["submission_source_summary"]["failed"] == 0
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+    preview = source_files.read_source_file_content(
+        task_id=case.task, owner_id=case.user.id, file_id=member["id"], storage=storage)
+    assert preview.content == photo
+
+
 @pytest.mark.parametrize("ext", ["pdf", "py", "cpp", "txt", "md"])
 def test_answer_limit_is_inclusive(ext):
     body = (payload("pdf") if ext == "pdf" else b"1").ljust(ANSWER, b" ")

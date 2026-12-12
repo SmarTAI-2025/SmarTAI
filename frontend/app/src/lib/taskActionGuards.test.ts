@@ -9,6 +9,12 @@ import {
 } from "./taskActionGuards";
 
 describe("task contract compatibility", () => {
+  it.each(["zh-CN", "en-US"] as const)("requests an upload when the original cannot be restored (%s)", locale => {
+    const info = classifyRecoverableError("submission_retry_source_unavailable", { locale });
+    expect(info).toMatchObject({ actionKind: "reupload", retryUnavailable: true });
+    expect(info.description).toContain("ZIP");
+  });
+
   it.each([
     ["question_rubric_review_failed", "评分标准未通过复核", "Scoring criteria did not pass review"],
     ["question_materials_not_generated", "标答和评分标准未生成", "Reference answer and rubric were not generated"],

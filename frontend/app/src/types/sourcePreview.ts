@@ -21,6 +21,7 @@ export interface SourceStorageUsageCore {
   reserved_bytes: number;
   cleanup_pending_count: number;
   retrying_cleanup_count: number;
+  temporary_zip_cleanup_bytes?: number;
 }
 
 export interface SourceStorageUsage extends SourceStorageUsageCore {

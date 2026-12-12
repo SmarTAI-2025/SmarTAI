@@ -88,6 +88,13 @@ def submission_inputs(*, task_id: str, owner_id: str) -> dict:
     data = operation.payload or {}
     stored = file_repository.get_file(file_id=str(data.get("input_file_id") or ""), owner_id=owner_id)
     available = bool(stored and stored.assignment_id == task_id and stored.kind in {"submission_source", "submission_container"} and stored.availability_status == "available")
+    if data.get("class_zip", {}).get("complete"):
+        from backend.services.class_zip_sources import prepare_members
+        try:
+            prepare_members(owner_id, task_id, data["class_zip"])
+            available = True
+        except InvalidTransition:
+            available = False
     result["input"] = {
         "job_id": operation.id, "stored_file_id": stored.id if stored and available else None,
         "filename": safe_display_name(stored.original_name) if stored else None,
