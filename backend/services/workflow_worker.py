@@ -589,7 +589,15 @@ class WorkflowWorker:
                         row = workflow_repository.get_operation(operation.id, owner_id=operation.owner_id)
                     except NotFound:
                         return True
-                    return row.error_code in {"operation_cancelled", "superseded"} or row.attempt != operation.attempt
+                    # Reclaiming an expired lease does not change the attempt.
+                    # Reuse the existing cancellation read before model admission.
+                    return (
+                        row.error_code in {"operation_cancelled", "superseded"}
+                        or row.attempt != operation.attempt
+                        or row.status != "running"
+                        or row.lease_token != operation.lease_token
+                        or (row.lease_expires_at or 0) <= time.time()
+                    )
 
                 from backend.progress.recognition_activity import observe_recognition
                 from backend.services.workflow_deadlines import BUDGET_TYPES, operation_budget, run_owned_work

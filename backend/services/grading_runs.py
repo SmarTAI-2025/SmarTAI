@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from typing import Optional
 
 from pydantic import ValidationError as PydanticValidationError
@@ -165,7 +166,10 @@ async def worker_loop(*, worker_id: str, poll_seconds: int | None = None,
             with session_scope() as session:
                 owner_id = session.scalar(select(GradingRunRecord.teacher_id).where(GradingRunRecord.id == run_id))
             with demo_log_context(owner_id or ""):
-                await process_run(run_id=run_id, worker_id=worker_id, registry=registry)
+                # A restart may reuse a PID or configured worker name. Each
+                # claim must still fence late heartbeats and result writes.
+                claim_id = f"{worker_id[:95]}-{uuid.uuid4().hex}"
+                await process_run(run_id=run_id, worker_id=claim_id, registry=registry)
         except LeaseLost:
             pass  # Another worker, a busy owner, or server capacity won admission.
         except asyncio.CancelledError:
@@ -394,7 +398,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             if revision is not None:
                 frozen_revisions.append((revision, fr.student_id))
         await run_in_threadpool(grading_repository.record_event,
-            run_id=run_id, level="info", message="grading_started",
+            run_id=run_id, worker_id=worker_id, level="info", message="grading_started",
             payload={"students": len(frozen_revisions), "questions": len(questions)},
         )
         # A reclaimed/re-run pass must start from a clean counter. The reporter
@@ -411,6 +415,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         def _persist_progress(event, payload):
             grading_repository.record_event(
                 run_id=run_id,
+                worker_id=worker_id,
                 level=event.level,
                 message="grading_progress",
                 payload=payload,
@@ -436,7 +441,9 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
 
         def is_cancelled():
             try:
-                return grading_repository.get_run(run_id=run_id).status != "running"
+                current = grading_repository.get_run(run_id=run_id)
+                return (current.status != "running" or current.lease_owner != worker_id
+                        or (current.lease_expiry or 0) <= time.time())
             except NotFound:
                 return True
 
