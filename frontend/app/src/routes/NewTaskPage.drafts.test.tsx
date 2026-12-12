@@ -97,7 +97,7 @@ it("creates from the selected prepared task and opens question review", async ()
   mount();
   fireEvent.change(name(), { target: { value: "Class batch 2" } });
   fireEvent.change(screen.getByRole("combobox", { name: "复用历史任务的题目资料" }), { target: { value: "source" } });
-  fireEvent.submit(document.querySelector("form")!);
+  fireEvent.click(screen.getByRole("button", { name: "创建并复核题目" }));
   await screen.findByText("Review reused questions");
   expect(state.create).toHaveBeenCalledWith(expect.objectContaining({ question_source_task_id: "source" }));
 });

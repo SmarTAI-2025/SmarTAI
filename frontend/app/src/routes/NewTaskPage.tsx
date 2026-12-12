@@ -334,7 +334,9 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
           {isSaving ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
           {isSaving
             ? t(isEditing ? "newTaskSavingTask" : "newTaskCreatingTask")
-            : frontier ? (locale === "zh-CN" ? "进入上传题目" : "Continue to Questions") : t(isEditing ? "newTaskSaveAndReturn" : "newTaskCreateAndAdd")}
+            : frontier ? (locale === "zh-CN" ? "进入上传题目" : "Continue to Questions")
+            : questionSourceTaskId && !isEditing ? (locale === "zh-CN" ? "创建并复核题目" : "Create & Review Questions")
+            : t(isEditing ? "newTaskSaveAndReturn" : "newTaskCreateAndAdd")}
           {!isSaving ? (isEditing && !frontier
             ? <Save aria-hidden="true" className="h-4 w-4" />
             : <ArrowRight aria-hidden="true" className="h-4 w-4" />) : null}
