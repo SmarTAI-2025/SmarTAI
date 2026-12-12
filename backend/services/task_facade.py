@@ -229,7 +229,7 @@ def _ensure_system_course(owner_id: str) -> str:
 
 def create_task(
     *, owner_id: str, name: str, semester_id: str | None, course_id: str | None,
-    idempotency_key: str, tag_ids: list[str] | None = None,
+    idempotency_key: str, tag_ids: list[str] | None = None, question_source_task_id: str | None = None,
 ) -> dict:
     normalized_name = name.strip()
     if not normalized_name:
@@ -241,6 +241,7 @@ def create_task(
         "semester_id": semester_id,
         "course_id": course_id,
         "tag_ids": sorted(set(tag_ids or [])),
+        **({"question_source_task_id": question_source_task_id} if question_source_task_id else {}),
     })
     from backend.services.task_creation import create_task_bundle
 
@@ -254,6 +255,7 @@ def create_task(
         request_hash=request_hash,
         system_course_code=SYSTEM_COURSE_CODE,
         system_course_name=SYSTEM_COURSE_NAME,
+        question_source_task_id=question_source_task_id,
     )
     return get_task(task_id=assignment_id, owner_id=owner_id, full=False)
 
@@ -469,6 +471,7 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
     paused_status = _manual_pause_status(workflow)
     grading_error_code = _workflow_grading_failure_code(workflow, latest_run)
     status = paused_status or ("error" if grading_error_code else _presentation_status(workflow, questions, submissions, latest_run))
+    from backend.services.linked_questions import question_lock_state
     selected_docs = _selected_knowledge(task_id, owner_id)
     tag_ids = _get_task_tags(task_id, owner_id)
     student_data = _serialize_student_data(task_id, owner_id, submissions, questions) if full else None
@@ -496,6 +499,7 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         "task_id": assignment.id,
         "name": assignment.name,
         "owner_id": assignment.teacher_id,
+        **question_lock_state(workflow),
         "status": status,
         "workflow_revision": workflow.workflow_revision,
         "semester_id": workflow.semester_id,
@@ -1661,6 +1665,11 @@ def activate_workflow_operation_atomic(
                 "expires_at": None,
             },
         )
+        if "extract_job_id" in values or "parse_job_id" in values:
+            from backend.services.linked_questions import before_input_publication
+            stage = "questions" if "extract_job_id" in values else "answers"
+            shared_ids = before_input_publication(session, task_id, owner_id, stage, replacement_keep_file_ids)
+            replacement_file_ids = tuple(sorted(set(replacement_file_ids) | shared_ids))
         claimed = session.execute(
             update(workflow_repository.AssignmentWorkflowRecord)
             .where(
@@ -2030,18 +2039,8 @@ def publish_checkpointed_operation_atomic(
                 .where(*selector)
                 .with_for_update()
             )
-            workflow = session.scalar(
-                select(workflow_repository.AssignmentWorkflowRecord)
-                .where(
-                    workflow_repository.AssignmentWorkflowRecord.assignment_id
-                    == task_id,
-                    workflow_repository.AssignmentWorkflowRecord.owner_id
-                    == owner_id,
-                )
-                .with_for_update()
-            )
-            if workflow is None:
-                raise NotFound("workflow")
+            from backend.services.linked_questions import lock_question_group
+            workflow, _ = lock_question_group(session, task_id, owner_id)
             workflow_repository._lock_live_assignment(
                 session, assignment_id=task_id, owner_id=owner_id
             )
@@ -2130,6 +2129,10 @@ def publish_checkpointed_operation_atomic(
             operation.lease_heartbeat_at = None
             operation.updated_at = now
 
+            if operation_type == "question_preparation":
+                from backend.services.linked_questions import before_input_publication
+                shared_ids = before_input_publication(session, task_id, owner_id, "questions", combined_refs, workflow=workflow)
+                replacement_file_ids = tuple(sorted(set(replacement_file_ids) | shared_ids))
             atomic_workflow_values = dict(workflow_values)
             for field in workflow_job_id_fields:
                 atomic_workflow_values[field] = operation.id
@@ -2240,6 +2243,9 @@ def _ensure_no_other_active_operation(
     workflow = _reconcile_terminal_active_operation(
         task_id=task_id, owner_id=owner_id, workflow=workflow
     )
+    if operation_type in {"question_preparation", "problem_extraction"}:
+        from backend.services.linked_questions import require_replaceable
+        require_replaceable(workflow)
     if not workflow.active_job_id:
         return workflow, None
     if workflow.active_operation == "grading":
@@ -4513,6 +4519,8 @@ def apply_question_patches_atomic(
         ):
             raise InvalidTransition("The workflow job expired.", code="stale_revision")
 
+        from backend.services.linked_questions import lock_question_edit, sync_question_edits
+        peers = lock_question_edit(session, task_id, owner_id)
         workflow = session.scalar(
             select(workflow_repository.AssignmentWorkflowRecord)
             .where(
@@ -4662,6 +4670,7 @@ def apply_question_patches_atomic(
             question.updated_at = now
 
         from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
+        sync_question_edits(session, task_id, peers, [question.q_id for question, _, _ in normalized])
         if required_operation_status == "running":
             guard_publication(session, (operation.checkpoint or {}).get(CHECKPOINT_KEY), operation.operation_type)
         operation.status = final_operation_status
@@ -6278,8 +6287,10 @@ def update_problem(
         from uuid import uuid4
         from backend.progress.tracker import ProgressReporter
         from backend.services.question_stem_save import prepare
+        from backend.services.linked_questions import require_editable
         workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
         workflow = _reconcile_terminal_active_operation(task_id=task_id, owner_id=owner_id, workflow=workflow)
+        require_editable(workflow)
         if expected_revision is not None and workflow.workflow_revision != expected_revision:
             _raise_stale_revision()
         if workflow.active_job_id:
@@ -6359,6 +6370,8 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                 raise LeaseLost("The question save lease expired.", code="lease_lost")
             from backend.services.workflow_deadlines import CHECKPOINT_KEY, guard_publication
             guard_publication(session, (receipt.checkpoint or {}).get(CHECKPOINT_KEY), receipt.operation_type)
+        from backend.services.linked_questions import lock_question_edit, sync_question_edits
+        peers = lock_question_edit(session, task_id, owner_id)
         workflow_row = workflow_repository.lock_workflow_revision(
             session, assignment_id=task_id, owner_id=owner_id, expected_revision=expected_revision,
         )
@@ -6771,6 +6784,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             assignment.updated_at = now
         workflow_row.workflow_revision += 1
         workflow_row.updated_at = now
+        sync_question_edits(session, task_id, peers, [q_id])
         if linked_edit:
             if compiled and not saved_draft(problem_from_question(question)):
                 raise ValidationError("The revised scoring rules do not match the saved materials.",

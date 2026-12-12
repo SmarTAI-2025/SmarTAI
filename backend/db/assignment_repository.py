@@ -313,6 +313,8 @@ def set_question_order(assignment_id: str, *, teacher_id: str,
     """
     now = time.time()
     with session_scope() as session:
+        from backend.services.linked_questions import lock_question_edit, sync_normalized_edit
+        peers = lock_question_edit(session, assignment_id, teacher_id)
         assignment = session.scalar(
             select(AssignmentRecord).where(
                 AssignmentRecord.id == assignment_id,
@@ -334,6 +336,7 @@ def set_question_order(assignment_id: str, *, teacher_id: str,
                 )
                 .values(order_index=index, updated_at=now)
             )
+        sync_normalized_edit(session, assignment_id, peers, ordered_q_ids)
         return list_questions(assignment_id=assignment_id, teacher_id=teacher_id)
 
 
@@ -344,6 +347,8 @@ def add_question(assignment_id: str, *, teacher_id: str, q_id: str, order_index:
     question_pk = _new_question_id()
     now = time.time()
     with session_scope() as session:
+        from backend.services.linked_questions import lock_question_edit, sync_normalized_edit
+        peers = lock_question_edit(session, assignment_id, teacher_id)
         # Owner predicate: only the assignment's teacher may add questions.
         assignment = session.scalar(
             select(AssignmentRecord).where(
@@ -383,6 +388,7 @@ def add_question(assignment_id: str, *, teacher_id: str, q_id: str, order_index:
         )
         session.add(record)
         session.flush()
+        sync_normalized_edit(session, assignment_id, peers, [q_id])
         return _question_to_dto(record)
 
 
@@ -417,6 +423,8 @@ def get_questions_by_assignment(assignment_id: str) -> list[education.QuestionDT
 def update_question(assignment_id: str, *, teacher_id: str, q_id: str, expected_version: int,
                     **fields) -> education.QuestionDTO:
     with session_scope() as session:
+        from backend.services.linked_questions import lock_question_edit, sync_normalized_edit
+        peers = lock_question_edit(session, assignment_id, teacher_id)
         assignment = session.scalar(
             select(AssignmentRecord).where(
                 AssignmentRecord.id == assignment_id,
@@ -477,6 +485,7 @@ def update_question(assignment_id: str, *, teacher_id: str, q_id: str, expected_
             )
         )
         assert record is not None
+        sync_normalized_edit(session, assignment_id, peers, [q_id])
         return _question_to_dto(record)
 
 

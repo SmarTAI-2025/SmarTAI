@@ -23,6 +23,7 @@ vi.mock("@/api/hooks", () => ({
   useCourseSearch: () => ({ data: { items: [] } }),
   useTagSearch: () => ({ data: { items: [] } }),
   useCreateCourse: () => ({}), useCreateTag: () => ({}),
+  usePreparedQuestionSources: () => ({ data: [{ task_id: "source", name: "Prepared task" }] }),
   useCreateTask: () => ({ mutateAsync: state.create }),
   useUpdateTask: () => ({ mutateAsync: state.update }),
   useExperts: () => ({ data: [] }),
@@ -35,6 +36,7 @@ function mount(path = "/tasks/new", frontier = false) {
   const router = createMemoryRouter([{ element: <DraftLeaveProvider><Outlet /><DraftActions /></DraftLeaveProvider>, children: [
     { path: "/tasks/new", element: <NewTaskPage /> },
     { path: "/tasks/:taskId/edit", element: <NewTaskPage /> },
+    { path: "/tasks/:taskId/questions", element: <div>Review reused questions</div> },
     { path: "/tasks/:taskId/upload/problems", element: <div>Upload problems</div> },
     { path: "/settings/byok", element: <div>BYOK</div> },
   ] }], { initialEntries: [path] });
@@ -89,6 +91,15 @@ it("waits for draft cleanup before navigating and cannot resubmit during cleanup
   await act(async () => release());
   await screen.findByText("Upload problems");
   expect(await store.listPageDrafts("metadata-teacher")).toEqual([]);
+});
+
+it("creates from the selected prepared task and opens question review", async () => {
+  mount();
+  fireEvent.change(name(), { target: { value: "Class batch 2" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "复用历史任务的题目资料" }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: "创建并复核题目" }));
+  await screen.findByText("Review reused questions");
+  expect(state.create).toHaveBeenCalledWith(expect.objectContaining({ question_source_task_id: "source" }));
 });
 
 it("keeps formal success and a visible warning when local cleanup fails", async () => {

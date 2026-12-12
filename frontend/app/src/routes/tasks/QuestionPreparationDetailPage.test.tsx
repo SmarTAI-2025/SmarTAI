@@ -50,6 +50,7 @@ const taskData = vi.hoisted(() => ({
   task_id: "task-1",
   name: "Geometry",
   status: "problems_ready",
+  linked_questions_locked: false,
   workflow_revision: 7,
   problem_file_name: "geometry-problems.pdf",
   problem_data: {
@@ -291,6 +292,7 @@ beforeEach(() => {
   changeModel.mockReset().mockResolvedValue({ question_recognition_provider_id: "retry-model", workflow_revision: 8 });
   taskData.workflow_revision = 7;
   taskData.status = "problems_ready";
+  taskData.linked_questions_locked = false;
   taskData.problem_data.Q2.reference_answer = "Answer two";
   taskData.problem_data.Q2.type = "reasoning";
   taskData.problem_data.Q2.criterion = "Rubric two";
@@ -685,6 +687,22 @@ describe("QuestionPreparationDetailPage navigation", () => {
       taskId: "task-1", qId: "Q1", expectedWorkflowRevision: 7, review_status: "confirmed",
     });
     expect(router.state.location.pathname).toBe("/tasks/task-1/questions/Q1/content");
+  });
+
+  it("locks individual and bulk confirmations while keeping linked originals available", async () => {
+    const router = await renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "修改第 1 题满分与评分标准" }));
+    expect(screen.getByRole("textbox", { name: "第 1 题评分标准" })).toBeInTheDocument();
+    taskData.linked_questions_locked = true;
+    await act(async () => { await router.navigate("/tasks/task-1/questions/Q1/content#linked-lock"); });
+    expect(screen.queryByRole("textbox", { name: "第 1 题评分标准" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "第 1 题 · 待确认" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "全部确认" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "修改第 1 题满分与评分标准" })).not.toBeInTheDocument();
+    expect(screen.getByText(/关联任务已开始识别作答/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "查看题目原文件" }));
+    expect(await screen.findByTitle("原文件 · geometry-problems.pdf")).toHaveAttribute("data", "blob:problem-source");
+    expect(mutateAsync).not.toHaveBeenCalled();
   });
 
   it("allows review in a later stage without rewinding to submission upload", async () => {

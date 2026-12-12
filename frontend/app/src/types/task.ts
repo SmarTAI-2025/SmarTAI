@@ -361,6 +361,8 @@ export interface StudentResult {
 }
 
 export interface TaskLite {
+  linked_questions_locked?: boolean;
+  linked_question_replacement_locked?: boolean;
   task_id: string;
   name: string;
   owner_id: string;

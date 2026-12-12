@@ -697,6 +697,8 @@ async def preflight_problem_source(
         workflow = workflow_repository.get_live_workflow(
             task_id, owner_id=current.id
         )
+        from backend.services.linked_questions import require_replaceable
+        require_replaceable(workflow)
         task = task_facade.get_task(task_id=task_id, owner_id=current.id, full=False)
         may_supersede_raw_generation = (
             replace_confirmed or not bool(task.get("problem_count"))

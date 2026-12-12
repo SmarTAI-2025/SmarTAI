@@ -188,6 +188,7 @@ class AssignmentWorkflowRecord(Base):
     parse_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     grading_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_failed_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    question_group_id: Mapped[str | None] = mapped_column(String(64), index=True)
     problem_file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
     submission_file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
     pending_submission_file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -228,6 +229,27 @@ class AssignmentWorkflowRecord(Base):
     error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
     updated_at: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
+
+
+class PreparedQuestionGroup(Base):
+    __tablename__ = "prepared_question_groups"
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class QuestionOriginalLink(Base):
+    """Per-task authorization for a specific prepared original. Bytes stay in stored_files."""
+
+    __tablename__ = "question_original_links"
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    library_material_id: Mapped[str | None] = mapped_column(String(64))
+    role: Mapped[str] = mapped_column(String(32))
+    file_id: Mapped[str | None] = mapped_column(ForeignKey("stored_files.id", ondelete="SET NULL"), index=True)
+    source_id: Mapped[str | None] = mapped_column(String(64))
+    display_name: Mapped[str] = mapped_column(String(512))
+    unavailable_reason: Mapped[str | None] = mapped_column(String(64))
 
 
 class TaskCreateIdempotencyRecord(Base):

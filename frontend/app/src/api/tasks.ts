@@ -82,6 +82,11 @@ export interface CreateTaskInput extends Omit<TaskMetadataPatch, "name"> {
   name: string;
   idempotencyKey: string;
   authScope?: "frontier";
+  question_source_task_id?: string;
+}
+
+export function listPreparedQuestionSources() {
+  return getJSON<{ task_id: string; name: string }[]>("/tasks/prepared-question-sources");
 }
 
 export function createTask({ idempotencyKey, authScope, ...body }: CreateTaskInput): Promise<TaskLite> {

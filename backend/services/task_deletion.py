@@ -123,6 +123,10 @@ async def run_task_deletion(operation) -> None:
     try:
         for prefix in prefixes:
             prefix_keys.extend(await run_in_threadpool(storage.list_keys, prefix))
+        if prefix_keys:
+            from backend.services.linked_question_originals import foreign_storage_keys
+            protected = await run_in_threadpool(foreign_storage_keys, operation.assignment_id, prefix_keys)
+            prefix_keys = [key for key in prefix_keys if key not in protected]
         for key in sorted(set(prefix_keys)):
             try:
                 await run_in_threadpool(storage.delete, key)

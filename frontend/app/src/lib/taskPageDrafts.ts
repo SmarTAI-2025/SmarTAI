@@ -21,6 +21,7 @@ export type SubmissionDraft = {
   storedFileId: string | null; savedRosterJobId: string | null; savedRosterCount: number;
 };
 export type MetadataDraft = {
+  questionSourceTaskId?: string;
   name: string; semesterId: string; courseId: string | null; courseDraft: string; tagIds: string[]; tagDraft: string;
   idempotency: { signature: string; key: string } | null;
 };
@@ -149,7 +150,7 @@ function parseSubmission(value: unknown): SubmissionDraft {
 export const metadataDraftCodec = codec<MetadataDraft>((value) => parseMetadata(value), parseMetadata);
 function parseMetadata(value: unknown): MetadataDraft {
   const data = record(value); const idempotency = data.idempotency === null ? null : pair(data.idempotency, "signature", "key");
-  return { name: string(data.name, 200), semesterId: string(data.semesterId, 64), courseId: nullableString(data.courseId), courseDraft: string(data.courseDraft, 300),
+  return { ...(data.questionSourceTaskId ? { questionSourceTaskId: string(data.questionSourceTaskId, 64) } : {}), name: string(data.name, 200), semesterId: string(data.semesterId, 64), courseId: nullableString(data.courseId), courseDraft: string(data.courseDraft, 300),
     tagIds: list(data.tagIds, (item) => string(item, 128), 30), tagDraft: string(data.tagDraft, 300),
     idempotency: idempotency ? { signature: idempotency[0], key: idempotency[1] } : null };
 }

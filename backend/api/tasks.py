@@ -70,6 +70,7 @@ logger = logging.getLogger(__name__)
 
 
 class CreateTaskRequest(BaseModel):
+    question_source_task_id: str | None = Field(default=None, min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=200)
     semester_id: str | None = Field(default=None, max_length=64)
     course_id: str | None = Field(default=None, max_length=64)
@@ -213,17 +214,26 @@ def create_task(
     current: User = Depends(require_teacher),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
-    key = idempotency_key or f"legacy-{hashlib.sha256(json.dumps(request.model_dump(), sort_keys=True).encode()).hexdigest()}"
+    body = request.model_dump(exclude={"question_source_task_id"} if request.question_source_task_id is None else set())
+    key = idempotency_key or f"legacy-{hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()}"
     try:
+        if request.question_source_task_id and (current.auth_scope != "user" or current.id.startswith("demo_")):
+            raise NotFound("prepared_question_source")
         result = task_facade.create_task(
             owner_id=current.id, name=request.name, semester_id=request.semester_id,
             course_id=request.course_id, tag_ids=request.tag_ids,
-            idempotency_key=key,
+            idempotency_key=key, question_source_task_id=request.question_source_task_id,
         )
     except DomainError as exc:
         return domain_error_response(exc)
     track_usage_event(event_name="task_created", user_id=current.id, role=current.role)
     return result
+
+
+@router.get("/prepared-question-sources")
+def prepared_question_sources(current: User = Depends(require_teacher)):
+    from backend.services.linked_questions import list_prepared_tasks
+    return list_prepared_tasks(current.id) if current.auth_scope == "user" and not current.id.startswith("demo_") else []
 
 
 @router.get("/")

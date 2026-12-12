@@ -651,6 +651,13 @@ export function classifyRecoverableError(
     };
   }
 
+  if (code === "linked_questions_locked") {
+    return {
+      title: tx(locale, "关联题目已锁定", "Linked questions are locked"),
+      description: tx(locale, "关联任务已开始识别作答，题目和评分标准现已只读。", "A linked task has started answer recognition. Its shared questions and scoring rules are read-only."),
+      actionLabel: tx(locale, "刷新任务状态", "Refresh task state"), actionKind: "refresh", tone: "warning", technicalDetails,
+    };
+  }
   if (code === "workflow_busy" || normalized.includes("workflow_busy")) {
     return {
       title: tx(locale, "任务仍在处理", "The task is still processing"),
