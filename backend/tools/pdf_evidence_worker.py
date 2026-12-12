@@ -467,8 +467,11 @@ def response_bytes(request: object, body: bytes) -> bytes:
         payload = _base(operation, code=exc.code)
     except image_evidence_worker.ImageFailure as exc:
         payload = _base(operation, code=exc.code)
-    except (MemoryError, OverflowError, RecursionError):
-        payload = _base(operation, code="image_processing_failed" if operation == "image_prepare" else "pdf_structure_limit_exceeded")
+    except (MemoryError, OverflowError, RecursionError) as exc:
+        code = "image_processing_failed" if operation == "image_prepare" else "pdf_structure_limit_exceeded"
+        if isinstance(exc, MemoryError) and sys.argv[-1] == "--class-zip":
+            code = "pdf_processing_unavailable"
+        payload = _base(operation, code=code)
     except Exception:
         payload = _base(operation, code="image_processing_failed" if operation == "image_prepare" else "pdf_processing_failed")
     return json.dumps(payload, separators=(",", ":")).encode("utf-8")

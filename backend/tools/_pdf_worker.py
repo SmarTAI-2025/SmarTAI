@@ -72,6 +72,16 @@ def _inspect_upload(content_type: str, max_pdf_pages: int) -> dict:
 
 def main() -> int:
     try:
+        if sys.argv[-1] == "--class-zip":
+            if sys.platform.startswith("linux"):
+                # Cap additional virtual allocations before reading the PDF or rendering.
+                import os
+                import resource
+                from pathlib import Path
+                pages = int(Path("/proc/self/statm").read_text().split()[0])
+                ceiling = pages * os.sysconf("SC_PAGE_SIZE") + 192 * 1024**2
+                soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+                resource.setrlimit(resource.RLIMIT_AS, (min([ceiling] + [v for v in (soft, hard) if v >= 0]), hard))
         if sys.argv[1] == "inspect-upload":
             _write(_inspect_upload(sys.argv[2], int(sys.argv[3])))
             return 0

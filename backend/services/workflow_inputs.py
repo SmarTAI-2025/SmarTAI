@@ -7,7 +7,7 @@ import hashlib
 
 from backend.db import course_library_repository, file_repository, workflow_repository
 from backend.domain.errors import DomainError, InvalidTransition, NotFound, ValidationError
-from backend.services.upload_contract import UploadContractError, upload_limit, validate_submission_upload
+from backend.services.upload_contract import UploadContractError, submission_upload_limit, validate_submission_upload
 from backend.services.source_files import safe_display_name
 from backend.storage import get_storage, StorageObjectNotFound
 from backend.tools.file_processing import SUBMISSION_UPLOAD_MAX_BYTES
@@ -99,14 +99,18 @@ def submission_inputs(*, task_id: str, owner_id: str) -> dict:
     return result
 
 
-def load_submission_input(*, task_id: str, owner_id: str, stored_file_id: str):
+def load_submission_input(*, task_id: str, owner_id: str, stored_file_id: str, class_zip: bool = False):
     stored = file_repository.get_file(file_id=stored_file_id, owner_id=owner_id)
     if not stored or stored.assignment_id != task_id or stored.kind not in {"submission_source", "submission_container"} or stored.availability_status != "available":
         raise NotFound("submission_source")
-    maximum = upload_limit("submission_upload_max_bytes", SUBMISSION_UPLOAD_MAX_BYTES)
+    from backend.services.class_zip_capacity import read_stored_submission
+    maximum = submission_upload_limit(stored.original_name, class_zip, SUBMISSION_UPLOAD_MAX_BYTES)
+    if stored.size_bytes > maximum:
+        raise InvalidTransition(code="submission_retry_source_unavailable")
     try:
-        with get_storage().open(stored.storage_key) as stream:
-            content = stream.read(maximum + 1)
+        content = read_stored_submission(get_storage(), stored, maximum)
+    except DomainError:
+        raise
     except StorageObjectNotFound:
         raise InvalidTransition("The saved upload is unavailable.", code="submission_retry_source_unavailable") from None
     except Exception:
@@ -114,7 +118,7 @@ def load_submission_input(*, task_id: str, owner_id: str, stored_file_id: str):
     if not content or len(content) > maximum or hashlib.sha256(content).hexdigest() != stored.sha256:
         raise InvalidTransition("The saved upload is unavailable.", code="submission_retry_source_unavailable")
     try:
-        validate_submission_upload(stored.original_name, content)
+        validate_submission_upload(stored.original_name, content, class_zip=class_zip)
     except UploadContractError as exc:
         raise ValidationError("The saved upload is not allowed.", code=exc.code, details=exc.details) from None
     return stored, content

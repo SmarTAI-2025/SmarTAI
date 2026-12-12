@@ -90,7 +90,7 @@ describe("AddSubmissionsPage OCR uploads", () => {
     ["submission_source_content_type_mismatch", "内容与扩展名", "contents do not match"],
     ["submission_archive_empty", "没有可处理文件", "no processable files"],
     ["submission_archive_invalid", "重新打包", "clean ZIP"],
-    ["submission_archive_member_too_large", "5 MiB", "5 MiB"],
+    ["submission_archive_member_too_large", "单文件上限", "per-file limit"],
     ["submission_archive_member_unreadable", "未加密", "unencrypted"],
     ["submission_archive_limit_exceeded", "安全上限", "safe file-count"],
     ["pdf_encrypted", "本地解锁", "Unlock it locally"],
@@ -234,6 +234,21 @@ describe("AddSubmissionsPage OCR uploads", () => {
     expect(screen.queryByText("oversized.txt")).not.toBeInTheDocument();
     expect(mutateAsync).not.toHaveBeenCalled();
   });
+  it("checks the 150 MiB ZIP upload boundary and retains an earlier selection", async () => {
+    const { container } = renderPage();
+    const input = container.querySelector('input[type="file"]')!;
+    const selected = new File(["selection"], "class.zip");
+    Object.defineProperty(selected, "size", { value: 150 * 1024 ** 2 });
+    fireEvent.change(input, { target: { files: [selected] } });
+    expect(await screen.findByText("class.zip")).toBeInTheDocument();
+    const over = new File(["selection"], "oversized.zip");
+    Object.defineProperty(over, "size", { value: 150 * 1024 ** 2 + 1 });
+    fireEvent.change(input, { target: { files: [over] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("150 MiB");
+    expect(screen.getByText("class.zip")).toBeInTheDocument();
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
   it.each(["roster.csv", "roster.tsv", "roster.txt"])("keeps %s available only in the roster selector and sends its bytes", async filename => {
     const { container } = renderPage();
     const submissionInput = container.querySelector('input[type="file"]')!;
@@ -541,7 +556,7 @@ describe("AddSubmissionsPage OCR uploads", () => {
     fireEvent.click(screen.getByRole("radio", { name: "submissionUploadIdentityManual" }));
     fireEvent.click(screen.getByRole("radio", { name: "submissionUploadIdentityRoster" }));
     expect(screen.getByText("roster.csv")).toBeInTheDocument();
-    expect(screen.getByText("answers.zip")).toBeInTheDocument();
+    expect(await screen.findByText("answers.zip")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: label }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "配置名称" })).toHaveValue("provider-default"));
     let finish!: (result: unknown) => void;

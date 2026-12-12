@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
@@ -26,11 +27,13 @@ from backend.services.background_errors import (
     is_retryable_background_error,
 )
 from backend.storage import get_storage
+from backend.services.class_zip_capacity import ClassZipReaders, PDF_READER_BYTES
 from backend.services.question_sources import recognition_has_failure
 from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES, validate_submission_upload
 from backend.tools.file_processing import (
     ARCHIVE_EXTENSIONS,
     RawUploadSource,
+    class_zip_memory_available,
     extract_raw_files_from_archive,
     extract_text_from_upload,
     infer_upload_content_type,
@@ -616,6 +619,7 @@ async def prepare_submission_sources(
     on_source_ready: Callable[[PreparedSubmissionSource], Awaitable[None]] | None = None,
     prior_archive_members=None,
     source_concurrency: int = 1,
+    large_zip_pdfs: bool = False,
 ) -> list[PreparedSubmissionSource]:
     """Persist originals, then OCR/read each source without batch-wide collapse."""
     container_file: StoredFile | None = None
@@ -641,12 +645,14 @@ async def prepare_submission_sources(
 
     archive_error: str | None = None
     try:
-        validate_submission_upload(filename, content)
+        validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
         raw_sources = await run_in_threadpool(
             extract_raw_files_from_archive,
             content,
             filename,
             content_type=content_type,
+            large_zip_pdfs=large_zip_pdfs,
+            defer_class_pdfs=large_zip_pdfs,
         )
     except Exception as exc:
         logger.warning(
@@ -714,7 +720,18 @@ async def prepare_submission_sources(
             check_lease()
             await on_source_ready(source)
 
+    deferred_pdfs = any(raw.load_pdf is not None for raw in raw_sources)
+
     async def prepare_one(order_index, raw):
+        if raw.load_pdf is not None:
+            try:
+                if not class_zip_memory_available(PDF_READER_BYTES):
+                    raise RuntimeError("submission_archive_processing_unavailable")
+                raw = await run_in_threadpool(raw.load_pdf)
+            except Exception as exc:
+                code = classify_background_error(exc, "submission_archive_member_unreadable")
+                raw = replace(raw, load_pdf=None, pre_error_code=code, failure_phase="archive",
+                              retryable=is_retryable_background_error(code))
         try:
             source_id, stored_file_id = await _persist_and_register(
                 raw=raw,
@@ -778,6 +795,8 @@ async def prepare_submission_sources(
         document_ocr_checkpointed = False
         recognition = None
         try:
+            if deferred_pdfs and not class_zip_memory_available(224 * 1024**2):
+                raise RuntimeError("submission_archive_processing_unavailable")
             if recognition_reader is not None:
                 recovered = (recovered_ocr_text_by_source or {}).get(source_id)
                 if recovered is not None:
@@ -856,6 +875,8 @@ async def prepare_submission_sources(
                         type(checkpoint_exc).__name__,
                     )
             code = classify_background_error(exc, "submission_parse_failed")
+            if deferred_pdfs and code in {"media_inspection_resource_limit", "pdf_processing_unavailable"}:
+                code = "submission_archive_processing_unavailable"
             if code == "vision_provider_required" and vision_unavailable_code:
                 code = vision_unavailable_code
             retryable = is_retryable_background_error(code)
@@ -882,10 +903,11 @@ async def prepare_submission_sources(
                 retryable=retryable,
             ))
     gate = asyncio.Semaphore(max(1, min(50, source_concurrency)))
+    readers = ClassZipReaders() if deferred_pdfs else None
     async def read_source(index, raw):
         nonlocal lease_error
         try:
-            async with local_slot(gate):
+            async with local_slot(gate), (readers.slot() if readers else nullcontext()):
                 check_lease()
                 await prepare_one(index, raw)
         except LeaseLost as exc:

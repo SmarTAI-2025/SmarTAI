@@ -198,6 +198,9 @@ def test_contract_distinguishes_effective_entrypoint_limits_and_does_not_leak_mu
     assert contract["limits"]["question_source_max_bytes"] == 5 * 1024 * 1024
     assert contract["limits"]["individual_submission_max_bytes"] == 64 * 1024 * 1024
     assert contract["limits"]["submission_upload_max_bytes"] == 100 * 1024 * 1024
+    assert contract["limits"]["class_zip_upload_max_bytes"] == 150 * 1024 * 1024
+    assert contract["limits"]["class_zip_max_expanded_bytes"] == 200 * 1024 * 1024
+    assert contract["limits"]["class_zip_pdf_max_bytes"] == 20 * 1024 * 1024
     assert contract["limits"]["archive_max_files"] == 500
     assert contract["limits"]["archive_max_expanded_bytes"] == 100 * 1024 * 1024
     assert contract["limits"]["archive_max_member_bytes"] == 5 * 1024 * 1024

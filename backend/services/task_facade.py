@@ -2851,13 +2851,18 @@ def queue_task_submission_parsing(
     retry_from: dict | None = None,
     expected_workflow_revision: int | None = None,
     manual_saved_sources: dict | None = None,
+    large_zip_pdfs: bool | None = None,
 ) -> dict:
     if manual_saved_sources is not None:
         raise InvalidTransition("Saved text AI recovery has been retired.", code="saved_text_recovery_retired")
+    # Freeze the archive policy for the durable runner and its recovery paths.
+    if large_zip_pdfs is None:
+        from backend.services.frontier_demo import USER_PREFIX
+        large_zip_pdfs = (filename or "").lower().endswith(".zip") and not owner_id.startswith((USER_PREFIX, "demo_"))
     assignment = assignment_repository.get_assignment(task_id, actor_id=owner_id)
     from backend.services.upload_contract import UploadContractError, validate_submission_upload
     try:
-        validate_submission_upload(filename, content)
+        expanded_size = validate_submission_upload(filename, content, class_zip=large_zip_pdfs)
     except UploadContractError as exc:
         raise ValidationError("The submission upload is not allowed.", code=exc.code, details=exc.details) from None
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
@@ -3076,6 +3081,9 @@ def queue_task_submission_parsing(
                 "provider_configuration_fingerprint": route_fingerprint,
                 "question_snapshot": question_snapshot,
                 "replace_confirmed": replace_confirmed,
+                **({"large_zip_pdfs": True} if large_zip_pdfs else {}),
+                **({"large_class_zip": True} if expanded_size is not None and
+                   max(len(content), expanded_size) > SUBMISSION_UPLOAD_MAX_BYTES else {}),
                 **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
                 **({"acknowledged_restart_from": acknowledged_restart_from} if acknowledged_restart_from else {}),
                 **({"retry_from": retry_from} if retry_from else {}),
@@ -3174,16 +3182,16 @@ def load_submission_retry_upload(
                 and candidate.kind == "submission_source"
             ):
                 stored = candidate
-    from backend.services.upload_contract import UploadContractError, upload_limit, validate_submission_upload
-    maximum = upload_limit("submission_upload_max_bytes", SUBMISSION_UPLOAD_MAX_BYTES)
+    from backend.services.upload_contract import UploadContractError, submission_upload_limit, validate_submission_upload
+    from backend.services.class_zip_capacity import read_stored_submission
+    class_zip = bool(payload.get("large_zip_pdfs"))
+    maximum = submission_upload_limit(stored.original_name if stored else "", class_zip, SUBMISSION_UPLOAD_MAX_BYTES)
     if stored is None or stored.size_bytes > maximum:
         raise InvalidTransition(
             "The original upload is not available for retry.",
             code="submission_retry_source_unavailable",
         )
-    storage = get_storage()
-    with storage.open(stored.storage_key) as stream:
-        content = stream.read(maximum + 1)
+    content = read_stored_submission(get_storage(), stored, maximum)
     if (not content or len(content) > maximum or len(content) != stored.size_bytes
             or hashlib.sha256(content).hexdigest() != stored.sha256):
         raise InvalidTransition(
@@ -3191,7 +3199,7 @@ def load_submission_retry_upload(
             code="submission_retry_source_unavailable",
         )
     try:
-        validate_submission_upload(stored.original_name, content)
+        validate_submission_upload(stored.original_name, content, class_zip=class_zip)
     except UploadContractError as exc:
         raise ValidationError("The saved upload is not allowed.", code=exc.code, details=exc.details) from None
     return {
@@ -4173,6 +4181,7 @@ async def run_task_submission_parsing(
                     vision_unavailable_code=None if route.is_baidu_ocr or vision is not None else "provider_vision_not_supported",
                     reporter=reporter, on_source_ready=on_source_ready,
                     source_concurrency=_major_question_generation_concurrency(provider) if provider else 4,
+                    large_zip_pdfs=bool(frozen.get("large_zip_pdfs")),
                 )
                 current_failure_phase = "recognition"
                 values = await gather_work(*source_tasks.values())
@@ -4384,6 +4393,9 @@ async def run_task_submission_parsing(
 
 async def run_durable_submission_recognition(operation) -> None:
     """Recover one persisted submission archive and commit it under its lease."""
+    from contextlib import AsyncExitStack
+    from backend.services.class_zip_capacity import recognition_slot, read_stored_submission
+    resources = AsyncExitStack()
     try:
         require_current_submission_pipeline(operation.payload)
         input_file_id = str(
@@ -4394,12 +4406,14 @@ async def run_durable_submission_recognition(operation) -> None:
         )
         if input_file is None or input_file.assignment_id != operation.assignment_id:
             raise NotFound("stored_file")
-        from backend.services.upload_contract import upload_limit
-        maximum = upload_limit("submission_upload_max_bytes", SUBMISSION_UPLOAD_MAX_BYTES)
+        from backend.services.upload_contract import submission_upload_limit
+        payload = operation.payload or {}
+        maximum = submission_upload_limit(input_file.original_name, bool(payload.get("large_zip_pdfs")), SUBMISSION_UPLOAD_MAX_BYTES)
+        if payload.get("large_class_zip"):
+            await resources.enter_async_context(recognition_slot(operation))
         if input_file.size_bytes > maximum:
             raise ValidationError("The saved upload exceeds the supported limit.", code="submission_source_too_large")
-        with get_storage().open(input_file.storage_key) as stream:
-            content = stream.read(maximum + 1)
+        content = read_stored_submission(get_storage(), input_file, maximum)
         if len(content) > maximum:
             raise ValidationError("The saved upload exceeds the supported limit.", code="submission_source_too_large")
         if len(content) != input_file.size_bytes or hashlib.sha256(content).hexdigest() != input_file.sha256:
@@ -4443,6 +4457,8 @@ async def run_durable_submission_recognition(operation) -> None:
             operation.assignment_id, operation.owner_id, operation.operation_id,
             operation.attempt, code, expected_lease_token=operation.lease_token,
         )
+    finally:
+        await resources.aclose()
 
 
 def apply_question_patches_atomic(

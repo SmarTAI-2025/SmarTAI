@@ -8,6 +8,10 @@ GitHub Actions 继续使用现有的 `Deploy AWS backend`、部署 SSH 密钥和
 
 未执行数据库迁移时，启动或就绪失败会把后端和镜像一起切回上一次发布，并检查恢复结果。停服或备份阶段中断时，发布脚本会启动旧服务，并核对两个就绪接口和原镜像。Alembic 一旦开始，失败或中断均须管理员确认数据库版本，再决定恢复步骤。日志记录完整备份和候选发布目录的位置。已发布版本的镜像应与对应版本一同保留，供回滚使用。
 
+## 班级作答 ZIP 上传入口
+
+正式教师 ZIP 文件上限为 150 MiB。发布此功能时，将同目录的 `class-submission-upload.nginx.conf` 安装到 `/etc/nginx/snippets/`，在正式 API 的 HTTPS `server` 内、与 `location /` 同级的位置添加 `include /etc/nginx/snippets/class-submission-upload.nginx.conf;`。作答上传路由采用现有的转发地址、请求头和超时，整条请求限 152 MiB，给表单等额外内容留出空间。先运行 `sudo nginx -t`，成功后运行 `sudo systemctl reload nginx`。可用一份超过 100 MiB 的合成班级 ZIP 从教师页面核验端到端上传。
+
 ## 首次启用
 
 1. 在 GitHub 审核这个目录下的发布工具和测试。保留现有 GitHub Actions Secrets 与 SSH 配置。为新建或重建的服务器在 `/etc/smartai/github-deploy/` 生成 Ed25519 密钥 `id_ed25519`，目录权限 `0700`，私钥权限 `0600`，仅 root 可访问。将公钥加入仓库 Settings → Deploy keys，保持 **Allow write access** 未勾选。把 [GitHub 官方 Ed25519 主机公钥](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) 写入同目录的 `known_hosts`。

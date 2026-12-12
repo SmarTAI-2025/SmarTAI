@@ -642,7 +642,7 @@ async def test_submission_queue_persists_archive_and_has_no_request_task():
         task_id=task_id, background_tasks=background, file=upload,
         identity_mode="filename", roster_file=None,
         recognition_provider_id=None, replace_confirmed=False,
-        current=type("User", (), {"id": owner_id})(), registry=_Registry(),
+        current=type("User", (), {"id": owner_id, "auth_scope": "user"})(), registry=_Registry(),
     )
 
     assert response["status"] == "started"
@@ -654,8 +654,9 @@ async def test_submission_queue_persists_archive_and_has_no_request_task():
         "roster_entries", "roster_name", "recognition_provider_id", "recognition_timeout_profile", "recognition_execution_scope",
         "replace_confirmed",
         "provider_configuration_fingerprint", "question_snapshot",
-        "submission_structure_version",
+        "submission_structure_version", "large_zip_pdfs",
     }
+    assert operation.payload["large_zip_pdfs"] is True
     assert operation.payload["recognition_timeout_profile"] == "source-response-180-v1"
     sources = source_outcome_repository.list_sources(
         operation_id=operation.id, owner_id=owner_id, attempt=operation.attempt,

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import ExitStack
 from types import MappingProxyType
 from typing import Awaitable, Callable, Mapping
 
@@ -65,6 +66,7 @@ class LeasedOperation:
         "_lease_lost",
         "_lease_deadline",
         "work_clock",
+        "zip_reservation",
     )
 
     def __init__(
@@ -81,6 +83,7 @@ class LeasedOperation:
         self._on_lease_lost = on_lease_lost
         self._lease_lost = False
         self.work_clock = None
+        self.zip_reservation = None
         self._lease_deadline = float(operation.lease_expires_at or 0)
 
     # ─── Read-only operation snapshot ────────────────────────────────────
@@ -472,6 +475,30 @@ class WorkflowWorker:
     async def _dispatch_claimable(self, types, limit) -> int:
         limit = min(limit, workflow_repository.MAX_OPERATION_CLAIM_BATCH)
         rows = await run_in_threadpool(workflow_repository.list_claimable_operations, types, limit=limit)
+        # Do not start the first-claim clock or occupy a worker while waiting
+        # for the shared ZIP slot. Filter before LIMIT so ordinary work can pass.
+        def needs_slot(row):
+            return row.operation_type == "submission_recognition" and (row.payload or {}).get("large_class_zip")
+
+        large = next(filter(needs_slot, rows), None)
+        if large is None:
+            return await self._dispatch_rows(rows)
+        from backend.services.class_zip_capacity import try_zip_permit
+        try:
+            permit = try_zip_permit()
+        except DomainError:
+            # Let the handler publish the normal resource error under its lease.
+            return await self._dispatch_rows(rows)
+        if permit is None:
+            rows = await run_in_threadpool(workflow_repository.list_claimable_operations,
+                                           types, limit=limit, exclude_large_class_zip=True)
+            return await self._dispatch_rows(rows)
+        with ExitStack() as reservation:
+            reservation.enter_context(permit)
+            rows = [row for row in rows if row is large or not needs_slot(row)]
+            return await self._dispatch_rows(rows, large, reservation)
+
+    async def _dispatch_rows(self, rows, large=None, reservation=None) -> int:
         dispatched = 0
         for row in rows:
             if self._stopping:
@@ -488,7 +515,12 @@ class WorkflowWorker:
                 continue
             if self._stopping:
                 break  # Shutdown leaves an acquired lease to expire, as on cancellation.
-            task = asyncio.create_task(self._run_claim(claimed))
+            held = reservation.pop_all() if row is large else None
+            task = asyncio.create_task(self._run_claim(claimed, held))
+            if held is not None:
+                # Includes cancellation before the coroutine starts. The handler
+                # takes ownership once it begins reading the original.
+                task.add_done_callback(lambda _, slot=held: slot.close())
             self._in_flight[task] = claimed.operation_type
             task.add_done_callback(self._claim_finished)
             dispatched += 1
@@ -531,12 +563,12 @@ class WorkflowWorker:
 
     # ─── Per-claim lifecycle ─────────────────────────────────────────────
 
-    async def _run_claim(self, operation) -> None:
+    async def _run_claim(self, operation, zip_reservation=None) -> None:
         from backend.services.demo_logging import demo_log_context
         with demo_log_context(operation.owner_id):
-            await self._run_claim_with_logging(operation)
+            await self._run_claim_with_logging(operation, zip_reservation)
 
-    async def _run_claim_with_logging(self, operation) -> None:
+    async def _run_claim_with_logging(self, operation, zip_reservation=None) -> None:
         """Run one handler for a claimed row under a heartbeat lifecycle."""
         ctx = LeasedOperation(
             operation,
@@ -544,6 +576,7 @@ class WorkflowWorker:
             lease_seconds=self._lease_seconds,
             on_lease_lost=asyncio.current_task().cancel,
         )
+        ctx.zip_reservation = zip_reservation
         heartbeat_task = asyncio.create_task(self._heartbeat(ctx))
         self._heartbeats.add(heartbeat_task)
         heartbeat_task.add_done_callback(self._heartbeats.discard)

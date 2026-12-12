@@ -1,3 +1,4 @@
+import { checkClassZip, CLASS_ZIP_UPLOAD_LIMIT } from "@/lib/classZip";
 import { enabledStageProviders } from "@/lib/modelPresentation";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
@@ -81,6 +82,10 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
 
   const draft = usePageDraft(`submissions:${taskId}`, () => submissionDraftFromInput(submittedInput), submissionDraftCodec, taskInputVersion(taskQuery.data, "submissions"), undefined, parseSubmissions.isPending);
   const submitting = useRef(false);
+  const selectionVersion = useRef(0);
+  const checking = useRef(false);
+  const [checkingZip, setCheckingZip] = useState(false);
+  useEffect(() => () => { selectionVersion.current++; }, []);
   const [selectedFile, setSelectedFile] = draft.field("selectedFile");
   const [rosterFile, setRosterFile] = draft.field("rosterFile");
   const [identityMode, setIdentityMode] = draft.field("identityMode");
@@ -187,18 +192,44 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
     if (file.size === 0) {
       return localText(locale, "所选作答文件为空（0 字节），请打开文件确认有内容后重新上传。", "The selected submission is empty (0 bytes). Check that it contains content before uploading again.");
     }
+    if (file.name.toLowerCase().endsWith(".zip")) {
+      return file.size > CLASS_ZIP_UPLOAD_LIMIT ? localText(locale, "ZIP 压缩后超过 150 MiB，请拆分后重新选择。", "The ZIP exceeds 150 MiB compressed. Split it into smaller files.") : null;
+    }
     if (file.size > SUBMISSION_UPLOAD_MAX_BYTES) {
       return localText(locale, "所选作答文件超过 100 MiB 上传上限。请拆分或压缩后重新选择。", "The selected submission exceeds the 100 MiB upload limit. Split or compress it before selecting it again.");
     }
     return null;
   }
 
-  function selectSubmission(file: File | undefined) {
+  async function selectSubmission(file: File | undefined) {
     if (!file || isPending) return;
+    const version = ++selectionVersion.current;
+    checking.current = false;
+    setCheckingZip(false);
     const error = submissionFileError(file);
     if (error) {
       setFormError(error);
       return;
+    }
+    if (file.name.toLowerCase().endsWith(".zip") && file.size >= 22) {
+      checking.current = true;
+      setCheckingZip(true);
+      let issue;
+      try {
+        issue = await checkClassZip(file);
+      } catch {
+        // The server repeats the directory check for formats or files the browser cannot read.
+      }
+      if (version !== selectionVersion.current) return;
+      checking.current = false;
+      setCheckingZip(false);
+      if (issue) {
+        const error = issue === "size" ? localText(locale, "ZIP 内文件合计超过 200 MiB，请拆分后重新选择。", "The files in this ZIP exceed 200 MiB in total. Split it before uploading.")
+          : issue === "count" ? localText(locale, "ZIP 内超过 500 个文件，请拆分后重新选择。", "This ZIP contains more than 500 files. Split it before uploading.")
+          : localText(locale, "ZIP 文件目录过大，请简化目录或拆分后重新选择。", "This ZIP directory is too large. Simplify it or split the archive.");
+        setFormError(error);
+        return;
+      }
     }
     setSelectedFile(file);
     if (submissionErrorCode(recognitionError) === "image_pixel_limit_exceeded") {
@@ -243,7 +274,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   }
 
   async function handleStart() {
-    if (submitting.current || isPending) return;
+    if (checking.current || submitting.current || isPending) return;
     setFormError(null);
     setNeedsModel(false);
     setMissingUpload(null);
@@ -377,7 +408,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
             {visibleFileName ?? t("submissionUploadDropTitle")}
           </p>
           <p className="mt-2 text-[13px] leading-5 text-muted-foreground">
-            {selectedFile
+            {checkingZip ? localText(locale, "正在检查 ZIP 内的文件数量和大小…", "Checking the ZIP file count and size…") : selectedFile
               ? `${formatFileSize(selectedFile.size)} · ${localText(locale, "文件已就绪", "File ready")} · ${t("submissionUploadOcrLimit")}`
               : canRetryOriginal || hasStoredFile
                 ? requiresReupload ? localText(locale, "原文件已保留，请修正文件后重新上传。", "The original file is saved. Correct the files and upload again.")
@@ -516,7 +547,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
           <button
             type="button"
             className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-[8px] bg-primary px-4 text-[14px] font-semibold leading-[18px] text-primary-foreground outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-[180px]"
-            disabled={isPending || requiresReupload}
+            disabled={checkingZip || isPending || requiresReupload}
             title={uploadDisabledReason ?? undefined}
             aria-describedby={actionError || hasExistingSubmissions || uploadDisabledReason ? "submission-upload-action-message" : undefined}
             onClick={() => void handleStart()}
@@ -589,7 +620,7 @@ function localizeSubmissionError(
   const recovery = classifyRecoverableError(error, { locale });
   if (recovery.actionKind === "reupload" || [
     "media_inspection_unavailable", "media_inspection_busy", "media_inspection_timeout",
-    "pdf_processing_unavailable", "pdf_ocr_render_failed", "submission_archive_processing_unavailable",
+    "pdf_processing_unavailable", "pdf_ocr_render_failed", "submission_archive_processing_unavailable", "submission_upload_server_busy",
   ].includes(code)) return recovery.description;
   if (["no_provider_configured", "recognition_provider_not_enabled"].includes(code)) {
     return t("submissionUploadErrorProvider");

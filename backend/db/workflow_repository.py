@@ -2054,6 +2054,7 @@ def list_claimable_operations(
     operation_types: Iterable[str],
     *,
     limit: int = 10,
+    exclude_large_class_zip: bool = False,
 ) -> list[WorkflowOperationRecord]:
     """Return a bounded set of rows a worker may claim.
 
@@ -2073,11 +2074,13 @@ def list_claimable_operations(
         )
     now = time.time()
     with session_scope() as session:
-        from backend.db.execution_admission import owner_running_predicate, workflow_past_deadline
-        edit_turn = ()
+        from backend.db.execution_admission import needs_class_zip_slot, owner_running_predicate, workflow_past_deadline
+        filters = []
         if QUESTION_STEM_SAVE_OPERATION in types:
-            edit_turn = (or_(WorkflowOperationRecord.operation_type != QUESTION_STEM_SAVE_OPERATION,
-                             _review_save_has_turn(now)),)
+            filters.append(or_(WorkflowOperationRecord.operation_type != QUESTION_STEM_SAVE_OPERATION,
+                               _review_save_has_turn(now)))
+        if exclude_large_class_zip:
+            filters.append(~needs_class_zip_slot(WorkflowOperationRecord))
         rows = session.scalars(
             select(WorkflowOperationRecord)
             .where(
@@ -2097,7 +2100,7 @@ def list_claimable_operations(
                         AssignmentRecord.deletion_requested_at.is_(None),
                     ).exists(),
                 ),
-                *edit_turn,
+                *filters,
                 or_(WorkflowOperationRecord.operation_type.not_in(BULK_WORKLOAD_TYPES),
                     ~owner_running_predicate(WorkflowOperationRecord.owner_id)),
                 WorkflowOperationRecord.status.in_(("pending", "running")),

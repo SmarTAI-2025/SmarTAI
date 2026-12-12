@@ -85,6 +85,9 @@ def _limits() -> dict[str, int]:
         "individual_submission_max_bytes": INDIVIDUAL_SUBMISSION_MAX_BYTES,
         "image_max_bytes": min(10 * MIB, settings.ocr_max_image_bytes),
         "submission_upload_max_bytes": min(100 * MIB, files.SUBMISSION_UPLOAD_MAX_BYTES),
+        "class_zip_upload_max_bytes": files.CLASS_ZIP_UPLOAD_MAX_BYTES,
+        "class_zip_max_expanded_bytes": files.CLASS_ZIP_MAX_EXPANDED_BYTES,
+        "class_zip_pdf_max_bytes": files.CLASS_ZIP_PDF_MAX_BYTES,
         "archive_max_files": min(500, files.SUBMISSION_ARCHIVE_MAX_FILES),
         "archive_max_expanded_bytes": min(100 * MIB, files.SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES),
         "archive_max_member_bytes": min(5 * MIB, files.SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES),
@@ -285,7 +288,14 @@ def validate_upload(role: str, file_name: str, data: bytes, *, from_library: boo
     return ValidatedUpload(file_name, media_type, extension, hashlib.sha256(data).hexdigest())
 
 
-def validate_submission_upload(file_name: str, data: bytes) -> None:
+def submission_upload_limit(file_name: str, class_zip: bool, ordinary_max: int | None = None) -> int:
+    from backend.tools.file_processing import CLASS_ZIP_UPLOAD_MAX_BYTES
+    if class_zip and file_name.lower().endswith(".zip"):
+        return CLASS_ZIP_UPLOAD_MAX_BYTES
+    return upload_limit("submission_upload_max_bytes", ordinary_max)
+
+
+def validate_submission_upload(file_name: str, data: bytes, *, class_zip: bool = False) -> int | None:
     """Validate supported legacy archives separately from ordinary sources."""
     from backend.tools.file_processing import ARCHIVE_EXTENSIONS, inspect_upload_content
     if not file_name.lower().endswith(ARCHIVE_EXTENSIONS):
@@ -296,14 +306,23 @@ def validate_submission_upload(file_name: str, data: bytes) -> None:
         raise UploadContractError("source_filename_too_long")
     if not data:
         raise UploadContractError("submission_source_empty")
-    if len(data) > limits["submission_upload_max_bytes"]:
-        raise UploadContractError("submission_source_too_large", max_bytes=limits["submission_upload_max_bytes"])
+    maximum = submission_upload_limit(file_name, class_zip)
+    if len(data) > maximum:
+        raise UploadContractError("submission_source_too_large", max_bytes=maximum)
     inspection = inspect_upload_content(data, file_name)
     if inspection.mismatch or inspection.content_type not in {
         "application/zip", "application/vnd.rar", "application/x-7z-compressed",
         "application/x-tar", "application/gzip", "application/x-bzip2",
     } or (file_name.lower().endswith(".zip") and not zipfile.is_zipfile(io.BytesIO(data))):
         raise UploadContractError("submission_archive_invalid")
+    if class_zip and file_name.lower().endswith(".zip"):
+        from backend.tools.file_processing import validate_class_zip_directory, _ArchiveLimitExceeded
+        try:
+            return validate_class_zip_directory(data)
+        except _ArchiveLimitExceeded:
+            raise UploadContractError("submission_archive_limit_exceeded") from None
+        except (ValueError, OSError, EOFError, struct.error, zipfile.BadZipFile):
+            raise UploadContractError("submission_archive_invalid") from None
     # Only fixed framing/CRC here. Opening 7z or compressed TAR containers can
     # decompress their metadata before member limits are applied. Full parsing
     # remains in the existing bounded member pipeline, never this preflight.

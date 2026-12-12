@@ -28,7 +28,7 @@ const storageKeys: BusinessConfigKey[] = ["unfinished_source_quota_bytes", "know
 const groups: Array<{ title: string; hint: string; keys: BusinessConfigKey[] }> = [
   { title: "注册规则", hint: "仅影响后续注册；待验证申请在完成验证时按当时规则检查。已有账号保持可用。", keys: ["allowed_email_domains"] },
   { title: "邮件发送限制", hint: "注册、重发与找回密码使用相同设置。保存后按新限制检查后续请求，沿用已有计数。有效期仅适用于新签发的链接。", keys: ["email_verification_expiry_seconds", "email_verification_resend_seconds", "email_verification_hourly_email_limit", "email_verification_hourly_ip_limit"] },
-  { title: "用户存储配额", hint: "每人分别计算两类占用。512 MiB = 536870912 字节。0 表示禁止新增占用；降低配额不删除已有数据，超过额度时仍可释放空间。", keys: storageKeys },
+  { title: "用户存储配额", hint: "两项配额分别按账户累计。单次上传的大小限制见教师上传页面。512 MiB = 536870912 字节。0 表示禁止新增占用；降低配额不删除已有数据，超过额度时仍可释放空间。", keys: storageKeys },
 ];
 function inputValue(key: string, value: string | number) { return String(key === "shared_pool_weekly_limit_cents" ? Number(value) / 100 : value); }
 type Draft = Partial<Record<BusinessConfigKey, { inherit: boolean; text: string }>>;
