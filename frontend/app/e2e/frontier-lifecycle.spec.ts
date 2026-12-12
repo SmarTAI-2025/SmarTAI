@@ -210,15 +210,18 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390, 320]) {
     const errors = await guest(page), zh = locale === "zh-CN";
     await page.addInitScript(value => localStorage.setItem("smartai_locale", value), locale);
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-    const students: Task["student_data"] = Object.fromEntries(["Alex Chen", "Maya Lin"].map((name, index) => {
-      const id = `S${index + 1}`;
+    const names = ["Alex Chen", "Maya Lin", "Jordan Rivera", "Taylor Singh"];
+    const students: Task["student_data"] = Object.fromEntries(names.map((name, index) => {
+      const id = `DEMO-00${index + 1}`;
       return [id, { stu_id: id, stu_name: name, identity_status: "matched", source_filename: `${id}.pdf`,
         stu_ans: Object.values(task.problem_data).map(problem => ({ q_id: problem.q_id, number: problem.number, type: problem.type,
           content: `Saved answer ${id} ${problem.q_id}`, flag: [], review_status: "confirmed" })) }];
     }));
     let status: Task["status"] = "problems_ready";
     const writes: string[] = [];
-    const current = () => ({ ...task, status, student_data: status === "problems_ready" ? {} : students, student_count: status === "problems_ready" ? 0 : 2 });
+    // Simulate recognition and grading payloads arriving in different orders.
+    const recognized = Object.fromEntries(Object.entries(students).reverse());
+    const current = () => ({ ...task, status, student_data: status === "problems_ready" ? {} : recognized, student_count: status === "problems_ready" ? 0 : names.length });
     await page.route(`${backend}/**`, async route => {
       const request = route.request(), path = new URL(request.url()).pathname, json = (value: unknown) => route.fulfill({ json: value });
       if (path === "/auth/me") return json({ id: "guest-owner", username: "Guest", role: "teacher", is_active: true });
@@ -244,17 +247,42 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390, 320]) {
     await page.goto(`/frontier/live?taskId=${task.task_id}`);
     const tabs = page.locator(".demo-content-tabs"), list = tabs.getByRole("tablist", { name: zh ? "演示内容" : "Demo content" });
     const tab = (name: string, en: string) => list.getByRole("tab", { name: zh ? name : en, exact: true });
+    const expectCardGrid = async (name: string) => {
+      const cards = tabs.getByRole("tabpanel", { name, exact: true }).getByRole("article");
+      await expect(cards).toHaveCount(names.length);
+      for (const [index, student] of names.entries()) {
+        await expect(cards.nth(index).getByText(student, { exact: true })).toBeVisible();
+      }
+      const positions = await cards.evaluateAll(elements => elements.map(element => {
+        const { x, y } = element.getBoundingClientRect();
+        return { x, y };
+      }));
+      const [first, second, third, fourth] = positions;
+      if (width === 1440) {
+        expect(second.x).toBeGreaterThan(first.x);
+        expect([third.x, fourth.x]).toEqual([first.x, second.x]);
+        expect(first.y).toBe(second.y);
+        expect(third.y).toBe(fourth.y);
+        expect(third.y).toBeGreaterThan(first.y);
+      } else {
+        expect(positions.map(({ x }) => x)).toEqual([first.x, first.x, first.x, first.x]);
+        expect(second.y).toBeGreaterThan(first.y);
+        expect(third.y).toBeGreaterThan(second.y);
+        expect(fourth.y).toBeGreaterThan(third.y);
+      }
+    };
     await expect(list.getByRole("tab")).toHaveCount(1);
     await page.getByRole("button", { name: zh ? "继续识别作答" : "Continue to submissions", exact: true }).click();
     await expect(list.getByRole("tab")).toHaveCount(2);
     await expect(tab("学生作答", "Student answers")).toHaveAttribute("aria-selected", "true");
-    await expect(tabs.getByText("Saved answer S1 q1", { exact: true })).toBeVisible();
+    await expect(tabs.getByText("Saved answer DEMO-001 q1", { exact: true })).toBeVisible();
+    await expectCardGrid(zh ? "学生作答" : "Student answers");
     await tab("题目资料", "Materials").click();
     await page.getByRole("button", { name: zh ? "开始批改" : "Start grading", exact: true }).first().click();
     await expect(page.getByRole("button", { name: zh ? "正在运行…" : "Running…", exact: true })).toBeDisabled();
     await expect(tab("题目资料", "Materials")).toHaveAttribute("aria-selected", "true");
     await tab("学生作答", "Student answers").click();
-    await expect(tabs.getByText("Saved answer S1 q1", { exact: true })).toBeVisible();
+    await expect(tabs.getByText("Saved answer DEMO-001 q1", { exact: true })).toBeVisible();
     await expect(list.getByRole("tab")).toHaveCount(2);
     await page.reload();
     await expect(list.getByRole("tab")).toHaveCount(2);
@@ -265,14 +293,15 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390, 320]) {
     await expect(list.getByRole("tab")).toHaveCount(4);
     await expect(tab("批改详情", "Grading details")).toHaveAttribute("aria-selected", "true");
     const detail = tabs.getByRole("tabpanel", { name: zh ? "批改详情" : "Grading details" });
-    await expect(detail.getByText("Feedback S1 q1", { exact: true })).toBeVisible();
-    await expect(detail.getByText("Saved answer S1 q1", { exact: true })).toHaveCount(0);
+    await expectCardGrid(zh ? "批改详情" : "Grading details");
+    await expect(detail.getByText("Feedback DEMO-001 q1", { exact: true })).toBeVisible();
+    await expect(detail.getByText("Saved answer DEMO-001 q1", { exact: true })).toHaveCount(0);
     await expect(detail.getByText("Question 1", { exact: true })).toHaveCount(0);
-    await expect(detail.getByText("Scoring basis S1 q1", { exact: true })).not.toBeVisible();
+    await expect(detail.getByText("Scoring basis DEMO-001 q1", { exact: true })).not.toBeVisible();
     await detail.locator("summary").first().click();
-    await expect(detail.getByText("Scoring basis S1 q1", { exact: true })).toBeVisible();
+    await expect(detail.getByText("Scoring basis DEMO-001 q1", { exact: true })).toBeVisible();
     await detail.locator("summary").first().click();
-    await expect(detail.getByText("Scoring basis S1 q1", { exact: true })).not.toBeVisible();
+    await expect(detail.getByText("Scoring basis DEMO-001 q1", { exact: true })).not.toBeVisible();
     expect(await list.evaluate(element => getComputedStyle(element).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
     const splitWords = await list.evaluate(element => [...element.querySelectorAll("button")].flatMap(button => {
       const node = button.firstChild;
