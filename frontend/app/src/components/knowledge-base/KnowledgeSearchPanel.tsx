@@ -89,6 +89,9 @@ export function KnowledgeSearchPanel({ documentIds, revision }: { documentIds: s
     {rewriteFailed ? <p role="alert" className="mt-2 text-xs text-muted-foreground">{zh ? "模型辅助暂不可用，以下为本地检索结果。" : "Model assistance unavailable; showing local search results."}</p> : null}
     {coverage === "none" ? <p role="status" className="mt-2 text-xs text-muted-foreground">{zh ? "所选资料还没有可检索的内容，请查看识别状态。" : "Nothing indexed yet. Check recognition status for these materials."}</p>
       : matches?.length === 0 ? <p role="status" className="mt-2 text-xs text-muted-foreground">{zh ? "已入库内容中未找到相关片段。" : "No matching passages in indexed content."}</p> : null}
+    {matches?.length ? <p className="mt-2 text-xs text-muted-foreground">
+      {zh ? "以下为候选片段，适用条件可能不同。点击文件名核对原件。" : "These passages may have different conditions. Select a file to check the original."}
+    </p> : null}
     <ol className="mt-3 divide-y">
       {matches?.map((match) => <li key={match.citation.citation_id} className="min-w-0 py-3">
         <MarkdownMath className="break-words text-sm leading-6">{match.content}</MarkdownMath>

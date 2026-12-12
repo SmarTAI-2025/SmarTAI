@@ -91,8 +91,10 @@ it("hides a late answer after editing the question and forgets hits on a new ver
   expect(api.postJSON).toHaveBeenCalledTimes(1);
   await userEvent.type(box, "{Enter}");
   expect(await screen.findByText("stale")).toBeInTheDocument();
+  expect(screen.getByText(/passages may have different conditions/)).toBeVisible();
   view.rerender(<KnowledgeSearchPanel documentIds={["book"]} revision="2" />);
   expect(screen.queryByText("stale")).not.toBeInTheDocument();
+  expect(screen.queryByText(/passages may have different conditions/)).not.toBeInTheDocument();
 });
 
 it("distinguishes incomplete indexing from an empty search", async () => {
