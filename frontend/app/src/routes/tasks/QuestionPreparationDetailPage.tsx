@@ -123,7 +123,8 @@ function QuestionPreparationDetailPageForm() {
   const nextQuestion = activeQuestionIndex >= 0 && activeQuestionIndex < filtered.length - 1
     ? filtered[activeQuestionIndex + 1]
     : null;
-  const readOnly = Boolean(taskQuery.data && (taskQuery.data.status !== "problems_ready" || taskQuery.data.linked_questions_locked));
+  const linkedLocked = Boolean(taskQuery.data?.linked_questions_locked);
+  const readOnly = linkedLocked || Boolean(taskQuery.data && taskQuery.data.status !== "problems_ready");
   const hasDirty = dirtyKeys.size > 0;
 
 
@@ -395,7 +396,11 @@ function QuestionPreparationDetailPageForm() {
         label={tx(locale, "Ask SmarTAI：题目资料", "Ask SmarTAI: question materials")}
         placeholder={tx(locale, "按满分升序，或找出缺少标答的题目", "Sort by maximum score, or find missing reference answers")} />
 
-      {readOnly ? <p className="mt-4 rounded-[8px] border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200">{tx(locale, "当前任务已进入后续阶段，可浏览和确认复核，不能修改资料正文。", "This task has moved to a later stage. You can review and confirm materials; content editing is unavailable.")}</p> : null}
+      {readOnly ? <p className="mt-4 rounded-[8px] border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200">
+        {linkedLocked
+          ? tx(locale, "关联任务已开始识别作答，题目和评分标准已锁定。", "Answer recognition has started in a linked task. Questions and scoring rules are locked.")
+          : tx(locale, "当前任务已进入后续阶段，可浏览和确认复核，不能修改资料正文。", "This task has moved to a later stage. You can review and confirm materials; content editing is unavailable.")}
+      </p> : null}
       {failure ? <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50/40 p-4 text-sm">
         <p>{tx(locale, `已确认 ${failure.completed} 道题；请核对第 ${failure.problem.number || "—"} 题。`, `${failure.completed} questions confirmed. Review question ${failure.problem.number || "—"}.`)}</p>
         <p className="mt-1">{questionSaveError(failure.error, locale)}</p>
@@ -454,13 +459,13 @@ function QuestionPreparationDetailPageForm() {
                 onSaveText={saveText}
                 onSaveTests={saveTests}
                 onNavigate={scrollToQuestion}
-                onConfirm={(item) => void confirmReview([item])}
+                onConfirm={linkedLocked ? undefined : (item) => void confirmReview([item])}
               />
             ))}
 
             <ReviewStageActions
               note={tx(locale, `共 ${problems.length} 道题`, `${problems.length} questions`)}
-              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={confirmingAll && confirming} disabled={savingQuestion} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem)), true)} />}
+              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={confirmingAll && confirming} disabled={savingQuestion || linkedLocked} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem)), true)} />}
               back={{ href: overviewHref, label: tx(locale, "返回题目资料总览", "Back to Question Material Overview") }}
               next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
                 if (hasDirty) { setShowUnsavedReview(true); return; }
@@ -510,7 +515,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
   onSaveText: (problem: ProblemInfo, field: TextFieldKey, value: string) => Promise<void>;
   onSaveTests: (problem: ProblemInfo, cases: TestCase[], origins?: (number | null)[]) => Promise<void>;
   onNavigate: (qId: string) => void;
-  onConfirm: (problem: ProblemInfo) => void;
+  onConfirm?: (problem: ProblemInfo) => void;
 }) {
   const programming = isProgrammingProblem(problem);
   const typeSave = fieldSave("type");
@@ -535,7 +540,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving} onClick={() => onConfirm(problem)} />
+          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />
           <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} />
         </div>
       </header>
@@ -616,7 +621,8 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
     .map(issue => issue.details?.message)
     .filter((message): message is string => typeof message === "string" && Boolean(message.trim()));
   const manualEditing = useManualEditor(problem, ["criterion"]);
-  const [editing, setEditing] = useState(manualEditing && !readOnly);
+  const [editRequested, setEditing] = useState(manualEditing && !readOnly);
+  const editing = editRequested && !readOnly;
   const [scoreDraft, setScoreDraft] = useState(originalScore);
   const [criterionDraft, setCriterionDraft] = useState(editableCriterion);
   const [testPointsDraft, setTestPointsDraft] = useState(originalTestPoints);
@@ -872,7 +878,8 @@ function EditableTextField({ fieldKey, label, value, problem, field, readOnly, s
   onDirtyChange: (key: string, dirty: boolean) => void;
   onSave: (problem: ProblemInfo, field: TextFieldKey, value: string) => Promise<void>;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [editRequested, setEditing] = useState(false);
+  const editing = editRequested && !readOnly;
   const manualEditing = useManualEditor(problem, [field]);
   useEffect(() => { if (manualEditing && !readOnly) setEditing(true); }, [manualEditing, readOnly]);
   const [draft, setDraft] = useState(value);
@@ -1033,7 +1040,8 @@ function TestCasesPanel({ fieldKey, problem, readOnly, saving, locale, onDirtyCh
 }) {
   const original = problem.test_cases ?? EMPTY_TEST_CASES;
   const manualEditing = useManualEditor(problem, ["test_cases"]);
-  const [editing, setEditing] = useState(manualEditing && !readOnly);
+  const [editRequested, setEditing] = useState(manualEditing && !readOnly);
+  const editing = editRequested && !readOnly;
   const [cases, setCases] = useState<TestCase[]>(original);
   const initialOrigins = useMemo(() => original.map((_, index) => index), [original]);
   const [origins, setOrigins] = useState<(number | null)[] | undefined>(initialOrigins);
