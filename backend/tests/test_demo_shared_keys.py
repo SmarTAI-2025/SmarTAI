@@ -102,6 +102,7 @@ def test_demo_private_crud_isolated_and_legacy_key_never_reappears(keys, enabled
                          json={"expected_version": view()["version"], "command": command}).status_code
 
     assert invalid(action="add", label="Cross", connection_id=platform_id, secret="demo-key-a", limit_cents=None) == 404
+    assert invalid(action="reset_billing", id=keys.get(PATH, headers=headers()).json()["keys"][0]["id"]) == 404
     assert invalid(action="remove_connection", connection_id=platform_id) == 404
     assert change(keys, {"action": "remove_connection", "connection_id": connection}, 2).status_code == 404
 
@@ -342,3 +343,31 @@ async def test_relay_setup_failure_switches_to_the_next_demo_key(enabled, editor
             assert (await provider.ainvoke(MESSAGES)).content == "ok"
             assert scope.attempt_count == 1
     assert sent == ["demo-key-a"]
+
+
+def test_demo_reset_only_restarts_the_selected_key(editor, two_routes, enabled):
+    from backend.services.shared_keys import DEMO_POOL_ID, select_route
+    from backend.services.shared_weekly_budget import finish, reserve
+    from backend.tests.test_shared_weekly_budget import usage
+
+    view, write = editor
+    first, second = two_routes
+    owner = issue(enabled)["user"]["id"]
+    config = build_frontier_demo_registry(owner).pick_default().config
+
+    def start(rejected_ids=()):
+        route = select_route(config=config, scope=DEMO_POOL_ID, rejected_ids=rejected_ids)
+        return reserve(owner, MODEL, 1000, key_route=route)[0]
+
+    finish(owner, start(), usage=usage())
+    previous = start()
+    finish(owner, start([first]), usage=usage())
+    start([first])
+    before, other = view()["keys"]
+    assert before["spent_usd"] > 0 and before["held_usd"] > 0 and other["id"] == second
+    updated = write("reset_billing", id=first)["keys"]
+    assert updated == [dict(before, spent_usd=0, held_usd=0), other]
+    finish(owner, previous, usage=usage())
+    assert view()["keys"] == updated
+    finish(owner, start(), usage=usage())
+    assert view()["keys"] == [dict(before, held_usd=0), other]

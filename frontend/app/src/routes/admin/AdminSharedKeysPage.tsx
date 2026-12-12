@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { loadSharedKeys, changeSharedKeys, type KeyCommand, type KeyPool, type SharedKey, type Connection, type PlatformModel, type PublishedModel } from "@/api/adminSharedKeys";
 import { ConnectionForm, ModelForm } from "./SharedModelForms";
@@ -13,7 +13,7 @@ import { useDraftProtection } from "@/hooks/useDraftProtection";
 const dollars = new Intl.NumberFormat("en-US", {
   style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 9,
 });
-type Editor = { version: number; row?: SharedKey; connection?: Connection; kind?: "connection" | "model" | "removeConnection" | "modelOrder" | "copy"; model?: PlatformModel; publicModel?: PublishedModel };
+type Editor = { version: number; row?: SharedKey; connection?: Connection; kind?: "connection" | "model" | "removeConnection" | "modelOrder" | "copy" | "reset"; model?: PlatformModel; publicModel?: PublishedModel };
 
 function KeyEditor({ editor, busy, save, cancel, demo, connections }: {
   editor: Editor; busy: boolean; save: (command: KeyCommand, version: number) => Promise<void>; cancel: () => void; demo: boolean;
@@ -49,14 +49,16 @@ function KeyEditor({ editor, busy, save, cancel, demo, connections }: {
         value={secret} onChange={e => setSecret(e.target.value)} required={!row || moving} maxLength={4096} pattern="[!-~]+" /></label>
       <label className="grid gap-1 text-sm">累计费用上限（USD）<Input type="number" min="0" max="1000000" step="0.01" placeholder="留空不限额"
         value={limit} onChange={e => setLimit(e.target.value)} /></label>
-      <p className="text-sm text-muted-foreground">达到上限后切换到其他可用 Key。替换密钥会沿用该条目的累计费用。</p>
+      <p className="text-sm text-muted-foreground">达到上限后切换到其他可用 Key。修改上限或替换密钥会保留已结算和已预留金额。</p>
       <div className="flex gap-2"><Button type="submit" disabled={busy || !label.trim()}>{busy ? "正在保存…" : "保存"}</Button>
         <Button variant="secondary" onClick={cancel} disabled={busy}>取消</Button></div>
     </form></Card>;
 }
 
 export function AdminSharedKeysPage({ demo = false }: { demo?: boolean }) {
-  const query = useQuery({ queryKey: ["admin-shared-keys", demo], queryFn: ({ signal }) => loadSharedKeys(signal, demo),
+  const queryClient = useQueryClient();
+  const queryKey = ["admin-shared-keys", demo];
+  const query = useQuery({ queryKey, queryFn: ({ signal }) => loadSharedKeys(signal, demo),
     refetchOnWindowFocus: false, retry: false });
   const [editor, setEditor] = useState<Editor | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Editor | null>(null);
@@ -74,6 +76,12 @@ export function AdminSharedKeysPage({ demo = false }: { demo?: boolean }) {
     try {
       const result = await changeSharedKeys(command, version, demo);
       setEditor(null); setPendingDelete(null);
+      if (command.action === "reset_billing") {
+        // Discard the old balances even if reloading the server totals fails.
+        await queryClient.resetQueries({ queryKey, exact: true });
+        setMessage("该 Key 的计费已清零，后续调用重新累计。");
+        return;
+      }
       if (command.action !== "refresh_models") setMessage("配置已保存。");
       else if (result.catalog_status === "ready") setMessage("连接测试通过，已刷新模型目录。");
       else if (result.catalog_status === "partial") setMessage("连接可用，已刷新可读取的模型目录。");
@@ -197,8 +205,17 @@ export function AdminSharedKeysPage({ demo = false }: { demo?: boolean }) {
           <Button variant="secondary" disabled={locked || index === pool.keys.length - 1} onClick={() => move(pool, index, 1)}><ArrowDown size={14} />下移</Button>
           <Button variant="secondary" disabled={locked} onClick={() => { setError(""); setMessage(""); setEditor({ row, connection: demo ? connection : undefined, version: pool.version }); }}>编辑</Button>
           <Button variant="secondary" disabled={locked} onClick={() => void write({ action: "set_enabled", id: row.id, enabled: !row.enabled }, pool.version)}>{row.enabled ? "禁用" : "解禁"}</Button>
+          <Button variant="ghost" disabled={locked} onClick={() => { setError(""); setMessage(""); setEditor({ kind: "reset", row, version: pool.version }); }}>计费清零</Button>
           <Button variant="ghost" disabled={locked} onClick={() => setPendingDelete({ row, version: pool.version })}>删除</Button>
-        </div></Card>; })}
+        </div>
+        {editor?.kind === "reset" && editor.row?.id === row.id && <div role="alertdialog" aria-label="确认计费清零" className="mt-3 grid gap-2 rounded-md border p-3 text-sm">
+          <p>将「{row.label}」的已结算和已预留金额全部清零？累计上限不变。清零前的请求即使稍后结算，也不会计入新金额。</p>
+          <p>此操作无法撤销，不影响其他 Key、用户账单或供应商账单。</p>
+          <div className="flex gap-2">
+            <Button variant="danger" disabled={busy} onClick={() => void write({ action: "reset_billing", id: row.id }, editor.version)}>{busy ? "正在清零…" : "确认清零"}</Button>
+            <Button autoFocus variant="secondary" disabled={busy} onClick={() => setEditor(null)}>取消</Button>
+          </div>
+        </div>}</Card>; })}
       <p className="text-xs text-muted-foreground">后台保存的 Key 加密存放在数据库。金额仅包含经本平台发出的共享调用。</p>
     </>}
   </div>;

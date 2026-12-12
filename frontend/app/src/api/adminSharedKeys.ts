@@ -75,6 +75,7 @@ export type KeyCommand =
   | { action: "add"; connection_id: string; label: string; secret: string; limit_cents: number | null }
   | { action: "edit"; id: string; label: string; secret?: string; connection_id?: string; limit_cents: number | null }
   | { action: "set_enabled"; id: string; enabled: boolean }
+  | { action: "reset_billing"; id: string }
   | { action: "remove"; id: string }
   | { action: "mode"; mode: KeyMode }
   | { action: "reorder_model"; public_name: string; key_ids: string[] | null }

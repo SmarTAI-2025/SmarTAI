@@ -75,3 +75,41 @@ it("saves Demo connections and keys and copies a selected formal source", async 
   await user.click(screen.getByRole("button", { name: "确认复制" }));
   expect(changeSharedKeys).toHaveBeenNthCalledWith(4, { action: "copy_model", offer_id: "sm_a", source_version: 6 }, 3, true);
 });
+
+it.each([false, true])("keeps charges when editing a cap and confirms a separate reset (demo=%s)", async demo => {
+  const user = userEvent.setup();
+  vi.mocked(changeSharedKeys).mockReset();
+  vi.mocked(loadSharedKeys).mockReset();
+  const key = { id: "a", connection_id: "official", label: "Primary", enabled: true, source: "admin" as const,
+    upstream_exhausted: false, limit_cents: 500, spent_usd: 3, held_usd: 2 };
+  const pool: KeyPool = { version: 1, mode: "sequential", pool_enabled: true, quota_mode: "weekly_usd", keys: [key] };
+  const raised = { ...key, limit_cents: 700 };
+  vi.mocked(loadSharedKeys).mockResolvedValueOnce(pool)
+    .mockResolvedValueOnce({ ...pool, version: 2, keys: [raised] })
+    .mockResolvedValue({ ...pool, version: 3, keys: [{ ...raised, spent_usd: 0, held_usd: 0 }] });
+  vi.mocked(changeSharedKeys).mockResolvedValueOnce({ version: 2 }).mockResolvedValueOnce({ version: 3 });
+  const router = createMemoryRouter([{
+    path: "/", element: <DraftLeaveProvider><AdminSharedKeysPage demo={demo} /></DraftLeaveProvider>,
+  }]);
+  render(<QueryClientProvider client={new QueryClient()}><RouterProvider router={router} /></QueryClientProvider>);
+  await user.click(await screen.findByRole("button", { name: "编辑" }));
+  const cap = screen.getByLabelText(/累计费用上限/);
+  await user.clear(cap);
+  await user.type(cap, "7");
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  expect(changeSharedKeys).toHaveBeenLastCalledWith({ action: "edit", id: "a", label: "Primary", limit_cents: 700 }, 1, demo);
+  expect(await screen.findByText("$7.00")).toBeInTheDocument();
+  expect(screen.getByText("$3.00")).toBeInTheDocument();
+  expect(screen.getByText("$2.00")).toBeInTheDocument();
+  const reset = screen.getByRole("button", { name: "计费清零" });
+  await user.click(reset);
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Primary");
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  expect(changeSharedKeys).toHaveBeenCalledTimes(1);
+  await user.click(reset);
+  await user.click(screen.getByRole("button", { name: "确认清零" }));
+  expect(changeSharedKeys).toHaveBeenLastCalledWith({ action: "reset_billing", id: "a" }, 2, demo);
+  expect(await screen.findAllByText("$0.00")).toHaveLength(2);
+  expect(screen.getByText("$7.00")).toBeInTheDocument();
+  expect(screen.queryByText("剩余额度已预留", { exact: false })).toBeNull();
+});

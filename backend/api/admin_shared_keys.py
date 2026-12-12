@@ -24,7 +24,7 @@ from backend.models import ProviderType, ReasoningEffort, User, WireProtocol
 from backend.security import encrypt_secret
 from backend.services.model_quota import ModelQuotaError
 from backend.services.admin_transactions import administrator_transaction
-from backend.services.shared_keys import DEMO_POOL_ID, POOL_ID, credential, inventory
+from backend.services.shared_keys import DEMO_POOL_ID, POOL_ID, credential, inventory, reset_key_billing
 
 router = APIRouter(prefix="/admin/platform-pool", tags=["admin"])
 PoolScope = Literal["platform", "demo"]
@@ -65,6 +65,11 @@ class SetEnabled(Command):
     action: Literal["set_enabled"]
     id: str
     enabled: bool = Field(strict=True)
+
+
+class ResetBilling(Command):
+    action: Literal["reset_billing"]
+    id: str
 
 
 class Remove(Command):
@@ -141,7 +146,7 @@ class CopyModel(Command):
 
 class Change(Command):
     expected_version: int = Field(ge=0, strict=True)
-    command: Annotated[Add | Edit | SetEnabled | Remove | Reorder | Mode | CreateConnection | RemoveConnection |
+    command: Annotated[Add | Edit | SetEnabled | ResetBilling | Remove | Reorder | Mode | CreateConnection | RemoveConnection |
                        Refresh | Publish | Unpublish | SetOffer | ReorderModel | CopyModel, Field(discriminator="action")]
 
 
@@ -438,7 +443,9 @@ def _apply(session, pool, rows, command, prepared):
         row = by_id.get(command.id)
         if row is None:
             raise HTTPException(404, "密钥已删除。")
-        if isinstance(command, Remove):
+        if isinstance(command, ResetBilling):
+            reset_key_billing(session, row)
+        elif isinstance(command, Remove):
             session.execute(delete(SharedKeyModelOffer).where(SharedKeyModelOffer.key_id == row.id))
             if row.held_nano_usd or row.spent_nano_usd:
                 # Detach the secret immediately. Keep an unreachable balance row
@@ -536,6 +543,9 @@ def change_keys(req: Change, scope: PoolScope = POOL_ID, current: User = Depends
             row = next((item for item in ordered if item.id == identity), None)
             if not row:
                 return {"version": pool.version}
+            if isinstance(command, ResetBilling):
+                return {"key_id": row.id, "spent_nano_usd": row.spent_nano_usd,
+                        "held_nano_usd": row.held_nano_usd, "limit_cents": row.limit_cents}
             return {"label": row.label, "enabled": row.enabled, "upstream_exhausted": row.upstream_exhausted,
                     "limit_cents": row.limit_cents}
 

@@ -291,6 +291,9 @@ def check_owner_dispatch(owner, charge_id, *, now=None):
             if not start.timestamp() <= charge.created_at < end.timestamp():
                 # This dispatch has not started. Retry with a hold in the current period.
                 raise RouteChanged()
+        if not charge.shared_key_id:
+            # A reset invalidates queued holds. Reselect and reserve before sending.
+            raise RouteChanged()
         key = session.get(SharedKey, charge.shared_key_id)
         if key is None:
             raise RouteChanged()

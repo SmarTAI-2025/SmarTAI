@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text, update
 
 from backend.config import settings
 from backend.db.model_quota_models import SharedModelChargeRecord as Charge
@@ -156,13 +156,29 @@ def reserve_key(session, route, price, minimum, owner_remaining):
     return maximum, hold
 
 
+def reset_key_billing(session, row):
+    """Start a new balance under the same pool lock as reservations and settlement."""
+    # Keep the user's original reservation and tariff. Only detach outstanding
+    # attempts from the Key, including zero-cost holds and late receipts.
+    session.execute(update(Charge).where(
+        Charge.shared_key_id == row.id, Charge.state.in_(("reserved", "unknown")),
+    ).values(shared_key_id=None))
+    session.execute(delete(ClosedAccountKeyHold).where(ClosedAccountKeyHold.key_id == row.id))
+    row.spent_nano_usd = row.held_nano_usd = 0
+
+
 def settle_key(session, charge):
     # Held balances survive account deletion. Deleted credentials cannot route again.
     if not charge.shared_key_id or charge.state not in {"released", "settled"}:
         return
     scope = DEMO_POOL_ID if charge.price_version == DEMO_PRICE_VERSION else POOL_ID
-    session.get(SharedKeyPool, scope, with_for_update=True)
-    apply_key_cost(session, charge.shared_key_id, charge.reserved_nano_usd, charge.cost_nano_usd or 0)
+    # A reset may have detached this attempt since finish() read it. Lock
+    # the pool before flushing the charge update to keep the same lock order.
+    with session.no_autoflush:
+        session.get(SharedKeyPool, scope, with_for_update=True)
+        key_id = session.scalar(select(Charge.shared_key_id).where(Charge.id == charge.id))
+    if key_id:
+        apply_key_cost(session, key_id, charge.reserved_nano_usd, charge.cost_nano_usd or 0)
 
 
 def apply_key_cost(session, key_id, reserved, cost):
