@@ -133,7 +133,7 @@ def save_file(*, storage: StorageBackend, owner_id: str, kind: str,
               fence_lease_token: str | None = None,
               replacement_file_ids: tuple[str, ...] = (),
               replacement_group_id: str | None = None,
-              class_zip_entry: tuple[int, str | None, str | None] | None = None) -> StoredFile:
+              class_zip_entry: tuple[int, str, str | None, str | None] | None = None) -> StoredFile:
     if (fence_operation_id is None) != (fence_operation_attempt is None):
         raise ValueError("Operation artifact fence requires id and attempt.")
     if fence_lease_token is not None and fence_operation_id is None:
@@ -601,7 +601,7 @@ def _save_task_artifact_with_intent(
     fence_operation_attempt: int | None,
     fence_lease_token: str | None,
     submission_revision_id: str | None = None,
-    class_zip_entry: tuple[int, str | None, str | None] | None = None,
+    class_zip_entry: tuple[int, str, str | None, str | None] | None = None,
 ) -> StoredFile:
     """Persist a derived task object behind a restart-safe exact-key intent."""
 
@@ -712,6 +712,7 @@ def create_archive_member_reference(
     assignment_id: str,
     member_name: str,
     source_order_index: int | None = None,
+    class_zip_error: str | None = None,
     fence_operation_id: str | None = None,
     fence_operation_attempt: int | None = None,
     fence_lease_token: str | None = None,
@@ -749,6 +750,8 @@ def create_archive_member_reference(
         storage=storage,
         owner_id=owner_id,
         kind="submission_archive_member_reference",
+        class_zip_entry=((source_order_index, member_name, class_zip_error, "archive")
+                         if class_zip_error and source_order_index is not None else None),
         original_name=f"{container_name} :: {member_name}",
         content=content,
         content_type="application/vnd.smartai.archive-member-reference+json",

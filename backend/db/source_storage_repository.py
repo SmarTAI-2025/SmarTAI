@@ -1375,7 +1375,7 @@ def publish_task_artifact_reservation(
     fence_operation_id: str | None = None,
     fence_operation_attempt: int | None = None,
     fence_lease_token: str | None = None,
-    class_zip_entry: tuple[int, str | None, str | None, str | None] | None = None,
+    class_zip_entry: tuple[int, str, str | None, str | None, str | None] | None = None,
 ) -> StoredFileRecord:
     """Atomically publish a derived task artifact or retain its cleanup intent."""
 
@@ -1505,10 +1505,10 @@ def publish_task_artifact_reservation(
                 producer.payload = {**producer.payload, "class_zip": {
                     **manifest, "pointers": [*manifest.get("pointers", []), published.id]}}
             if class_zip_entry is not None:
-                from backend.db.class_zip_repository import record_verified_member
+                from backend.db.class_zip_repository import record_zip_entry
                 if not fence_operation_id:
                     raise LeaseLost("Class ZIP writes require a producer.")
-                record_verified_member(producer, published, *class_zip_entry)
+                record_zip_entry(producer, published, *class_zip_entry)
             session.add(published)
             session.flush()
             session.delete(reservation)

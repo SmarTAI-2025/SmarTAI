@@ -68,20 +68,36 @@ def save_scopes(scopes, **fence):
             field="payload", max_bytes=workflows.MAX_OPERATION_PAYLOAD_BYTES)
 
 
-def record_verified_member(producer, file, index, error, phase, verified_token):
+# These are immutable for this exact archive and decoder contract. An
+# interrupted write, transient reader failure or memory pressure must retry.
+REJECTED_MEMBERS = frozenset({
+    "submission_archive_member_unsafe_path", "submission_archive_member_too_large",
+    "submission_archive_member_unreadable",
+})
+
+
+def record_zip_entry(producer, file, index, name, error, phase, verified_token):
     """Called in the same transaction as publishing the read-back verified object."""
     manifest = producer.payload["class_zip"]
     if (manifest.get("version") != 1 or manifest.get("complete")
-            or file.kind != "submission_archive_member"
             or file.assignment_id != producer.assignment_id or file.owner_id != producer.owner_id
-            or not 0 <= index < len(manifest["sizes"]) or file.size_bytes != manifest["sizes"][index]):
+            or not 0 <= index < len(manifest["sizes"]) or str(index) in manifest["members"]):
         raise unavailable()
-    previous = manifest["members"].get(str(index))
-    entry = dict(id=file.id, name=file.original_name, sha256=file.sha256, type=file.content_type,
-                 key=file.storage_key, error=error, phase=phase, token=verified_token)
-    if previous:
-        raise unavailable()
-    updated = {**manifest, "members": {**manifest["members"], str(index): entry}}
+    if file.kind == "submission_archive_member_reference":
+        if error not in REJECTED_MEMBERS:
+            return
+        # A rejection is reusable evidence, never a verified original. It
+        # cannot contribute to the completeness test or retire the container.
+        field = "rejections"
+        entry = dict(id=file.id, name=name, error=error)
+    else:
+        if (file.kind != "submission_archive_member" or file.size_bytes != manifest["sizes"][index]
+                or file.original_name != name):
+            raise unavailable()
+        field = "members"
+        entry = dict(id=file.id, name=name, sha256=file.sha256, type=file.content_type,
+                     key=file.storage_key, error=error, phase=phase, token=verified_token)
+    updated = {**manifest, field: {**manifest.get(field, {}), str(index): entry}}
     producer.payload = workflows._validate_json_object(
         {**producer.payload, "class_zip": updated}, field="payload", max_bytes=workflows.MAX_OPERATION_PAYLOAD_BYTES)
 

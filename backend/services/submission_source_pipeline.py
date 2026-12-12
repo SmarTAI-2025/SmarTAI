@@ -503,6 +503,7 @@ async def _persist_and_register(
                 assignment_id=task_id,
                 member_name=raw.filename,
                 source_order_index=order_index,
+                **({"class_zip_error": raw.pre_error_code} if class_zip else {}),
                 fence_operation_id=(
                     job_id if operation_lease_token is not None else None
                 ),
@@ -524,7 +525,7 @@ async def _persist_and_register(
                 content_type=raw.content_type,
                 storage_prefix=(f"assignments/{task_id}/class-zips/{container_file.id}/{order_index}" if class_zip
                                 else f"assignments/{task_id}/submission-sources/{job_id}/{job_attempt}/{order_index}"),
-                **({"class_zip_entry": (order_index, raw.pre_error_code, raw.failure_phase)} if class_zip else {}),
+                **({"class_zip_entry": (order_index, raw.filename, raw.pre_error_code, raw.failure_phase)} if class_zip else {}),
                 assignment_id=task_id,
                 fence_operation_id=(
                     job_id if class_zip or operation_lease_token is not None else None
@@ -813,7 +814,8 @@ async def prepare_submission_sources(
         if not original and raw.content is not None:
             await member_ready(order_index)
         if raw.pre_error_code:
-            if original and not zip_manifest.get("complete") and await run_in_threadpool(get_storage().exists, original.storage_key):
+            if (original and original.kind == "submission_archive_member" and not zip_manifest.get("complete")
+                    and await run_in_threadpool(get_storage().exists, original.storage_key)):
                 await member_ready(order_index)
             await source_ready(PreparedSubmissionSource(
                 source_id=source_id,

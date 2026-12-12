@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 
 from backend.db import file_repository
-from backend.db.class_zip_repository import unavailable, validate_container, validate_member
+from backend.db.class_zip_repository import REJECTED_MEMBERS, unavailable, validate_container, validate_member
 from backend.services.class_zip_capacity import read_stored_submission
 from backend.services.upload_contract import submission_upload_limit, validate_submission_upload
 from backend.storage import StorageObjectNotFound, get_storage
@@ -46,6 +46,18 @@ def prepare_members(owner_id, task_id, manifest):
         if entry is None:
             if manifest.get("complete"):
                 raise unavailable()
+            rejected = manifest.get("rejections", {}).get(str(index))
+            if rejected:
+                pointer = files.get(rejected["id"])
+                expected = file_repository.archive_member_reference_content(
+                    container_sha256=container.sha256, member_name=rejected["name"])
+                if (not pointer or pointer.kind != "submission_archive_member_reference"
+                        or pointer.id not in manifest["pointers"] or pointer.availability_status != "available"
+                        or pointer.sha256 != hashlib.sha256(expected).hexdigest() or rejected["error"] not in REJECTED_MEMBERS):
+                    raise unavailable()
+                originals[index] = pointer
+                saved[index] = RawUploadSource(rejected["name"], None, container.content_type,
+                                               rejected["error"], "archive")
             continue
         file = files.get(entry["id"])
         validate_member(file, container, manifest, index)

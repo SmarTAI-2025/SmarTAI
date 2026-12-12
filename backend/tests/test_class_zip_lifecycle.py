@@ -465,7 +465,7 @@ async def test_rejected_replacement_preserves_queue_then_replay_retires_exact_ge
 async def test_mixed_pdf_text_and_unsafe_member_cannot_drop_fallback(monkeypatch):
     import fitz
 
-    case = teacher(monkeypatch)
+    case = teacher(monkeypatch, fail=2)
     stream = io.BytesIO()
     with fitz.open() as doc:
         doc.new_page().insert_text((60, 60), "StudentCode1. Question 1. This is my sample answer.")
@@ -483,6 +483,12 @@ async def test_mixed_pdf_text_and_unsafe_member_cannot_drop_fallback(monkeypatch
     assert get_storage().exists(originals(case)[manifest["id"]].storage_key)
     assert tasks.get_source_storage_usage(case.user)["used_bytes"] == size
     assert case.calls == Counter([1, 2])
+    reads, unpacked = watch_reads(monkeypatch)
+    second = await run(case, await retry(case, job))
+    assert reads == [manifest["members"]["1"]["key"]] and not unpacked
+    assert second["pointers"] == manifest["pointers"] and not second.get("complete")
+    assert state(case)["submission_source_summary"]["failed"] == 1
+    assert case.calls == Counter([1, 2, 2])
 
 
 @pytest.mark.asyncio
@@ -609,3 +615,54 @@ async def test_delete_does_not_wait_for_recognition_response(monkeypatch):
         release.set()
         await pending
     assert case.calls == Counter([1]) and operation(case, job).status == "done"
+
+
+@pytest.mark.asyncio
+async def test_rollback_keeps_reservation_until_failed_object_delete_is_retried(monkeypatch):
+    from backend.tests.test_source_cleanup import _reservation_worker, _drain
+
+    case = teacher(monkeypatch)
+    data, total = archive()
+    storage = get_storage()
+    keys = []
+
+    def blocked(key):
+        keys.append(key)
+        raise OSError("interrupted delete")
+
+    def stale(**kwargs):
+        raise VersionConflict("stale")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "delete", blocked)
+        patch.setattr(task_facade, "activate_workflow_operation_atomic", stale)
+        assert (await submit(case, data)).status_code == 409
+    assert len(keys) == 1 and storage.exists(keys[0]) and not originals(case)
+    usage = tasks.get_source_storage_usage(case.user)
+    assert usage["used_bytes"] == usage["reserved_bytes"] == usage["cleanup_pending_bytes"] == total
+    with session_scope() as session:
+        reservation = session.scalar(select(file_repository.SourceStorageReservationRecord).where(
+            file_repository.SourceStorageReservationRecord.quota_owner_id == case.user.id))
+        collector = session.get(workflows.WorkflowOperationRecord, reservation.operation_id)
+        assert collector.payload["object_size_bytes"] == len(data)
+        collector.expires_at = 0
+    worker = _reservation_worker()
+    try:
+        assert await worker.poll_once()
+        await _drain(worker)
+    finally:
+        await worker.shutdown()
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == 0 and not storage.exists(keys[0])
+
+
+@pytest.mark.asyncio
+async def test_grading_cleanup_may_finish_before_temporary_delete(monkeypatch):
+    case = teacher(monkeypatch)
+    data, _ = archive()
+    await run(case, (await submit(case, data))["job_id"])
+    await grade_and_clean(case, monkeypatch)
+    usage = tasks.get_source_storage_usage(case.user)
+    assert usage["used_bytes"] == 0 and usage["temporary_zip_cleanup_bytes"] == len(data)
+    await retire()
+    assert not any(get_storage().exists(f.storage_key) for f in originals(case).values())
+    assert tasks.get_source_storage_usage(case.user)["temporary_zip_cleanup_bytes"] == 0
