@@ -153,7 +153,8 @@ async def run_python_subprocess(
     from backend.services.submission_work_budget import active_work
     sem = get_sandbox_semaphore()
     from backend.services.submission_work_budget import local_slot
-    async with local_slot(sem), active_work():
+    from backend.services.host_budget import MIB, reserve
+    async with local_slot(sem), reserve("sandbox", memory_mb * MIB, limit=get_sandbox_limit()), active_work():
         started_at = time.perf_counter()
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", newline="\n", suffix=".py", delete=False

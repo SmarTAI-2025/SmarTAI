@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     # Shared durable admission across recognition/preparation and grading.
     # Raise only after measuring file-processing memory under concurrent load.
     workload_max_in_flight: int = Field(default=2, ge=1)
+    # Single-host opt-in. Start the standalone consumer before serving traffic.
+    worker_mode: Literal["embedded", "external"] = "embedded"
     # Whole-workflow limits, measured after the worker first claims the job.
     question_preparation_timeout_minutes: int = Field(default=30, ge=1)
     submission_recognition_timeout_minutes: int = Field(default=60, ge=1)

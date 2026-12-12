@@ -37,6 +37,9 @@ def create_app() -> FastAPI:
     from backend.services.demo_logging import DemoLoggingMiddleware, install_demo_log_redaction
     install_demo_log_redaction()
     app.add_middleware(DemoLoggingMiddleware)
+    if _settings.worker_mode == "external":
+        from backend.services.worker_http import HeavyRequestRelay
+        app.add_middleware(HeavyRequestRelay)
 
     # ─── Engine guard ─────────────────────────────────────────────────────
     # V1 routers were removed in the post-migration cleanup. We refuse to
@@ -184,6 +187,8 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def _start_frontier_cleanup():
+        if settings.worker_mode == "external":
+            return
         import asyncio
         from backend.services.account_closure import account_closure_loop
         _frontier_cleanup["task"] = asyncio.create_task(account_closure_loop(frontier_only=True))
@@ -217,165 +222,20 @@ def create_app() -> FastAPI:
             with suppress(asyncio.CancelledError):
                 await task
 
-    # ─── Grading worker lifecycle (Task 7) ────────────────────────────────
-    # One poller per process claims queued grading runs through the DB lease
-    # predicate, so multiple processes are safe and shutdown simply stops
-    # claiming new work (no unexpired lease is released). The loop is best-
-    # effort: a crashed process leaves its lease to expire, after which another
-    # worker reclaims the run.
-    _grading_worker: dict[str, object] = {"task": None}
+    # In external mode there is no implicit API fallback, even after a crash.
+    if settings.worker_mode == "embedded":
+        from backend.services.worker_runtime import WorkerGroup
 
-    @app.on_event("startup")
-    async def _start_grading_worker():
-        import asyncio as _asyncio
-        from backend.config import settings as _s
-        from backend.services.grading_runs import worker_loop
+        @app.on_event("startup")
+        async def _start_workers():
+            group = WorkerGroup()
+            app.state.workflow_worker = group.workflow
+            app.state.worker_group = group
+            group.start()
 
-        async def _run():
-            try:
-                await worker_loop(worker_id=_s.grading_worker_id)
-            except _asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("grading worker loop exited")
-
-        _grading_worker["task"] = _asyncio.create_task(_run())
-
-    @app.on_event("shutdown")
-    async def _stop_grading_worker():
-        import asyncio as _asyncio
-
-        task = _grading_worker.get("task")
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except _asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
-
-    # ─── Durable workflow-operation worker (DB-W2-2) ──────────────────
-    # Only operation types with restart-safe handlers are registered. Adding a
-    # mapping is the cutover from request-memory dispatch to durable polling.
-    _workflow_worker: dict[str, object] = {"worker": None, "task": None}
-
-    @app.on_event("startup")
-    async def _start_workflow_worker():
-        import asyncio as _asyncio
-        from backend.services.workflow_worker import WorkflowWorker
-        from backend.services.source_cleanup import (
-            run_source_cleanup,
-            run_source_replacement_cleanup,
-            run_source_reservation_cleanup,
-        )
-        from backend.services.task_deletion import run_task_deletion
-        from backend.services.question_stem_save import QUESTION_STEM_SAVE_OPERATION, run as run_question_stem_save
-        from backend.services.task_facade import (
-            run_durable_problem_extraction,
-            run_durable_submission_recognition,
-        )
-        from backend.api.task_preparation import (
-            run_durable_ai_completion,
-            run_durable_material_import,
-            run_durable_question_preparation,
-        )
-
-        worker = WorkflowWorker(handlers={
-            "problem_extraction": run_durable_problem_extraction,
-            "submission_recognition": run_durable_submission_recognition,
-            "material_import": run_durable_material_import,
-            "ai_completion": run_durable_ai_completion,
-            "question_preparation": run_durable_question_preparation,
-            QUESTION_STEM_SAVE_OPERATION: run_question_stem_save,
-            "source_cleanup": run_source_cleanup,
-            "source_replacement_cleanup": run_source_replacement_cleanup,
-            "source_reservation_cleanup": run_source_reservation_cleanup,
-            "task_delete": run_task_deletion,
-        })
-        _workflow_worker["worker"] = worker
-        app.state.workflow_worker = worker
-        _workflow_worker["task"] = _asyncio.create_task(worker.run_forever())
-
-    @app.on_event("shutdown")
-    async def _stop_workflow_worker():
-        import asyncio as _asyncio
-
-        worker = _workflow_worker.get("worker")
-        task = _workflow_worker.get("task")
-        if worker is not None:
-            worker.stop()
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except _asyncio.CancelledError:
-                pass
-            except Exception:
-                logger.exception("workflow worker loop exited during shutdown")
-        if worker is not None:
-            await worker.shutdown()
-
-    # ─── Independent knowledge-storage cleanup worker ─────────────────
-    # Knowledge objects do not use assignment workflow operations. Their own
-    # durable ledger retains quota and an exact object key across every retry.
-    _knowledge_storage_worker: dict[str, object] = {
-        "worker": None,
-        "task": None,
-    }
-
-    @app.on_event("startup")
-    async def _start_knowledge_storage_worker():
-        import asyncio as _asyncio
-        from backend.services.knowledge_storage import KnowledgeStorageWorker
-
-        worker = KnowledgeStorageWorker()
-        _knowledge_storage_worker["worker"] = worker
-        _knowledge_storage_worker["task"] = _asyncio.create_task(
-            worker.run_forever()
-        )
-
-    @app.on_event("shutdown")
-    async def _stop_knowledge_storage_worker():
-        import asyncio as _asyncio
-
-        worker = _knowledge_storage_worker.get("worker")
-        task = _knowledge_storage_worker.get("task")
-        if worker is not None:
-            worker.stop()
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except _asyncio.CancelledError:
-                pass
-            except Exception:
-                logger.exception(
-                    "knowledge storage worker exited during shutdown"
-                )
-
-    _knowledge_ingestion_worker = {}
-
-    @app.on_event("startup")
-    async def _start_knowledge_ingestion_worker():
-        import asyncio
-        from backend.knowledge.ingestion import KnowledgeIngestionWorker
-        worker = KnowledgeIngestionWorker()
-        _knowledge_ingestion_worker.update(worker=worker, task=asyncio.create_task(worker.run_forever()))
-
-    @app.on_event("shutdown")
-    async def _stop_knowledge_ingestion_worker():
-        import asyncio
-        worker, task = _knowledge_ingestion_worker.get("worker"), _knowledge_ingestion_worker.get("task")
-        if worker:
-            worker.stop()
-        if task:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-
+        @app.on_event("shutdown")
+        async def _stop_workers():
+            await app.state.worker_group.shutdown()
     from backend.services.admin_lifecycle import install_maintenance_lifespan
     install_maintenance_lifespan(app)
     return app

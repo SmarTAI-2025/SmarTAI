@@ -28,7 +28,8 @@ def create_private_app(*, maintenance_only: bool = False) -> FastAPI:
     worker = {"task": None}
     @app.on_event("startup")
     async def start_closure_worker():
-        if maintenance_only:
+        from backend.config import settings
+        if maintenance_only or settings.worker_mode == "external":
             return
         from backend.services.account_closure import account_closure_loop
         worker["task"] = asyncio.create_task(account_closure_loop())

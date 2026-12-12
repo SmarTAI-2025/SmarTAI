@@ -663,6 +663,10 @@ class ModelScheduler:
                 host = self.host_capacity.try_acquire(limit)
                 if host is None:
                     return False
+            from backend.services.host_budget import reserve_model
+            host = reserve_model(host, candidate.memory)
+            if host is None:
+                continue
             budget = self.budgets[candidate.key]
             model_slot = None
             try:

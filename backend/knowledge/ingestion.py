@@ -199,7 +199,9 @@ class KnowledgeIngestionWorker:
         def clock_sample():
             return {"active_seconds": budget.elapsed} if budget else {}
 
-        document, body = await run_in_threadpool(_read_source, job)
+        from backend.services.host_budget import MIB, reserve
+        async with reserve("knowledge-source", 2 * MAX_STORED_FILE_BYTES):
+            document, body = await run_in_threadpool(_read_source, job)
         visual = document.content_type == "application/pdf" or (document.content_type or "").startswith("image/")
         native = None
         if document.content_type == "application/pdf":
@@ -208,7 +210,11 @@ class KnowledgeIngestionWorker:
         elif visual:
             total = 1
         else:
-            native = await native_units(document.original_name, body)
+            if Path(document.original_name).suffix.lower() == ".docx":
+                native = await native_units(document.original_name, body)
+            else:
+                async with reserve("media", 256 * MIB, limit=2):
+                    native = await native_units(document.original_name, body)
             total = len(native["units"])
         await run_in_threadpool(repo.initialize, job, total, unit=native["unit"] if native else "page",
                                warning_codes=native["warning_codes"] if native else ())

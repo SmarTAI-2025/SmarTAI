@@ -1,0 +1,33 @@
+# Staging example only. Do not install on production with these test limits.
+[Unit]
+Description=SmarTAI isolated task consumer
+After=network-online.target postgresql.service
+ConditionPathExists=/etc/smartai/worker-enabled
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=smartai
+Group=smartai
+WorkingDirectory=/opt/smartai/current
+EnvironmentFile=/etc/smartai/smartai.env
+EnvironmentFile=/opt/smartai/current/.runner.env
+ExecStart=/opt/smartai/current/.venv/bin/python -m backend.worker_main
+PrivateTmp=no
+KillMode=control-group
+OOMPolicy=kill
+OOMScoreAdjust=400
+Restart=on-failure
+RestartSec=5s
+WatchdogSec=60s
+TimeoutStartSec=90s
+TimeoutStopSec=75s
+MemoryAccounting=yes
+MemoryHigh=704M
+MemoryMax=832M
+MemorySwapMax=0
+CPUWeight=70
+TasksMax=150
+LimitCORE=0
