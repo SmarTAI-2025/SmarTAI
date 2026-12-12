@@ -10,6 +10,11 @@ import type { ExpertResult, StepScore, TaskResultResponse } from "@/types";
 export type DemoContentStage = "materials" | "submissions" | "results";
 type ContentTab = "materials" | "submissions" | "grading" | "analysis";
 
+export function compareDemoStudentIds(a: string, b: string) {
+  if (a === b) return 0;
+  return a.localeCompare(b, undefined, { numeric: true }) || (a < b ? -1 : 1);
+}
+
 /** The parent keys this view by task and available stage: stage completion
  * selects its new content once, while polling and tab clicks never restart work. */
 export function DemoContentTabs({ stage, locale, materials, submissions, result, insights, taskId }: {
@@ -119,13 +124,14 @@ function DemoGradingDetails({ result, taskId, locale }: { result: TaskResultResp
   const zh = locale === "zh-CN";
   const model = buildResultsModel(undefined, result);
   const labels = new Map(model.questions.map(question => [question.id, question.label]));
+  const students = model.students.sort((a, b) => compareDemoStudentIds(a.id, b.id));
   return <section aria-labelledby="demo-grading-details-title">
     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <h3 id="demo-grading-details-title" className="text-lg font-bold">{zh ? "本次批改的具体情况" : "Detailed grading results"}</h3>
       <Link className="shrink-0 text-xs font-semibold text-primary hover:underline" to={`/tasks/${taskId}/review`}>{zh ? "在批改复核页查看" : "Open grading review"}</Link>
     </div>
     <div className="mt-4 grid items-start gap-3 md:grid-cols-2">
-      {model.students.map(student => {
+      {students.map(student => {
         const scores = student.corrections.map(aiCorrectionScore);
         const total = scores.length && scores.every(score => score !== null) ? scores.reduce<number>((sum, score) => sum + (score ?? 0), 0) : null;
         const max = student.corrections.reduce((sum, correction) => sum + correction.max_score, 0);

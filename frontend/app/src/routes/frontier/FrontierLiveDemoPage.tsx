@@ -61,7 +61,7 @@ import { getFrontierGeneration, isFrontierExitPending, isFrontierTaskPath, remem
 import { answerReviewNextBlocked, submissionReviewBlockers, questionReviewBlockers, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { answerReviewQueueReason } from "@/lib/submissionReview";
 import { gradingProgressText } from "@/lib/gradingProgressCopy";
-import { DemoContentTabs, type DemoContentStage } from "./DemoContentTabs";
+import { compareDemoStudentIds, DemoContentTabs, type DemoContentStage } from "./DemoContentTabs";
 import "./frontier.css";
 import type { ProblemInfo, Task, TaskResultResponse, TaskStateSnapshot, TaskStatus } from "@/types";
 
@@ -749,7 +749,7 @@ export function FrontierLiveDemoPage() {
 }
 
 function SubmissionRecognitionReview({ task, locale, busy, blocked, canStart, onContinue }: { task: Pick<Task, "task_id" | "student_data" | "problem_data">; locale: Locale; busy: boolean; blocked: boolean; canStart: boolean; onContinue: () => void }) {
-  const students = Object.values(task.student_data);
+  const students = Object.values(task.student_data).sort((a, b) => compareDemoStudentIds(a.stu_id, b.stu_id));
   return (
     <section aria-labelledby="demo-submission-review-title">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
