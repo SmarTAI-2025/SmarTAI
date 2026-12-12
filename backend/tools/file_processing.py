@@ -64,6 +64,7 @@ BAIDU_OCR_MAX_IMAGE_SIDE = 8192
 SUBMISSION_ARCHIVE_MAX_FILES = 500
 SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES = 100 * 1024 * 1024
 SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES = 5 * 1024 * 1024
+CLASS_ZIP_MAX_EXPANDED_BYTES = 200 * 1024 * 1024
 CLASS_ZIP_PDF_MAX_BYTES = 20 * 1024 * 1024
 SUBMISSION_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
 MAX_SOURCE_FILENAME_CHARACTERS = 512
@@ -949,10 +950,12 @@ def _safe_member_name(name: str) -> str:
     return _bounded_source_name(normalized)
 
 
-def _validate_archive_members(sizes: List[int]) -> None:
+def _validate_archive_members(sizes: List[int], maximum: int | None = None) -> None:
+    if maximum is None:
+        maximum = SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES
     if len(sizes) > SUBMISSION_ARCHIVE_MAX_FILES:
         raise _ArchiveLimitExceeded("submission_archive_limit_exceeded")
-    if any(size < 0 for size in sizes) or sum(sizes) > SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES:
+    if any(size < 0 for size in sizes) or sum(sizes) > maximum:
         raise _ArchiveLimitExceeded("submission_archive_limit_exceeded")
 
 
@@ -1019,6 +1022,8 @@ def _extract_raw_files_from_archive(
             retryable=False,
         )]
     container_inspection = inspect_upload_content(file_bytes, filename, content_type)
+    expanded_limit = (CLASS_ZIP_MAX_EXPANDED_BYTES if large_zip_pdfs and lower.endswith(".zip")
+                      else SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES)
     expanded_bytes = 0
 
     def member_label(raw_name: str, index: int) -> str:
@@ -1029,7 +1034,7 @@ def _extract_raw_files_from_archive(
         nonlocal expanded_bytes
         _validate_extracted_member(data, maximum)
         expanded_bytes += len(data)
-        if expanded_bytes > SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES:
+        if expanded_bytes > expanded_limit:
             raise _ArchiveLimitExceeded("submission_archive_limit_exceeded")
         if not data:
             sources.append(RawUploadSource(
@@ -1085,7 +1090,17 @@ def _extract_raw_files_from_archive(
             ]
             if not members and any(item.is_dir() and _is_valid_file(item.filename) for item in entries):
                 raise RuntimeError("submission_archive_directories_only")
-            _validate_archive_members([item.file_size for item in members])
+            sizes = [item.file_size for item in members]
+            _validate_archive_members(sizes, expanded_limit)
+            if sum(sizes) > SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES:
+                # At this point the compressed input is resident. Reserve room for the
+                # expanded members and PDF rendering before admitting the larger batch.
+                from backend.llm.concurrency import read_memory
+                memory = read_memory()
+                if memory is not None:
+                    available, total = memory
+                    if available < max(512 * 1024**2, total // 4) + 512 * 1024**2:
+                        raise RuntimeError("submission_archive_processing_unavailable")
             for index, item in enumerate(members):
                 repaired_name = _repair_zip_member_name(item)
                 try:

@@ -41,15 +41,23 @@ def test_class_zip_pdf_limit_preserves_other_member_limits():
             assert same.pre_error_code == "submission_archive_member_too_large"
 
 
-def test_class_zip_pdf_limit_keeps_expansion_limit():
-    pdf = PDF.ljust(15 * MIB, b" ")
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for student in range(7):
-            archive.writestr(f"{student}.pdf", pdf)
-
+def test_class_zip_expansion_boundary_and_memory_admission(monkeypatch):
+    from backend.llm import concurrency
+    monkeypatch.setattr(files, "SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES", 100)
+    monkeypatch.setattr(files, "CLASS_ZIP_MAX_EXPANDED_BYTES", 200)
+    monkeypatch.setattr(concurrency, "read_memory", lambda: (1024 * MIB, 2048 * MIB))
+    body, name = archive_bytes("zip-deflate", {"one.txt": b"a" * 100, "two.txt": b"b" * 100})
+    assert sum(len(row.content) for row in files.extract_raw_files_from_archive(body, name, large_zip_pdfs=True)) == 200
     with pytest.raises(RuntimeError, match="submission_archive_limit_exceeded"):
-        files.extract_raw_files_from_archive(buffer.getvalue(), "class.zip", large_zip_pdfs=True)
+        files.extract_raw_files_from_archive(body, name)
+    over, _ = archive_bytes("zip", {"one.txt": b"a" * 201})
+    with pytest.raises(RuntimeError, match="submission_archive_limit_exceeded"):
+        files.extract_raw_files_from_archive(over, name, large_zip_pdfs=True)
+    monkeypatch.setattr(concurrency, "read_memory", lambda: (1024 * MIB - 1, 2048 * MIB))
+    with pytest.raises(RuntimeError, match="submission_archive_processing_unavailable"):
+        files.extract_raw_files_from_archive(body, name, large_zip_pdfs=True)
+    small, _ = archive_bytes("zip", {"one.txt": b"a" * 100})
+    assert files.extract_raw_files_from_archive(small, name, large_zip_pdfs=True)[0].content == b"a" * 100
 
 
 @pytest.mark.parametrize("level", range(1, 10))

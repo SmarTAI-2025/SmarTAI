@@ -47,6 +47,7 @@ describe("interface translations", () => {
     for (const locale of ["zh-CN", "en-US"] as const) {
       expect(messages[locale].submissionUploadFileContract).toContain("20 MiB");
       expect(messages[locale].submissionUploadFileContract).toContain("100 MiB");
+      expect(messages[locale].submissionUploadFileContract).toContain("200 MiB");
     }
     expect(messages["zh-CN"].submissionUploadFileContract).toContain("打包为 ZIP");
     expect(messages["zh-CN"].submissionUploadFileContract).toContain("合并 PDF 请先按学生拆分");
