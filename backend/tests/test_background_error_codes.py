@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
@@ -104,8 +105,18 @@ def test_google_server_errors_explain_provider_outage_without_exposing_response(
 
 def test_wrapped_provider_server_error_retains_specific_outage_reason():
     error = RuntimeError("recognition failed")
-    error.__cause__ = HTTPException(503, detail="private provider response")
+    request = httpx.Request("POST", "https://provider.invalid")
+    error.__cause__ = httpx.HTTPStatusError(
+        "private provider response", request=request, response=httpx.Response(503, request=request)
+    )
     assert classify_background_error(error, "submission_parse_failed") == "provider_upstream_unavailable"
+
+
+def test_application_status_does_not_claim_or_hide_an_upstream_failure():
+    error = HTTPException(503, detail="local storage unavailable")
+    assert classify_background_error(error, "submission_parse_failed") == "submission_parse_failed"
+    error.__cause__ = httpx.ConnectError("unreachable")
+    assert classify_background_error(error, "submission_parse_failed") == "provider_unreachable"
 
 
 def test_unstructured_image_claim_is_not_capability_evidence():

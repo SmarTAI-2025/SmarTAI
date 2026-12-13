@@ -368,6 +368,10 @@ def classify_background_error(
         return "provider_timeout"
 
     for item in chain:
+        # The API's status describes this application. Only a provider
+        # response or an explicit cause can establish an upstream status.
+        if isinstance(item, (DomainError, HTTPException)):
+            continue
         status_code = _http_status(item)
         details = getattr(item, "details", None)
         if status_code == 400:
@@ -378,10 +382,7 @@ def classify_background_error(
             return "provider_auth_failed"
         if status_code == 404:
             return "provider_model_not_found"
-        if status_code == 400 or (
-            status_code in {413, 415, 422} and isinstance(exc, PermanentLLMError)
-            and not isinstance(item, (DomainError, HTTPException))
-        ):
+        if status_code == 400 or (status_code in {413, 415, 422} and isinstance(exc, PermanentLLMError)):
             return "provider_request_rejected"
         if status_code == 429:
             return "provider_rate_limited"

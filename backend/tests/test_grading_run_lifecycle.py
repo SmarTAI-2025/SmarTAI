@@ -30,6 +30,7 @@ from backend.domain.errors import (
     DuplicateActiveRun,
     InvalidTransition,
     LeaseLost,
+    NotFound,
     ResultNotReleasable,
     ValidationError,
     VersionConflict,
@@ -1067,6 +1068,7 @@ def test_explicit_e2e_provider_does_not_require_persisted_provider_config(
         (RateLimitError("429 Too Many Requests"), "provider_rate_limited"),
         (ConnectionError("provider unreachable"), "provider_unreachable"),
         (PermanentLLMError("401 invalid api key"), "provider_auth_failed"),
+        (NotFound("grading_run_teacher"), "grading_failed"),
         (
             ValidationError(
                 "Provider configuration changed.",
