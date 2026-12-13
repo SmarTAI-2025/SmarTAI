@@ -2,9 +2,13 @@ import type { FilterIntentResult, GroundedAskExecution } from "@/types";
 
 /** Select by stable IDs and preserve the order produced by the database. */
 export function groundedRows<T>(rows: T[], intent: FilterIntentResult | null | undefined,
-  kind: "students" | "questions" | "tasks", id: (row: T) => string): T[] {
+  kind: "students" | "questions" | "tasks", id: (row: T) => string, order: "selection" | "source" = "selection"): T[] {
   const selection = intent?.execution?.recognized ? intent.execution.selection : null;
   if (!selection || selection.kind !== kind) return rows;
+  if (order === "source") {
+    const selected = new Set(selection.ids);
+    return rows.filter(row => selected.has(id(row)));
+  }
   const byId = new Map(rows.map((row) => [id(row), row]));
   return selection.ids.flatMap((key) => { const row = byId.get(key); return row === undefined ? [] : [row]; });
 }

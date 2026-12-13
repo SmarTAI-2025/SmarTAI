@@ -22,19 +22,19 @@ export function scopeResultQuestions(questions: QuestionSummary[], studentId?: s
   });
 }
 
-export function useResultQuestionFilter({ taskId, questions, locale, studentId, queryParam = "question_q" }: {
-  taskId?: string; questions: QuestionSummary[]; locale: Locale; studentId?: string; queryParam?: string;
+export function useResultQuestionFilter({ taskId, questions, locale, studentId, queryParam = "question_q", order = "selection" }: {
+  taskId?: string; questions: QuestionSummary[]; locale: Locale; studentId?: string; queryParam?: string; order?: "selection" | "source";
 }) {
   const scoped = useMemo(() => scopeResultQuestions(questions, studentId), [questions, studentId]);
   const filter = useTaskFilterIntent({ taskId, surface: "question_analysis", queryParam, contextKey: studentId,
     resolveLocal: (query) => resolveResultQuestionQuery(scoped, query, locale) });
-  const visibleQuestions = useMemo(() => selectResultQuestions(scoped, filter.intent, locale), [filter.intent, locale, scoped]);
+  const visibleQuestions = useMemo(() => selectResultQuestions(scoped, filter.intent, locale, order), [filter.intent, locale, scoped, order]);
   return { filter, visibleQuestions };
 }
 
-export function ResultQuestionQuery({ filter, questions, onSelect, taskId, locale, className }: {
+export function ResultQuestionQuery({ filter, questions, onSelect, taskId, locale, className, fixedOrder }: {
   filter: TaskFilterController; questions: QuestionSummary[]; onSelect: (id: string) => void;
-  taskId?: string; locale: Locale; className?: string;
+  taskId?: string; locale: Locale; className?: string; fixedOrder?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const zh = locale === "zh-CN";
@@ -42,7 +42,8 @@ export function ResultQuestionQuery({ filter, questions, onSelect, taskId, local
     onFocusCapture={() => setOpen(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
     <TaskQueryBar filter={filter} taskId={taskId} locale={locale}
       label={zh ? "Ask SmarTAI：筛选题目" : "Ask SmarTAI: filter questions"}
-      placeholder={zh ? "找出低置信题目，或按得分率排序" : "Find low-confidence questions, or sort by score percentage"} />
+      placeholder={fixedOrder ? (zh ? "找出低置信题目" : "Find low-confidence questions")
+        : (zh ? "找出低置信题目，或按得分率排序" : "Find low-confidence questions, or sort by score percentage")} />
     {open && filter.query.trim() && filter.intent && !filter.pending ? <div className="absolute left-0 right-0 top-full z-40 max-h-64 overflow-y-auto rounded-lg border bg-card p-1.5 shadow-xl">
       {questions.length ? questions.slice(0, 40).map((question) => <button key={question.id} type="button"
         onMouseDown={(event) => event.preventDefault()} onClick={() => { onSelect(question.id); setOpen(false); }}

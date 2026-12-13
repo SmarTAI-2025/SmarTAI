@@ -318,3 +318,21 @@ it("does not offer retired saved-text organization from the original matrix", ()
   expect(screen.getByRole("button", { name: "建立题目行" })).toBeVisible();
   expect(createRows).not.toHaveBeenCalled();
 });
+
+it("sorts the question-number column in either direction without overwriting source order", async () => {
+  const source = ["十", "二", "一"];
+  manualTask.problem_data = Object.fromEntries(source.map((number, major_order) => {
+    const q_id = `q${major_order + 1}`;
+    return [q_id, { q_id, number, max_score: 10, stem: `Question ${number}`, type: "计算题", criterion: "Rubric",
+      review_status: "confirmed", question_structure: { major_order, subparts: [] } }];
+  }));
+  renderPage("/tasks/task-1/questions");
+  const readNumbers = () => within(screen.getByRole("table")).getAllByRole("row").slice(1)
+    .map(row => within(row).getAllByRole("cell")[0].textContent);
+  expect(readNumbers()).toEqual(source);
+  const header = () => screen.getByRole("button", { name: /^题号/ });
+  await userEvent.click(header());
+  expect(readNumbers()).toEqual(["一", "二", "十"]);
+  await userEvent.click(header());
+  expect(readNumbers()).toEqual(["十", "二", "一"]);
+});

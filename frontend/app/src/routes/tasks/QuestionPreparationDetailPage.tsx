@@ -1,3 +1,4 @@
+import { sortQuestions } from "@/lib/questionOrder";
 import { CaseNumberPicker } from "@/components/tasks/CaseNumberPicker";
 import { programmingCaseInput } from "@/lib/programmingCaseInput";
 import { questionSaveError, questionSaveErrorCode } from "@/lib/questionSaveError";
@@ -113,11 +114,11 @@ function QuestionPreparationDetailPageForm() {
   const positionedPathRef = useRef<string | null>(null);
 
   const problems = useMemo(
-    () => sortProblems(Object.values(taskQuery.data?.problem_data ?? {}), locale),
-    [locale, taskQuery.data?.problem_data],
+    () => sortQuestions(Object.values(taskQuery.data?.problem_data ?? {})),
+    [taskQuery.data?.problem_data],
   );
   const smartFilter = useTaskFilterIntent({ taskId, surface: "question_preparation", resolveLocal: (value) => resolvePreparationQuery(problems, value) });
-  const filtered = useMemo(() => selectPreparationQuestions(problems, smartFilter.intent), [problems, smartFilter.intent]);
+  const filtered = useMemo(() => selectPreparationQuestions(problems, smartFilter.intent, "source"), [problems, smartFilter.intent]);
   const activeQuestionIndex = filtered.findIndex((problem) => problem.q_id === activeQuestionId);
   const previousQuestion = activeQuestionIndex > 0 ? filtered[activeQuestionIndex - 1] : null;
   const nextQuestion = activeQuestionIndex >= 0 && activeQuestionIndex < filtered.length - 1
@@ -394,7 +395,7 @@ function QuestionPreparationDetailPageForm() {
       <div className="min-w-0">
       <TaskQueryBar className="mt-6" filter={smartFilter} taskId={taskId} locale={locale}
         label={tx(locale, "Ask SmarTAI：题目资料", "Ask SmarTAI: question materials")}
-        placeholder={tx(locale, "按满分升序，或找出缺少标答的题目", "Sort by maximum score, or find missing reference answers")} />
+        placeholder={tx(locale, "找出缺少标答的题目", "Find questions missing reference answers")} />
 
       {readOnly ? <p className="mt-4 rounded-[8px] border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200">
         {linkedLocked
@@ -1177,9 +1178,6 @@ function emptyTestCase(index: number, original: TestCase[]): TestCase {
   return { title: `样例 ${index}`, visibility: "example", purpose: "normal", io_mode: functionCases ? "function" : "stdin", input: "", expected_output: "", description: "", source: "teacher", sandbox_feasible: true };
 }
 
-function sortProblems(problems: ProblemInfo[], locale: string) {
-  return [...problems].sort((a, b) => (a.number || a.q_id).localeCompare(b.number || b.q_id, locale, { numeric: true }));
-}
 
 function openRiskCount(problem: ProblemInfo) {
   return questionReviewIssues(problem).length;

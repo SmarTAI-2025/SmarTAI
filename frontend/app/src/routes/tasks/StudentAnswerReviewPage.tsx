@@ -1,3 +1,4 @@
+import { compareStudentIds } from "@/lib/sortValues";
 import { flushSync } from "react-dom";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { answerReviewNotes } from "@/lib/submissionReview";
@@ -132,7 +133,7 @@ function StudentAnswerReviewForm() {
   const positionedRouteRef = useRef<string | null>(null);
 
   const students = useMemo(
-    () => Object.values(taskQuery.data?.student_data ?? {}).sort(compareStudents),
+    () => Object.values(taskQuery.data?.student_data ?? {}).sort((a, b) => compareStudentIds(a.stu_id, b.stu_id)),
     [taskQuery.data?.student_data],
   );
   const questionOptions = useMemo(
@@ -780,7 +781,7 @@ function StudentAnswerReviewForm() {
             <div>
               <SmartPicker
                 label={tx(locale, "Ask SmarTAI：当前学生的作答", "Ask SmarTAI: this student’s answers")}
-                placeholder={tx(locale, "找出缺答或待确认题目，或按题号降序", "Find missing answers, or reverse the question order")}
+                placeholder={tx(locale, "找出缺答或待确认题目", "Find missing answers or questions awaiting confirmation")}
                 query={questionFilterParam}
                 matches={questionMatches}
                 currentId={activeQuestion?.id ?? ""}
@@ -1359,9 +1360,6 @@ function identityErrorMessage(error: unknown, t: (key: MessageKey) => string) {
   return t("studentSubmissionIdentityError");
 }
 
-function compareStudents(a: StudentSubmission, b: StudentSubmission) {
-  return a.stu_id.localeCompare(b.stu_id, undefined, { numeric: true, sensitivity: "base" });
-}
 
 function tx(locale: Locale, zh: string, en: string) {
   return locale === "zh-CN" ? zh : en;

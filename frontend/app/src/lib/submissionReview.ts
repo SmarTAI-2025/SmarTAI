@@ -1,3 +1,4 @@
+import { compareQuestionLabels, sortQuestions } from "./questionOrder";
 import { confidenceNeedsAttention, confidenceValue } from "./confidencePolicy";
 import type { ProblemInfo, StudentAnswerInfo, StudentSubmission, SubmissionSourceOutcome } from "@/types";
 import { answerReviewNotes, answerReviewBlocked, answerReviewNextBlocked, studentIdentityReviewBlocked, type ReviewAttention } from "./reviewConfirmation";
@@ -45,19 +46,20 @@ export function buildSubmissionQuestions(
   problems: ProblemInfo[],
   students: StudentSubmission[],
 ): SubmissionQuestion[] {
-  const questions: SubmissionQuestion[] = problems.map((problem) => ({
+  const questions: SubmissionQuestion[] = sortQuestions(problems).map((problem) => ({
     id: problem.q_id,
     label: problem.number || problem.q_id,
     type: problem.type || "",
     stem: problem.stem || "",
   }));
   const seen = new Set(questions.map((question) => question.id));
+  const unmatched: SubmissionQuestion[] = [];
 
   for (const student of students) {
     for (const answer of student.stu_ans ?? []) {
       if (seen.has(answer.q_id)) continue;
       seen.add(answer.q_id);
-      questions.push({
+      unmatched.push({
         id: answer.q_id,
         label: answer.number || answer.q_id,
         type: answer.type || "",
@@ -66,7 +68,7 @@ export function buildSubmissionQuestions(
     }
   }
 
-  return questions.sort((a, b) => naturalCompare(a.label, b.label));
+  return [...questions, ...unmatched.sort((a, b) => compareQuestionLabels(a.label, b.label))];
 }
 
 export function getAnswerState(answer?: StudentAnswerInfo): SubmissionAnswerState {

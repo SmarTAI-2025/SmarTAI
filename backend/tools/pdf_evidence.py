@@ -39,6 +39,7 @@ PageNumber = Annotated[int, Field(strict=True, ge=1, le=10000)]
 
 class PdfIndexRequest(EvidenceModel):
     operation: Literal["index"] = "index"
+    detect_column_layout: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     inspect_knowledge_layout: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     start_page: PageNumber = 1
     window_pages: int = Field(default=500, strict=True, ge=1, le=500)

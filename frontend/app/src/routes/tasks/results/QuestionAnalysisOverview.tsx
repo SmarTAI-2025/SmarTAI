@@ -1,3 +1,4 @@
+import { compareQuestionLabels } from "@/lib/questionOrder";
 import { confidenceValue, confidenceRequiresReview } from "@/lib/confidencePolicy";
 import { groundedRows, hasGroundedOrder } from "@/lib/groundedAsk";
 import { SortableTableHead, useColumnSort, directionFor, type ColumnSort } from "@/components/ui/SortableTableHead";
@@ -558,10 +559,12 @@ function compareQuestionHeader(left: QuestionAnalysisRow, right: QuestionAnalysi
     question: row.label, count: row.question.count, mean: row.question.avgScore,
     confidence: row.avgConfidence, review: row.requiredReviewCount, risk: row.riskSummary,
   })[sort.key];
+  if (sort.key === "question") return (sort.direction === "asc" ? 1 : -1) * compareQuestionLabels(left.label, right.label);
   return compareValues(value(left), value(right), sort.direction) || compareQuestionLabels(left.label, right.label);
 }
 
 function compareRows(left: QuestionAnalysisRow, right: QuestionAnalysisRow, sort: SortMode): number {
+  if (sort.startsWith("question")) return (sort.endsWith("_desc") ? -1 : 1) * compareQuestionLabels(left.label, right.label);
   const value = (row: QuestionAnalysisRow) => sort.startsWith("score_") ? row.question.avgPercent
     : sort.startsWith("confidence_") ? row.avgConfidence : sort.startsWith("review_") ? row.requiredReviewCount
       : sort.startsWith("max_score_") ? row.question.maxScore : sort.startsWith("type_") ? row.type : row.label;
@@ -581,13 +584,13 @@ export function resolveResultQuestionQuery(questions: QuestionSummary[], raw: st
     missing_knowledge: plan.missingKnowledge, text_terms: plan.terms };
 }
 
-export function selectResultQuestions(questions: QuestionSummary[], intent: FilterIntentResult | null, locale: Locale): QuestionSummary[] {
-  if (intent?.execution) return groundedRows(questions, intent, "questions", q => q.id);
+export function selectResultQuestions(questions: QuestionSummary[], intent: FilterIntentResult | null, locale: Locale, order: "selection" | "source" = "selection"): QuestionSummary[] {
+  if (intent?.execution) return groundedRows(questions, intent, "questions", q => q.id, order);
   if (!intent || !supportsFilterIntent(intent, "question_analysis")) return questions;
   const plan = intentToQuestionPlan(intent, locale);
-  return questions.map((question) => buildQuestionRow(question, locale))
-    .filter((row) => matchesSemanticPlan(row, plan))
-    .sort((a, b) => compareRows(a, b, plan.sort ?? "question")).map((row) => row.question);
+  const rows = questions.map(question => buildQuestionRow(question, locale)).filter(row => matchesSemanticPlan(row, plan));
+  if (order === "selection" && plan.sort) rows.sort((a, b) => compareRows(a, b, plan.sort!));
+  return rows.map(row => row.question);
 }
 
 function questionDetailHref(taskId: string, questionId: string, returnQuery: string): string {
@@ -619,10 +622,6 @@ function normalizeConfidence(value: number | null | undefined): number | null {
 function averageOrNull(values: Array<number | null>): number | null {
   const clean = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   return clean.length ? clean.reduce((sum, value) => sum + value, 0) / clean.length : null;
-}
-
-function compareQuestionLabels(left: string, right: string): number {
-  return left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" });
 }
 
 function nullableNumber(value: number | null, fallback: number): number {

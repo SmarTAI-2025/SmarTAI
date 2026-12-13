@@ -268,10 +268,41 @@ def _source_backed_stem(old, new, source, label):
     return section[min(old_start, new_start):max(old_end, new_end)]
 
 
+_CHINESE_ORDER_NUMBER = r"[〇零一二三四五六七八九十百两]+"
+_CHINESE_QUESTION_LABEL = re.compile(
+    r"(?m)^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?"
+    rf"(?:第[ \t]*(?P<ordinal>{_CHINESE_ORDER_NUMBER})[ \t]*[大小]?题|"
+    rf"(?P<bare>{_CHINESE_ORDER_NUMBER})[ \t]*[、.．:：])"
+)
+
+
+def _order_extracted_questions(rows, source_text):
+    """Restore appearance order only when every returned label has one source heading."""
+    if len(rows) < 2 or re.search(r"(?m)^[ \t]*(?:`{3,}|~{3,})", source_text):
+        return rows
+    from backend.services.source_question_units import question_headings
+
+    def label_key(label):
+        # A Chinese major number and an Arabic subquestion can have the same value.
+        return bool(re.search(_CHINESE_ORDER_NUMBER, label)), normalize_question_number(label)
+
+    headings = [(label_key(match["number"]), match.start("number"))
+                for match in question_headings(source_text, numbered=True)]
+    headings.extend((label_key(match["ordinal"] or match["bare"]), match.start())
+                    for match in _CHINESE_QUESTION_LABEL.finditer(source_text))
+    counts = Counter(number for number, _ in headings)
+    positions = dict(headings)
+    labels = [label_key(str(row.get("number") or "")) for row in rows.values()]
+    if len(set(labels)) != len(labels) or any(counts[label] != 1 for label in labels):
+        return rows
+    ordered = sorted(zip(labels, rows.values()), key=lambda item: positions[item[0]])
+    return _rows([row for _, row in ordered]) if labels != [label for label, _ in ordered] else rows
+
+
 def _merge_extraction_retry(previous, fresh, *, full_response, source_text, verified_numbers=()):
     """Replace repaired fragments, keeping verified siblings and omitted evidence."""
     if not previous:
-        return fresh
+        return _order_extracted_questions(fresh, source_text)
 
     def number(row):
         return normalize_question_number(row.get("number"))
@@ -363,7 +394,7 @@ def _merge_extraction_retry(previous, fresh, *, full_response, source_text, veri
             for index, replacement in zip(unmatched, incoming):
                 result[index] = replacement
             incoming.clear()
-    return _rows([*result, *incoming])
+    return _order_extracted_questions(_rows([*result, *incoming]), source_text)
 
 
 def _material_identity(row):

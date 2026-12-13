@@ -1,3 +1,4 @@
+import { sortQuestions, compareQuestionLabels } from "@/lib/questionOrder";
 import { linkedSaveLocations } from "@/lib/questionSaveLocation";
 import { useQuestionStemSaves } from "@/hooks/useQuestionStemSaves";
 import { questionSaveError } from "@/lib/questionSaveError";
@@ -65,15 +66,15 @@ export function QuestionPreparationOverviewPage() {
   const urlQuery = searchParams.get("q") ?? "";
   const query = urlQuery;
   const problems = useMemo(
-    () => sortProblems(Object.values(taskQuery.data?.problem_data ?? {}), locale),
-    [locale, taskQuery.data?.problem_data],
+    () => sortQuestions(Object.values(taskQuery.data?.problem_data ?? {})),
+    [taskQuery.data?.problem_data],
   );
   const smartFilter = useTaskFilterIntent({ taskId, surface: "question_preparation", resolveLocal: (value) => resolvePreparationQuery(problems, value) });
-  const activeSort = searchParams.get("sort") ?? smartFilter.intent?.sort ?? "question";
-  const naturalKey: MatrixSortKey = activeSort.startsWith("max_score") ? "max_score" : activeSort.startsWith("type") ? "type" : activeSort.startsWith("review") ? "attention" : "number";
+  const activeSort = searchParams.get("sort") ?? smartFilter.intent?.sort;
+  const naturalKey: MatrixSortKey = activeSort?.startsWith("max_score") ? "max_score" : activeSort?.startsWith("type") ? "type" : activeSort?.startsWith("review") ? "attention" : "number";
   const headerSort = useColumnSort(["number", "type", "attention", "max_score", "stem", "answer", "rubric", "tests"],
-    { key: naturalKey, direction: activeSort.endsWith("_desc") ? "desc" : "asc" }, smartFilter.cancel);
-  const sortKey = (headerSort.current?.key ?? naturalKey) as MatrixSortKey;
+    activeSort ? { key: naturalKey, direction: activeSort.endsWith("_desc") ? "desc" : "asc" } : null, smartFilter.cancel);
+  const sortKey = headerSort.current?.key as MatrixSortKey | undefined;
   const sortDirection = headerSort.current?.direction ?? "asc";
   const preserveGroundedOrder = hasGroundedOrder(smartFilter.intent) && !headerSort.current;
   const allRisks = useMemo(() => collectRiskRows(problems), [problems]);
@@ -86,7 +87,7 @@ export function QuestionPreparationOverviewPage() {
     const selected = new Set(selectPreparationQuestions(problems, smartFilter.intent).map((problem) => problem.q_id));
     const textFiltered = allRows.filter((row) => selected.has(row.problem.q_id));
     if (preserveGroundedOrder) return groundedRows(textFiltered, smartFilter.intent, "questions", r => r.problem.q_id);
-    return sortMatrixRows(textFiltered, sortKey, sortDirection, locale);
+    return sortKey ? sortMatrixRows(textFiltered, sortKey, sortDirection, locale) : textFiltered;
   }, [allRows, problems, smartFilter.intent, locale, sortDirection, sortKey, preserveGroundedOrder]);
   const metrics = useMemo(() => ({
     questions: new Set(allRisks.map((row) => row.problem.q_id)).size,
@@ -421,8 +422,11 @@ function collectRiskRows(problems: ProblemInfo[]): OpenRiskRow[] {
 }
 
 function sortMatrixRows(rows: QuestionMatrixRow[], key: MatrixSortKey, direction: MatrixSortDirection, locale: string) {
+  if (key === "number") {
+    const label = (row: QuestionMatrixRow) => row.problem.number?.trim() || row.problem.q_id;
+    return [...rows].sort((left, right) => (direction === "asc" ? 1 : -1) * compareQuestionLabels(label(left), label(right)));
+  }
   const value = (row: QuestionMatrixRow) => {
-    if (key === "number") return row.problem.number || row.problem.q_id;
     if (key === "type") return row.problem.type || "";
     if (key === "max_score") return row.problem.max_score;
     if (["stem", "answer", "rubric", "tests"].includes(key)) {
@@ -438,9 +442,6 @@ function sortMatrixRows(rows: QuestionMatrixRow[], key: MatrixSortKey, direction
   });
 }
 
-function sortProblems(problems: ProblemInfo[], locale: string) {
-  return [...problems].sort((a, b) => (a.number || a.q_id).localeCompare(b.number || b.q_id, locale, { numeric: true }));
-}
 
 function formatScore(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");

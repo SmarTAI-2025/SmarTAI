@@ -1,3 +1,4 @@
+import { sortQuestions } from "@/lib/questionOrder";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { ManualReviewButton } from "@/components/tasks/ManualReviewButton";
 import { questionReviewBlockers, submissionReviewBlockers } from "@/lib/reviewConfirmation";
@@ -48,7 +49,7 @@ export function GradingPreflightPage() {
   const setupResponse = setupQuery.data;
   const setup = setupResponse?.grading_setup ?? null;
   const problems = useMemo(
-    () => Object.values(task?.problem_data ?? {}).sort(compareProblems),
+    () => sortQuestions(Object.values(task?.problem_data ?? {})),
     [task?.problem_data],
   );
   const students = useMemo(
@@ -537,9 +538,6 @@ function gradingRecovery(taskId: string, code: string | undefined, locale: Local
   return { href: getTaskGradingSetupHref(taskId, `${root}/grading/preflight`), label: locale === "zh-CN" ? "修改批改设置" : "Fix grading settings" };
 }
 
-function compareProblems(left: ProblemInfo, right: ProblemInfo): number {
-  return left.number.localeCompare(right.number, undefined, { numeric: true, sensitivity: "base" });
-}
 
 function questionOverviewHref(taskId: string, query: string): string {
   const base = `/tasks/${taskId}/questions`;

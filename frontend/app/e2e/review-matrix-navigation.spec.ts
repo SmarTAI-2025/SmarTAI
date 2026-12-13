@@ -39,7 +39,7 @@ for (const stage of ["submissions", "grading"]) for (const demo of [false, true]
       const q_id = `q${i + 1}`;
       return [q_id, { q_id, number: String(i + 1), type: "Reasoning", stem: `Question ${i + 1}.`, criterion: "Award 10 points for valid reasoning.", reference_answer: "A complete proof.", max_score: 10, review_status: "confirmed", max_score_review_status: "confirmed" }];
     }));
-    const students = Array.from({ length: 12 }, (_, i) => ({ stu_id: `S${String(i + 1).padStart(3, "0")}`, stu_name: `Student S${String(i + 1).padStart(3, "0")}`, identity_status: "matched",
+    const students = Array.from({ length: 12 }, (_, i) => ({ stu_id: `S${String(i + 1).padStart(3, "0")}`, stu_name: i === 11 ? "A Student S012" : `Student S${String(i + 1).padStart(3, "0")}`, identity_status: "matched",
       stu_ans: Object.keys(problem_data).map(q_id => ({ q_id, content: "Synthetic answer.", review_status: "confirmed", flag: [] })) }));
     const student_data = Object.fromEntries(students.map(student => [student.stu_id, student]));
     const results = students.map(student => ({ student_id: student.stu_id, student_name: student.stu_name,
@@ -91,6 +91,10 @@ for (const stage of ["submissions", "grading"]) for (const demo of [false, true]
       await page.getByRole("link", { name: stage === "grading" ? "查看批改详情" : "查看作答详情" }).click();
       await expect(page).toHaveURL(/\/S012(?:\/all)?(?:\?|$)/);
       await expect(page.locator('[data-question-id="q1"]')).toBeVisible();
+      await page.locator("body").press("ArrowLeft");
+      await expect(page).toHaveURL(/\/S011(?:\/all)?(?:\?|$)/);
+      await page.getByRole("button", { name: "A Student S012", exact: true }).click();
+      await expect(page).toHaveURL(/\/S012(?:\/all)?(?:\?|$)/);
       await expectPageTop(page);
       for (const [id, queueTab] of [["S001", null], ["S002", "需要处理"], ["S003", "建议处理"]] as const) {
         for (const source of (queueTab ? ["cell", "queue"] : ["cell"])) {

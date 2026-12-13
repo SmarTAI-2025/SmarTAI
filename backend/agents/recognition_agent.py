@@ -300,6 +300,7 @@ class RecognitionAgent:
                 # Target localization still owns its independent search window.
                 window = min(request.search_window_pages, max(request.pages) - start + 1) if request.pages else request.search_window_pages
                 index = await pdf_read(PdfIndexRequest(start_page=start, window_pages=window,
+                                                       detect_column_layout=request.purpose == "problems",
                                                        inspect_knowledge_layout=request.purpose == "knowledge",
                                                        targets=_index_terms(request.targets)))
                 if not isinstance(index, PdfIndexResult):
