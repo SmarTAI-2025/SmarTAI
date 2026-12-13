@@ -77,6 +77,11 @@ def _grading_failure_feedback(
             legacy_message="该题未完成批改：" + zh + zh_next,
         )
     messages = {
+        "mixed": {
+            "zh_message": "本题未获得有效评分，失败原因有多种。请查看专家明细。",
+            "en_message": "No valid score was returned. Attempts failed for different reasons. See the expert details.",
+            "legacy_message": "本题未获得有效评分，失败原因有多种。请查看专家明细。",
+        },
         "zero_quota": {
             "zh_message": "该题未完成批改，该模型当前无可用配额。",
             "en_message": "This item remains ungraded: the model currently has no available quota.",
@@ -402,15 +407,10 @@ async def _grade_single_answer(
                 "All experts failed for grading item; dominant_kind=%s",
                 e.dominant_kind,
             )
-            if e.dominant_kind == "quota_exhausted":
-                synthesis_method = "quota_exhausted"
-            elif e.dominant_kind == "transient_llm":
-                synthesis_method = "all_failed"
-            elif e.dominant_kind == "parse_failed":
-                synthesis_method = "all_failed"
-            else:
-                synthesis_method = "all_failed"
-            feedback_kind = e.dominant_kind
+            # Retry priority is not a diagnosis shared by every expert or sample.
+            mixed = len({failure.error_kind for failure in e.failures}) > 1
+            feedback_kind = "mixed" if mixed else e.dominant_kind
+            synthesis_method = "quota_exhausted" if feedback_kind == "quota_exhausted" else "all_failed"
             if feedback_kind == "parse_failed" and any(
                 failure.provider_failure and failure.provider_failure.code == "grading_evidence_invalid"
                 for failure in e.failures
@@ -419,7 +419,7 @@ async def _grade_single_answer(
             comment = _grading_failure_feedback(feedback_kind, grading_setup)
             reasons = []
             for failure in e.failures:
-                if failure.programming_evidence and failure.error_kind == e.dominant_kind:
+                if not mixed and failure.programming_evidence and failure.error_kind == e.dominant_kind:
                     comment = failure.comment
                     reasons = [failure.programming_evidence.primary_reason]
                     break

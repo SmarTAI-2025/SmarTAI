@@ -181,6 +181,29 @@ async def test_grading_agent_handles_all_failed(monkeypatch):
     assert len(correction.expert_results) == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language, phrase", [("zh", "失败原因有多种"), ("en", "failed for different reasons")])
+@pytest.mark.parametrize("kind", ["transient_llm", "quota_exhausted", "daily_quota_exhausted"])
+async def test_mixed_failures_keep_each_experts_reason(monkeypatch, language, phrase, kind):
+    from backend.models import TaskGradingSetup
+
+    _set_item_retries(monkeypatch, 0)
+    kinds = {"openai:a": kind, "openai:b": "parse_failed"}
+    _patch_skill_returning(monkeypatch, {
+        pid: ExpertResult(provider=pid, score=0, confidence=0, comment="private", error_kind=cause)
+        for pid, cause in kinds.items()
+    })
+    correction = await _grade_single_answer(
+        problem=_problem(), answer=_answer(), student_id="S1",
+        registry=_FakeRegistry([_FakeProvider(pid) for pid in kinds]),
+        grading_setup=TaskGradingSetup(selected_provider_ids=list(kinds), primary_provider_id="openai:a",
+                                       feedback_language=language),
+    )
+    assert {row.provider: row.error_kind for row in correction.expert_results} == kinds
+    assert correction.synthesis_method == "all_failed"
+    assert phrase in correction.comment and "private" not in correction.comment
+
+
 # ─── 2. Partial failure → degraded_to_single ─────────────────────────────────
 
 
