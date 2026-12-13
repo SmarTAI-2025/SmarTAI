@@ -183,6 +183,27 @@ async def test_text_bypasses_vision_even_when_route_is_ocr_only():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pages", [[2], [1, 2]])
+async def test_local_page_limit_keeps_independent_native_pages(tmp_path, monkeypatch, pages):
+    import fitz
+    from backend.tools.pdf_evidence_worker import MAX_BLOCKS
+
+    _, request, _, results = setup(tmp_path)
+    monkeypatch.setattr(question_sources, "get_storage", lambda: results.store.storage)
+    with fitz.open(stream=pdf(["Cover", "Exercise 2. Explain the independent statement in words."]), filetype="pdf") as doc:
+        doc.update_stream(doc[0].get_contents()[0], b"0 0 m 10 10 l S\n" * (MAX_BLOCKS + 1))
+        data = doc.tobytes()
+    result = await question_sources.read_question_source(
+        owner_id=request.source.owner_id, task_id=request.source.business_id,
+        content=data, filename="questions.pdf", options={"pages": pages}, allow_partial=True,
+        route=StageProviderRoute(route_id="native", kind="llm", provider=None), registry=None,
+    )
+    assert "Exercise 2" in result.text
+    assert result.recognition["coverage"]["processed_pages"] == [2]
+    assert result.recognition["coverage"]["failed_pages"] == ([1] if 1 in pages else [])
+
+
+@pytest.mark.asyncio
 async def test_text_only_pdf_keeps_all_native_pages_for_compound_question_targets(tmp_path, monkeypatch):
     _agent, request, _data, results = setup(tmp_path)
     provider, _engine = llm()

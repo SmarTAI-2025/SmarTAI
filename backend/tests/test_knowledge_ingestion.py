@@ -125,6 +125,20 @@ async def test_knowledge_rejects_mislabeled_content_before_storage(name, body, m
 
 
 @pytest.mark.asyncio
+async def test_first_page_structure_limit_does_not_hide_other_pages():
+    from backend.tools.pdf_evidence_worker import MAX_BLOCKS
+
+    with fitz.open(stream=pdf(2), filetype="pdf") as doc:
+        doc.update_stream(doc[0].get_contents()[0], b"0 0 m 10 10 l S\n" * (MAX_BLOCKS + 1))
+        who, doc_id, job_id = queued(doc.tobytes())
+    await KnowledgeIngestionWorker(registry_factory=lambda _: Registry()).run_once(job_id)
+    first, second = repo.manifest(doc_id, who)["pages"]
+    assert first["state"] == "failed" and first["error_code"] == "pdf_structure_limit_exceeded"
+    assert second["state"] in repo.GOOD_PAGES
+    assert "Chapter 2" in list_chunks([doc_id])[0].content
+
+
+@pytest.mark.asyncio
 async def test_pdf_batches_resume_native_evidence_and_paginated_manifest():
     who, doc_id, job_id = queued(pdf(25))
     worker = KnowledgeIngestionWorker(registry_factory=lambda _: Registry())

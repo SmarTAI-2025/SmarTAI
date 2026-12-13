@@ -25,7 +25,7 @@ from backend.services.question_sources import recognition_capacity, recognition_
 from backend.services.stage_provider_routing import resolve_stage_provider_route, stage_provider_configuration_fingerprint
 from backend.skills.recognition_reader import PROMPT_VERSION
 from backend.storage import get_storage
-from backend.tools.pdf_evidence import PdfIndexRequest, read_pdf_evidence
+from backend.tools.media_validation import validate_media_content
 from backend.rag.chunker import MAX_STORED_FILE_BYTES
 from backend.services.upload_contract import UploadContractError, validate_upload
 
@@ -213,8 +213,18 @@ class KnowledgeIngestionWorker:
         visual = document.content_type == "application/pdf" or (document.content_type or "").startswith("image/")
         native = None
         if document.content_type == "application/pdf":
-            index = await read_pdf_evidence(body, PdfIndexRequest(window_pages=1), timeout_seconds=10, progress=reporter)
-            total = index.total_pages
+            from fastapi import HTTPException
+            await reporter.set_current_step("knowledge_inspect", message="Checking PDF page count")
+            try:
+                metadata = await validate_media_content(body, document.content_type, max_pdf_pages=10_000,
+                                                        wait_for_slot=True, slot_timeout_seconds=None)
+            except HTTPException as exc:
+                code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+                if code in {"pdf_invalid", "pdf_encrypted", "pdf_input_too_large", "pdf_page_limit_exceeded"}:
+                    raise RecognitionError(code) from None
+                raise RecognitionError({408: "pdf_evidence_timeout", 503: "pdf_processing_unavailable"}.get(
+                    exc.status_code, "pdf_processing_failed")) from None
+            total = metadata["page_count"]
         elif visual:
             total = 1
         else:

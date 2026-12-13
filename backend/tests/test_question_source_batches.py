@@ -16,7 +16,8 @@ from backend.tools.pdf_evidence import PdfRenderRequest
 
 
 @pytest.mark.asyncio
-async def test_local_index_error_on_page_two_does_not_stop_other_pages(tmp_path, monkeypatch):
+@pytest.mark.parametrize("incremental", [True, False])
+async def test_local_index_error_on_page_two_does_not_stop_other_pages(tmp_path, monkeypatch, incremental):
     from backend.services import recognition_local_evidence, recognition_runs
     from backend.tests.test_recognition_response_deadlines import AdmittedEngine
     from backend.tools.pdf_evidence import PdfIndexRequest
@@ -37,7 +38,7 @@ async def test_local_index_error_on_page_two_does_not_stop_other_pages(tmp_path,
     engine = AdmittedEngine(agent.engine)
     options = dict(service=service, request=req, content=data, engine=engine, total_pages=3,
                    reporter=ProgressReporter("local-index"), binding=results.binding,
-                   allow_partial=True, on_pages=AsyncMock())
+                   allow_partial=True, on_pages=AsyncMock() if incremental else None)
     for _ in range(2):
         _, summary = await read_question_pdf_batches(**options)
         assert summary["coverage"]["processed_pages"] == [1, 3]

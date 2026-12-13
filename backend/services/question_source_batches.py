@@ -15,6 +15,12 @@ from backend.services.recognition_runs import page_read_errors
 from backend.skills.recognition_reader import PROMPT_VERSION
 
 
+_LOCAL_INDEX_ERRORS = {
+    "pdf_character_limit_exceeded", "pdf_structure_limit_exceeded",
+    "pdf_evidence_timeout", "pdf_processing_failed", "pdf_response_too_large",
+}
+
+
 def printed_formula_summary(pages):
     from backend.services.question_preparation_diagnostics import formula_conflict_map
 
@@ -278,6 +284,11 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         document = run.assembly.document if run.assembly else None
         if document is None:
             code = run.safe_error_code or "recognition_artifact_unavailable"
+            # A local index can fail before learning the page count. Only split
+            # a window with evidence that it never reached a provider.
+            if (len(batch) > 1 and code in _LOCAL_INDEX_ERRORS and run.assembly is not None
+                    and run.assembly.raw.total_pages is None and not run.operation_usage.total_calls):
+                return True
             failed_pages.update(batch)
             failure_codes.append(code)
             page_errors.extend(dict(page=number, error_code=code, status_code=None) for number in batch)
@@ -344,8 +355,8 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         except (PdfEvidenceError, RecognitionError) as exc:
             # The index is local. Isolate a failed window before any model
             # dispatch, keeping one shared repair allowance for its pages.
-            if exc.code not in {"pdf_evidence_timeout", "pdf_processing_failed", "pdf_response_too_large",
-                                "recognition_timeout", "recognition_artifact_invalid", "recognition_artifact_unavailable"}:
+            if exc.code not in _LOCAL_INDEX_ERRORS and exc.code not in {
+                    "recognition_timeout", "recognition_artifact_invalid", "recognition_artifact_unavailable"}:
                 raise
             if len(window) == 1:
                 failed_pages.update(window)
@@ -367,8 +378,13 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
             if not window:
                 continue
         if not incremental or (native and not any(page in restored for page in window)):
-            await process(window)
-            continue
+            split = await process(window)
+            if not split:
+                continue
+            if engine is None:
+                batches[0:0] = [[number] for number in window]
+                continue
+            # Visual reads below still share this window's repair allowance.
         scoped = [scoped_request([page]) for page in budget_pages]
         used = (await service.saved_page_extras(scoped, engine=engine, prompt_version=PROMPT_VERSION,
             authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,

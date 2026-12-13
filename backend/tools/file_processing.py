@@ -132,6 +132,7 @@ class ContentInspection:
     content_type: str
     declared_content_type: str
     mismatch: bool
+    page_count: int | None = None
 
 
 _MIME_ALIASES = {
@@ -379,8 +380,11 @@ async def validate_upload_content(content: bytes, filename: str, *, content_type
     elif inspection.mismatch:
         raise HTTPException(415, detail={"code": "source_content_type_not_allowed"})
     if inspection.content_type in {"application/pdf", *IMAGE_MEDIA_TYPES.values()}:
-        await validate_media_content(content, inspection.content_type, wait_for_slot=True,
-                                     slot_timeout_seconds=media_slot_timeout_seconds)
+        verified = await validate_media_content(content, inspection.content_type, wait_for_slot=True,
+                                                slot_timeout_seconds=media_slot_timeout_seconds)
+        if inspection.content_type == "application/pdf":
+            return ContentInspection(inspection.content_type, inspection.declared_content_type,
+                                     inspection.mismatch, verified["page_count"])
     elif inspection.content_type == "text/plain":
         if suffix not in allowed_text:
             raise HTTPException(415, detail={"code": "source_type_not_allowed"})
