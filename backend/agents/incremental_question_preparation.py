@@ -767,21 +767,24 @@ class IncrementalQuestionPreparation:
                         parents[f"{major}.{int(local)}"] = major
         structured_majors = set(parents.values())
         for material in materials:
-            if "test_cases" in material.get("material_provenance", {}):
+            provenance = material.get("material_provenance", {})
+            if "test_cases" in provenance:
                 continue
             if teacher_material_number(material.get("number")) in structured_majors and material.get("source_display_number"):
                 material["number"] = material["source_display_number"]
             label = teacher_material_number(material.get("number"))
             if label not in majors and label in parents:
-                # _rows already labels parenthesized parts. Keep dotted child rules
-                # distinct before the parent merge deduplicates literal passages.
-                rubric = material.get("material_provenance", {}).get("criterion", {})
-                if label.startswith(parents[label] + ".") and rubric.get("scope") == "question":
+                # _rows already labels parenthesized parts. Keep dotted answers and
+                # rules distinct before the parent merge deduplicates literal passages.
+                if label.startswith(parents[label] + "."):
                     display = material["number"].strip()
-                    rule = material["criterion"]
                     prefix = re.escape(unicodedata.normalize("NFKC", display))
-                    if rule and not re.match(rf"{prefix}(?!\d)", unicodedata.normalize("NFKC", rule)):
-                        material["criterion"] = f"{display} {rule}"
+                    for field in ("criterion", "reference_answer"):
+                        if provenance.get(field, {}).get("scope") != "question":
+                            continue
+                        value = material.get(field)
+                        if value and not re.match(rf"{prefix}(?!\d)", unicodedata.normalize("NFKC", value)):
+                            material[field] = f"{display} {value}"
                 material["number"] = parents[label]
         numbered_answer_sources = {source["source_token"] for material in materials
                                    if (source := material.get("material_provenance", {}).get("reference_answer"))
