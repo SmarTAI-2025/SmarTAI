@@ -729,6 +729,17 @@ describe("QuestionPreparationDetailPage navigation", () => {
     expect(router.state.location.pathname).toBe("/tasks/task-1/questions/Q1/content");
   });
 
+  it("confirms eligible questions around a blocked question and still points to its missing field", async () => {
+    taskData.problem_data.Q2.criterion = "";
+    mutateAsync.mockImplementation(async ({ expectedWorkflowRevision }) => ({ workflow_revision: expectedWorkflowRevision + 1 }));
+    await renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "全部确认" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent("第 2 题 · 评分标准缺失或不完整");
+    expect(mutateAsync.mock.calls.map(([request]) => [request.qId, request.expectedWorkflowRevision]))
+      .toEqual([["Q1", 7], ["Q3", 8], ["Q4", 9]]);
+  });
+
   it("stops bulk review at a stale or busy failure and preserves the page", async () => {
     mutateAsync.mockResolvedValueOnce({ workflow_revision: 8 }).mockRejectedValueOnce(new Error("stale_workflow_revision"));
     const router = await renderPage();
