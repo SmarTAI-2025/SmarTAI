@@ -650,6 +650,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
         : summarizeRubricPoints(criterionDraft, scoreDraft, problem.question_structure),
     [criterionDraft, editableCriterion, originalScore, problem.question_structure, problem.rubric_point_summary, needsStructuredReview, scoreDraft],
   );
+  const canSaveRubric = draftSummary.is_valid || (!programming && draftSummary.issue_code === "rubric_subpart_points_mismatch");
   const draftValues = { scoreDraft, criterionDraft, alternateDrafts,
     ...(programming ? { testPointsDraft, inputRulesDraft } : {}) };
   const localDraft = useDraftProtection({
@@ -698,7 +699,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
 
   async function save() {
     if (localDraft.conflict) return focusDraftConflict(localDraft.controller().scope);
-    if (!scoreValid || !draftSummary.is_valid) {
+    if (!scoreValid || !canSaveRubric) {
       setError(scoringValidationMessage(draftSummary, scoreValid, locale));
       return;
     }
@@ -833,7 +834,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
         </p>)}
       </div>}
       {editing && (dirty || localDraft.formalPending) && <div className="pointer-events-none sticky bottom-3 z-10 mt-3 flex justify-end [&>button]:pointer-events-auto">
-        <ReviewSaveButton locale={locale} dirty={dirty} pending={localDraft.formalPending} disabled={saving || !scoreValid || !draftSummary.is_valid} onClick={() => void save()} />
+        <ReviewSaveButton locale={locale} dirty={dirty} pending={localDraft.formalPending} disabled={saving || !scoreValid || !canSaveRubric} onClick={() => void save()} />
       </div>}
     </section>
   );
@@ -854,7 +855,7 @@ function RubricPointStatus({ summary, locale }: { summary: ProblemInfo["rubric_p
 function rubricIssueLabel(issueCode: NonNullable<NonNullable<ProblemInfo["rubric_point_summary"]>["issue_code"]>, locale: string) {
   if (issueCode === "rubric_subpart_points_duplicate") return tx(locale, "存在重复小问分项", "A subpart allocation is repeated");
   if (issueCode === "rubric_subpart_points_incomplete") return tx(locale, "仍有小问未分配", "A subpart allocation is missing");
-  return tx(locale, "请调整到与本题满分一致后再保存", "Match the major-question maximum before saving");
+  return tx(locale, "可先保存，请在下一步前调整至与满分一致。", "You can save now. Match the total to the maximum before continuing.");
 }
 
 function scoringValidationMessage(summary: NonNullable<ProblemInfo["rubric_point_summary"]>, scoreValid: boolean, locale: string) {

@@ -148,6 +148,25 @@ _COMPOSITE_NUMBER_RE = re.compile(
 _POINT_TOKEN = r"(?P<points>(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?)\s*(?:分|points?|pts?)"
 
 
+# Only isolated allocations and boundary annotations are safe for local
+# rebudgeting. Leave ordinary prose and more complex policies to the model.
+_PART_SCORE = re.compile(
+    r"(?:(?P<open>[(（\[【])\s*|^)(?P<points>\d{1,5}(?:\.\d{1,2})?)\s*"
+    r"(?:分|(?:points?|marks?|pts?)\.?)(?(open)\s*(?P<close>[)）\]】])|(?=$|[\r\n]))", re.I,
+)
+
+
+def printed_part_score(text: str) -> re.Match | None:
+    matches = [m for m in _PART_SCORE.finditer(text)
+               if (m.start() == 0 or (m["open"] and m.end() == len(text)))]
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    if match["open"] and {"(": ")", "（": "）", "[": "]", "【": "】"}[match["open"]] != match["close"]:
+        return None
+    return match if 0 < Decimal(match["points"]) <= 10000 else None
+
+
 def _normalize_label(label: str) -> str:
     value = unicodedata.normalize("NFKC", str(label or "")).strip().casefold()
     value = value.strip(".、:：- ")
@@ -665,7 +684,7 @@ def summarize_rubric_points(
     criterion: str,
     max_score: Any,
     question_structure: Mapping[str, Any] | MajorQuestionStructureV1 | None,
-    *, rubric_draft: dict | None = None,
+    *, rubric_draft: dict | None = None, review_maximum: bool = False,
 ) -> RubricPointSummaryV1:
     """Parse explicit subpart points and report exact-sum validity.
 
@@ -693,14 +712,16 @@ def summarize_rubric_points(
         plan = RubricDraft.model_validate(rubric_draft).plan
         rules = plan.part_rubric
         scope = [(part.label, scoring_stem(part.stem)) for part in structure.subparts] or [(None, None)]
-        if (plan.original_criterion == criterion and Decimal(str(rules.total_pts)) == maximum
+        total = Decimal(str(rules.total_pts))
+        if (plan.original_criterion == criterion and (total == maximum or (review_maximum and structure.subparts))
                 and [(part.label, scoring_stem(part.stem)) for part in rules.parts] == scope):
             items = [RubricPointItemV1(subpart_id=source.subpart_id, label=source.label,
                                        points=_decimal_text(Decimal(str(part.total_pts))))
                      for source, part in zip(structure.subparts, rules.parts)]
             return RubricPointSummaryV1(items=items, has_explicit_subpart_points=bool(items),
-                                        total_points=_decimal_text(maximum) if items else None,
-                                        major_max_score=_decimal_text(maximum))
+                                        total_points=_decimal_text(total) if items else None,
+                                        major_max_score=_decimal_text(maximum), is_valid=total == maximum,
+                                        issue_code=None if total == maximum else "rubric_subpart_points_mismatch")
     allocations = _parse_allocations(criterion or "", structure.subparts)
     parsed: list[tuple[MajorQuestionSubpartV1, list[Decimal]]] = [
         (part, allocations[part.subpart_id]) for part in structure.subparts

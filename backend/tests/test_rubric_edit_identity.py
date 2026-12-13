@@ -178,3 +178,16 @@ def test_adding_binding_ids_does_not_invalidate_safe_preexisting_frozen_rules():
     assert math_rubric_fingerprint(row) == plan["input_fingerprint"]
     accepted = saved_draft({**row, "rubric_draft": legacy})
     assert accepted is not None and accepted.plan.plan_id == plan["plan_id"]
+
+
+def test_maximum_only_edit_uses_frozen_part_totals_instead_of_rescanning_prose(monkeypatch):
+    args = seeded()
+    monkeypatch.setattr(task_facade, "_compile_review_edit", lambda *a: pytest.fail("unexpected model call"))
+    task_facade.update_problem(**args, patch={"max_score": 11})
+    stored = record(args)
+    summary = task_facade._serialize_problem(stored)["rubric_point_summary"]
+    assert summary["issue_code"] == "rubric_subpart_points_mismatch"
+    assert summary["total_points"] == "10" and [item["points"] for item in summary["items"]] == ["4", "2", "4"]
+    assert task_facade._question_review_blockers([stored])
+    task_facade.update_problem(**args, patch={"max_score": 10})
+    assert not task_facade._question_review_blockers([record(args)])

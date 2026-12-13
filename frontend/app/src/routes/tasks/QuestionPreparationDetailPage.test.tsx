@@ -576,7 +576,7 @@ describe("QuestionPreparationDetailPage navigation", () => {
     expect(screen.getByRole("button", { name: "第 1 题" })).toBeInTheDocument();
   });
 
-  it("blocks 11/10 and atomically saves matching 11/11 score plus rubric", async () => {
+  it.each([10, 11])("saves 11 subpart points with a maximum of %i", async total => {
     mutateAsync.mockResolvedValue({ workflow_revision: 8 });
     const user = userEvent.setup();
     await renderPage();
@@ -587,14 +587,14 @@ describe("QuestionPreparationDetailPage navigation", () => {
     await user.type(rubric, "(a) 5 分\n(b) 6 分");
 
     expect(screen.getByRole("alert")).toHaveTextContent("分项合计 11/10");
-    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
-    expect(mutateAsync).not.toHaveBeenCalled();
-
-    const maximum = screen.getByRole("spinbutton", { name: "第 1 题满分" });
-    await user.clear(maximum);
-    await user.type(maximum, "11");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByText("分项合计 11/11")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("可先保存");
+    if (total === 11) {
+      const maximum = screen.getByRole("spinbutton", { name: "第 1 题满分" });
+      await user.clear(maximum);
+      await user.type(maximum, "11");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByText("分项合计 11/11")).toBeInTheDocument();
+    }
     await user.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
@@ -602,7 +602,7 @@ describe("QuestionPreparationDetailPage navigation", () => {
       taskId: "task-1",
       qId: "Q1",
       expectedWorkflowRevision: 7,
-      max_score: 11,
+      max_score: total,
       criterion: "(a) 5 分\n(b) 6 分",
     });
     await waitFor(() => expect(screen.queryByRole("spinbutton", { name: "第 1 题满分" })).not.toBeInTheDocument());

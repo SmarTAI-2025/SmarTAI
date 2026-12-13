@@ -127,6 +127,7 @@ from backend.services.question_structure import (
     QuestionRubricValidationError,
     RubricPointSummaryV1,
     build_major_question_structure,
+    printed_part_score,
     scoring_stem,
     summarize_rubric_points,
     validate_rubric_points,
@@ -1145,7 +1146,7 @@ def _serialize_problem(question, *, math_plan=None, feedback_language="zh") -> d
     if programming and verified is None:
         rubric_draft = None  # A stale or invalid contract is projected as a review issue below.
     rubric_summary = summarize_rubric_points(
-        question.criterion or "", max_score, structure, rubric_draft=rubric_draft,
+        question.criterion or "", max_score, structure, rubric_draft=rubric_draft, review_maximum=math_question,
     ).model_dump()
     alternatives = []
     display_plan = (presentation.get("rubric_draft") or {}).get("display_plan")
@@ -1169,6 +1170,22 @@ def _serialize_problem(question, *, math_plan=None, feedback_language="zh") -> d
         from backend.services.rubric_drafts import pending_alternatives
         alternatives = [{"id": key, "label": rule["label"], "text": rule.get("binding_text", rule["text"])}
                         for key, rule in pending_alternatives(presentation["alternative_rules"], structure).items()]
+    if (math_question and rubric_summary["is_valid"] and rubric_summary["items"]
+            and presentation.get("review_status") != "confirmed"
+            and not (math_plan and presentation.get("reviewed_rubric_advisory_fingerprint") == math_plan.input_fingerprint)):
+        awarded = {item["label"]: item["points"] for item in rubric_summary["items"]}
+        differences = []
+        for part in structure["subparts"]:
+            label = part["label"]
+            match = printed_part_score(part["stem"])
+            if match and label in awarded and float(match["points"]) != float(awarded[label]):
+                differences.append({"label": label, "printed": match["points"], "rubric": awarded[label]})
+        if differences:
+            effective_issues.append({
+                "issue_id": f"subpart-points:{question.q_id}", "q_id": question.q_id, "field": "rubric",
+                "code": "math_rubric_advisory", "severity": "warning", "status": "open",
+                "details": {"reason": "subpart_points_conflict", "differences": differences},
+            })
     programming_fields = {}
     programming_criterion = None
     if programming:
@@ -1220,7 +1237,7 @@ def _serialize_problem(question, *, math_plan=None, feedback_language="zh") -> d
             "rubric_version": math_plan.part_rubric.rubric_version}
            if math_plan and math_plan.part_rubric else {}),
         "rubric_point_summary": rubric_summary,
-        "rubric_confirmation_required": math_question and grading_draft is None,
+        "rubric_confirmation_required": math_question and rubric_summary["is_valid"] and grading_draft is None,
         "review_status": presentation.get("review_status", "needs_review"),
         "reference_answer": question.reference_answer,
         "solution_code": presentation.get("solution_code"),
@@ -6835,35 +6852,45 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
         # Recognize complete declarations before interpreting any free-text
         # rubric. Validate their total even when an earlier draft exists.
         declared_points = False
-        if math_question and fixed_fields and fixed_fields <= {"rubric", "max_score"} and not patch.get("alternative_rule_edits"):
+        scoring_edit = bool(fixed_fields) and (fixed_fields <= {"rubric", "max_score"} or
+                                               (fixed_fields == {"stem"} and "criterion" in patch and not compiled))
+        if math_question and scoring_edit and not patch.get("alternative_rule_edits"):
             context = _question_input(problem_from_question(question))
-            context.update(criterion=patch.get("criterion", question.criterion) or "",
+            context.update(stem=patch.get("stem", question.stem),
+                           criterion=patch.get("criterion", question.criterion) or "",
                            max_score=patch.get("max_score", question.max_score),
                            question_structure=structure.model_dump(), teacher_subpart_points={})
             declared_points = bool(_subpart_budgets(context, require_matching_total=False))
-        try:
-            # An edited structured rubric is validated from its compiled JSON
-            # below. A partial text scanner must not veto it before compilation.
-            rubric_summary = (RubricPointSummaryV1(major_max_score=str(patch.get("max_score", question.max_score)))
-                              if not declared_points and (compiled or (changed_rule and math_question)) else validate_rubric_points(
-                str(patch.get("criterion", question.criterion) or ""),
-                patch.get("max_score", question.max_score),
-                structure, rubric_draft=presentation.get("rubric_draft"),
-            ))
-        except QuestionRubricValidationError as exc:
-            raise ValidationError(
-                "Explicit subpart rubric points must add up to the major-question maximum.",
-                code=exc.summary.issue_code or "rubric_subpart_points_mismatch",
-            ) from exc
+        maximum = patch.get("max_score", question.max_score)
+        criterion = str(patch.get("criterion", question.criterion) or "")
+        # A complete declaration or one displayed award per part can be saved
+        # in two steps. Never infer totals from complex structured prose.
+        lines = [line.strip() for line in criterion.splitlines() if line.strip()]
+        displayed_points = (scoring_edit and len(lines) == len(structure.subparts) > 1 and all(
+            line.startswith(f"- {part.label} ") and printed_part_score(line.rstrip("。."))
+            for part, line in zip(structure.subparts, lines)
+        ))
+        maximum_only = fixed_fields == {"max_score"} and prior_rules and structure.subparts
+        if (not declared_points and not displayed_points and not maximum_only
+                and (compiled or (changed_rule and math_question))
+                and not (patch.get("review_status") == "confirmed" and not original_problem["rubric_point_summary"]["is_valid"])):
+            rubric_summary = RubricPointSummaryV1(major_max_score=str(maximum))
+        else:
+            rubric_summary = summarize_rubric_points(
+                criterion, maximum, structure, rubric_draft=presentation.get("rubric_draft"), review_maximum=math_question,
+            )
+            if not rubric_summary.is_valid and not (
+                math_question and rubric_summary.issue_code == "rubric_subpart_points_mismatch"
+                and patch.get("review_status") != "confirmed"
+            ):
+                raise ValidationError(
+                    "Explicit subpart rubric points must add up to the major-question maximum.",
+                    code=rubric_summary.issue_code,
+                )
         presentation["question_structure"] = structure.model_dump()
         presentation["rubric_point_summary"] = rubric_summary.model_dump()
         if declared_points:
             presentation.pop("teacher_subpart_points", None)
-            if "max_score" in teacher_patch:
-                presentation["max_score_source"] = "teacher_edited"
-                presentation["max_score_review_status"] = "confirmed"
-                presentation["preparation_issues"] = [issue for issue in presentation["preparation_issues"]
-                                                      if issue.get("code") != "max_score_conflict"]
         source["presentation"] = presentation
         for key in (
             "number", "type", "stem", "criterion", "max_score", "reference_answer", "test_cases"
@@ -6914,7 +6941,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
         if (patch.get("review_status") == "confirmed" and programming
                 and test_award_review_issue(question, programming_draft)):
             raise ValidationError("Fix the failed recognition or required material before confirming.", code="question_review_blocked")
-        if (((changed_rule or declared_points) and math_question) or (compiled and not programming)
+        if rubric_summary.is_valid and (((changed_rule or declared_points) and math_question) or (compiled and not programming)
                 ) and question.stem.strip() and question.criterion.strip():
             candidate = problem_from_question(question)
             prior = saved_draft(prior_problem, allow_incomplete_alternative=True) if prior_problem else None
@@ -6965,7 +6992,8 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                 rubric_draft=presentation["rubric_draft"],
             ).model_dump()
             question.source = {**source, "presentation": presentation}
-        if patch.get("review_status") == "confirmed" or ("rubric" in fixed_fields and not linked_edit) or patch.get("alternative_rule_edits"):
+        if rubric_summary.is_valid and (patch.get("review_status") == "confirmed"
+                or ("rubric" in fixed_fields and not linked_edit) or patch.get("alternative_rule_edits")):
             # Acknowledge only this saved rubric; new inputs get a new fingerprint.
             fingerprint = ((presentation.get("rubric_draft") or {}).get("plan") or {}).get("input_fingerprint")
             if fingerprint:

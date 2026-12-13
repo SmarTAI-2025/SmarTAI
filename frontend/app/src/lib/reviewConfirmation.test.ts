@@ -7,6 +7,17 @@ const question = (overrides: Partial<ProblemInfo> = {}): ProblemInfo => ({ q_id:
 const issue = (overrides: Partial<PreparationIssue> = {}): PreparationIssue => ({ issue_id: "i1", q_id: "q1", field: "stem", code: "recognition_needs_review", severity: "warning", status: "open", ...overrides });
 
 describe("review hard failures", () => {
+  it("shows unresolved part amounts as a nonblocking suggestion", () => {
+    const conflict = issue({ code: "math_rubric_advisory", field: "rubric", details: {
+      reason: "subpart_points_conflict", differences: [{ label: "(a)", printed: "4", rubric: "5" }],
+    } });
+    const problem = question({ preparation_issues: [conflict] });
+    expect(questionReviewNextBlocked(problem)).toBe(false);
+    expect(questionReviewIssues(problem)).toMatchObject([{ severity: "warning" }]);
+    expect(recognitionIssueLabel(conflict, "zh-CN")).toBe("(a) 题干 4 分，评分标准 5 分。请核对。");
+    expect(recognitionIssueLabel(conflict, "en-US", "detail")).toContain("4 points in the question and 5 in the rubric");
+  });
+
   it("keeps different preparation causes distinct for the same rubric field", () => {
     const base = issue({ code: "generation_failed", field: "rubric", severity: "blocking" });
     expect(recognitionIssueLabel({ ...base, details: { reason: "programming_test_award_unset" } }, "zh-CN"))
