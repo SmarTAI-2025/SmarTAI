@@ -1176,6 +1176,19 @@ def programming_receipt_refs(run_id):
                               .where(GradingRunSetupRecord.grading_run_id == run_id)) or {}
 
 
+def programming_retry_parent(run_id, assignment_id, owner_id):
+    """Follow only the frozen retry chain within this teacher's assignment."""
+    from backend.db.workflow_repository import GradingRunSetupRecord as Setup
+
+    with session_scope() as session:
+        return session.scalar(
+            select(Setup.input_manifest["retry_from_run_id"].as_string())
+            .join(GradingRunRecord, GradingRunRecord.id == Setup.grading_run_id)
+            .where(Setup.grading_run_id == run_id, GradingRunRecord.assignment_id == assignment_id,
+                   GradingRunRecord.teacher_id == owner_id)
+        )
+
+
 def frozen_programming_question(run_id, question_id):
     """Legacy prepared plans predate source ordinals; only the frozen question is authoritative."""
     from backend.db.workflow_repository import GradingRunSetupRecord
