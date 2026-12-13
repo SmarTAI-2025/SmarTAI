@@ -151,7 +151,11 @@ async def test_ocr_and_text_requests_share_byok_admission_without_fixed_two_call
     # index/detail/render for four OCR reads tests the separate CPU worker gate,
     # not whether OCR and text share BYOK admission.
     evidence = {}
-    for command in (PdfIndexRequest(), PdfPagesRequest(pages=[1]), PdfRenderRequest(page_number=1)):
+    for command in (
+        PdfIndexRequest(detect_column_layout=req.purpose == "problems"),
+        PdfPagesRequest(pages=[1]),
+        PdfRenderRequest(page_number=1),
+    ):
         evidence[command.model_dump_json()] = await read_pdf_evidence(data, command)
 
     async def prepared_pdf(source_bytes, command, **kwargs):
