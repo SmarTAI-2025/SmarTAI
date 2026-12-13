@@ -1044,6 +1044,39 @@ def test_storage_read_failure_is_safe_retryable_503(
     assert "secret-bucket" not in caplog.text
 
 
+def test_preview_storage_error_does_not_hide_other_originals_or_survive_retry(tmp_path, monkeypatch):
+    owner, task = "preview-owner", "preview-task"
+    _seed_task(owner, task)
+    storage = LocalStorage(tmp_path / "storage")
+    current = _create_submission_selection(owner_id=owner, task_id=task, storage=storage,
+        files=[("one.pdf", PDF, "submission_source"), ("two.pdf", PDF_TWO, "submission_source")])
+    first, second = current.stored_files
+    original_open = storage.open
+    reads = []
+
+    def open_one_unavailable(key):
+        reads.append(key)
+        if key == first.storage_key:
+            raise StorageUnavailable("private storage detail")
+        return original_open(key)
+
+    monkeypatch.setattr(storage, "open", open_one_unavailable)
+    client = _client(monkeypatch, owner_id=owner, storage=storage)
+    url = f"/tasks/{task}/source-files"
+    catalog = client.get(url)
+    assert catalog.status_code == 200 and "private storage detail" not in catalog.text
+    descriptors = catalog.json()["submission_sources"]
+    assert descriptors[current.sources[0].id]["unavailable_reason"] == "storage_unavailable"
+    assert descriptors[current.sources[1].id]["status"] == "available"
+    assert reads == [first.storage_key, second.storage_key]
+    assert client.get(f"{url}/{first.id}/content").status_code == 503
+    reads.clear()
+    assert client.get(f"{url}/{second.id}/content").content == PDF_TWO
+    assert set(reads) == {second.storage_key}
+    monkeypatch.setattr(storage, "open", original_open)
+    assert client.get(f"{url}/{first.id}/content").content == PDF
+
+
 @pytest.mark.parametrize("operation_type", ["submission_recognition", "submission_manual_review"])
 def test_submission_single_zip_members_partial_failure_and_duplicate_identity_stay_independent(
     tmp_path, monkeypatch, operation_type,

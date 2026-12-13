@@ -198,6 +198,25 @@ describe("OriginalFilePreviewPanel", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:image-retry");
   });
 
+  it.each(["zh-CN", "en-US"] as const)("rechecks a temporary failure in a partial catalog (%s)", async (locale) => {
+    const catalog = { task_id: "task-1", workflow_revision: 1, submission_sources: { other: availablePdf } };
+    vi.mocked(getTaskSourceFiles).mockReset().mockResolvedValueOnce({
+      ...catalog, problem_source: { ...availableImage, status: "unavailable",
+        preview_kind: "unsupported", unavailable_reason: "storage_unavailable" },
+    }).mockResolvedValue({ ...catalog, problem_source: availableImage });
+    vi.mocked(loadSourcePreviewFile).mockReset().mockResolvedValue(new Blob(["image"], { type: "image/webp" }));
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:recovered" });
+    render(<ImagePreviewWithSource locale={locale} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open source" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Open source" }));
+    expect(await screen.findByText(messages[locale].sourcePreviewStorageUnavailableReason)).toBeInTheDocument();
+    expect(loadSourcePreviewFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: messages[locale].sourcePreviewRetry }));
+    expect(await screen.findByAltText("answer.webp")).toHaveAttribute("src", "blob:recovered");
+    expect(getTaskSourceFiles).toHaveBeenCalledTimes(2);
+    expect(loadSourcePreviewFile).toHaveBeenCalledExactlyOnceWith("task-1", availableImage);
+  });
+
   it("resets image status on source changes and ignores detached image events", () => {
     const panel = (url: string) => (
       <OriginalFilePreviewPanel descriptor={availableImage} displayName={availableImage.display_name} previewKind="image" loadState="ready" errorCode={null} previewUrl={url} onClose={vi.fn()} onRetry={vi.fn()} t={t} />
@@ -221,10 +240,10 @@ describe("OriginalFilePreviewPanel", () => {
   });
 });
 
-function ImagePreviewWithSource() {
+function ImagePreviewWithSource({ locale = "zh-CN" }: { locale?: "zh-CN" | "en-US" }) {
   const source = useSourcePreview({ taskId: "task-1", workflowRevision: 1, sourceKind: "problem" });
   return <>
-    <button type="button" onClick={source.openPreview}>Open source</button>
-    {source.isOpen ? <OriginalFilePreviewPanel {...source} onClose={source.closePreview} onRetry={source.retryPreview} t={t} /> : null}
+    <button type="button" disabled={source.triggerState === "unavailable"} onClick={source.openPreview}>Open source</button>
+    {source.isOpen ? <OriginalFilePreviewPanel {...source} onClose={source.closePreview} onRetry={source.retryPreview} t={key => messages[locale][key]} /> : null}
   </>;
 }

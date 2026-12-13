@@ -397,9 +397,14 @@ def _descriptor_for_stored(
             stored=current or stored,
         )
     except StorageUnavailable:
-        raise SourcePreviewStorageUnavailable(
-            "Source storage is temporarily unavailable."
-        ) from None
+        # A failed object read says nothing about the other originals.
+        return _ResolvedSource(
+            descriptor=_unavailable_descriptor(
+                source_id=source_id, file_id=stored.id, display_name=display_name,
+                mime_type=stored.content_type, size_bytes=stored.size_bytes, reason="storage_unavailable",
+            ),
+            stored=stored,
+        )
 
     mime_type = detected_preview_mime(prefix, display_name)
     preview_kind = _ALLOWED_PREVIEW_MIME.get(mime_type)
@@ -705,8 +710,15 @@ def _resolve_current_sources(
         storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, requested_id=file_id
     )
     for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
+        if file_id and stored.id != file_id:
+            continue
         submissions.append(_descriptor_for_stored(storage=storage, task_id=task_id,
             source_id=f"revision-{stored.submission_revision_id}-{stored.id}", stored=stored))
+    # Preserve the retryable 503 for a failed direct read or a full outage.
+    candidates = [item for _, item in materials] + submissions
+    originals = [item for item in candidates if item.stored and (not file_id or item.stored.id == file_id)]
+    if originals and all(item.descriptor.get("unavailable_reason") == "storage_unavailable" for item in originals):
+        raise SourcePreviewStorageUnavailable("Source storage is temporarily unavailable.")
     return workflow, materials, submissions
 
 
