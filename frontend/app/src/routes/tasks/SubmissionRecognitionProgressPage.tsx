@@ -107,8 +107,10 @@ export function SubmissionRecognitionProgressPage() {
   if (taskId && status === "graded") {
     return <Navigate to={`/tasks/${taskId}/review`} replace />;
   }
-  if (taskId && taskQuery.data && status === "finalized") {
-    return <Navigate to={getTaskDestination(taskQuery.data)} replace />;
+  const otherStageFailed = status === "error" && failedJobId &&
+    (failedJobId === taskState?.extract_job_id || failedJobId === taskState?.grading_job_id);
+  if (taskState && (status === "finalized" || otherStageFailed)) {
+    return <Navigate to={getTaskDestination(taskState)} replace />;
   }
   if (taskId && status && isTaskAwaitingGrading(status) && !incomplete) {
     return <Navigate to={`/tasks/${taskId}/submissions`} replace />;

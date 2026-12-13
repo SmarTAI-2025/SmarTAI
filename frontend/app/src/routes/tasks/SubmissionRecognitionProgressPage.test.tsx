@@ -39,6 +39,8 @@ const source = (status: SubmissionSourceOutcome["status"]): SubmissionSourceOutc
 function show() {
   const page = () => <I18nProvider><MemoryRouter initialEntries={["/tasks/T/submissions/progress"]}><Routes>
     <Route path="/tasks/:taskId/submissions/progress" element={<SubmissionRecognitionProgressPage />} />
+    <Route path="/tasks/:taskId/grading/progress" element={<h1>Grading recovery</h1>} />
+    <Route path="/tasks/:taskId/results" element={<h1>Results</h1>} />
     <Route path="/tasks/:taskId/submissions" element={<h1>作答校对页面</h1>} />
     <Route path="/tasks/:taskId/submissions/upload" element={<h1>作答上传页面</h1>} />
   </Routes></MemoryRouter></I18nProvider>;
@@ -59,6 +61,20 @@ beforeEach(() => {
 });
 
 describe("submission recognition completion", () => {
+  it("opens finalized results from the current snapshot while detail still shows recognition", async () => {
+    snapshot = { ...snapshot, status: "finalized" };
+    show();
+    expect(await screen.findByText("Results")).toBeVisible();
+  });
+
+  it("routes a later grading failure to its own recovery actions", async () => {
+    snapshot = { ...detail, status: "error", grading_job_id: "grading", last_failed_job_id: "grading" };
+    show();
+    expect(await screen.findByText("Grading recovery")).toBeVisible();
+    expect(retryRecognition).not.toHaveBeenCalled();
+    expect(manuallyComplete).not.toHaveBeenCalled();
+  });
+
   it.each(["zh-CN", "en-US"])("counts every current failure without promoting the first error (%s)", locale => {
     window.localStorage.setItem("smartai_locale", locale);
     const zh = locale === "zh-CN";
