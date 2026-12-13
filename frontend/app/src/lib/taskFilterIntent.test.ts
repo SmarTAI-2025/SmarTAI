@@ -59,10 +59,10 @@ describe("shared Ask controls and local execution", () => {
     const questions = buildSubmissionQuestions([problem("Q1", 5), problem("Q2", 10)], [a,b]);
     expect(selectStudentAnswerQuestions(questions, a, intent({ submission_status: "missing" }))).toEqual([]);
     expect(selectStudentAnswerQuestions(questions, b, intent({ submission_status: "missing" })).map((q) => q.id)).toEqual(["Q2"]);
-    expect(selectStudentAnswerQuestions(questions, a, intent({ sort: "question_desc" })).map((q) => q.id)).toEqual(["Q2", "Q1"]);
+    expect(selectStudentAnswerQuestions(questions, a, intent({ sort: "question_desc" })).map((q) => q.id)).toEqual(["Q1", "Q2"]);
     expect(a.stu_id).toBe("S1");
   });
-  it("keeps every answer to selected questions in Ask order and stable answer order", () => {
+  it("keeps every selected answer in fixed question order and stable answer order", () => {
     const current = student("S1", [false, false, false, false]);
     current.stu_ans = current.stu_ans.map((answer, index) => ({ ...answer, answer_id: `answer-${index + 1}`,
       q_id: ["Q1", "Q2", "Q1", "Q3"][index] }));
@@ -74,7 +74,7 @@ describe("shared Ask controls and local execution", () => {
       recognized: true, kind: "questions", explanation: "Selected questions", data: { columns: [], rows: [] },
       selection: { kind: "questions", ids: ["Q2", "unknown", "Q1"] }, chart: null,
     } }));
-    expect(result.map(question => question.id)).toEqual(["answer-2", "answer-1", "answer-3"]);
+    expect(result.map(question => question.id)).toEqual(["answer-1", "answer-3", "answer-2"]);
     expect(result.every(question => questions.includes(question))).toBe(true);
     expect(questions).toEqual(before);
   });

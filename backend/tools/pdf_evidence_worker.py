@@ -79,7 +79,7 @@ def _validate_request(request: object) -> dict:
         raise EvidenceFailure("pdf_invalid_request")
     operation = request["operation"]
     allowed = {
-        "index": {"operation", "start_page", "window_pages", "targets", "inspect_knowledge_layout"},
+        "index": {"operation", "start_page", "window_pages", "targets", "inspect_knowledge_layout", "detect_column_layout"},
         "detail": {"operation", "pages", "verify_program_text", "inspect_knowledge_layout"},
         "render": {"operation", "page_number", "region", "scale"},
         "export_pages": {"operation", "pages"},
@@ -96,6 +96,8 @@ def _validate_request(request: object) -> dict:
             or request.get("inspect_knowledge_layout") and request.get("verify_program_text")):
         raise EvidenceFailure("pdf_invalid_request")
     if operation == "index":
+        if type(request.get("detect_column_layout", False)) is not bool:
+            raise EvidenceFailure("pdf_invalid_request")
         result["start_page"] = _integer(request.get("start_page", 1), 1, MAX_PAGES)
         result["window_pages"] = _integer(request.get("window_pages", 500), 1, 500)
         targets = request.get("targets", [])
@@ -215,7 +217,8 @@ def _knowledge_line(spans, risks):
     return "".join(parts)
 
 
-def _page_evidence(page, targets: list[str], *, detail: bool, inspect_knowledge_layout=False) -> dict:
+def _page_evidence(page, targets: list[str], *, detail: bool, inspect_knowledge_layout=False,
+                   detect_column_layout=False) -> dict:
     visual, result = _geometry(page)
     # Do not decode/embed images in text dictionaries; image_info supplies geometry only.
     text_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES, sort=False)
@@ -246,7 +249,7 @@ def _page_evidence(page, targets: list[str], *, detail: bool, inspect_knowledge_
                 lines.append(content)
                 line_count += 1
                 short_lines += len(content.strip()) < 4
-                if detail and inspect_knowledge_layout:
+                if detect_column_layout or (detail and inspect_knowledge_layout):
                     # PDF writers can place both columns in a single block.
                     # Repeated, widely separated lines on the same baseline can
                     # also be table cells. Do not guess or reorder native text.
@@ -284,6 +287,9 @@ def _page_evidence(page, targets: list[str], *, detail: bool, inspect_knowledge_
     for left, right in zip(text_boxes, text_boxes[1:]):
         if min(left[3], right[3]) > max(left[1], right[1]) and (left[2] < right[0] or right[2] < left[0]):
             risks.add("layout")
+
+    if detect_column_layout and split_rows >= 2:
+        risks.add("layout")
 
     images = page.get_image_info(hashes=False, xrefs=False)
     drawings = page.get_cdrawings()
@@ -467,7 +473,8 @@ def _process(request: dict, body: bytes) -> dict:
             return {"total_pages": total, "window_start": start, "window_end": end,
                     "complete_window": True,
                     "pages": [_page_evidence(document[number - 1], request["targets"], detail=False,
-                                             inspect_knowledge_layout=request.get("inspect_knowledge_layout", False))
+                                             inspect_knowledge_layout=request.get("inspect_knowledge_layout", False),
+                                             detect_column_layout=request.get("detect_column_layout", False))
                               for number in range(start, end + 1)]}
         numbers = request.get("pages", [request.get("page_number")])
         if any(number > total for number in numbers):

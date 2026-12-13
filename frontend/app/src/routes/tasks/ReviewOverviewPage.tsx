@@ -48,7 +48,7 @@ export function ReviewOverviewPage() {
   // Progress polling can finish before the detail cache is refreshed. Wait for
   // that read before redirecting back, just as the two recognition overviews do.
   const readingCompletion = taskQuery.isFetching && task && !hasTaskReachedStep(task, 6);
-  const model = useMemo(() => buildResultsModel(task, resultQuery.data), [resultQuery.data, task]);
+  const model = useMemo(() => buildResultsModel(task, resultQuery.data, "id"), [resultQuery.data, task]);
   const reviewItems = useMemo(() => collectOverviewReviewItems(model, model.students, locale).filter(item => !isCorrectionReviewConfirmed(item.correction)), [model, locale]);
   const annotatedKeys = useMemo(() => {
     const keys = new Set(Object.entries(commentsQuery.data?.comments ?? {}).filter(([, comment]) => comment.trim()).map(([key]) => key));

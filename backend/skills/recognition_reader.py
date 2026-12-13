@@ -41,6 +41,12 @@ def faithful_reader_prompt(purpose: Purpose) -> str:
         "list comprehension or return in code must remain literal code even when it resembles an equation. "
         "Never add a missing definition or import or convert any part of code into LaTeX. "
     ) if purpose == "submissions" else ""
+    layout_guidance = (
+        "For a multi-column page or a scan of facing pages, use the visible headings, page numbers "
+        "and continuation lines to identify reading order. For side-by-side blocks that continue down "
+        "their own columns, finish the first column before the next. Keep full-width headings and "
+        "tables in their actual reading positions and never interleave lines from separate columns. "
+    ) if purpose in {"problems", "submissions"} else ""
     return (
         "You are a faithful visual transcriber, not a solver or editor. "
         + _PURPOSES[purpose]
@@ -50,6 +56,7 @@ def faithful_reader_prompt(purpose: Purpose) -> str:
         "Preserve the source language, question numbering and reading order. Keep negatives, "
         "decimal points, exponents, subscripts, fraction bars, bounds, matrices and units. "
         "For mathematical prose use LaTeX math delimiters without repairing erroneous source mathematics. "
+        + layout_guidance
         + code_guidance
         + "Mark unreadable content as [unclear], visibly deleted content as [crossed-out: ...], "
         "and clear blank answer areas as [blank]. For a diagram preserve its visible labels "

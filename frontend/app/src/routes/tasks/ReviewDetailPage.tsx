@@ -77,7 +77,7 @@ function ReviewDetailForm() {
   const resultQuery = useTaskResult(taskId);
   const updateReview = useUpdateCorrectionReview();
   const finalizationQuery = useTaskFinalization(taskId);
-  const model = useMemo(() => buildResultsModel(taskQuery.data, resultQuery.data), [resultQuery.data, taskQuery.data]);
+  const model = useMemo(() => buildResultsModel(taskQuery.data, resultQuery.data, "id"), [resultQuery.data, taskQuery.data]);
   const student = model.students.find((item) => item.id === studentId) ?? null;
   const requestedQuestionId = questionId === "all" ? "" : questionId ?? "";
   const questionQuery = searchParams.get("question") ?? "";
@@ -85,7 +85,7 @@ function ReviewDetailForm() {
     ? getSafeTaskReturnTo(taskId, searchParams.get("returnTo")) ?? `/tasks/${encodeURIComponent(taskId)}/review`
     : "/history";
 
-  const { filter: questionFilter, visibleQuestions } = useResultQuestionFilter({ taskId, questions: model.questions, locale, studentId, queryParam: "question" });
+  const { filter: questionFilter, visibleQuestions } = useResultQuestionFilter({ taskId, questions: model.questions, locale, studentId, queryParam: "question", order: "source" });
   const questionById = useMemo(() => new Map(model.questions.map((question) => [question.id, question])), [model.questions]);
   const correctionByQuestionId = useMemo(
     () => new Map(student?.corrections.map((item) => [item.q_id, item]) ?? []),
@@ -568,7 +568,7 @@ function ReviewDetailForm() {
           {student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
 
 
-          <ResultQuestionQuery className="mt-3" locale={locale} taskId={taskId} filter={questionFilter}
+          <ResultQuestionQuery fixedOrder className="mt-3" locale={locale} taskId={taskId} filter={questionFilter}
             questions={visibleQuestions} onSelect={(id) => scrollToQuestion(id)} />
           <div className="mt-1.5 grid gap-0.5 px-1 text-[11px] leading-5 text-muted-foreground">
             <span>{tx(locale, "搜索当前学生的题目。", "Search this student’s questions.")}</span>

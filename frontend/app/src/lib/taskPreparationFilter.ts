@@ -1,3 +1,4 @@
+import { compareQuestionLabels } from "./questionOrder";
 import { questionReviewIssues } from "./reviewConfirmation";
 import { groundedRows } from "./groundedAsk";
 import type { FilterIntentResult, ProblemInfo, StudentSubmission } from "@/types";
@@ -33,8 +34,8 @@ export function materialStatus(problem: ProblemInfo, field: NonNullable<FilterIn
   return "ready";
 }
 
-export function selectPreparationQuestions(problems: ProblemInfo[], intent: FilterIntentResult | null): ProblemInfo[] {
-  if (intent?.execution) return groundedRows(problems, intent, "questions", p => p.q_id);
+export function selectPreparationQuestions(problems: ProblemInfo[], intent: FilterIntentResult | null, order: "selection" | "source" = "selection"): ProblemInfo[] {
+  if (intent?.execution) return groundedRows(problems, intent, "questions", p => p.q_id, order);
   if (!intent?.recognized) return problems;
   const selected = problems.filter((problem) => {
     const attentionIssues = questionReviewIssues(problem);
@@ -56,13 +57,18 @@ export function selectPreparationQuestions(problems: ProblemInfo[], intent: Filt
     }
     return intent.text_terms.every((term) => includesText(problemText(problem), term));
   });
-  if (!intent.sort) return selected;
+  if (!intent.sort || order === "source") return selected;
   const sort = intent.sort;
+  const direction = sort.endsWith("_desc") ? "desc" : "asc";
+  if (sort === "question" || sort === "question_desc") {
+    const label = (problem: ProblemInfo) => problem.number?.trim() || problem.q_id;
+    return selected.sort((a, b) => (direction === "asc" ? 1 : -1) * compareQuestionLabels(label(a), label(b)));
+  }
   const value = (problem: ProblemInfo) => sort.startsWith("max_score") ? problem.max_score
     : sort.startsWith("type") ? normalizeFilterType(problem.type || "")
       : sort.startsWith("review") ? questionReviewIssues(problem).length
         : problem.number || problem.q_id;
-  return selected.sort((a, b) => compareValues(value(a), value(b), sort.endsWith("_desc") ? "desc" : "asc"));
+  return selected.sort((a, b) => compareValues(value(a), value(b), direction));
 }
 
 export function resolveSubmissionQuery(students: StudentSubmission[], questions: SubmissionQuestion[], raw: string, student?: StudentSubmission): FilterIntentResult | null {
@@ -87,26 +93,13 @@ function answerMatches(state: ReturnType<typeof getAnswerState>, status: FilterI
 }
 
 export function selectStudentAnswerQuestions(questions: SubmissionQuestion[], student: StudentSubmission | undefined, intent: FilterIntentResult | null): SubmissionQuestion[] {
-  if (intent?.execution) {
-    const selection = intent.execution.recognized ? intent.execution.selection : null;
-    if (!selection || selection.kind !== "questions") return questions;
-    // Ask selects question IDs; one question can have multiple independent answers.
-    const byQuestion = new Map<string, SubmissionQuestion[]>();
-    for (const question of questions) {
-      const qId = question.qId ?? question.id;
-      const answers = byQuestion.get(qId) ?? [];
-      answers.push(question);
-      byQuestion.set(qId, answers);
-    }
-    return selection.ids.flatMap(id => byQuestion.get(id) ?? []);
-  }
+  if (intent?.execution) return groundedRows(questions, intent, "questions", q => q.qId ?? q.id, "source");
   if (!intent?.recognized) return questions;
   if (!student || (intent.submission_status === "identity" && student.identity_status !== "needs_review")) return [];
   const answers = answerMap(student);
-  const selected = questions.filter((question) => questionMatches(question, intent)
+  return questions.filter((question) => questionMatches(question, intent)
     && answerMatches(getAnswerState(answers.get(question.id)), intent.submission_status)
     && intent.text_terms.every((term) => includesText(`${question.id} ${question.label} ${question.type} ${question.stem} ${answers.get(question.id)?.content ?? ""}`, term)));
-  return intent.sort === "question_desc" ? selected.reverse() : selected;
 }
 
 export function selectSubmissionQuestions(students: StudentSubmission[], questions: SubmissionQuestion[], intent: FilterIntentResult | null, filter: SubmissionReviewFilter): SubmissionReviewSelection {

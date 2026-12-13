@@ -1,3 +1,5 @@
+import { compareStudentIds } from "@/lib/sortValues";
+import { sortQuestions } from "@/lib/questionOrder";
 import type { Correction, ProblemInfo, StepScore, StudentAnswerInfo, StudentResult, StudentSubmission, Task, TaskResultResponse } from "@/types";
 import type { Locale } from "@/i18n/messages";
 import type { ReviewAttention } from "@/lib/reviewConfirmation";
@@ -81,10 +83,10 @@ export interface ResultsModel {
   timestamp?: number;
 }
 
-export function buildResultsModel(task?: Task, result?: TaskResultResponse): ResultsModel {
+export function buildResultsModel(task?: Task, result?: TaskResultResponse, studentOrder: "name" | "id" = "name"): ResultsModel {
   const rawProblems = result?.problem_data ?? task?.problem_data ?? {};
   const rawStudentData = result?.student_data ?? task?.student_data ?? {};
-  const problems = Object.values(rawProblems).sort(compareProblems);
+  const problems = sortQuestions(Object.values(rawProblems));
   const problemOrder = new Map(problems.map((problem, index) => [problem.q_id, index]));
   const submissions = Object.values(rawStudentData);
   const submissionById = new Map(submissions.map((submission) => [submission.stu_id, submission]));
@@ -92,7 +94,11 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse): Res
     buildStudentSummary(studentResult, submissionById.get(studentResult.student_id), problemOrder),
   );
 
-  students.sort((a, b) => compareStudentNames(a.name, b.name) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+  if (studentOrder === "id") {
+    students.sort((a, b) => compareStudentIds(a.id, b.id));
+  } else {
+    students.sort((a, b) => compareStudentNames(a.name, b.name) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+  }
 
   const qIds = new Set(problems.map((problem) => problem.q_id));
   for (const student of students) {
@@ -138,10 +144,6 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse): Res
     reviewCount,
     timestamp: result?.timestamp,
   };
-}
-
-export function compareProblems(a: ProblemInfo, b: ProblemInfo) {
-  return compareProblemLabels(problemLabel(a), problemLabel(b)) || a.q_id.localeCompare(b.q_id, undefined, { numeric: true });
 }
 
 export function problemLabel(problem?: Pick<ProblemInfo, "q_id" | "number"> | null, fallbackId?: string) {
@@ -604,10 +606,6 @@ function compareQuestionIds(a: string, b: string, problemOrder: Map<string, numb
   if (bOrder !== undefined) {
     return 1;
   }
-  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
-}
-
-function compareProblemLabels(a: string, b: string) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 

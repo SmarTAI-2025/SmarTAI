@@ -347,3 +347,20 @@ async def test_selected_failed_page_only_blocks_questions_without_closed_boundar
         assert len(result) == 2 and generated_numbers == [targets[1]]
         assert all(not any(i['code'] == 'recognition_partial' for i in r['preparation_issues']) for r in result.values())
         assert {r['number'] for r in persisted(owner, next_op)[1].values()} == set(targets)
+
+
+def test_major_questions_follow_transcribed_spread_order_after_partial_retry():
+    # A Chinese major question and its Arabic subparts may share numeric values.
+    text = "一、 Limits\n1. First limit\n2. Second limit\n3. Third limit\n4. Fourth limit\n二、 Sequence\n三、 Derivatives\n四、 Piecewise function"
+    previous = inc._rows([row("四", stem="Piecewise function"), row("二", stem="Sequence")])
+    fresh = inc._rows([row("三", stem="Derivatives"), row("一", stem="Limits")])
+    result = inc._merge_extraction_retry(previous, fresh, full_response=True, source_text=text)
+    assert [item["number"] for item in result.values()] == ["一", "二", "三", "四"]
+    assert [item["question_structure"]["major_order"] for item in result.values()] == list(range(4))
+
+
+def test_extracted_order_preserves_nonascending_source_and_does_not_guess_repeated_headings():
+    provider_order = inc._rows([row("二", stem="Second"), row("五", stem="Fifth")])
+    restored = inc._order_extracted_questions(provider_order, "五、 Fifth\n二、 Second")
+    assert [item["number"] for item in restored.values()] == ["五", "二"]
+    assert inc._order_extracted_questions(provider_order, "五、 Fifth\n二、 Second\n五、 Repeated") is provider_order
