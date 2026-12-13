@@ -682,7 +682,8 @@ def list_runs_for_assignment(assignment_id: str, *, actor_id: str) -> list[educa
 
 
 def claim_lease(run_id: str, *, worker_id: str, lease_seconds: int,
-                allow_owned: bool = True, queued_only: bool = False) -> education.GradingRunDTO:
+                allow_owned: bool = True, queued_only: bool = False,
+                expired_only: bool = False) -> education.GradingRunDTO:
     """Atomically claim or reclaim a run's lease.
 
     The conditional UPDATE matches a run that is either never-leased, or whose
@@ -704,6 +705,10 @@ def claim_lease(run_id: str, *, worker_id: str, lease_seconds: int,
                     education.GradingRunStatus.QUEUED.value,
                     education.GradingRunStatus.RUNNING.value,
                 ]),
+                # Admission can open between the initial claim and recovery.
+                # Never report a queued first attempt as interrupted.
+                ((GradingRunRecord.status == education.GradingRunStatus.RUNNING.value)
+                 & (GradingRunRecord.lease_expiry < now)) if expired_only else True,
                 # Execution cannot renew a live lease, even with the same id.
                 (
                     (GradingRunRecord.lease_owner.is_(None))

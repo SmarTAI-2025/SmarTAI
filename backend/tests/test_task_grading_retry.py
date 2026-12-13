@@ -321,6 +321,29 @@ def test_run_creation_rolls_back_entire_bundle(case, monkeypatch):
         assert session.scalar(select(func.count()).select_from(workflows.GradingRunSetupRecord)) == 0
 
 
+def test_admission_contention_cannot_turn_queued_work_into_an_interrupted_run(case, monkeypatch):
+    from backend.db import execution_admission
+
+    job = start(case, "waiting")["job_id"]
+    admit = execution_admission.admit_owner
+    busy = True
+
+    def release_after_first_check(*args, **kwargs):
+        nonlocal busy
+        if busy:
+            busy = False
+            raise LeaseLost("No free slot", code="server_capacity_full")
+        return admit(*args, **kwargs)
+
+    monkeypatch.setattr(execution_admission, "admit_owner", release_after_first_check)
+    asyncio.run(grading_runs.process_run(run_id=job, worker_id="contender"))
+    waiting = grading.get_run(job)
+    assert waiting.status == "queued" and waiting.execution_attempts == 0
+    finish(case, job, monkeypatch, failed=())
+    completed = grading.get_run(job)
+    assert completed.status == "completed" and completed.execution_attempts == 1
+
+
 @pytest.mark.parametrize("legacy_setup", [False, True])
 def test_restart_fences_interrupted_work_without_automatic_model_replay(case, monkeypatch, legacy_setup):
     run = start(case, "first")
