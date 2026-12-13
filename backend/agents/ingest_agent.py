@@ -37,7 +37,7 @@ from backend.models import (
     is_programming_question_type,
 )
 from backend.llm.providers import BaseProvider
-from backend.llm.provider_errors import CONTENT_FAILURES
+from backend.llm.provider_errors import CONFIGURATION_FAILURES, CONTENT_FAILURES
 from backend.services.background_errors import (
     classify_background_error,
     is_retryable_background_error,
@@ -322,7 +322,15 @@ async def extract_problems(
                 if isinstance(exc, PermanentLLMError) and code not in CONTENT_FAILURES | {
                     "provider_request_rejected", "shared_pool_request_too_large", "provider_endpoint_response_too_large",
                 }:
-                    raise
+                    # A rejected request is final for this chunk. The provider
+                    # boundary decides when to stop the rest of this run.
+                    from backend.services.execution_control import current_execution, provider_key
+                    control = current_execution()
+                    if code not in CONFIGURATION_FAILURES or control is None:
+                        raise
+                    key = provider_key(provider)
+                    if key not in control.configuration_failures or key in control.blocked:
+                        raise
                 failures.setdefault(code, exc)
                 continue
             for q in sorted(chunk_problems.values(), key=lambda item: str(item.get("q_id", ""))):

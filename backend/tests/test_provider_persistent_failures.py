@@ -90,6 +90,38 @@ async def test_three_rejections_stop_only_unsent_calls_without_retry(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("statuses,count", [([403, 200, 403, 200], 4), ([403, 403, 403, 200], 3)])
+async def test_question_chunks_use_the_run_configuration_threshold(monkeypatch, scheduler, statuses, count):
+    import json
+    from backend.agents.ingest_agent import extract_problems
+    from backend.llm.providers import SafeRelayProvider
+    from backend.models import ProviderConfig
+
+    chunks = [letter * 20 for letter in "ABCD"]
+    monkeypatch.setattr(settings, "source_chunk_chars", 20)
+    monkeypatch.setattr(settings, "source_chunk_overlap_chars", 0)
+    sent = []
+
+    async def handle(request):
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        sent.append(next(chunk for chunk in chunks if chunk in prompt))
+        status = statuses[len(sent) - 1]
+        if status != 200:
+            return httpx.Response(status, json={"error": {"message": "denied"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"problems":[]}'}, "finish_reason": "stop"}]})
+
+    provider = SafeRelayProvider(ProviderConfig(provider_type="deepseek", model="fixture", api_key="fake",
+                                               base_url="https://relay.example/v1"))
+    store = {"original": {"number": "1"}}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        provider._safe_async_client = client
+        with pytest.raises(llm.PermanentLLMError, match="provider_permission_denied"):
+            await run_controlled("extract", lambda: False, extract_problems("".join(chunks), provider, store))
+    assert sent == chunks[:count]
+    assert store == {"original": {"number": "1"}}
+
+
+@pytest.mark.asyncio
 async def test_success_or_different_failure_breaks_configuration_streak(monkeypatch, scheduler):
     replies = iter([403, 403, 200, 403, 403, 400, 403, 403, 200])
     sends = []
