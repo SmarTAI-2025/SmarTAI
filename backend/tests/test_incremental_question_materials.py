@@ -981,6 +981,37 @@ async def test_only_stated_children_bind_to_parent_and_standalone_labels_win(mon
     result = await pipeline.run()
     _, saved = persisted(owner, op)
     for rows in (result, saved):
-        second_text = "(2) Second." if second == "三（2）" else "Second."
-        assert [r[field] for r in rows.values()] == [f"Shared.\n\nFirst.\n\n{second_text}", "Independent."]
+        first_text = "三.1 First." if role == "rubric" else "First."
+        second_text = "3 / 2 Second." if role == "rubric" else "Second."
+        if second == "三（2）":
+            second_text = "(2) Second."
+        assert [r[field] for r in rows.values()] == [f"Shared.\n\n{first_text}\n\n{second_text}", "Independent."]
+    generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quoted,expected", [
+    (("允许小数近似", "不接受小数"), "3.2 允许小数近似\n\n3.1 不接受小数"),
+    (("3.2：允许小数近似", "3.1：不接受小数"), "3.2：允许小数近似\n\n3.1：不接受小数"),
+    (("３．２：支持四舍五入", "３．１：必须精确"), "３．２：支持四舍五入\n\n３．１：必须精确"),
+    (("同一规则", "同一规则"), "3.2 同一规则\n\n3.1 同一规则"),
+    (("允许小数近似", "3.14 只能作为近似值"), "3.2 允许小数近似\n\n3.1 3.14 只能作为近似值"),
+])
+async def test_child_rubric_keeps_its_number_through_save_and_reload(monkeypatch, quoted, expected):
+    text = "\n".join(quoted) if "：" in quoted[0] else "3.2：{}\n3.1：{}".format(*quoted)
+    owner, _, op, pipeline = await material_setup(monkeypatch, [("rubric", text)])
+    question = row("3", stem="计算。\n(1) 甲\n(2) 乙", reference_answer="已给标答。")
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([question])))
+    parsed = inc._MaterialItems(items=[{"number": n, "source_quote": q} for n, q in zip(("3.2", "3.1"), quoted)])
+    recognize = AsyncMock(return_value=(parsed, None))
+    generate = AsyncMock(side_effect=AssertionError("Merging teacher rules requires no generation"))
+    monkeypatch.setattr(inc, "structured_llm_call", recognize)
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    result = await pipeline.run()
+    _, saved = persisted(owner, op)
+    for rows in (saved, result):
+        item, = rows.values()
+        assert item["number"] == "3"
+        assert item["criterion"] == expected
+    recognize.assert_awaited_once()
     generate.assert_not_called()

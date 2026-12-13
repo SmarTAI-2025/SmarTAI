@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import time
+import unicodedata
 from typing import Any, Literal
 from collections import Counter
 from copy import deepcopy
@@ -772,6 +773,15 @@ class IncrementalQuestionPreparation:
                 material["number"] = material["source_display_number"]
             label = teacher_material_number(material.get("number"))
             if label not in majors and label in parents:
+                # _rows already labels parenthesized parts. Keep dotted child rules
+                # distinct before the parent merge deduplicates literal passages.
+                rubric = material.get("material_provenance", {}).get("criterion", {})
+                if label.startswith(parents[label] + ".") and rubric.get("scope") == "question":
+                    display = material["number"].strip()
+                    rule = material["criterion"]
+                    prefix = re.escape(unicodedata.normalize("NFKC", display))
+                    if rule and not re.match(rf"{prefix}(?!\d)", unicodedata.normalize("NFKC", rule)):
+                        material["criterion"] = f"{display} {rule}"
                 material["number"] = parents[label]
         numbered_answer_sources = {source["source_token"] for material in materials
                                    if (source := material.get("material_provenance", {}).get("reference_answer"))
