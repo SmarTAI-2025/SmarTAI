@@ -1455,5 +1455,18 @@ def test_current_teacher_file_catalog_and_content_cover_all_material_roles(tmp_p
         if item["display_name"].endswith(".tif"):
             assert item["preview_kind"] == "attachment"
             assert response.headers["content-disposition"].startswith("attachment;")
+    # Revoking a library source must not hide the other current originals.
+    revoked = {**original.ref, "source_kind": "library", "library_material_id": "removed"}
+    workflow_repository.update_operation(original.job.id, owner_id=owner, expected_attempt=1,
+                                         payload={"source_refs": [revoked, *refs[1:]]})
+    response = client.get(f"/tasks/{task}/source-files")
+    assert response.status_code == 200
+    catalog = response.json()
+    assert catalog["problem_source"]["unavailable_reason"] == "missing"
+    assert not catalog["problem_source"]["file_id"]
+    assert [item["file_id"] for item in catalog["material_sources"][1:]] == [
+        ref["stored_file_id"] for ref in refs[1:-1]]
+    assert client.get(f"/tasks/{task}/source-files/{original.stored.id}/content").status_code == 404
+    assert client.get(f"/tasks/{task}/source-files/{refs[1]['stored_file_id']}/content").content == bodies[1]
     workflow_repository.update_operation(original.job.id, owner_id=owner, expected_attempt=1, payload={"source_refs": [original.ref]})
     assert client.get(f"/tasks/{task}/source-files/{refs[1]['stored_file_id']}/content").status_code == 404

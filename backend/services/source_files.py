@@ -597,9 +597,8 @@ def _resolve_material_sources(
             try:
                 original = _preparation_original(storage=storage, task_id=task_id, owner_id=owner_id, selected=ref)
             except SourcePreviewNotFound:
-                if ref["role"] == "problem" and not materials:
-                    raise
-                # An obsolete optional library reference cannot hide the remaining originals.
+                # Even the first reference can expire independently. No stored
+                # file is attached, so this entry cannot authorize a download.
                 original = _ResolvedSource(_unavailable_descriptor(display_name=ref.get("display_name") or "source",
                     source_id=ref.get("source_id") or ref.get("source_operation_id"), reason="missing"), stored=None)
             materials.append((ref["role"], original))
