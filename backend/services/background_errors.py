@@ -378,7 +378,10 @@ def classify_background_error(
             return "provider_auth_failed"
         if status_code == 404:
             return "provider_model_not_found"
-        if status_code == 400:
+        if status_code == 400 or (
+            status_code in {413, 415, 422} and isinstance(exc, PermanentLLMError)
+            and not isinstance(item, (DomainError, HTTPException))
+        ):
             return "provider_request_rejected"
         if status_code == 429:
             return "provider_rate_limited"

@@ -2674,7 +2674,7 @@ async def run_durable_problem_extraction(operation) -> None:
         code = (
             _detail_error(exc, "problem_extraction_failed")
             if isinstance(exc, DomainError)
-            else "problem_extraction_failed"
+            else classify_background_error(exc, "problem_extraction_failed")
         )
         _fail_operation(
             operation.assignment_id,

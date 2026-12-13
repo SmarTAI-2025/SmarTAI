@@ -597,7 +597,12 @@ async def test_problem_worker_discovers_artifact_saved_before_checkpoint(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_problem_worker_failure_atomically_clears_active_workflow(monkeypatch):
+@pytest.mark.parametrize("detail,expected_code", [
+    ("provider unavailable", "problem_extraction_failed"),
+    ("provider_content_blocked", "provider_content_blocked"),
+    ("provider_daily_quota_exceeded", "provider_daily_quota_exceeded"),
+])
+async def test_problem_worker_failure_atomically_clears_active_workflow(monkeypatch, detail, expected_code):
     owner_id, task_id = _seed_task()
     queued = task_facade.queue_task_problem_extraction(
         task_id=task_id, owner_id=owner_id,
@@ -611,7 +616,7 @@ async def test_problem_worker_failure_atomically_clears_active_workflow(monkeypa
             return None
 
     async def fail_text(*args, **kwargs):
-        raise RuntimeError("provider unavailable")
+        raise RuntimeError(detail)
 
     monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _owner: Registry())
     monkeypatch.setattr(task_facade, "extract_text_from_upload", fail_text)
@@ -623,11 +628,11 @@ async def test_problem_worker_failure_atomically_clears_active_workflow(monkeypa
     )
     workflow = workflow_repository.get_workflow(task_id, owner_id=owner_id)
     assert operation.status == "error"
-    assert operation.error_code == "problem_extraction_failed"
+    assert operation.error_code == expected_code
     assert operation.lease_token is None
     assert workflow.presentation_status == "error"
     assert workflow.active_job_id is None
-    assert workflow.error_code == "problem_extraction_failed"
+    assert workflow.error_code == expected_code
 
 
 @pytest.mark.asyncio

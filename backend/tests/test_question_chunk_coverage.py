@@ -34,6 +34,45 @@ async def test_irrelevant_intro_chunk_does_not_abort_requested_question(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure, expected, count", [
+    ("invalid", "provider_response_invalid", 3),
+    ("provider_content_blocked", "provider_content_blocked", 3),
+    ("oversized", "provider_request_rejected", 3),
+    ("provider_auth_failed", "provider_auth_failed", 1),
+    ("mixed", "question_preparation_incomplete", 3),
+    ("provider_daily_quota_exceeded", "provider_daily_quota_exceeded", 1),
+])
+async def test_chunk_failure_keeps_publication_atomic_and_attempts_independent_chunks(monkeypatch, failure, expected, count):
+    from backend.llm.providers import ProviderRequestError
+    from backend.tools.structured_llm import PermanentLLMError, StructuredOutputInvalidError
+
+    monkeypatch.setattr(settings, "source_chunk_chars", 20)
+    monkeypatch.setattr(settings, "source_chunk_overlap_chars", 0)
+    chunks = ["A" * 20, "B" * 20, "C" * 20]
+    calls = []
+
+    async def invoke(messages):
+        calls.append(next(chunk for chunk in chunks if chunk in messages[-1].content))
+        if len(calls) == 1:
+            if failure in {"invalid", "mixed"}:
+                return SimpleNamespace(content="bad reply")
+            if failure == "oversized":
+                raise ProviderRequestError("payload too large", status_code=413)
+            status = {"provider_content_blocked": 422, "provider_auth_failed": 401}.get(failure, 429)
+            raise ProviderRequestError(failure, status_code=status)
+        if failure == "mixed" and len(calls) == 2:
+            raise ProviderRequestError("provider_content_blocked", status_code=422)
+        return SimpleNamespace(content=json.dumps({"problems": [row(str(len(calls)))]}))
+
+    store = {"old": {"number": "retained"}}
+    with pytest.raises((PermanentLLMError, StructuredOutputInvalidError, ValidationError)) as exc:
+        await ingest_agent.extract_problems("".join(chunks), SimpleNamespace(provider_id="fake", ainvoke=invoke), store)
+    assert calls == chunks[:count]
+    assert classify_background_error(exc.value, "problem_extraction_failed") == expected
+    assert store == {"old": {"number": "retained"}}
+
+
+@pytest.mark.asyncio
 async def test_all_empty_chunks_preserve_old_questions_and_fail(monkeypatch):
     monkeypatch.setattr(settings, "source_chunk_chars", 120)
     monkeypatch.setattr(settings, "source_chunk_overlap_chars", 10)
