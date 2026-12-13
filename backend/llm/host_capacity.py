@@ -398,6 +398,61 @@ class HostCapacity:
         os.close(fd)
         return None
 
+    def try_reserve_bytes(self, kind: str, cost: int, headroom, *, limit: int = 128):
+        """Atomic weighted admission in a dedicated directory, POSIX only.
+
+        The grant itself owns its record's lock. A dead process needs no
+        reaper. Unlocked bytes, including a torn write, never count. No
+        fsync is needed because a reboot also ends every reservation.
+        """
+        if _IS_WINDOWS or self._directory_fd is None:
+            raise RuntimeError(_FENCE_ERROR)
+        gate = self.try_acquire_model("peak-admission-v1", 1)
+        if gate is None:
+            return None
+        with gate, ExitStack() as held:
+            available = None
+            reserved = matching = 0
+            entries = [name for name in os.listdir(self._directory_fd)
+                       if name.startswith("model-peak-")]
+            if len(entries) > 128:
+                raise RuntimeError(_FENCE_ERROR)
+            for slot in range(len(entries)):
+                name = f"model-peak-{slot}.lock"
+                if name not in entries:
+                    raise RuntimeError(_FENCE_ERROR)
+                lease = self._try_acquire_slot(slot, "peak")
+                if lease is not None:
+                    if available is None:
+                        available = held.enter_context(lease)
+                    else:
+                        lease.release()
+                    continue
+                fd = self._open_name(name)
+                try:
+                    group, size = json.loads(os.read(fd, 128))
+                    if not isinstance(group, str) or type(size) is not int or size <= 0:
+                        raise RuntimeError(_FENCE_ERROR)
+                    reserved += size
+                    matching += group == kind
+                finally:
+                    os.close(fd)
+            if matching >= limit or reserved + cost > headroom():
+                return None
+            if available is None:
+                if len(entries) >= 128:
+                    return None
+                lease = self._try_acquire_slot(len(entries), "peak")
+                if lease is None:
+                    raise RuntimeError(_FENCE_ERROR)
+                available = held.enter_context(lease)
+            raw = json.dumps([kind, cost]).encode("ascii")
+            if cost <= 0 or len(raw) > 128 or os.write(available._fd, raw) != len(raw):
+                raise RuntimeError(_FENCE_ERROR)
+            os.ftruncate(available._fd, len(raw))
+            held.pop_all()
+            return available
+
     def try_acquire_idle(self) -> _IdleHostLease | None:
         # Older workers already use these slots. Holding every slot also keeps
         # a worker with a stale healthy memory sample from starting a new call.

@@ -91,7 +91,9 @@ async def verify_math(request: MathVerificationRequest) -> MathVerificationEvide
         # Each admitted check gets its own deadline, including worker startup.
         # Keep the slot until the child has been reaped, including on cancellation.
         from backend.services.submission_work_budget import local_slot
-        async with local_slot(get_sandbox_semaphore()), active_work():
+        from backend.services.host_budget import MIB, reserve
+        from backend.tools.sandbox_runtime import get_sandbox_limit
+        async with local_slot(get_sandbox_semaphore()), reserve("sandbox", 256 * MIB, limit=get_sandbox_limit()), active_work():
             async with asyncio.timeout(WALL_SECONDS):
                 return await _run_worker(request)
     except asyncio.CancelledError:

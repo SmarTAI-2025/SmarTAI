@@ -20,7 +20,6 @@ import re
 import sys
 import tarfile
 import tempfile
-import threading
 import zipfile
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -46,6 +45,7 @@ except ImportError:
 from fastapi import HTTPException
 
 from backend.config import settings
+from backend.services.host_budget import MediaSlots
 from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES
 from backend.tools.submission_limits import DEMO_MEMBER_MAX_BYTES, SUBMISSION_SOURCE_MAX_BYTES, demo_submission
 from backend.tools.pdf_worker_lifecycle import reap_pdf_worker
@@ -57,7 +57,7 @@ PDF_MAX_PAGES = 100
 PDF_MAX_CHARACTERS = 500_000
 PDF_EXTRACTION_TIMEOUT_SECONDS = 10.0
 PDF_EXTRACTION_MAX_WORKERS = 2
-_PDF_EXTRACTION_SLOTS = threading.BoundedSemaphore(PDF_EXTRACTION_MAX_WORKERS)
+_PDF_EXTRACTION_SLOTS = MediaSlots(PDF_EXTRACTION_MAX_WORKERS)
 _PDF_WORKER_PATH = Path(__file__).with_name("_pdf_worker.py")
 _NATIVE_OFFICE_WORKER_PATH = Path(__file__).resolve().parents[1] / "knowledge" / "native_worker.py"
 DOCX_MAX_CHARACTERS = 500_000
@@ -1037,9 +1037,15 @@ def extract_raw_files_from_archive(file_bytes: bytes, filename: str, *,
                                    saved_members: dict[int, RawUploadSource] | None = None) -> list[RawUploadSource]:
     try:
         member_limit = DEMO_MEMBER_MAX_BYTES if demo_submission(owner_id) else SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES
-        return _extract_raw_files_from_archive(file_bytes, filename, content_type=content_type, member_limit=member_limit,
-                                               large_zip_pdfs=large_zip_pdfs, defer_class_pdfs=defer_class_pdfs,
-                                               saved_members=saved_members)
+        from backend.services.host_budget import reserve_now
+        # Class ZIP expansion has its own reservation based on the directory.
+        archive = filename.lower().endswith(ARCHIVE_EXTENSIONS) and not large_zip_pdfs
+        cost = SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES if archive else 0
+        with reserve_now("archive", cost, code="submission_upload_server_busy"):
+            return _extract_raw_files_from_archive(
+                file_bytes, filename, content_type=content_type, member_limit=member_limit,
+                large_zip_pdfs=large_zip_pdfs, defer_class_pdfs=defer_class_pdfs, saved_members=saved_members,
+            )
     except Exception as exc:
         if _archive_infrastructure_error(exc):
             raise RuntimeError("submission_archive_processing_unavailable") from exc

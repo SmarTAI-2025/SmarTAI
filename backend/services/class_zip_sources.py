@@ -26,6 +26,13 @@ def _read(file, maximum):
 
 
 def _extract(container, manifest, saved):
+    from backend.services.host_budget import reserve_now
+    with reserve_now("archive", 2 * container.size_bytes + sum(manifest["sizes"]),
+                     code="submission_archive_processing_unavailable"):
+        return _extract_reserved(container, manifest, saved)
+
+
+def _extract_reserved(container, manifest, saved):
     data = _read(container, submission_upload_limit(container.original_name, True))
     if validate_submission_upload(container.original_name, data, class_zip=True) != sum(manifest["sizes"]):
         raise unavailable()

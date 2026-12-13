@@ -232,7 +232,8 @@ async def run_program_oci(code, test_input="", *, language, timeout=5.0, memory_
         raise IsolatedRunnerUnavailable()
     try:
         env = launcher_environment()
-        async with _host_slot(runtime, env, name), active_work():
+        from backend.services.host_budget import MIB, reserve
+        async with reserve("oci", memory_mb * MIB), _host_slot(runtime, env, name), active_work():
             with tempfile.TemporaryDirectory(prefix="smartai-oci-") as tmp:
                 request = Path(tmp) / "request.json"
                 request.write_bytes(encoded)

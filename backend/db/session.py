@@ -102,7 +102,13 @@ def configure_database(database_url: str | None = None) -> Engine:
             _engine.dispose()
         prepare_sqlite_parent(url)
         connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-        _engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+        pool = {}
+        if settings.worker_mode == "external" and settings.database_heavy:
+            # Independent process pools. One API, one private admin and one
+            # worker therefore have a combined hard ceiling of 24 connections.
+            pool = dict(pool_size=8, max_overflow=0, pool_timeout=3)
+            connect_args.update(connect_timeout=5)
+        _engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args, **pool)
         if url.startswith("sqlite"):
             event.listen(_engine, "connect", _enable_sqlite_foreign_keys)
         _session_factory = sessionmaker(bind=_engine, expire_on_commit=False)

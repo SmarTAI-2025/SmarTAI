@@ -132,6 +132,7 @@ jobs:
           python -m pytest backend/tests/test_postgres_integration.py
           backend/tests/test_worker_lease_fencing.py
           backend/tests/test_database_target.py backend/tests/test_math_grading_atomic.py
+          backend/tests/test_external_worker.py
           backend/tests/test_math_grading_lifecycle.py backend/tests/test_grading_checkpoints.py -q
       - name: Verify PostgreSQL migration round trip
         env:
