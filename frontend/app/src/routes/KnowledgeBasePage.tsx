@@ -65,7 +65,12 @@ export function KnowledgeBasePage() {
   const showGroups = category === "all" && !groupId;
 
   const isLoading = materialsQuery.isLoading || (showGroups && visibleGroupsQuery.isLoading);
-  const hasError = materialsQuery.isError || (showGroups && visibleGroupsQuery.isError);
+  const groupsFailed = showGroups && visibleGroupsQuery.isError;
+  const loadError = materialsQuery.isError
+    ? groupsFailed
+      ? tx(locale, "课程资料和分组暂时无法读取。", "Course materials and groups could not be loaded.")
+      : tx(locale, "课程资料暂时无法读取。", "Course materials could not be loaded.")
+    : groupsFailed ? tx(locale, "资料分组暂时无法读取。", "Material groups could not be loaded.") : null;
   const summary = materialsQuery.data?.summary;
   const visibleGroups = showGroups ? (visibleGroupsQuery.data?.items ?? []) : [];
   const materials = materialsQuery.data?.items ?? [];
@@ -88,8 +93,8 @@ export function KnowledgeBasePage() {
   }, [searchParams, allGroupsQuery.isSuccess, materialsQuery.isSuccess]);
 
   const retry = () => {
-    void materialsQuery.refetch();
-    if (showGroups) void visibleGroupsQuery.refetch();
+    if (materialsQuery.isError) void materialsQuery.refetch();
+    if (groupsFailed) void visibleGroupsQuery.refetch();
   };
 
   const resultLabel = useMemo(() => {
@@ -162,7 +167,7 @@ export function KnowledgeBasePage() {
           </button>
         ) : null}
 
-        {resultLabel ? <span className="ml-auto text-xs text-muted-foreground">{resultLabel}</span> : null}
+        {resultLabel && !loadError && !isLoading ? <span className="ml-auto text-xs text-muted-foreground">{resultLabel}</span> : null}
       </div>
 
       <div className="mt-[42px]">
@@ -171,7 +176,7 @@ export function KnowledgeBasePage() {
           groups={visibleGroups}
           locale={locale}
           isLoading={isLoading}
-          hasError={hasError}
+          loadError={loadError}
           query={query}
           showGroups={showGroups}
           onOpenGroup={(group) => { setGroupId(group.group_id); setCategory("all"); }}
@@ -193,9 +198,9 @@ export function KnowledgeBasePage() {
       <section className="mt-5 flex min-h-[88px] flex-col gap-3 rounded-[10px] border bg-card px-5 py-4 sm:flex-row sm:items-center">
         <h2 className="shrink-0 text-sm font-semibold">{tx(locale, "资料库概况", "Library overview")}</h2>
         <div className="flex flex-wrap gap-2 sm:ml-8">
-          <SummaryPill tone="blue">{summary?.materials ?? 0} {tx(locale, "份资料", "materials")}</SummaryPill>
-          <SummaryPill tone="teal">{summary?.groups ?? 0} {tx(locale, "个分组", "groups")}</SummaryPill>
-          <SummaryPill tone="slate">{summary?.referenced ?? 0} {tx(locale, "份被任务引用", "used by tasks")}</SummaryPill>
+          <SummaryPill tone="blue">{summary?.materials ?? "—"} {tx(locale, "份资料", "materials")}</SummaryPill>
+          <SummaryPill tone="teal">{summary?.groups ?? "—"} {tx(locale, "个分组", "groups")}</SummaryPill>
+          <SummaryPill tone="slate">{summary?.referenced ?? "—"} {tx(locale, "份被任务引用", "used by tasks")}</SummaryPill>
         </div>
         <p className="text-xs leading-5 text-muted-foreground sm:ml-auto sm:max-w-[300px] sm:text-right">
           {tx(locale, "保存到个人或课程资料库的内容会长期保留，不会随批改任务删除。", "Content saved to personal or course libraries is retained long term and is not removed with a grading task.")}
