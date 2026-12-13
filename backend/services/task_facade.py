@@ -4607,6 +4607,7 @@ async def run_task_submission_parsing(
                 assignment_id=task_id,
                 operation_id=job_id,
                 expected_attempt=job_attempt,
+                expected_lease_token=leased_operation.lease_token if leased_operation is not None else None,
                 reason_code=terminal_reason,
                 failure_phase=terminal_phase,
                 retryable=is_retryable_background_error(terminal_reason),
