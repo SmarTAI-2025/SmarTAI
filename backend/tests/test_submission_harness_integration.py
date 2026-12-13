@@ -106,6 +106,34 @@ async def test_individual_upload_missing_dispatch_receipt_is_not_replayed(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["provider_content_blocked", "no_matching_answer"])
+async def test_individual_upload_can_retry_confirmed_parser_failures(failure):
+    from backend.llm.providers import ProviderRequestError
+
+    _, student, task = _published_assignment("confirmed_parser")
+    previous = submissions.submit_online(student_id=student, assignment_id=task,
+        answers=[{"q_id": "q1", "content": "previous"}])
+    provider, registry = provider_fixture()
+    response = provider.ainvoke.return_value
+    invalid = json.loads(response.content)
+    invalid["stu_ans"] *= 2
+    first = (ProviderRequestError(failure, status_code=403) if failure == "provider_content_blocked"
+             else SimpleNamespace(content=json.dumps(invalid)))
+    provider.ainvoke.side_effect = [first, response]
+    args = upload_args(student, task, provider, registry)
+    with pytest.raises(ValidationError) as error:
+        await submissions.submit_student_file_with_ocr(**args)
+    assert error.value.code == failure
+    assert provider.ainvoke.await_count == 1
+    assert submission_repository.get_submission_for_student(task, student_id=student).current_revision_id == previous.id
+    revision = await submissions.submit_student_file_with_ocr(**args)
+    assert revision.id != previous.id
+    assert submission_repository.get_revision(revision.id, actor_id=student).answers == revision.answers
+    assert (await submissions.submit_student_file_with_ocr(**args)).id == revision.id
+    assert provider.ainvoke.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_exhausted_timeout_parser_is_not_replayed_and_old_revision_remains():
     _, student, assignment = _published_assignment("uncertain_parser")
     previous = submissions.submit_online(student_id=student, assignment_id=assignment,
