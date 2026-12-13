@@ -584,6 +584,7 @@ def claim_next_task_file(
     attempt: int,
     worker_id: str,
     lease_token: str,
+    after_file_id: str | None = None,
 ) -> TaskFileDeleteClaim:
     now = time.time()
     with session_scope() as session:
@@ -601,6 +602,7 @@ def claim_next_task_file(
             .where(
                 StoredFileRecord.availability_status != SOURCE_FILE_UNAVAILABLE,
                 _belongs_to_task(assignment_id),
+                StoredFileRecord.id > after_file_id if after_file_id is not None else True,
             )
             .order_by(StoredFileRecord.id.asc())
             .limit(1)
