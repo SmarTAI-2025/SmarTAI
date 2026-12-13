@@ -137,12 +137,12 @@ it("resumes the gaps with the selected model and deduplicates rapid clicks", asy
 });
 
 it.each(["failed", "paused"])("asks for a model only when a text-only read left a visual gap (%s)", async status => {
-  const summary = { id: "previous", status, failed_pages: 1 };
+  const summary = { id: "previous", status, total_pages: 1, processed_pages: 1, failed_pages: 1 };
   api.getJSON.mockResolvedValue({ summary: { ...summary, native_only: true },
     pages: [{ page_number: 1, state: "failed", error_code: "visual_capability_unavailable" }], next_offset: null });
   models.listStageProviders.mockResolvedValue([{ provider_id: "new", provider_type: "openai", model: "new-model", enabled: true }]);
   render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
-  await userEvent.click(screen.getByText(status === "paused" ? "已暂停" : "处理未完成"));
+  await userEvent.click(screen.getByText(status === "paused" ? "已暂停 · 1/1" : "处理未完成 · 1/1"));
   await screen.findByText(/未发送给模型/);
   if (status === "paused") expect(screen.getByRole("button", {name: "继续处理"})).toBeDisabled();
   const retry = screen.getByRole("button", { name: "重试缺页" });
@@ -152,6 +152,19 @@ it.each(["failed", "paused"])("asks for a model only when a text-only read left 
   await userEvent.click(retry);
   expect(api.postMultipart).toHaveBeenCalledExactlyOnceWith("/knowledge/documents/book/retry-failed", null,
     { fields: { expected_ingestion_id: "previous", recognition_route_id: "new" } });
+});
+
+it("allows a text-only resume when a visual gap precedes unprocessed pages", async () => {
+  const summary = { id: "run", status: "paused", total_pages: 2, processed_pages: 1, failed_pages: 1, native_only: true };
+  api.getJSON.mockResolvedValue({ summary, pages: [
+    { page_number: 1, state: "failed", error_code: "visual_capability_unavailable" },
+    { page_number: 2, state: "unprocessed" },
+  ], next_offset: null });
+  render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
+  await userEvent.click(screen.getByText("已暂停 · 1/2"));
+  await screen.findByText("2: 待处理");
+  await userEvent.click(screen.getByRole("button", { name: "继续处理" }));
+  expect(api.postJSON).toHaveBeenCalledExactlyOnceWith("/knowledge/documents/book/resume", { expected_ingestion_id: "run" });
 });
 
 it("distinguishes resuming from authorizing a possibly billed second request", async () => {

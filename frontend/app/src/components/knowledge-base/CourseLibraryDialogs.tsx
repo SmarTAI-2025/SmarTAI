@@ -2,6 +2,7 @@ import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { KNOWLEDGE_SOURCE_EXTENSIONS, IMAGE_SOURCE_EXTENSIONS, knowledgeUploadMaxBytes, knowledgeUploadFormatHint, matchesUploadExtension } from "@/lib/sourceUploadPolicy";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { materialMetadataVersion } from "@/lib/editorVersions";
+import { knowledgeStatusLabel } from "@/lib/knowledgeProgress";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { useDraftLeave } from "@/hooks/useDraftLeave";
 import { FileUp, FolderPlus, LoaderCircle, Trash2 } from "lucide-react";
@@ -518,7 +519,7 @@ export function MaterialDialog({ material, courses, groups, onClose, onSaved, on
             </FormField>
           </div>
           <div className="flex flex-wrap gap-x-5 gap-y-1 rounded-[8px] bg-slate-50 px-3 py-2 text-xs text-muted-foreground dark:bg-slate-900/40">
-            <span>{tx(locale, "状态：已解析", "Status: parsed")}</span>
+            <span>{knowledgeStatusLabel(material.ingestion?.status ?? material.parse_status, locale === "zh-CN")}</span>
             <span>{formatBytes(material.size_bytes)}</span>
             <span>{material.task_reference_count} {tx(locale, "个任务引用", material.task_reference_count === 1 ? "task reference" : "task references")}</span>
           </div>

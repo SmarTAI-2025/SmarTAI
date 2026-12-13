@@ -142,6 +142,12 @@ describe("course material deletion", () => {
     expect(mocks.upload).not.toHaveBeenCalled();
   });
 
+  it("shows the current ingestion status when editing a previously readable material", () => {
+    render(<MaterialDialog material={{ ...material, ingestion: { status: "partial" } }} courses={[]} groups={[]}
+      onClose={vi.fn()} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+    expect(screen.getByText("部分可用，未全部完成")).toBeVisible();
+  });
+
   it("reports async deletion truthfully without offering a manual retry", async () => {
     const user = userEvent.setup();
     render(

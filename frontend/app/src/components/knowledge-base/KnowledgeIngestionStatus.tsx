@@ -52,8 +52,11 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const summary = coverage?.summary ?? ingestion;
   const active = ["queued", "processing"].includes(summary?.status ?? "");
   const paused = ["paused", "cancelled"].includes(summary?.status ?? "");
-  const needsModel = !!summary?.native_only && !routeId && coverage?.pages.some(page =>
-    page.error_code === "visual_capability_unavailable" || page.error_code === "vision_provider_required");
+  const visualGaps = summary?.native_only && !routeId ? coverage?.pages.filter(page =>
+    page.error_code === "visual_capability_unavailable" || page.error_code === "vision_provider_required").length ?? 0 : 0;
+  // The details are paginated. Only block text-only work if every gap is known to require a model.
+  const needsModel = visualGaps > 0 && visualGaps === summary?.failed_pages
+    && summary.total_pages != null && summary.processed_pages === summary.total_pages;
   const canRetry = !active && !reuploadRequired.has(summary?.error_code ?? "")
     && (!!summary?.failed_pages || paused || summary?.status === "failed");
   useEffect(() => {
@@ -137,7 +140,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
           label={zh ? "重试模型" : "Retry model"} placeholder={summary.native_only ? (zh ? "仅读取文字" : "Text only") : (zh ? "当前默认模型" : "Current default model")}
           hint={zh ? "仅处理缺页，保留已成功页面。" : "Only gaps are retried; successful pages are kept."}
           experts={experts} value={routeId} disabled={busy} onChange={setRouteId} onApplyingChange={setApplyingModel} />
-        {needsModel ? <p>{zh ? "上次仅读取文字，未发送给模型。请先选择模型再重试缺页。" : "Text-only processing sent nothing to a model. Select a model to retry missing pages."}</p> : null}
+        {visualGaps > 0 ? <p>{zh ? "上次仅读取文字，未发送给模型。识别图片内容需要选择模型。" : "Text-only processing sent nothing to a model. Select a model to read image content."}</p> : null}
         {modelError ? <span role="alert">{zh ? "模型列表暂不可用，请重新展开。" : "Model list unavailable. Reopen to refresh."}</span> : null}
       </div> : null}
       {canRetry && (summary.error_code === "provider_submit_uncertain"
