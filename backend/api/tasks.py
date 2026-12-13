@@ -663,12 +663,13 @@ class ContinueTaskRunRequest(StopTaskRunRequest):
 @router.post("/{task_id}/continue")
 async def continue_stopped_auxiliary_task(task_id: str, request: ContinueTaskRunRequest, current: User = Depends(require_teacher)):
     from backend.services.task_execution import continue_auxiliary_run, continue_manual_grading
-    from backend.progress.tracker import remove_reporter
+    from backend.progress.tracker import get_reporter, remove_reporter
+    previous = get_reporter(request.job_id)
     try:
         result = await asyncio.to_thread(continue_manual_grading if request.manual else continue_auxiliary_run, task_id=task_id, owner_id=current.id,
                                         job_id=request.job_id, expected_revision=request.expected_workflow_revision)
-        if result["status"] == "started":
-            remove_reporter(request.job_id)
+        if result["status"] == "started" and previous is not None:
+            remove_reporter(request.job_id, expected=previous)
         return result
     except DomainError as exc:
         return domain_error_response(exc)
@@ -677,14 +678,16 @@ async def continue_stopped_auxiliary_task(task_id: str, request: ContinueTaskRun
 @router.post("/{task_id}/stop")
 async def stop_task_run(task_id: str, request: StopTaskRunRequest, current: User = Depends(require_teacher)):
     from backend.services.task_execution import stop_task_run as stop
-    from backend.services.execution_control import cancel_local
+    from backend.services.execution_control import cancel_replaced_local, local_claim_id
+    # A concurrent continuation can reclaim the same job ID after stop commits.
+    previous = local_claim_id(request.job_id)
     try:
         result = await asyncio.to_thread(stop, task_id=task_id, owner_id=current.id,
             job_id=request.job_id, expected_revision=request.expected_workflow_revision)
     except DomainError as exc:
         return domain_error_response(exc)
     if result["status"] == "stopped":
-        cancel_local(request.job_id)
+        cancel_replaced_local(request.job_id, previous)
     return result
 
 

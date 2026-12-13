@@ -130,6 +130,63 @@ def watch_reads(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_single_structure_write_failure_keeps_queued_files_and_paid_answers(monkeypatch):
+    case = teacher(monkeypatch)
+    case.registry.provider.effective_concurrency = 1
+    job = (await submit(case, archive(5)[0]))["job_id"]
+    storage = get_storage()
+    save = storage.save
+    refused = []
+
+    def fail_one(key, content):
+        if key.endswith("-result.json") and not refused:
+            refused.append(json.loads(content)[0]["filename"])
+            raise OSError("one structure write failed")
+        return save(key, content)
+
+    monkeypatch.setattr(storage, "save", fail_one)
+    await run(case, job)
+    assert len(refused) == 1
+    assert case.calls == Counter(range(1, 6))
+    sources = state(case)["submission_sources"]
+    assert len(sources) == 5
+    assert [(s["file_name"], s["reason_code"], s["failure_phase"]) for s in sources if s["status"] != "parsed"] == [
+        (refused[0], "submission_persistence_failed", "result_persistence")]
+    await run(case, await retry(case, job))
+    assert state(case)["status"] == "submissions_ready"
+    assert len(state(case)["student_data"]) == 5
+    assert case.calls == Counter(range(1, 6))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "missing_failed_unit"])
+async def test_unavailable_previous_aggregate_falls_back_to_units_on_failed_only_retry(monkeypatch, damage):
+    case = teacher(monkeypatch, fail=2)
+    job = (await submit(case, archive(3)[0]))["job_id"]
+    await run(case, job)
+    assert state(case)["submission_source_summary"]["failed"] == 1
+    storage = get_storage()
+    read = storage.open
+    failed_unit = next(f.storage_key for f in file_repository.list_files(owner_id=case.user.id, assignment_id=case.task)
+                       if f.kind == "submission_source_parse_v1" and task_facade._load_submission_results(f)[0].status == "parse_failed")
+
+    def without_aggregate(key, *args, **kwargs):
+        if key.endswith(f"{job}-attempt-1-parsed.json"):
+            if damage == "corrupt":
+                return io.BytesIO(b"[]")
+            raise FileNotFoundError("unavailable aggregate")
+        if damage == "missing_failed_unit" and key == failed_unit:
+            raise FileNotFoundError("unavailable unit")
+        return read(key, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "open", without_aggregate)
+    await run(case, await retry(case, job))
+    assert case.calls == Counter([1, 2, 3, 2])
+    assert state(case)["status"] == "submissions_ready"
+    assert len(state(case)["student_data"]) == 3
+
+
+@pytest.mark.asyncio
 async def test_only_eighth_retried_after_delete_then_preview_grade_and_release(monkeypatch):
     case = teacher(monkeypatch, fail=8)
     data, total = archive(12)

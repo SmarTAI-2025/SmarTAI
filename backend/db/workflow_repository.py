@@ -1025,7 +1025,10 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
             workflow.active_job_id = workflow.active_operation = None
             workflow.last_failed_job_id = operation_id
             workflow.error_code = code
-            workflow.presentation_status = "error"
+            # Auxiliary operations do not own the already prepared questions.
+            workflow.presentation_status = (
+                "problems_ready" if operation.operation_type in {"material_import", "ai_completion"} else "error"
+            )
             workflow.updated_at = now
         return True
 

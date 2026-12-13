@@ -16,6 +16,51 @@ from backend.tools.pdf_evidence import PdfRenderRequest
 
 
 @pytest.mark.asyncio
+async def test_local_index_error_on_page_two_does_not_stop_other_pages(tmp_path, monkeypatch):
+    from backend.services import recognition_local_evidence, recognition_runs
+    from backend.tests.test_recognition_response_deadlines import AdmittedEngine
+    from backend.tools.pdf_evidence import PdfIndexRequest
+
+    agent, req, data, results = setup(tmp_path, pdf=True, pages=3, initial=["[unclear] + 1 = 3"] * 3)
+    service = recognition_runs.RecognitionRunService(store=results.store, capacity=agent.capacity)
+    read = recognition_local_evidence.read_pdf_evidence
+    indexed = []
+
+    async def fail_second(content, command, **kwargs):
+        if isinstance(command, PdfIndexRequest):
+            indexed.append((command.start_page, command.window_pages))
+            if command.start_page <= 2 < command.start_page + command.window_pages:
+                raise PdfEvidenceError("pdf_evidence_timeout")
+        return await read(content, command, **kwargs)
+
+    monkeypatch.setattr(recognition_local_evidence, "read_pdf_evidence", fail_second)
+    engine = AdmittedEngine(agent.engine)
+    options = dict(service=service, request=req, content=data, engine=engine, total_pages=3,
+                   reporter=ProgressReporter("local-index"), binding=results.binding,
+                   allow_partial=True, on_pages=AsyncMock())
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**options)
+        assert summary["coverage"]["processed_pages"] == [1, 3]
+        assert summary["coverage"]["failed_pages"] == [2]
+        assert summary["page_diagnostics"]["page_errors"] == [
+            dict(page=2, error_code="pdf_evidence_timeout", status_code=None)]
+        assert sorted(r.page_number for r in agent.engine.reads) == [1, 3]
+        assert sorted(engine.sends) == [("recognize", 1), ("recognize", 3), ("repair", 1), ("repair", 3)]
+    assert (1, 3) in indexed and (2, 1) in indexed
+
+
+@pytest.mark.asyncio
+async def test_index_ownership_failure_stops_before_any_dispatch():
+    service = SimpleNamespace(run=AsyncMock(),
+        inspect_page_window=AsyncMock(side_effect=RecognitionError("recognition_source_mismatch")))
+    with pytest.raises(RecognitionError, match="recognition_source_mismatch"):
+        await read_question_pdf_batches(service=service, request=request(b"pdf"), content=b"pdf",
+            engine=SimpleNamespace(), total_pages=3, reporter=ProgressReporter("mismatch"), on_pages=AsyncMock())
+    service.run.assert_not_awaited()
+    service.inspect_page_window.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_local_render_failure_records_the_page_before_model_dispatch(tmp_path, monkeypatch):
     from backend.services import recognition_local_evidence, recognition_runs
 

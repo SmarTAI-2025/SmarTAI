@@ -5,7 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from backend.services.submission_page_window import preparing_page
 from backend.services.submission_work_budget import create_work_task, gather_work
-from backend.domain.errors import RecognitionError
+from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.llm.image_capability import image_quality_failure
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, MATH_REGION_POLICIES
@@ -327,17 +327,41 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                 failure_codes.append(code)
             batches[0:0] = [[number] for number in sorted(safe_to_start)]
 
+    async def inspect_window(window):
+        try:
+            native, panels = await service.inspect_page_window(scoped_request(window), content, engine=engine,
+                authorized_owner_id=request.source.owner_id, binding=binding)
+            panel_pages.update(panels)
+            return native, window
+        except (PdfEvidenceError, RecognitionError) as exc:
+            # The index is local. Isolate a failed window before any model
+            # dispatch, keeping one shared repair allowance for its pages.
+            if exc.code not in {"pdf_evidence_timeout", "pdf_processing_failed", "pdf_response_too_large",
+                                "recognition_timeout", "recognition_artifact_invalid", "recognition_artifact_unavailable"}:
+                raise
+            if len(window) == 1:
+                failed_pages.update(window)
+                failure_codes.append(exc.code)
+                page_errors.append(dict(page=window[0], error_code=exc.code, status_code=None))
+                return False, []
+        ready = []
+        for number in window:
+            _, checked = await inspect_window([number])
+            ready.extend(checked)
+        return False, ready
+
     while batches:
         window = batches.pop(0)
+        budget_pages = window
         native = False
         if incremental and not image and hasattr(service, "inspect_page_window"):
-            native, panel_numbers = await service.inspect_page_window(scoped_request(window), content, engine=engine,
-                authorized_owner_id=request.source.owner_id, binding=binding)
-            panel_pages.update(panel_numbers)
+            native, window = await inspect_window(window)
+            if not window:
+                continue
         if not incremental or (native and not any(page in restored for page in window)):
             await process(window)
             continue
-        scoped = [scoped_request([page]) for page in window]
+        scoped = [scoped_request([page]) for page in budget_pages]
         used = (await service.saved_page_extras(scoped, engine=engine, prompt_version=PROMPT_VERSION,
             authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
             **({"fresh_failed_retry": True} if fresh_failed_retry else {}))

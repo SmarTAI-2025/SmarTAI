@@ -72,6 +72,19 @@ def test_an_empty_answer_requires_confirmation_only_when_the_source_contradicts_
     assert result["stu_ans"][1]["content"] == "student work" and not result["stu_ans"][1]["flag"]
 
 
+def test_unclear_local_heading_only_questions_its_possible_blank_matches():
+    from backend.agents.ingest_agent import _IndependentStudentSubmission, _independent_submission_payload
+
+    problems = {"q1": {"number": "1.1.5"}, "q2": {"number": "2.1.5"}, "q3": {"number": "1.1.7"}}
+    source = SimpleNamespace(text="Question 5: [unclear]", filename="work.pdf",
+                             recognition={"confidence_reasons": ["low_confidence_content"]})
+    answers = [dict(q_id=key, number=row["number"], type="推理题", content="") for key, row in problems.items()]
+    raw = _IndependentStudentSubmission(stu_id="s", stu_name="Sample", stu_ans=answers)
+    student, _ = _independent_submission_payload(raw, source, problems, set(problems))
+    assert set(student["recognition"]["repair_question_ids"]) == {"q1", "q2"}
+    assert student["stu_ans"][2]["flag"] == []
+
+
 def test_repair_of_a_doubtful_blank_uses_the_recovered_answers_confidence_and_flags():
     from backend.agents.ingest_agent import _IndependentStudentSubmission, _independent_submission_payload, SubmissionSourceParseResult
     from backend.services.submission_incremental import merge_parse_repair

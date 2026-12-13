@@ -544,9 +544,10 @@ def merge_source_answer_units(results, source, problems):
         conflict = disagreement or any(unit.student.get("identity_status") != "matched" for unit in students)
     if conflict:
         student["identity_status"] = "needs_review"
+    failure_phase = "result_persistence" if code == "submission_persistence_failed" else "recognition"
     return replace(first, student=student, student_candidate=student["stu_id"], matched_answer_count=len(answers),
         status="parse_failed" if incomplete else "identity_conflict" if conflict else first.status,
         stable_error_code=code if incomplete
             else "identity_needs_review" if conflict else first.stable_error_code,
-        failure_phase="recognition" if incomplete else "identity" if conflict else first.failure_phase,
+        failure_phase=failure_phase if incomplete else "identity" if conflict else first.failure_phase,
         retryable=code != "provider_submit_uncertain" and (any(result.retryable for result in failures) if failures else incomplete))

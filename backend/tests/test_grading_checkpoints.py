@@ -588,6 +588,17 @@ def test_paused_valid_scores_release_without_teacher_confirmation(case, value, s
     assert grades.release(run_id, teacher_id=case[1]).released_at is not None
 
 
+def test_manual_handoff_cannot_revive_an_old_grade_over_a_new_failure(case):
+    run = start(case, "before-question-replacement")["job_id"]
+    stop(case, run)
+    current = workflows.update_workflow(case[0], owner_id=case[1], presentation_status="error",
+        extract_job_id="new", last_failed_job_id="new", error_code="question_targets_incomplete")
+    with pytest.raises(VersionConflict):
+        continue_manual_grading(task_id=case[0], owner_id=case[1], job_id=run, expected_revision=current.workflow_revision)
+    assert grades.get_run(run, actor_id=case[1]).status == "cancelled"
+    assert workflows.get_workflow(case[0], owner_id=case[1]).last_failed_job_id == "new"
+
+
 @pytest.mark.parametrize("status", ["cancelled", "failed", "partial_failed"])
 def test_failed_grading_manual_handoff_survives_task_reads_and_teacher_edit(case, status):
     from fastapi import FastAPI
