@@ -8031,6 +8031,8 @@ def artifact_bytes(
     files = build_artifact_files(
         task_id=task_id, task_name=task_name, snapshot=snapshot,
         generated_at=record.generated_at,
+        # Older reports counted grade rows. Reproduce their frozen bytes.
+        legacy_response_count="response_count_basis" not in record.manifest,
     )
     expected_files = {
         str(item.get("artifact_id")): item
