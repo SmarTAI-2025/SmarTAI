@@ -522,6 +522,38 @@ def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None, s
     return anchors
 
 
+def teacher_award_splits(parts):
+    """Find one teacher award funding several steps after source binding."""
+    from backend.services.math_rubric_plan import _amount_value, _scoring_amounts
+
+    for part in parts:
+        by_quote = {}
+        for step in part.steps:
+            if quote := step.source_quote.strip():
+                by_quote.setdefault(quote, []).append(Decimal(str(step.total_pts)))
+        for quote, values in by_quote.items():
+            if len(values) < 2:
+                continue
+            amounts = _scoring_amounts(quote)
+            if len(amounts) != 1:
+                continue
+            # Per-item awards repeat the unit rate. An explicit equal split
+            # also determines the individual amounts without AI input.
+            try:
+                award = _amount_value(*amounts[0], part.total_pts)
+            except ValueError:
+                continue
+            if award != sum(values) or award <= 0:
+                continue
+            if len(set(values)) == 1 and re.search(
+                r"(?:平分|均分|平均分配|均摊)\s*(?:\d|[一二三四五六七八九十两]+分|[该此]?分值|[，。；,;]|$)"
+                r"|(?:步骤|给分|分值|得分|占分)各半|\b(?:marks?|points?|split|divided|shared|allocated)"
+                r"\s+(?:equally|evenly)\b|\bequal shares?\b", quote, re.I
+            ):
+                continue
+            yield part.label, award, values
+
+
 def bind_step_conditions(parts, ordinary, anchors):
     """Resolve explicit no-credit clauses to funded steps, retaining ambiguous sources for review."""
     from backend.services.math_rubric_plan import _source_clauses

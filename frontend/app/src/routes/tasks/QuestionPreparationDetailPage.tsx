@@ -618,7 +618,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
   }
   const legacyRubricNotes = (problem.preparation_issues ?? [])
     .filter(issue => issue.code === "math_rubric_advisory" && issue.status === "open"
-      && !["teacher_rule_interpretation", "rubric_low_confidence"].includes(String(issue.details?.reason)))
+      && !["teacher_rule_interpretation", "rubric_low_confidence", "supplemented_primary"].includes(String(issue.details?.reason)))
     .map(issue => issue.details?.message)
     .filter((message): message is string => typeof message === "string" && Boolean(message.trim()));
   const manualEditing = useManualEditor(problem, ["criterion"]);

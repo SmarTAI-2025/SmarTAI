@@ -949,7 +949,7 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
         pending_policy = exc
         capped_rules = {}
     gaps = list(rubric.teacher_gaps) if teacher else []
-    from backend.services.teacher_point_allocations import bind_step_conditions
+    from backend.services.teacher_point_allocations import bind_step_conditions, teacher_award_splits
     conditions, unresolved = bind_step_conditions(rubric.parts, ordinary, anchors)
     gaps.extend(unresolved)
     mentioned = {
@@ -1107,6 +1107,7 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
             "parts": tuple(fixed),
             "base_unit_pts": _base_unit(fixed, teacher),
             "teacher_gaps": tuple(dict.fromkeys(gaps)),
+            "supplemented_primary": rubric.supplemented_primary or bool(teacher and any(teacher_award_splits(fixed))),
             "low_confidence": rubric.low_confidence,
         }
     )
@@ -1422,19 +1423,26 @@ use {"points":0.5}. For nonblank_floor instead use {"pts":0.5} for points or
 PART_INSTRUCTION += GENERATED_STEP_GRANULARITY_INSTRUCTION
 
 
-TEACHER_RULE_INSTRUCTION = """
-Decide method scope for each part from the complete teacher policy, question and reference.
-When the teacher's criteria evaluate outcomes, mathematical obligations or error severity across valid methods,
-set alternative={"use_primary":true,"deduct_per_error":null}. Use the same steps/deductions and caps once.
-An allowed equivalent method or an illustrative solution is not a separate numerical policy. A required
-technique can itself be a graded obligation under shared rules. Keep it in the primary criteria.
-When the teacher separately regulates another method, preserve that rule in alternative. When no teacher rubric
-exists, or its primary awards fund only reference-specific steps, use the independent alternative as before.
+TEACHER_METHOD_SCOPE = """
+Decide each part from the complete teacher policy, question and reference. Preserve explicit method
+requirements, limits, equal-credit exceptions and separate teacher rules. For a teacher rubric
+governing all valid methods, use alternative={"use_primary":true,"deduct_per_error":null}.
+When the teacher gives only reference-solution steps, prepare a separate fallback now for strategies
+that cannot be assessed against those steps. Keep the teacher's steps. Supply the fallback maximum,
+minimum and positive deduct_per_error in points for teacher review before any grading. These defaults
+are AI proposals, never teacher quotes. Do not set use_primary=true merely because some equivalent
+solutions could earn the same step awards. A specifically allowed variation keeps its stated credit.
+"""
+
+TEACHER_RULE_INSTRUCTION = TEACHER_METHOD_SCOPE + """
 Interpret the supplied teacher rules before choosing the ledger. If they specify only error
 deductions, use deductions only: detailed reference calculations do not authorize additional
 funded steps. Include both steps and deductions only when the teacher authorizes both modes.
 Write criterion as a concise instruction teachers can review. Paraphrase freely while preserving
 the target, scope, exceptions and mathematical meaning. Score fields carry the amounts.
+When dividing a teacher award among finer steps, keep the same source_quote on those steps.
+Set supplemented_primary=true and explain the split in teacher_gaps unless the source determines
+the individual amounts. An unchanged subtotal alone does not make the split teacher-specified.
 Keep supporting evidence separate: put the smallest complete allocation (target and amount) in
 source_quote, as an exact excerpt or an available rubric line address. Different allocations
 need their own quotes, not one paragraph shared by all steps. When a shared deduction schedule

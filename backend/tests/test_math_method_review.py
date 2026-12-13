@@ -79,6 +79,9 @@ async def test_only_wrong_route_expert_reassesses_before_final_review(same_total
     assert [e.confidence for e in result] == [.7, .9]
     assert len(main_calls) == 2 and len(regrade_calls) == 1 and not untouched_calls
     assert [e.model_dump(mode="json") for e in experts] == original
+    from backend.skills.part_scoring import METHOD_SELECTION
+    assert METHOD_SELECTION in main_calls[0][0].content
+    assert METHOD_SELECTION in regrade_calls[0][0].content
     arbitration_input = json.loads(main_calls[0][-1].content)
     assert arbitration_input["answer"] == a.content
     assert arbitration_input["reference"] == p.reference_answer

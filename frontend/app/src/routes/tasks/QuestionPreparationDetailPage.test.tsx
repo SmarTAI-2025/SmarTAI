@@ -398,14 +398,16 @@ it("edits type beside number through the existing versioned field save, includin
 
 describe("QuestionPreparationDetailPage navigation", () => {
   it.each([
-    ["zh-CN", "替代方法规则由 AI 补充，请按需修改原标准。"],
-    ["en-US", "AI added scoring rules for alternative correct methods. Review them and make any needed changes."],
-  ])("shows which scoring rule AI added on the question detail page (%s)", async (locale, message) => {
+    ["zh-CN", "teacher_rule_interpretation", "替代方法规则由 AI 补充，请按需修改原标准。"],
+    ["en-US", "teacher_rule_interpretation", "AI added scoring rules for alternative correct methods. Review them and make any needed changes."],
+    ["zh-CN", "supplemented_primary", "AI 细分了本题配分，请核对并确认。"],
+    ["en-US", "supplemented_primary", "Review and confirm the points split by AI."],
+  ])("shows the AI scoring advice once on the question detail page (%s, %s)", async (locale, reason, message) => {
     testState.locale = locale;
     taskData.problem_data.Q2.preparation_issues = [{
       issue_id: "alternative-scoring", q_id: "Q2", code: "math_rubric_advisory",
       field: "rubric", severity: "warning", status: "open",
-      details: { reason: "teacher_rule_interpretation", message },
+      details: { reason, message },
     }];
 
     await renderPage("/tasks/task-1/questions/Q2/content");

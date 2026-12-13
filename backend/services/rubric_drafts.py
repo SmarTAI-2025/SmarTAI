@@ -1310,6 +1310,7 @@ async def audit_teacher_policies(provider, problem, candidate, unresolved):
     import json
     from backend.domain.errors import ValidationError
     from backend.services.math_source_evidence import match_source_quote
+    from backend.services.part_rubric import TEACHER_METHOD_SCOPE
     from backend.tools.structured_llm import structured_llm_call, StructuredOutputInvalidError
 
     expected = {issue["policy_id"]: issue for issue in unresolved.issues}
@@ -1379,9 +1380,10 @@ async def audit_teacher_policies(provider, problem, candidate, unresolved):
             "with what the teacher requires, even when a deduction entry mentions omission. "
             "If use_primary=true, a different legal strategy executes the identical primary ledger, including "
             "its goals, error tiers, caps and blank rule. Its separate maximum/minimum/rate do not execute. "
-            "Check whether that scope preserves every applicable teacher-specific method condition. When the "
-            "teacher's rules cover all valid methods, a separate fixed rate or a guaranteed full score is a "
-            "discrepancy: request use_primary=true. If both checks are requested, review separate-method amounts under method_scope. "
+            + TEACHER_METHOD_SCOPE
+            + "For method_scope reject use_primary when the teacher supplied only worked steps, and reject "
+            "a separate rate for a universal rule. An AI fallback rate needs no teacher attribution. "
+            "If both checks are requested, review separate-method amounts under method_scope. "
             "For shared_primary_deductions compare primary items; verify that two independently missing "
             "obligations can both be charged and that tiers for the same defect cannot be charged twice. "
             "The question maximum and part budgets are allocation inputs. When the teacher leaves weights "
@@ -1632,12 +1634,8 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
             if any(item.get("type") == "method_scope" for item in request.get("policy_discrepancies", ())):
                 prompt += (
                     "\nCheck every affected part separately, even when one finding names several parts. "
-                    "When a finding flags an unauthorized separate error rate, check whether the given "
-                    "solution merely illustrates how to earn each award. If so, replace that alternative "
-                    'with {"use_primary":true,"deduct_per_error":null}. Keep each original award and state '
-                    "the equivalent work that earns it in the primary step. A method not mentioned by the "
-                    "teacher is not by itself a reason to introduce a separate rate. Respect explicit "
-                    "method restrictions and retain separate rules for truly method-specific steps."
+                    "Correct the scope in the executable alternative fields. Preserve the teacher's awards "
+                    "and state how explicitly accepted equivalent work earns the corresponding credit."
                 )
             await structured_llm_call(provider, system_prompt=prompt, user_prompt=json.dumps(request, ensure_ascii=False),
                                       output_model=proposal_model, validate_output=validate)

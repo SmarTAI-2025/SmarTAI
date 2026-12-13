@@ -269,6 +269,7 @@ def test_one_teacher_award_may_fund_several_distinct_substeps():
     raw["parts"][0]["steps"] = items
     _, draft = generated_rubric(row, RubricDefinition(part_rubric=raw))
     rules = draft.plan.part_rubric
+    assert rules.supplemented_primary
     assert [(s.criterion, s.total_pts) for s in rules.parts[0].steps[:2]] == [
         ("列式 · 设未知数", 1), ("列式 · 写出等量关系", 2)]
     assert saved_draft({**row,"rubric_draft":draft.model_dump(mode="json")}) is not None
@@ -540,3 +541,52 @@ def test_per_item_rate_is_not_a_reference_to_one_numbered_child(prefix):
     assert not re.search(pattern, prefix + "小题 2 分")
     assert re.search(pattern, "第2小题给分")
     assert re.search(pattern, "小题 2 采用其他方法")
+
+
+@pytest.mark.parametrize("quote", ["论证成立。……（3分）", "Justify the result (3 marks)"])
+def test_step_split_notice_survives_reload_and_respects_prior_confirmation(quote):
+    from types import SimpleNamespace
+    from backend.services.task_facade import _math_rubric_advisory
+
+    row = make_row(quote + "\n计算结果7分")
+    raw = proposed()
+    raw["parts"][0]["steps"][:1] = [
+        dict(id="a", criterion="Choose a method", total_pts=0.5, source_quote=quote),
+        dict(id="b", criterion="Justify its use", total_pts=2.5, source_quote=quote),
+    ]
+    _, draft = generated_rubric(row, RubricDefinition(part_rubric=raw))
+    plan = saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")}).plan
+    assert plan.part_rubric.supplemented_primary
+    assert plan.part_rubric.teacher_rubric == row["criterion"]
+    question = SimpleNamespace(q_id="q1", source={})
+    for language, expected in (("zh", "AI 细分"), ("en", "split by AI")):
+        notice, = _math_rubric_advisory(question, plan, language)
+        assert notice["severity"] == "warning"
+        assert notice["details"]["reason"] == "supplemented_primary"
+        assert expected in notice["details"]["message"]
+        assert "0.5 + 2.5" in notice["details"]["message"]
+    explained = plan.model_copy(update={"advisories": ("两个步骤分配为 0.5 + 2.5 分。",)})
+    notice, = _math_rubric_advisory(question, explained, "zh")
+    assert notice["details"]["message"].count("0.5 + 2.5") == 1
+    # Old drafts may predate the server-side flag. Never rewrite them on read.
+    old = plan.model_copy(update={"part_rubric": plan.part_rubric.model_copy(update={"supplemented_primary": False})})
+    assert _math_rubric_advisory(question, old, "zh")
+    assert not old.part_rubric.supplemented_primary
+    question.source = {"presentation": {"reviewed_rubric_advisory_fingerprint": plan.input_fingerprint}}
+    assert not _math_rubric_advisory(question, old, "zh")
+
+
+@pytest.mark.parametrize(("quote", "supplemented"), [
+    ("两步平分 3 分", False),
+    ("作角平分线并证明结论 3 分", True),
+    ("Justify the equally likely cases (3 marks)", True),
+    ("Split 3 marks equally between the two steps", False),
+])
+def test_only_explicit_even_allocation_exempts_an_equal_split(quote, supplemented):
+    raw = proposed()
+    raw["parts"][0]["steps"][:1] = [
+        dict(id="a", criterion="Set up", total_pts=1.5, source_quote=quote),
+        dict(id="b", criterion="Simplify", total_pts=1.5, source_quote=quote),
+    ]
+    _, draft = generated_rubric(make_row(quote + "，计算结果7分"), RubricDefinition(part_rubric=raw))
+    assert draft.plan.part_rubric.supplemented_primary is supplemented
