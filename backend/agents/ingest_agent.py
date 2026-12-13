@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, TYPE_CHECKING
 
 from langchain_core.messages import SystemMessage, HumanMessage
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.services.submission_work_budget import local_slot, gather_work
 from backend.config import settings
@@ -175,7 +175,7 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
     - `q_id`: Unique question identifier as a STRING, starting from "q1" and incrementing as "q2", "q3", etc. **Must be a string with the `q` prefix — not a bare integer.**
     - `number`: The question number as a STRING (e.g. "1", "2.3", "III.").
     - `stem`: The complete question stem content, including all text, formulas, and code blocks. Keep any printed point value beside the major question number verbatim at the start of the stem.
-    - `printed_max_score`: Include this additional field on every problem. Read the entire question to decide whether the heading explicitly assigns a total to this major question. Return that number only (e.g. 8 for "(8 points)", "[8 pts]" or "（8分）"). Return null for absent or ambiguous totals, per-item rates (e.g. "(2 points) per item"), subpart awards, step scores, section totals, or quantities in the question itself (e.g. "3 points determine a plane" or "3分线"). Never infer or add up points.
+    - `printed_max_score`: Read the question in context. Return only the total explicitly printed for this major question as a number (e.g. 8 for "(8 points)", "[8 pts]" or "（8分）"). Match it to the question itself, even when labels repeat or the text spans lines or pages. Return null for absent or ambiguous totals, per-item rates, subpart awards, step scores, section totals, or quantities in the question itself (e.g. "3 points determine a plane" or "3分线"). Never infer or add up points.
 
 3. **Problem Classification**: Classify what the student primarily has to demonstrate. **Use the specific Chinese terms below for the `type` field**:
     - **推理题**: Prove, derive, or justify a conclusion from assumptions, evidence, or cases. Includes proofs about definitions, logic puzzles (e.g. four statements with exactly one false), analyzing an algorithm's time complexity, and tracing the output of given code for a given input.
@@ -198,7 +198,7 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
 
 6. **Given-program output reasoning**: If the task asks what one complete given program prints with a single specified stdin, classify it as 推理题 because of what the student is asked to do. Return the optional `code_output_candidate` only for this intent, even if some material is missing or unusable. Never apply it to implementation, code repair, complexity, proofs, or multipart questions. Use an object with form (choice, blank, or explanation), language (python, c, cpp, or the stated unsupported language), code (one verbatim standalone program, including its trailing newline), stdin (literal input bytes as text), input_quote (verbatim input statement or block including its label or delimiters), and choices (for choice only, map each original option label to its literal output text, without surrounding Markdown backticks). Put the exact program inside one unindented fenced block in stem. Copy the full input line or block verbatim into stem (e.g. Input: 3, stdin: 3, or 输入：3), and copy each option verbatim. Never fill missing code or input, change indentation, add a test, execute code, or predict any output. If the intent is clear but the program or input is absent, return an empty object. Omit the field for other questions.
 
-7. **Formatted Output**: List questions in the order their openings appear in the source, retaining section boundaries, repeated labels and intentionally nonascending sequences. Return a JSON object with key "problems" containing an array of objects with fields: "q_id", "number", "type", "stem", "criterion", "recognition_confidence". Text fields must be strings; recognition_confidence must be a number or null. Example shape:
+7. **Formatted Output**: List questions in the order their openings appear in the source, retaining section boundaries, repeated labels and intentionally nonascending sequences. Return a JSON object with key "problems" containing an array of objects with fields: "q_id", "number", "type", "stem", "criterion", "recognition_confidence", "printed_max_score". Text fields must be strings. Include both numeric fields on every problem as numbers or null. Example shape:
 {"problems": [
     {"q_id": "q1", "number": "1.1", "type": "概念题", "stem": "Please explain what 'Dependency Injection' is.", "criterion": "", "recognition_confidence": 0.98, "printed_max_score": null},
     {"q_id": "q2", "number": "1.2", "type": "计算题", "stem": "(8 pts) Solve the equation $x^2 - 5x + 6 = 0$.", "criterion": "", "recognition_confidence": 0.96, "printed_max_score": 8},
@@ -595,8 +595,6 @@ async def _extract_problems_call(
             # Preserve absence vs explicit empty values until validation. A
             # full model_dump would fill missing expected_output with "".
             prob_dict[q.q_id]["test_cases"] = [case.model_dump(exclude_unset=True) for case in q.test_cases]
-    from backend.skills.question_score import verify_printed_scores
-    verify_printed_scores(prob_dict, {q.q_id: q.printed_max_score for q in parsed.problems}, text)
     # A parser-generated rubric is not an uploaded teacher instruction.
     for problem in prob_dict.values():
         for field in (("criterion", "reference_answer") if partial_source else ("criterion",)):
@@ -751,8 +749,13 @@ class _PartialTestCase(TestCase):
 
 class _CodeOutputCandidateProblem(ProblemInfo):
     code_output_candidate: Any = None
-    # An unusable optional score must never trigger extraction repair.
-    printed_max_score: Any = Field(default=None, exclude=True)
+    printed_max_score: float | None = None
+
+    @field_validator("printed_max_score", mode="before")
+    @classmethod
+    def _optional_total(cls, value):
+        # An unusable optional score must never trigger extraction repair.
+        return value if type(value) in (int, float) and 0 < value <= 10_000 else None
 
 
 class _CodeOutputCandidateProblemSet(BaseModel):

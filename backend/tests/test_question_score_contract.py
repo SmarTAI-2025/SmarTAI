@@ -25,6 +25,8 @@ from backend.api.task_preparation import (
     retry_question_preparation,
 )
 from backend.models import QuestionScorePolicy
+from backend.services.question_preparation_artifacts import BasePreparationPayloadV1
+from backend.services.question_structure import annotate_major_question_structures
 from backend.skills.question_score import (
     InterpretedQuestionScore,
     InterpretedQuestionScorePlan,
@@ -231,26 +233,26 @@ async def test_english_heading_scores_with_and_without_brackets(annotation):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [True, False])
-async def test_extraction_checks_score_in_the_same_response_without_an_extra_call(monkeypatch, partial):
+async def test_extraction_uses_model_total_or_null_without_an_extra_call(monkeypatch, partial):
     from unittest.mock import AsyncMock
     from backend.agents import ingest_agent
-    from backend.services.question_preparation_artifacts import ArtifactProblemV1
 
     cases = [
         ("3 points determine a plane. Explain under what conditions.", None),
         ("（8分）证明结论。", 8),
         ("7.5 pts Solve.", 7.5),
         ("(6 points) Uncertain.", None),
-        ("[4 pts] Wrong number.", 4),
-        ("(8 points) Incorrect prediction.", 9),
+        ("[4 pts] Invalid reply.", 0),
+        ("(8 points) Invalid reply.", 10001),
         ("(1 pt) Invalid reply.", True),
         ("(5 points) Invalid reply.", {"score": 5}),
-        ("(2 points) per item. Answer all five items below.", 2),
+        ("(2 points) per item. Answer all five items below.", None),
+        ("(2 points) for each correct answer.", None),
     ]
     items = [dict(q_id=f"q{i}", number=str(i), stem=stem, printed_max_score=score,
                   criterion="", type="概念题") for i, (stem, score) in enumerate(cases, 1)]
     source = "\n".join(f"Question {item['number']}: {item['stem']}" for item in items)
-    source = source.replace("Question 5:", "Question 15:").replace("Question 2: ", "Question 2:\n")
+    source = source.replace("Question 2: ", "Question 2:\n")
     call = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"problems": items})))
     monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
     problems = await ingest_agent._extract_problems_call(
@@ -260,10 +262,11 @@ async def test_extraction_checks_score_in_the_same_response_without_an_extra_cal
     assert "printed_max_score" in call.await_args.args[1][0].content
     for item in problems.values():
         item.pop("source_incomplete", None)
-        assert "printed_max_score" not in item
-    restored = {key: ArtifactProblemV1.model_validate(item).model_dump() for key, item in problems.items()}
+        assert "printed_score_verified" not in item
+    restored = BasePreparationPayloadV1(problem_data=annotate_major_question_structures(problems)).problem_data
+    assert restored["q4"]["printed_max_score"] is None
     defaults = await resolve_question_score_policy(restored, QuestionScorePolicy(), None)
-    assert [r.max_score for r in defaults.values()] == [10, 8, 7.5, 10, 10, 10, 10, 10, 10]
+    assert [r.max_score for r in defaults.values()] == [10, 8, 7.5, 10, 10, 10, 10, 10, 10, 10]
     teacher = await resolve_question_score_policy(restored, QuestionScorePolicy(mode="uniform", uniform_max_score=10), None)
     assert [key for key, r in teacher.items() if r.issue_code] == ["q2", "q3"]
     assert all(r.max_score == 10 for r in teacher.values())
@@ -273,7 +276,8 @@ async def test_extraction_checks_score_in_the_same_response_without_an_extra_cal
 @pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [True, False])
 @pytest.mark.parametrize("qualified", [True, False])
-async def test_repeated_numbers_verify_each_printed_heading_independently(monkeypatch, partial, qualified):
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0), (1,)])
+async def test_repeated_numbers_keep_their_own_extracted_total(monkeypatch, partial, qualified, order):
     from unittest.mock import AsyncMock
     from backend.agents import ingest_agent
 
@@ -285,35 +289,60 @@ async def test_repeated_numbers_verify_each_printed_heading_independently(monkey
              stem=stem, printed_max_score=score, criterion="", type="计算题")
         for i, (section, stem, score) in enumerate([
             ("A", "(4 points) Find x.", 4), ("B", "(8 pts) Find y.", 8),
-            ("C", "(4 points) Find z.", 4),  # Cannot borrow another section's score.
+            ("C", "Find z.", None),  # Cannot borrow another section's score.
         ], 1)
     ]
-    call = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"problems": items})))
+    reply = {"problems": [items[i] for i in order]}
+    call = AsyncMock(return_value=SimpleNamespace(content=json.dumps(reply)))
     monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
     rows = await ingest_agent._extract_problems_call(source, SimpleNamespace(provider_id="test"), partial_source=partial)
     defaults = await resolve_question_score_policy(rows, QuestionScorePolicy(), None)
-    assert [r.max_score for r in defaults.values()] == [4, 8, 10]
+    assert [r.max_score for r in defaults.values()] == [(4, 8, 10)[i] for i in order]
     teacher = await resolve_question_score_policy(rows, QuestionScorePolicy(mode="uniform", uniform_max_score=4), None)
-    assert [r.stem_max_score for r in teacher.values()] == [None, 8, None]
+    assert [r.stem_max_score for r in teacher.values()] == [(None, 8, None)[i] for i in order]
     call.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source, stems, expected", [
-    ("1. (4 pts) Find x.\n1. (8 pts) Find y.", ["(8 pts) Find y."], [8]),
-    ("1. (4 pts) Find x.\n1. (8 pts) Find y.", ["(8 pts) Find y.", "(4 pts) Find x."], [8, 4]),
-    ("1. (4 pts) Find x.\n1. (8 pts) Find y.", ["(8 pts) Find x.", "(4 pts) Find y."], [10, 10]),
-    ("1. (4 pts) Solve.\n1. (8 pts) Solve.", ["(8 pts) Solve.", "(4 pts) Solve."], [10, 10]),
-    ("1. Explain.\n1. (8 pts) Find y.", ["Explain.", "(8 pts) Find y."], [10, 8]),
-])
-async def test_repeated_numbers_cannot_swap_or_shift_points(source, stems, expected):
-    from backend.skills.question_score import verify_printed_scores
+@pytest.mark.parametrize("partial", [True, False])
+async def test_major_totals_survive_multiline_stems_subpart_numbers_and_page_footers(monkeypatch, partial):
+    from unittest.mock import AsyncMock
+    from backend.agents import ingest_agent
 
-    rows = {f"q{i}": dict(number="1", stem=stem) for i, stem in enumerate(stems)}
-    predictions = {key: int(row["stem"][1]) if row["stem"].startswith("(") else None for key, row in rows.items()}
-    verify_printed_scores(rows, predictions, source)
-    scores = await resolve_question_score_policy(rows, QuestionScorePolicy(), None)
-    assert [r.max_score for r in scores.values()] == expected
+    source = "一、计算各式\n4. A\n5. B\n6. C\n"
+    items = [dict(q_id="q1", number="一", stem=source, criterion="", printed_max_score=None)]
+    for i, (number, score) in enumerate(zip("四五六", [15, 15, 8]), 4):
+        heading = f"{number}、({score} 分) 求函数"
+        source += f"{heading} f(x) 的极限。\n第 {i} 页, 共 6 页\n"
+        items.append(dict(q_id=f"q{len(items) + 1}", number=number, stem=f"{heading}\n$f(x)$ 的极限。",
+                          criterion="", printed_max_score=score))
+    call = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"problems": items})))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
+    rows = await ingest_agent._extract_problems_call(source, SimpleNamespace(provider_id="test"), partial_source=partial)
+    for row in rows.values():
+        row.pop("source_incomplete", None)
+    snapshot = BasePreparationPayloadV1(problem_data=annotate_major_question_structures(rows)).model_dump_json()
+    restored = BasePreparationPayloadV1.model_validate_json(snapshot).problem_data
+    defaults = await resolve_question_score_policy(restored, QuestionScorePolicy(), None)
+    assert [r.max_score for r in defaults.values()] == [10, 15, 15, 8]
+    teacher = await resolve_question_score_policy(restored, QuestionScorePolicy(mode="uniform", uniform_max_score=10), None)
+    assert [r.stem_max_score for r in teacher.values()] == [None, 15, 15, 8]
+    assert all(r.max_score == 10 for r in teacher.values())
+    call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_legacy_score_decisions_and_ocr_still_restore_without_model_field():
+    rows = {
+        "q1": dict(q_id="q1", number="1", stem="7 pts Solve.", criterion="", printed_score_verified=True),
+        "q2": dict(q_id="q2", number="2", stem="(5 pts) Ambiguous.", criterion="", printed_score_verified=False),
+        "q3": dict(q_id="q3", number="3", stem="(8 pts) Solve.", criterion=""),
+    }
+    rows = annotate_major_question_structures(rows)
+    restored = BasePreparationPayloadV1(problem_data=rows).problem_data
+    assert restored == rows
+    scores = await resolve_question_score_policy(restored, QuestionScorePolicy(), None)
+    assert [r.max_score for r in scores.values()] == [7, 10, 8]
 
 
 @pytest.mark.asyncio

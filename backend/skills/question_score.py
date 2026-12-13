@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from typing import Any, Dict, Literal, Optional, TYPE_CHECKING
 
 from pydantic import BaseModel, Field
@@ -17,7 +17,6 @@ from pydantic import BaseModel, Field
 from backend.llm.providers import BaseProvider
 from backend.models import QuestionScorePolicy
 from backend.services.teacher_score_constraints import explicit_teacher_scores, normalize_question_number
-from backend.tools.problem_dedup import normalize_stem
 from backend.tools.structured_llm import structured_llm_call
 
 if TYPE_CHECKING:
@@ -109,65 +108,21 @@ def printed_max_score(stem: str, number: str | None = None, *, allow_inline=Fals
     return float(match["points"])
 
 
-def _opening(text: str, number: str | None = None) -> str:
-    # Locate a repeated question independently of the amount being verified.
-    match = score_heading(text, number, allow_inline=True)
-    return normalize_stem(match.string[match.end():] if match else _heading_text(text))
-
-
-def verify_printed_scores(problems: dict, predictions: dict, source: str) -> None:
-    """Require the same points in the model decision, stem and numbered source heading."""
-    from_source = defaultdict(list)
-    by_opening = defaultdict(list)
-    if any(type(value) in (int, float) for value in predictions.values()):
-        lines = source.splitlines()
-        for index, line in enumerate(lines):
-            text = _heading_text(line)
-            heading = _HEADING.match(text)
-            if not heading:
-                continue
-            title = text[heading.end():]
-            if not title and index + 1 < len(lines):
-                title = lines[index + 1]
-            # Include unscored headings so they cannot shift the next occurrence.
-            key = normalize_question_number(heading["number"])
-            from_source[key].append(title)
-            if opening := _opening(title):
-                by_opening[key, opening].append(title)
-
-    counts = Counter(_local_number(row.get("number")) for row in problems.values())
-    seen = Counter()
-    for q_id, row in problems.items():
-        number = row.get("number")
-        key = _local_number(number)
-        position = seen[key]
-        seen[key] += 1
-        value = printed_max_score(row["stem"], number, allow_inline=True)
-        if value is None:
-            continue
-        predicted = predictions.get(q_id)
-        titles = from_source[key]
-        title = titles[position] if len(titles) == counts[key] else ""
-        if len(titles) > 1:
-            # A partial or reordered response can still identify a unique
-            # source opening. Never accept a score just because it occurs elsewhere.
-            matches = by_opening[key, _opening(row["stem"], number)]
-            if len(matches) == 1:
-                title = matches[0]
-        row["printed_score_verified"] = (type(predicted) in (int, float) and predicted == value
-                                         and printed_max_score(title, allow_inline=True) == value)
-
-
 def resolve_known_score(problem: dict[str, Any], policy: QuestionScorePolicy,
                         per_question_max: float | None = None) -> ResolvedQuestionScore:
     """Apply the same precedence to extracted, OCR-only and restored questions."""
     if policy.mode == "per_question" and per_question_max is None:
         return ResolvedQuestionScore(max_score=DEFAULT_MAX_SCORE, source="default_10",
                                      review_status="needs_review", issue_code="max_score_not_found")
-    verified = problem.get("printed_score_verified")
-    printed = None if verified is False else printed_max_score(
-        str(problem.get("stem") or ""), str(problem.get("number") or ""), allow_inline=verified is True,
-    )
+    # A model's explicit null means no reliable total. Only OCR-only rows and
+    # older snapshots lack this field and need the previous heading parser.
+    if "printed_max_score" in problem:
+        printed = problem["printed_max_score"]
+    else:
+        verified = problem.get("printed_score_verified")
+        printed = None if verified is False else printed_max_score(
+            str(problem.get("stem") or ""), str(problem.get("number") or ""), allow_inline=verified is True,
+        )
     if policy.mode == "default_10":
         return ResolvedQuestionScore(max_score=printed or DEFAULT_MAX_SCORE,
                                      source="question_stem" if printed else "default_10",
