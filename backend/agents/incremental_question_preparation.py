@@ -1914,12 +1914,12 @@ class IncrementalQuestionPreparation:
             return packages
 
         work = iter(pending)
-        fatal_failures = []
+        failures = []
 
         async def compile_next():
-            # A teacher-rule conflict is local to its question. Continue the
-            # other questions; provider/infrastructure failures still stop work.
-            while not fatal_failures:
+            # Let the shared provider admission gate reject confirmed common
+            # limits. A bad response to one rule says nothing about the next.
+            while True:
                 entry = next(work, None)
                 if entry is None:
                     return
@@ -1928,11 +1928,6 @@ class IncrementalQuestionPreparation:
                 await self.begin(key)
                 try:
                     draft = await compile_parts_draft(row, self.provider, grading_setup={"feedback_language": self.language, "follow_through_strictness": self.policy.follow_through_strictness})
-                    self.repair_feedback.pop(key, None)
-                    # The source and field units own their independent issues.
-                    # The successful interpretation supersedes its former review draft.
-                    await self.finish(key, _rows([{**row, "rubric_draft": draft.model_dump(mode="json"),
-                                                   "preparation_issues": []}]))
                 except (asyncio.CancelledError, LeaseLost):
                     raise
                 except Exception as exc:
@@ -1941,7 +1936,7 @@ class IncrementalQuestionPreparation:
                     reviewable = (isinstance(exc, ValidationError) and exc.code == "invalid_structured_rubric"
                                   and not provider_submission_is_uncertain(exc))
                     if not reviewable:
-                        fatal_failures.append(exc)
+                        failures.append(exc)
                     rows = None
                     if reviewable and extraction:
                         from backend.services.rubric_review import review_issue
@@ -1950,6 +1945,12 @@ class IncrementalQuestionPreparation:
                               if not (issue.get("details") or {}).get("rubric_review_draft")],
                             review_issue(row["q_id"], extraction)]}])
                     await self.finish(key, rows, error=exc)
+                else:
+                    # A failed checkpoint must propagate, not be attributed to
+                    # interpreting the teacher's rule.
+                    self.repair_feedback.pop(key, None)
+                    await self.finish(key, _rows([{**row, "rubric_draft": draft.model_dump(mode="json"),
+                                                   "preparation_issues": []}]))
 
         workers = [create_work_task(compile_next()) for _ in range(min(self.concurrency, len(pending)))]
         try:
@@ -1959,8 +1960,13 @@ class IncrementalQuestionPreparation:
                 if not worker.done():
                     worker.cancel()
             await gather_work(*workers, return_exceptions=True)
-        if fatal_failures:
-            raise fatal_failures[0]
+        if failures:
+            if any(provider_submission_is_uncertain(exc) or getattr(exc, "code", None) == "provider_submit_uncertain"
+                   for exc in failures):
+                raise RuntimeError("provider_submit_uncertain")
+            if len({classify_background_error(exc, "problem_extraction_failed") for exc in failures}) > 1:
+                raise ValidationError("Multiple rules could not be prepared.", code="question_preparation_incomplete")
+            raise failures[0]
         # Publish source and per-question review findings together. A rejected
         # candidate stays blocked for grading until the teacher corrects it.
         await self._finalize_view()
@@ -2003,12 +2009,20 @@ class IncrementalQuestionPreparation:
             # Exhausted per-question material candidates go to the existing
             # review gate with successful siblings and usable partial content.
             # Source and unknown-submission failures keep their retry path.
+            blocking_failures = []
             for key, failure in self.failures.items():
                 unfinished = (getattr(failure, "details", None) or {}).get("unfinished_targets")
                 if not (key.startswith("generation:") and isinstance(failure, ValidationError)
                         and failure.code == "provider_response_invalid" and unfinished
                         and not failure.details.get("required_tests_missing")):
-                    raise failure
+                    blocking_failures.append(failure)
+            if blocking_failures:
+                codes = {classify_background_error(exc, "problem_extraction_failed") for exc in blocking_failures}
+                if "provider_submit_uncertain" in codes:
+                    raise RuntimeError("provider_submit_uncertain")
+                if len(codes) > 1:
+                    raise ValidationError("Multiple preparation steps failed.", code="question_preparation_incomplete")
+                raise blocking_failures[0]
             await self.reporter.set_stage_progress("detecting_conflicts", total_steps=8, completed_steps=6)
             self.latest = self.project()
             if not self.latest:

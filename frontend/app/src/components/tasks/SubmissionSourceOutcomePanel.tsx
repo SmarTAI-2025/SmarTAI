@@ -6,7 +6,7 @@ import {
   Upload,
   UserRoundSearch,
 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { messages, type Locale } from "@/i18n/messages";
 import { cn } from "@/lib/cn";
@@ -33,6 +33,8 @@ export function SubmissionSourceOutcomePanel({
 }) {
   const { hash } = useLocation();
   const sourceKey = sources.map(source => source.source_id).join(",");
+  const [expandedSources, setExpandedSources] = useState<string | null>(null);
+  const allFilesVisible = !requiredOnly || expandedSources === sourceKey;
   useEffect(() => {
     if (!hash.startsWith("#source-")) return;
     let id: string;
@@ -59,7 +61,7 @@ export function SubmissionSourceOutcomePanel({
     return priority(left) - priority(right) || left.file_name.localeCompare(right.file_name);
   });
   let remainingAnswers = 20;
-  const visibleSources = requiredOnly ? ordered.slice(0, 20).map(source => {
+  const visibleSources = requiredOnly ? ordered.slice(0, allFilesVisible ? ordered.length : 20).map(source => {
     const requiredAnswers = (source.answer_diagnostics ?? []).filter(answer => answerReviewNotes({ ...answer, type: "", content: answer.has_content ? "[present]" : "" }, locale)
       .some(note => note.severity === "blocking"));
     const answerLimit = Math.min(requiredAnswers.length, remainingAnswers);
@@ -80,7 +82,7 @@ export function SubmissionSourceOutcomePanel({
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
             {equation(counts, locale)}
             {requiredAnswerCount > 0
-              ? tx(locale, `。有 ${requiredAnswerCount} 份作答需要处理，请逐题核对。`, `. ${requiredAnswerCount} responses need action; review each answer.`)
+              ? tx(locale, `。有 ${requiredAnswerCount} 条作答需要逐题核对。`, `. ${requiredAnswerCount} ${requiredAnswerCount === 1 ? "response needs" : "responses need"} action. Review each answer.`)
               : hasTerminalAttention
                 ? tx(locale, "。请查看下方原因并处理。", ". Review the details below to continue.")
               : hasQuestionWarnings
@@ -124,8 +126,13 @@ export function SubmissionSourceOutcomePanel({
               <SourceOutcomeRow key={source.source_id} source={source} locale={locale} requiredOnly={requiredOnly} answerLimit={answerLimit} />
             ))}
           </ol>
-          {requiredOnly && ordered.length > visibleSources.length ? <p className="mt-2 text-xs text-muted-foreground">{tx(locale,
-            "先显示 20 份文件，进入复核可查看全部。", "Showing 20 files. Open review to see all items.")}</p> : null}
+          {requiredOnly && ordered.length > 20 ? (
+            <button type="button" className="mt-2 text-xs font-medium text-primary underline"
+              aria-expanded={allFilesVisible} onClick={() => setExpandedSources(allFilesVisible ? null : sourceKey)}>
+              {allFilesVisible ? tx(locale, "只显示前 20 份文件", "Show the first 20 files")
+                : tx(locale, `查看全部 ${ordered.length} 份文件`, `Show all ${ordered.length} files`)}
+            </button>
+          ) : null}
         </details>
       ) : null}
     </section>
@@ -167,7 +174,7 @@ function SourceOutcomeRow({ source, locale, requiredOnly, answerLimit }: { sourc
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <h3 className="min-w-0 break-all text-xs font-bold text-foreground">{source.file_name}</h3>
             <span className="shrink-0 text-[10px] text-muted-foreground">
-              {source.content_type === "application/pdf" ? "PDF" : source.content_type?.startsWith("image/") ? tx(locale, "图片", "Image") : source.content_type?.startsWith("text/") ? tx(locale, "文本", "Text") : tx(locale, "文件", "File")} · {formatBytes(source.size_bytes, locale)}
+              {source.content_type === "application/pdf" ? "PDF" : source.content_type?.startsWith("image/") ? tx(locale, "图片", "Image") : source.content_type?.startsWith("text/") ? tx(locale, "文本", "Text") : tx(locale, "文件", "File")}{source.size_bytes != null && ` · ${formatBytes(source.size_bytes, locale)}`}
             </span>
           </div>
           <p className="mt-1 text-xs font-semibold text-foreground">{copy.title}</p>
@@ -181,8 +188,13 @@ function SourceOutcomeRow({ source, locale, requiredOnly, answerLimit }: { sourc
             </p>
           ) : null}
           {source.page_diagnostics ? <PageDiagnostics source={source} locale={locale} /> : null}
+          {source.status === "failed" && source.matched_answer_count > 0 ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {tx(locale, `已匹配 ${source.matched_answer_count} 条作答`, `${source.matched_answer_count} ${source.matched_answer_count === 1 ? "response" : "responses"} matched`)}
+            </p>
+          ) : null}
           {source.student_candidate ? <p className="mt-1 text-xs text-muted-foreground">{tx(locale, "已识别身份：", "Recognized identity: ")}{source.student_candidate}</p> : null}
-          {diagnosticCount > 0 ? <p className="mt-2 text-xs font-medium">{tx(locale, `${diagnosticCount} 份作答需要关注`, `${diagnosticCount} responses need attention`)}</p> : null}
+          {diagnosticCount > 0 ? <p className="mt-2 text-xs font-medium">{tx(locale, `${diagnosticCount} 条作答需要关注`, `${diagnosticCount} ${diagnosticCount === 1 ? "response needs" : "responses need"} attention`)}</p> : null}
           {shown.map(({ answer, notes }, index) => {
             return notes.length ? <div key={`${answer.q_id}:${index}`} className="mt-2 rounded-md border px-3 py-2 text-xs leading-5">
               <strong>{tx(locale, `第 ${answer.number || answer.q_id} 题`, `Question ${answer.number || answer.q_id}`)}</strong>

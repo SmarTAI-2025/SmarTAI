@@ -442,6 +442,20 @@ describe("background task failure guidance", () => {
     expect(info.actionKind).toBe("refresh");
   });
 
+  it("does not borrow the last provider diagnostic from multiple calls or files", () => {
+    const single = { code: "provider_recitation_blocked", pages: [8] } as const;
+    for (const context of [
+      { providerFailures: [{ code: "provider_timeout" }, single] as ProviderFailure[] },
+      { providerFailures: [{ ...single, pages: [8] }], submissionSources: [
+        { status: "failed", reason_code: "provider_submit_uncertain" }, { status: "parsed" },
+      ] as import("@/types").SubmissionSourceOutcome[] },
+    ]) {
+      const info = classifyRecoverableError("provider_submit_uncertain", context);
+      expect(info.title).toBe("未收到模型结果");
+      expect(info.description).not.toMatch(/RECITATION|PDF 第 8 页/);
+    }
+  });
+
   it("distinguishes a timeout from a provider HTTP failure", () => {
     const info = classifyRecoverableError("provider_submit_uncertain", {
       providerFailures: [{ code: "provider_timeout", http_status: null }],
@@ -619,7 +633,7 @@ describe("background task failure guidance", () => {
     const result = classifyRecoverableError("provider_vision_not_supported", {
       locale: "zh-CN", jobId: "active", submissionSources: sources as NonNullable<Parameters<typeof classifyRecoverableError>[1]>["submissionSources"],
     });
-    expect(result.title).toBe("部分作答识别未完成");
+    expect(result.title).toBe("2 份文件未完成识别");
     expect(result.description).toContain("1 份在图片读取步骤中止，1 份识别处理超时");
   });
 

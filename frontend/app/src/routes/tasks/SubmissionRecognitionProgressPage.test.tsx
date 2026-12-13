@@ -59,6 +59,34 @@ beforeEach(() => {
 });
 
 describe("submission recognition completion", () => {
+  it.each(["zh-CN", "en-US"])("counts every current failure without promoting the first error (%s)", locale => {
+    window.localStorage.setItem("smartai_locale", locale);
+    const zh = locale === "zh-CN";
+    const rows = Array.from({ length: 125 }, (_, i) => ({
+      ...source("failed"), source_id: String(i), file_name: `upload-${String(i).padStart(3, "0")}.pdf`,
+      reason_code: i === 0 ? "submission_parse_invalid" : "submission_archive_processing_unavailable",
+      size_bytes: i === 0 ? 1024 : null, matched_answer_count: i === 0 ? 6 : 0,
+      answer_required_diagnostic_count: i === 0 ? 1 : 0,
+    }));
+    snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: "submission_parse_invalid",
+      submission_sources: rows, submission_source_summary: { uploaded: 125, parsed: 0, failed: 125, pending: 0, identity_needs_review: 0 } };
+    const rerender = show();
+    const summary = screen.getByRole("alert").textContent;
+    expect(summary).toContain(zh ? "124 份文件：压缩包内文件暂时无法处理" : "124 files: Archive member processing");
+    expect(summary).toContain(zh ? "1 份文件：作答识别结果未通过校验" : "1 file: Submission recognition results failed validation");
+    expect(screen.getByText(zh ? /1 条作答需要逐题核对/ : /1 response needs action/)).toBeVisible();
+    expect(screen.queryByText(/184 B| · —/)).toBeNull();
+    expect(screen.queryByText("upload-124.pdf")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: zh ? "查看全部 125 份文件" : "Show all 125 files" }));
+    expect(screen.getByText("upload-124.pdf")).toBeVisible();
+    snapshot = { ...snapshot, error: "submission_batch_incomplete", submission_sources: [...rows].reverse() };
+    rerender();
+    expect(screen.getByRole("alert")).toHaveTextContent(zh ? "124 份文件" : "124 files");
+    snapshot = { ...snapshot, error: "provider_timeout", submission_sources: undefined, submission_source_summary: undefined };
+    rerender();
+    expect(screen.queryByText("upload-000.pdf")).toBeNull();
+    expect(screen.queryByText("synthetic.txt")).toBeNull();
+  });
   it.each([
     ["provider_vision_not_supported", "recognition_result_save_unavailable"],
     ["recognition_result_save_unavailable", "recognition_result_save_unavailable"],
@@ -72,7 +100,7 @@ describe("submission recognition completion", () => {
       submission_source_summary: { uploaded: 2, parsed: 0, failed: 2, pending: 0, identity_needs_review: 0 } };
     show();
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("部分作答未完成");
+    expect(alert).toHaveTextContent("2 份文件未完成识别");
     expect(alert).toHaveTextContent("请查看每份文件的详情");
     expect(alert).not.toHaveTextContent(/改选模型|更换模型/);
     expect(screen.getByText("图片读取未完成")).toBeVisible();
@@ -87,7 +115,7 @@ describe("submission recognition completion", () => {
     snapshot = { ...detail, status: "error", error: "provider_vision_not_supported", last_failed_job_id: "new-job",
       submission_sources: files, submission_source_summary: { uploaded: 31, parsed: 19, failed: 12, pending: 0, identity_needs_review: 0 } };
     show();
-    expect(screen.getByText("部分作答识别未完成")).toBeVisible();
+    expect(screen.getByText("12 份文件未完成识别")).toBeVisible();
     expect(screen.getByText(/8 份在图片读取步骤中止，4 份识别处理超时/)).toBeVisible();
   });
 

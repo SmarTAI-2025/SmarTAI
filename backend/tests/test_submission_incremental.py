@@ -93,6 +93,25 @@ def test_repair_of_a_doubtful_blank_uses_the_recovered_answers_confidence_and_fl
     assert "question_identifier_conflict" in answer["flag"] and "recognition_incomplete" not in answer["flag"]
 
 
+def test_partial_unit_without_a_match_cannot_invalidate_sibling_outcome_storage():
+    from backend.agents.ingest_agent import SubmissionSourceParseResult
+    from backend.domain.source_outcomes import source_diagnostic_is_valid
+    from backend.services.submission_incremental import merge_source_answer_units
+
+    student = {"stu_id": "S1", "identity_status": "matched",
+               "stu_ans": [{"q_id": "q1", "content": "Verified answer", "flag": []}]}
+    valid = SubmissionSourceParseResult("src", "file", "input.pdf", "parsed", student,
+                                        "S1", 1, (), None, None, False)
+    gap = SubmissionSourceParseResult("src", "file", "input.pdf", "no_matching_answer", None,
+                                      None, 0, (), "no_matching_answer", "question_matching", False)
+    source = SimpleNamespace(source_id="src", stored_file_id="file", filename="input.pdf")
+    for units in ([valid, gap], [gap, valid]):
+        merged = merge_source_answer_units(units, source, {"q1": {}, "q2": {}})
+        assert source_diagnostic_is_valid(merged.status, merged.stable_error_code, merged.failure_phase)
+        assert merged.matched_answer_count == 1 and merged.student["stu_ans"] == student["stu_ans"]
+        assert merged.student["recognition"]["missing_question_ids"] == ["q2"]
+
+
 def _registry(monkeypatch, invoke):
     registry = _Registry()
     registry.provider = SimpleNamespace(provider_id="test-provider", supports_vision=False,

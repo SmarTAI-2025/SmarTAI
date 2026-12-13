@@ -23,10 +23,13 @@ from backend.rag.chunker import chunk_spans
 TERMINAL_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed", "failed"}
 GOOD_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed"}
 PAUSE_PROVIDER_ERRORS = frozenset({
-    "provider_overloaded", "provider_daily_quota_exceeded", "provider_auth_failed", "provider_permission_denied",
-    "provider_region_unsupported", "provider_quota_exceeded", "provider_zero_quota", "provider_rate_limited",
+    # Temporary transport or overload on one page does not establish a
+    # document-wide refusal. The provider still enforces shared cooldowns.
+    "provider_daily_quota_exceeded", "provider_auth_failed", "provider_permission_denied",
+    "provider_region_unsupported", "provider_quota_exceeded", "provider_zero_quota",
+    "shared_pool_daily_limit_reached", "shared_pool_sol_daily_limit_reached", "shared_pool_weekly_limit_reached",
     "provider_model_not_found", "provider_model_or_endpoint_not_found", "provider_vision_not_supported",
-    "provider_unreachable", "provider_credentials_unavailable",
+    "provider_credentials_unavailable",
 })
 BATCH_PAGES = 24
 LEASE_SECONDS = 300

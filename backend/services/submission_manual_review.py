@@ -13,7 +13,7 @@ from backend.models import is_programming_question_type
 from backend.services.programming_submission_mapping import filename_question_id, is_source_file, may_contain_source
 from backend.db import assignment_repository, source_outcome_repository, workflow_repository
 from backend.domain.errors import InvalidTransition, NotFound, ValidationError, VersionConflict
-from backend.domain.source_outcomes import safe_source_diagnostic
+from backend.domain.source_outcomes import safe_source_diagnostic, unresolved_source_code
 from backend.services import task_facade
 from backend.services.submission_archive_ownership import (
     MULTIPLE_SOURCE_FILES, PROJECT_MESSAGE, archive_code_paths, archive_layout, apply_member_identity, join_question_attachments,
@@ -72,9 +72,12 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
         # Reuse stored source identities; enumerate any untouched archive members
         # through the same bounded local extraction path used by recognition.
         failed_pdf_files = set()
+        source_failures = {}
         for result in source_outcome_repository.list_source_results(
                 operation_id=origin.id, owner_id=owner_id, attempt=origin.attempt):
             source = result.source
+            if result.outcome and result.outcome.status in {"parse_failed", "no_matching_answer"}:
+                source_failures[source.stored_file_id] = (result.outcome.stable_error_code, result.outcome.failure_phase)
             if failed_pdf_without_identity(result):
                 failed_pdf_files.add(source.stored_file_id)
             if not count_handoff and origin.payload.get("class_zip"):
@@ -158,6 +161,10 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
         saved_ids = {result.student["stu_id"] for result in reusable.values()}
         pending_outcomes = {}
         for student_index, source in enumerate(sources):
+            reason, phase = source_failures.get(source.stored_file_id, (
+                unresolved_source_code(origin.error_code), "recognition"))
+            if source.pre_error_code:
+                reason, phase = source.pre_error_code, source.failure_phase
             key = (source.filename, originals[source.source_id].sha256)
             saved = reusable.get((*key, source.stored_file_id) if row.payload.get("class_zip") else key)
             if archive and is_source_file(source.filename) and source.pre_error_code and not (saved and saved.student):
@@ -183,10 +190,11 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                 outcome = dict(status=saved.status, stable_error_code=saved.stable_error_code,
                     failure_phase=saved.failure_phase, matched_answer_count=saved.matched_answer_count)
                 if task_facade._submission_result_incomplete(saved):
-                    reason, phase = safe_source_diagnostic("parse_failed",
-                        (student.get("recognition") or {}).get("error_code")
-                        or (saved.stable_error_code if saved.failure_phase != "identity" else None)
-                        or origin.error_code, "recognition")
+                    if not source.pre_error_code and source.stored_file_id not in source_failures:
+                        reason = ((student.get("recognition") or {}).get("error_code")
+                                  or (saved.stable_error_code if saved.failure_phase != "identity" else None)
+                                  or reason)
+                    reason, phase = safe_source_diagnostic("parse_failed", reason, phase)
                     outcome.update(status="parse_failed", stable_error_code=reason, failure_phase=phase)
             else:
                 use_pdf_filename = source.stored_file_id in failed_pdf_files
@@ -201,8 +209,7 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                     candidate_id, candidate_name = f"manual-{student_index + 1}", "[Unknown Student]"
                 student = dict(stu_id=candidate_id, stu_name=candidate_name, stu_ans=[],
                     identity_status="needs_review", identity_match_method="manual_review")
-                reason, phase = safe_source_diagnostic("parse_failed", saved.stable_error_code if saved else origin.error_code,
-                                                       saved.failure_phase if saved else "recognition")
+                reason, phase = safe_source_diagnostic("parse_failed", reason, phase)
                 outcome = dict(status="parse_failed", stable_error_code=reason,
                     failure_phase=phase, matched_answer_count=0)
             if not unknown_count and student.get("identity_status") != "matched":
@@ -213,7 +220,7 @@ async def continue_manually(*, task_id: str, owner_id: str, job_id: str, expecte
                 outcome["matched_answer_count"] = 1
             fill_manual_answers(student, questions,
                 paused=origin.error_code == "operation_cancelled" or (origin.payload or {}).get("manual_pause"),
-                uncertain="provider_submit_uncertain" in {origin.error_code, outcome.get("stable_error_code")})
+                uncertain=outcome.get("stable_error_code") == "provider_submit_uncertain")
             student.update(source_id=None if unknown_count else source.source_id, stored_file_id=source.stored_file_id,
                 source_filename=source.filename)
             students.append(student)

@@ -19,7 +19,7 @@ from backend.recognition.repair_records import (
 )
 from backend.recognition.repair_response import REPAIR_PROMPT_VERSION, parse_repair_response
 from backend.recognition.repair_selection import select_repair_targets
-from backend.recognition.runtime import RecognitionCapacity, region_budget_key, run_repair_call
+from backend.recognition.runtime import RecognitionCapacity, local_read_failure, region_budget_key, run_repair_call
 from backend.tools.pdf_evidence import (
     ImagePrepareRequest, ImagePreparedMetadata, ImagePreparedResult,
     PdfRenderResult, decode_pdf_payload, read_image_evidence, read_pdf_evidence,
@@ -50,12 +50,19 @@ def _initial_halt(initial):
     if raw.locator_halted:
         return "repair_initial_localization_failed"
     if raw.read_batch and any(
-        unit.candidate.status == "error" or unit.candidate.safe_error_code is not None
-        or unit.candidate.finish_reason == "refused" or "provider_refused" in unit.candidate.warning_codes
+        (unit.candidate.status == "error" or unit.candidate.safe_error_code is not None)
+        and not local_read_failure(unit.candidate)
         for unit in raw.read_batch.units
     ):
         return "repair_initial_read_failed"
     return None
+
+
+def _halts_remaining_rechecks(call):
+    # Invalid, truncated and empty replies retain the original text. The
+    # selector has already reserved distinct targets in the original budget.
+    candidate = call.result.candidate
+    return call.submission_may_exist or (candidate.status == "error" and not local_read_failure(candidate))
 
 
 def _records(raw):
@@ -182,8 +189,13 @@ def _validate_execution(initial, execution):
                 or candidate.safe_error_code == "provider_submit_uncertain" and not call.submission_may_exist):
             raise ValueError("repair error and uncertainty accounting is inconsistent")
         if call.submission_may_exist or call.result.parse_status != "ok":
-            if index != len(execution.calls) - 1 or not execution.stop_codes:
-                raise ValueError("failed or uncertain recheck must halt subsequent calls")
+            reason = "repair_submission_pending" if call.submission_may_exist else call.result.reason_codes[0]
+            if reason not in execution.stop_codes and not (
+                index == len(execution.calls) - 1 and execution.stop_codes
+            ):
+                raise ValueError("failed recheck requires a recorded reason")
+            if index != len(execution.calls) - 1 and _halts_remaining_rechecks(call):
+                raise ValueError("pending or shared recheck failure must halt subsequent calls")
         records.append((candidate, call.submission_may_exist, call.requested_output_tokens))
         counts[target.kind] += 1
     budget = execution.budget
@@ -667,7 +679,8 @@ async def recheck_recognition(
                         break
                 if result.submission_may_exist or parsed.parse_status != "ok":
                     stops.append("repair_submission_pending" if result.submission_may_exist else parsed.reason_codes[0])
-                    break
+                    if _halts_remaining_rechecks(calls[-1]):
+                        break
             except (RecognitionError, PdfEvidenceError) as exc:
                 calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=exc.code))
                 stops.append(exc.code)

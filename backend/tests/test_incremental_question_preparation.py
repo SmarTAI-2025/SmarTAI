@@ -64,6 +64,36 @@ def persisted(owner, operation):
 
 
 @pytest.mark.asyncio
+async def test_supplied_rule_failure_does_not_skip_queued_questions(monkeypatch):
+    from backend.services import rubric_drafts
+    from backend.tests.test_teacher_frozen_allocations import make_row
+
+    owner, _, operation, pipeline = await setup(monkeypatch)
+    pipeline.concurrency = 1
+    mock_supplied_rule_interpretation(monkeypatch)
+    compile_good = rubric_drafts.compile_parts_draft
+    calls = []
+
+    async def compile_one(problem, *args, **kwargs):
+        calls.append(problem["number"])
+        if problem["number"] == "1":
+            raise ValidationError("Malformed response.", code="provider_response_invalid")
+        return await compile_good(problem, *args, **kwargs)
+
+    monkeypatch.setattr(rubric_drafts, "compile_parts_draft", compile_one)
+    questions = [{**make_row("A correct explanation earns full credit."), "number": str(i),
+                  "stem": f"Explain method {i}."} for i in range(1, 4)]
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows(questions)))
+    packages = await pipeline.run()
+    with pytest.raises(ValidationError, match="Malformed response"):
+        await pipeline.freeze_supplied_rules(packages)
+    assert calls == ["1", "2", "3"]
+    saved, rows = persisted(owner, operation)
+    assert len(saved.checkpoint["incremental_errors"]) == 1
+    assert [bool(rubric_drafts.saved_draft(row)) for row in rows.values()] == [False, True, True]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["auto", "same", "changed", "legacy_same", "legacy_changed"])
 async def test_incomplete_question_reaches_provider_again_before_generating(monkeypatch, recovery):
     from backend.llm.providers import LLMResponse

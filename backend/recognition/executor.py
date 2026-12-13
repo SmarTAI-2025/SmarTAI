@@ -452,10 +452,10 @@ def _can_continue_after_failure(outcome, engine) -> bool:
     """A refused page does not condemn the next; run-wide stops stay authoritative."""
     if outcome.submission_may_exist:
         return False
-    from backend.llm.provider_errors import CONFIGURATION_FAILURES, CONTENT_FAILURES
+    from backend.llm.provider_errors import CONFIGURATION_FAILURES
+    from backend.recognition.runtime import local_read_failure
     candidate = outcome.candidate
-    if (candidate.safe_error_code in CONTENT_FAILURES or candidate.finish_reason == "refused"
-            or "provider_refused" in candidate.warning_codes):
+    if local_read_failure(candidate):
         return True
     if candidate.safe_error_code not in CONFIGURATION_FAILURES:
         return False

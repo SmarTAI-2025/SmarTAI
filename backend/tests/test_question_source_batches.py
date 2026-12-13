@@ -341,6 +341,28 @@ async def test_three_independent_length_failures_get_one_reread_each_even_when_e
 
 
 @pytest.mark.asyncio
+async def test_running_page_does_not_cancel_sibling_or_replay_the_busy_page():
+    calls = []
+
+    async def run(scoped, *_args, **_kwargs):
+        page, = scoped.pages
+        if page != 1:
+            await asyncio.sleep(0.01)
+        calls.append(page)
+        if page == 1:
+            return SimpleNamespace(status="already_running", safe_error_code=None)
+        return fake_result([page])
+
+    text, summary = await read_question_pdf_batches(
+        service=SimpleNamespace(run=run), request=request(b"pdf"), content=b"pdf", engine=SimpleNamespace(),
+        total_pages=3, reporter=ProgressReporter("running"), allow_partial=True, on_pages=AsyncMock())
+    assert sorted(calls) == [1, 2, 3]
+    assert text == "Question 2\n\nQuestion 3"
+    assert summary["coverage"]["failed_pages"] == [1]
+    assert summary["error_code"] == "recognition_already_running"
+
+
+@pytest.mark.asyncio
 async def test_deferred_pages_get_smaller_batches_without_repeating_processed_pages():
     calls = []
     async def run(scoped, *_args, **_kwargs):

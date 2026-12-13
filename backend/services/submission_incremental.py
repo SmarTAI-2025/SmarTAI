@@ -483,9 +483,25 @@ def page_gap_review_flags(read_pages, failed_pages, leading_headings, answers, n
 
 def merge_source_answer_units(results, source, problems):
     """Combine independently saved question units without inventing absent answers."""
+    from backend.domain.source_outcomes import NO_MATCH_REASON_CODES, submission_failure_code
+    failures = [result for result in results if result.status in {"parse_failed", "no_matching_answer"}]
+    code = submission_failure_code(result.stable_error_code for result in failures)
+    if code == "submission_batch_incomplete":
+        code = "submission_parse_failed"
     students = [result for result in results if result.student is not None]
     if not students:
-        return results[0]
+        if len(results) == 1:
+            return results[0]
+        if code == "provider_submit_uncertain":
+            return next(result for result in failures if result.stable_error_code == code)
+        if all(result.stable_error_code == code for result in results):
+            return results[0]
+        return replace(results[0], status="parse_failed", stable_error_code=code,
+                       failure_phase="recognition", retryable=any(result.retryable for result in failures))
+    # A unit without a match does not establish that the entire file lacks
+    # matches. Keep the usable answers and the missing question IDs together.
+    if code in NO_MATCH_REASON_CODES:
+        code = "submission_parse_invalid"
     first = students[0]
     student = {**first.student}
     answers, model_reviews, openings = {}, set(), {}
@@ -506,7 +522,6 @@ def merge_source_answer_units(results, source, problems):
         student["recognition"]["source_opening_hashes"] = openings
     student.update(source_id=source.source_id, stored_file_id=source.stored_file_id,
                    source_filename=source.filename)
-    failures = [result for result in results if result.status in {"parse_failed", "no_matching_answer"}]
     incomplete = bool(failures or set(problems) - set(answers))
     if incomplete:
         missing = [q_id for q_id in problems if q_id not in answers]
@@ -529,11 +544,9 @@ def merge_source_answer_units(results, source, problems):
         conflict = disagreement or any(unit.student.get("identity_status") != "matched" for unit in students)
     if conflict:
         student["identity_status"] = "needs_review"
-    failure = next((result for result in failures if result.stable_error_code == "provider_submit_uncertain"),
-                   failures[0] if failures else None)
     return replace(first, student=student, student_candidate=student["stu_id"], matched_answer_count=len(answers),
         status="parse_failed" if incomplete else "identity_conflict" if conflict else first.status,
-        stable_error_code=(failure.stable_error_code if failure else "submission_parse_failed") if incomplete
+        stable_error_code=code if incomplete
             else "identity_needs_review" if conflict else first.stable_error_code,
         failure_phase="recognition" if incomplete else "identity" if conflict else first.failure_phase,
-        retryable=any(result.retryable for result in failures) if failures else incomplete)
+        retryable=code != "provider_submit_uncertain" and (any(result.retryable for result in failures) if failures else incomplete))

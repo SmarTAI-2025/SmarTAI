@@ -91,9 +91,8 @@ export function ProblemRecognitionProgressPage() {
     }
   };
   const progressFailure = retryFailure
-    ?? progressQuery.progress?.error_detail
-    ?? [...(progressQuery.progress?.messages ?? [])].reverse().find((event) => event.level === "error")?.message
     ?? taskState?.error
+    ?? progressQuery.progress?.error_detail
     ?? progressQuery.error
     ?? taskQuery.error;
 
@@ -133,7 +132,7 @@ export function ProblemRecognitionProgressPage() {
       : progressFailure;
     const info = classifyRecoverableError(failureWithPages, {
       locale,
-      providerFailures: progressQuery.progress?.provider_failures,
+      providerFailures: retryFailure ? undefined : progressQuery.progress?.provider_failures,
       savedStems: progressQuery.progress?.preparation_counts?.stems,
       phase: progressQuery.progress?.current_step ?? progressQuery.progress?.phase ?? "question_preparation",
       taskId,

@@ -142,6 +142,7 @@ class WorkflowSourceItem:
     content_type: str | None
     size_bytes: int
     sha256: str
+    is_reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -197,6 +198,7 @@ def _source_dto(
         content_type=stored_file.content_type,
         size_bytes=stored_file.size_bytes,
         sha256=stored_file.sha256,
+        is_reference=stored_file.kind in {"submission_archive_member_reference", "submission_source_reference"},
     )
 
 
