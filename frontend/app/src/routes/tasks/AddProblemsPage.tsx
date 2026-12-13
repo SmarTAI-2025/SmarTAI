@@ -109,7 +109,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   const [recognitionProviderId, setRecognitionProviderId] = draft.field("recognitionProviderId");
   useImageRecoveryReturn(draft.protection.loaded, setRecognitionProviderId);
   const references = useProblemDraftReferences(taskId, sources, (id, patch) => updateSource(id, patch, false));
-  const [formError, setFormError] = draft.field("formError");
+  const [formError, setFormError] = useState<string | null>(null);
   const [failures, setFailures] = useState<PreparationFailure[]>([]);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [showStartRequirements, setShowStartRequirements] = useState(false);

@@ -1395,13 +1395,7 @@ export function classifyRecoverableError(
       dailyQuotaExhausted: true, showUsageLinks: true, technicalDetails,
     };
   }
-  if (
-    apiError.status === 429
-    || code === "provider_rate_limited"
-    || normalized.includes("rate limit")
-    || normalized.includes("quota")
-    || normalized.includes("too many requests")
-  ) {
+  if (code === "provider_rate_limited") {
     const wait = retryAfterSeconds === undefined
       ? ""
       : tx(locale, ` 建议 ${formatWait(retryAfterSeconds, locale)}后重试。`, ` Retry in ${formatWait(retryAfterSeconds, locale)}.`);
@@ -1540,6 +1534,16 @@ export function classifyRecoverableError(
       actionKind: "refresh",
       tone: "warning",
       technicalDetails,
+    };
+  }
+
+  // Upload readers and analytics can also return 429 before any model call.
+  if (apiError.status === 429 || (!code && /rate limit|too many requests/.test(normalized))) {
+    return {
+      title: tx(locale, "本次请求暂时受限", "Request temporarily limited"),
+      description: tx(locale, "请稍后重试。", "Try again shortly."),
+      actionLabel: tx(locale, "重新尝试", "Try again"),
+      actionKind: "retry", tone: "warning", retryAfterSeconds, technicalDetails,
     };
   }
 

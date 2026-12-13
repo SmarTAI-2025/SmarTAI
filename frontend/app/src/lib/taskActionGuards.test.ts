@@ -638,7 +638,21 @@ describe("background task failure guidance", () => {
     expect(result.description).toContain("1 份文件：识别超时");
   });
 
-  it("treats a bare rate-limit code like a 429 (retryable, with wait hint)", () => {
+  it.each(["zh-CN", "en-US"] as const)("only attributes rate limits to a model with provider evidence (%s)", locale => {
+    const limited = (code?: string) => classifyRecoverableError(
+      new APIError(429, "Too many requests", code ? { detail: { code } } : undefined, 12), { locale });
+    for (const code of ["source_docx_busy", "media_inspection_busy"]) {
+      expect(limited(code).title).toBe(classifyRecoverableError(code, { locale }).title);
+    }
+    for (const info of [limited("analytics_rate_limited"), limited()]) {
+      expect(info).toMatchObject({ actionKind: "retry", retryAfterSeconds: 12 });
+      expect(info.showUsageLinks).toBeFalsy();
+      expect(info.description).not.toMatch(/模型|服务商|model|provider/i);
+    }
+    expect(limited("provider_rate_limited").showUsageLinks).toBe(true);
+  });
+
+  it("treats a bare provider rate-limit code as retryable", () => {
     const info = classifyRecoverableError("provider_rate_limited", { locale: "en-US" });
 
     expect(info.actionKind).toBe("retry");

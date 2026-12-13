@@ -113,4 +113,10 @@ describe("explicit IndexedDB draft transactions", () => {
     const snapshot = preparePageDraft("a", "problem", "1", data, problemDraftCodec, loaded.epoch, null);
     expect(JSON.stringify(snapshot.record)).not.toContain("DO_NOT_STORE");
   });
+  it("keeps question inputs but drops validation errors on both save and legacy restore", () => {
+    const input = { ...initialProblemDraft(), recognitionProviderId: "chosen" };
+    const legacy = { ...input, formError: "previous validation" };
+    expect(problemDraftCodec.encode(legacy)).toEqual(input);
+    expect(problemDraftCodec.decode(legacy)).toEqual(input);
+  });
 });
