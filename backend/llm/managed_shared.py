@@ -219,8 +219,11 @@ class ManagedSharedProvider(SafeRelayProvider):
 
     def _parse_response(self, payload, duration_ms):
         protocol = _OPENAI_RESPONSES if self._uses_responses else self.wire_protocol
+        # Keep the receipt for this attempt even if usage cannot be validated.
+        if isinstance(payload, dict):
+            self.response_id = payload.get("id") or payload.get("responseId")
         usage = normalized_usage(protocol, payload, self.model, self.route.tariff, provider_type=self.provider_type)
-        finish(self.owner, self.charge_id, usage=usage, response_id=payload.get("id") or payload.get("responseId"))
+        finish(self.owner, self.charge_id, usage=usage, response_id=self.response_id)
         self.settled = True
         response = (self._parse_openai_response(payload, duration_ms) if self._uses_responses
                     else super()._parse_response(payload, duration_ms))
@@ -284,6 +287,7 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
     selected.owner, selected.charge_id, selected.route = owner, charge_id, route
     selected.submitted = False
     selected.settled = False
+    selected.response_id = None
     selected._avoid_route_wait = route.avoid_route_wait
     # Share this immutable URL's HTTP connection pool. Credentials live only in
     # per-request headers, never the transport's defaults or registry snapshot.
@@ -306,7 +310,7 @@ async def invoke_managed(selected, transport, owner, messages, requested_output,
             exc.retryable = False
             raise
         rejected = not selected.submitted or _request_definitely_rejected(exc)
-        finish(owner, charge_id, rejected=rejected)
+        finish(owner, charge_id, rejected=rejected, response_id=selected.response_id)
         if route.scope == DEMO_POOL_ID and not selected.submitted and isinstance(exc, ProviderEndpointError):
             error = ProviderRequestError(exc.code)
             raise _UpstreamRouteRejected(error.code) from error
