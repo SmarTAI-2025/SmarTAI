@@ -885,7 +885,7 @@ def _verification_error_code(exc: Exception) -> str:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         exception_chain.append(current)
-        current = current.__cause__ or current.__context__
+        current = current.__cause__
 
     for item in exception_chain:
         if isinstance(item, UnicodeEncodeError):

@@ -533,6 +533,22 @@ def test_ssl_io_wait_context_is_not_a_tls_failure(signal):
     assert _verification_error_code(error) == "expert_verification_connection_failed"
 
 
+@pytest.mark.parametrize("link", ["__context__", "__cause__"])
+def test_current_probe_does_not_inherit_an_earlier_transport_or_image_failure(link):
+    from backend.llm.image_capability import is_explicit_image_rejection
+
+    explicit = link == "__cause__"
+    current = httpx.ConnectError("current")
+    setattr(current, link, ssl.SSLError("previous"))
+    assert provider_module._transport_error_code(current) == (
+        "provider_endpoint_tls_failed" if explicit else "provider_unreachable")
+    timeout = TimeoutError()
+    setattr(timeout, link, provider_module.ProviderRequestError("provider_vision_not_supported"))
+    assert is_explicit_image_rejection(timeout) is explicit
+    assert _verification_error_code(timeout) == (
+        "provider_vision_not_supported" if explicit else "expert_verification_timeout")
+
+
 def test_openai_api_connection_error_has_safe_connection_code():
     from openai import APIConnectionError
 

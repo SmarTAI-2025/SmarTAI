@@ -867,6 +867,51 @@ def test_retired_environment_and_old_requests_never_create_models(admin, keys, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_choices", [[], [None]])
+async def test_settled_malformed_response_is_not_an_unknown_charge(admin, scheduler, monkeypatch, invalid_choices):
+    from sqlalchemy import select
+    from backend.db.shared_key_models import SharedKey
+    from backend.llm.request_timeouts import response_timeout_scope
+    from backend.services.background_errors import classify_background_error
+    from backend.tools.structured_llm import PermanentLLMError, ainvoke_with_retry
+
+    conn, (key, spare) = add(admin, count=2)
+    identity = publish(admin, conn, key)
+    publish(admin, conn, spare)
+    sent = []
+
+    async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            return httpx.Response(200, json={"input_tokens": 2})
+        sent.append(request.url.path)
+        choices = invalid_choices if len(sent) == 1 else [{"message": {"content": "OK"}}]
+        return httpx.Response(200, json={"model": "gpt-5.2", "choices": choices,
+            "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4,
+                      "prompt_tokens_details": {"cached_tokens": 0}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        provider = registry().get(identity)
+        with response_timeout_scope(30, response_only=True) as scope:
+            with pytest.raises(PermanentLLMError) as caught:
+                await ainvoke_with_retry(provider, [HumanMessage(content="first")])
+            assert scope.attempt_count == 1 and not scope.submission_may_exist
+            assert not scope.last_attempt_rejected
+        assert len(sent) == 1
+        assert classify_background_error(caught.value, "workflow_failed") == "provider_response_invalid"
+        assert (await ainvoke_with_retry(provider, [HumanMessage(content="second")])).content == "OK"
+        assert len(sent) == 2
+    with session_scope() as session:
+        rows = list(session.scalars(select(SharedModelChargeRecord)))
+        assert sorted((row.state, row.cost_nano_usd) for row in rows if row.state != "released") == [
+            ("settled", 1200), ("settled", 1200)]
+        assert all(not row.cost_nano_usd for row in rows if row.state == "released")
+        assert sum(session.get(SharedKey, k).spent_nano_usd for k in (key, spare)) == 2400
+
+
+@pytest.mark.asyncio
 async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, caplog):
     from sqlalchemy import select
     caplog.set_level("INFO", logger="backend.llm.shared_request_timing")
