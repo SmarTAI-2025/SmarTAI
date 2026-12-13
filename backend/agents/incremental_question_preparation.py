@@ -748,23 +748,30 @@ class IncrementalQuestionPreparation:
         items = list(base.values())
         # Auxiliary documents can include the answers to an entire textbook.
         all_questions_read = self._questions_read_complete()
-        known_numbers = {normalize_question_number(number) for number in [*self.wanted, *self.outline]}
-        single_question = (len(items) == 1 and bool(normalize_question_number(items[0].get("number"))) and all_questions_read
-            and known_numbers.issubset({normalize_question_number(items[0].get("number"))}))
+        known_numbers = {teacher_material_number(number) for number in [*self.wanted, *self.outline]}
+        single_question = (len(items) == 1 and bool(teacher_material_number(items[0].get("number"))) and all_questions_read
+            and known_numbers.issubset({teacher_material_number(items[0].get("number"))}))
         # One document can address a whole question while another addresses
         # its children. Only actual subpart labels authorize that association.
-        majors = {teacher_material_number(n) for n in known_numbers}
+        majors = set(known_numbers)
         parents = {}
         for row in items:
             major = teacher_material_number(row.get("number"))
             majors.add(major)
             for part in row["question_structure"]["subparts"]:
                 local = part["label"].strip("()")
-                if major and local.isdecimal():
-                    parents[f"{major}.{int(local)}"] = major
+                if major and local:
+                    parents[f"{major}({local})"] = major
+                    if local.isdecimal():
+                        parents[f"{major}.{int(local)}"] = major
+        structured_majors = set(parents.values())
         for material in materials:
+            if "test_cases" in material.get("material_provenance", {}):
+                continue
+            if teacher_material_number(material.get("number")) in structured_majors and material.get("source_display_number"):
+                material["number"] = material["source_display_number"]
             label = teacher_material_number(material.get("number"))
-            if label not in majors and label in parents and "test_cases" not in material.get("material_provenance", {}):
+            if label not in majors and label in parents:
                 material["number"] = parents[label]
         numbered_answer_sources = {source["source_token"] for material in materials
                                    if (source := material.get("material_provenance", {}).get("reference_answer"))
@@ -802,7 +809,7 @@ class IncrementalQuestionPreparation:
         existing = {teacher_material_number(row.get("number")) for row in items}
         for number in [*self.wanted, *self.outline, *staged_numbers]:
             normalized = teacher_material_number(number)
-            if normalized and normalized not in existing and (not wanted or normalized in wanted):
+            if normalized and normalized not in existing and (not wanted or normalize_question_number(number) in wanted):
                 items.append(dict(number=number, type="", stem="", criterion="", max_score=10))
                 existing.add(normalized)
         counts = Counter(teacher_material_number(row.get("number")) for row in items)
@@ -812,7 +819,8 @@ class IncrementalQuestionPreparation:
             if number not in counts and "reference_answer" in provenance:
                 # A solution heading may identify a subpart of an assigned major question.
                 parent = re.fullmatch(r"(.+?)(?:\s*\([^()]+\))+", number)
-                if parent and teacher_material_number(parent[1]) in counts:
+                if (parent and teacher_material_number(parent[1]) in counts
+                        and teacher_material_number(parent[1]) not in structured_majors):
                     number = material["number"] = teacher_material_number(parent[1])
             if counts[number] > 1 and number and provenance.get("criterion", {}).get("scope") != "overall":
                 unmatched.append(material)
@@ -1666,11 +1674,14 @@ class IncrementalQuestionPreparation:
                 rows.append(row)
         error = ValidationError("Some teacher material could not be read faithfully.", code="provider_response_invalid") if invalid or (not rows and text.strip() and not allow_empty) else None
         if target in {"reference_answer", "criterion"}:
-            # Collapsing sibling subparts inherits the first row's provenance.
-            # Keep context and private answers/rules separate until projection.
+            # Keep explicit children separate until the question inventory
+            # can check their labels. Never merge context into private answers.
+            from backend.services.question_structure import _split_display_number
             by_scope = {}
             for row in rows:
-                by_scope.setdefault(row["material_provenance"][target]["scope"], []).append(row)
+                parent, child = _split_display_number(row["number"])
+                key = (row["material_provenance"][target]["scope"], child if parent else None)
+                by_scope.setdefault(key, []).append(row)
             if len(by_scope) > 1:
                 scoped_rows = {}
                 for group in by_scope.values():

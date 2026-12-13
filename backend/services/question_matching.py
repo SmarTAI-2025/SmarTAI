@@ -34,6 +34,8 @@ def _parts(value):
 def teacher_material_number(value):
     """Compare full exercise identifiers only, never a chapter-local suffix."""
     number = normalize_question_number(value)
+    if part := re.fullmatch(r"([^()]+)(\([^()]+\))", number):
+        return teacher_material_number(part[1]) + part[2]
     if not re.search(r"[./、章节]", number) or "(" in number:
         return number
     label = re.sub(r"[〇零一二三四五六七八九十百两]+(?:\s*大题)?",

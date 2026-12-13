@@ -963,7 +963,8 @@ def test_teacher_material_numbers_keep_all_levels_and_subpart_boundaries(label, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role,field", [("rubric", "criterion"), ("reference_answer", "reference_answer")])
-async def test_only_stated_children_bind_to_parent_and_standalone_labels_win(monkeypatch, role, field):
+@pytest.mark.parametrize("second,extra", [("3 / 2", "3.9"), ("三（2）", "3(9)")])
+async def test_only_stated_children_bind_to_parent_and_standalone_labels_win(monkeypatch, role, field, second, extra):
     text = "Shared. First. Second. Independent. Unrelated."
     owner, _, op, pipeline = await material_setup(monkeypatch, [(role, text)])
     sibling = "criterion" if field == "reference_answer" else "reference_answer"
@@ -972,13 +973,14 @@ async def test_only_stated_children_bind_to_parent_and_standalone_labels_win(mon
     monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows(questions)))
     parsed = inc._MaterialItems(items=[
         {"context_for": ["三.1", "三.2"], "source_quote": "Shared."},
-        {"number": "三.1", "source_quote": "First."}, {"number": "3 / 2", "source_quote": "Second."},
-        {"number": "3.3", "source_quote": "Independent."}, {"number": "3.9", "source_quote": "Unrelated."}])
+        {"number": "三.1", "source_quote": "First."}, {"number": second, "source_quote": "Second."},
+        {"number": "3.3", "source_quote": "Independent."}, {"number": extra, "source_quote": "Unrelated."}])
     monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(parsed, None)))
     generate = AsyncMock(side_effect=AssertionError("Both teacher materials are present"))
     monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
     result = await pipeline.run()
     _, saved = persisted(owner, op)
     for rows in (result, saved):
-        assert [r[field] for r in rows.values()] == ["Shared.\n\nFirst.\n\nSecond.", "Independent."]
+        second_text = "(2) Second." if second == "三（2）" else "Second."
+        assert [r[field] for r in rows.values()] == [f"Shared.\n\nFirst.\n\n{second_text}", "Independent."]
     generate.assert_not_called()
