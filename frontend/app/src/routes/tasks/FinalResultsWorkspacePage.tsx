@@ -85,14 +85,14 @@ export function FinalResultsWorkspacePage() {
     return <Navigate replace to={getTaskDestination(task)} />;
   }
 
-  if (taskQuery.isLoading || resultQuery.isLoading || finalizationQuery.isLoading) {
+  if (finalizationQuery.isLoading) {
     return <WorkspaceState locale={locale} loading />;
   }
-  if (taskQuery.isError || resultQuery.isError || finalizationQuery.isError || !task || !finalizationQuery.data) {
+  if (taskQuery.isError || finalizationQuery.isError || !task || !finalizationQuery.data) {
     return (
       <WorkspaceState
         locale={locale}
-        error={taskQuery.error ?? resultQuery.error ?? finalizationQuery.error ?? "formal_result_unavailable"}
+        error={taskQuery.error ?? finalizationQuery.error ?? "formal_result_unavailable"}
         returnTo={`/tasks/${taskId}/results`}
         onRetry={() => void Promise.all([taskQuery.refetch(), resultQuery.refetch(), finalizationQuery.refetch()])}
       />
@@ -101,9 +101,19 @@ export function FinalResultsWorkspacePage() {
 
   const root = `/tasks/${encodeURIComponent(taskId)}/results`;
   const finalization = finalizationQuery.data;
-  const result = resultQuery.data;
+  const result = resultQuery.isError ? undefined : resultQuery.data;
   if (section !== "reports" && finalization.remaining_review_count > 0) {
     return <Navigate replace to={`/tasks/${encodeURIComponent(taskId)}/review`} />;
+  }
+  // Downloads use their own versioned index and do not depend on score details.
+  if (section !== "reports" && (resultQuery.isLoading || resultQuery.isError)) {
+    return (
+      <>
+        <WorkspaceNavigation locale={locale} root={root} section={section} />
+        <WorkspaceState locale={locale} loading={resultQuery.isLoading} error={resultQuery.error}
+          returnTo={root} onRetry={() => void resultQuery.refetch()} />
+      </>
+    );
   }
   const disagreementCount = result?.results?.reduce((count, student) => count + student.corrections.filter(
     (correction) => !isCorrectionReviewConfirmed(correction) && hasExpertDisagreement(correction),

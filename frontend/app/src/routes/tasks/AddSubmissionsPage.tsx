@@ -22,7 +22,7 @@ import { useDraftOwner } from "@/hooks/useDraftProtection";
 import { TeacherUploadSession, UnconfirmedUpload, UploadSessionChanged, type UploadPhase } from "@/api/submissionTransfer";
 import { useWorkflowInput, type SubmissionInput } from "@/api/workflowInputs";
 import { useParseSubmissions, useStageProviders, useTask } from "@/api/hooks";
-import { ImageRecognitionRecovery, useImageRecoveryReturn } from "@/components/models/ImageRecognitionRecovery";
+import { ImageRecognitionRecovery, needsImageRecovery, useImageRecoveryReturn } from "@/components/models/ImageRecognitionRecovery";
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { RecoverableActionState } from "@/components/ui/RecoverableActionState";
@@ -115,13 +115,21 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   const [isDragging, setIsDragging] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
-  const [recognitionError, setRecognitionError] = useState<unknown>(null);
+  const [failure, setFailure] = useState<{ input: typeof draft.value; error: unknown } | null>(null);
+  const sameFile = failure && failure.input.selectedFile === selectedFile && failure.input.storedFileId === draft.value.storedFileId;
+  const recognitionError = failure && (failure.input === draft.value ||
+    (sameFile && failure.input.recognitionProviderId === recognitionProviderId && needsImageRecovery(failure.error)))
+    ? failure.error : null;
   const [needsModel, setNeedsModel] = useState(false);
   const [missingUpload, setMissingUpload] = useState<"submission" | "roster" | null>(null);
 
   const task = taskQuery.data;
-  const requiresReupload = !selectedFile && (submissionRequiresReupload(task?.submission_sources)
-    || getAPIErrorCode(recognitionError) === "submission_retry_requires_reupload");
+  // Request diagnostics belong to the submitted form. An unusable original
+  // still requires replacement after a model, identity or roster change.
+  const usingOriginal = !selectedFile && (!draft.value.storedFileId || draft.value.storedFileId === submittedInput?.stored_file_id);
+  const originalError = !selectedFile && sameFile ? submissionErrorCode(failure.error) : null;
+  const requiresReupload = (usingOriginal && submissionRequiresReupload(task?.submission_sources))
+    || originalError === "submission_retry_requires_reupload";
   const reuploadMessage = userFacingError("submission_retry_requires_reupload", locale);
   const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");
   const hasExistingSubmissions = Boolean(
@@ -133,8 +141,8 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   );
   const isRecognitionRunning = task?.status === "parsing_submissions";
   const isWorkflowBusy = task?.status === "extracting_problems" || task?.status === "grading";
-  const originalUnavailable = submissionErrorCode(recognitionError) === "submission_retry_source_unavailable"
-    || task?.error === "submission_retry_source_unavailable";
+  const originalUnavailable = originalError === "submission_retry_source_unavailable"
+    || (usingOriginal && task?.error === "submission_retry_source_unavailable");
   const hasStoredFile = Boolean(draft.value.storedFileId) && !originalUnavailable;
   const hasSavedRoster = Boolean(draft.value.savedRosterJobId && draft.value.savedRosterCount);
   const canRetryOriginal = Boolean(
@@ -143,7 +151,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
       && task.pending_submission_file_name
       && !originalUnavailable
       && submittedInput?.available !== false
-      && !selectedFile,
+      && usingOriginal,
   );
   const needsRosterUpload = identityMode === "roster" && !rosterFile && !hasSavedRoster;
   const showRosterError = needsRosterUpload && (missingUpload === "roster" || Boolean(draft.value.rosterFileName));
@@ -270,9 +278,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
       }
     }
     setSelectedFile(file);
-    if (submissionErrorCode(recognitionError) === "image_pixel_limit_exceeded") {
-      setRecognitionError(null);
-    }
+    setFailure(null);
     setUploadPercent(0);
     setFormError(null);
     setNeedsModel(false);
@@ -358,7 +364,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
     const current = () => activeUpload.current === controller && !controller.signal.aborted
       && draft.protection.isCurrent();
     setUploadPercent(0);
-    setRecognitionError(null);
+    setFailure(null);
     try {
       const response = await parseSubmissions.mutateAsync({
         taskId,
@@ -401,7 +407,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
         return;
       }
       setPendingReceipt(null);
-      setRecognitionError(error);
+      setFailure({ input: draft.value, error });
       setNeedsModel([
         "no_provider_configured",
         "recognition_provider_not_enabled",
@@ -430,7 +436,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
 
       <NewTaskStepper currentStep={3} />
       <div data-draft-width="900" className="mx-auto mt-[45px] w-full max-w-[900px]">
-        {task?.submission_sources?.some(source => source.status === "failed" || source.status === "processing") ? <SubmissionSourceOutcomePanel sources={task.submission_sources} locale={locale} className="mb-6" /> : null}
+        {usingOriginal && task?.submission_sources?.some(source => source.status === "failed" || source.status === "processing") ? <SubmissionSourceOutcomePanel sources={task.submission_sources} locale={locale} className="mb-6" /> : null}
         {!selectedFile && !hasStoredFile && draft.value.selectedFileName && !canRetryOriginal ? <p role="alert" className="mb-4 text-sm text-warning">{missingSubmissionMessage}</p> : null}
         {hasStoredFile && !selectedFile ? <p role="status" className="mb-4 text-sm text-muted-foreground">{requiresReupload ? reuploadMessage : localText(locale, "原文件与设置已恢复，可直接重试。", "Your file and settings are restored. You can retry.")}</p> : null}
         <div
@@ -511,6 +517,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
           disabled={parseSubmissions.isPending || phase !== null || expertsQuery.isLoading}
           locale={locale}
           onChange={(providerId) => {
+            if (providerId !== recognitionProviderId && needsImageRecovery(failure?.error)) setFailure(null);
             setRecognitionProviderId(providerId);
             setFormError(null);
             setNeedsModel(false);
