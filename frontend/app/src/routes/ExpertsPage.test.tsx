@@ -15,6 +15,7 @@ const verifyExpert = vi.fn();
 const saveBaiduOCRCredentials = vi.fn();
 const verifyBaiduOCRCredentials = vi.fn();
 const deleteBaiduOCRCredentials = vi.fn();
+const refreshConnection = vi.fn();
 
 const hookState = vi.hoisted(() => ({
   textPending: false,
@@ -64,7 +65,8 @@ vi.mock("@/api/hooks", () => ({
 
 vi.mock("@/api/hooks/byok", () => ({
   useByokConnections: () => ({ data: hookState.connections }),
-  useRefreshByokConnection: () => ({ isPending: false }),
+  useRefreshByokConnection: () => ({ isPending: false, mutateAsync: refreshConnection }),
+  useBindByokModel: () => ({ isPending: false }),
   useSaveByokConnection: () => ({ isPending: false, mutateAsync: addExpert }),
 }));
 
@@ -654,6 +656,39 @@ describe("ExpertsPage editable vendor Base URL", () => {
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByLabelText(/^替换 API key/)).toHaveValue("");
     expect(screen.queryByText("private-upstream-body")).not.toBeInTheDocument();
+  });
+
+  it("identifies the connection whose catalog refresh failed", async () => {
+    hookState.connections = ["First key", "Second key"].map(name => ({
+      id: name, display_name: name, provider_type: "openai", models: [], catalog_status: "ready",
+    }));
+    refreshConnection.mockRejectedValueOnce(new Error("private failure"));
+    const user = userEvent.setup();
+    renderPage();
+    const card = within(screen.getByRole("button", { name: /First key/ }).closest("article")!);
+    await user.click(card.getByRole("button", { name: /First key/ }));
+    await user.click(card.getByRole("button", { name: "添加模型配置" }));
+    await user.click(card.getByRole("button", { name: "刷新" }));
+    expect(refreshConnection).toHaveBeenCalledWith("First key");
+    expect(await card.findByRole("alert")).toHaveTextContent("操作失败，请检查连接后重试。");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    await user.click(card.getByRole("button", { name: "刷新" }));
+    expect(card.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not carry a delete confirmation over to replacement OCR credentials", async () => {
+    Object.assign(hookState.baiduOCR, { credential_id: "ocr", credentials_configured: true });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByText("百度 Unlimited-OCR", { selector: "summary span" }));
+    await user.click(screen.getByRole("button", { name: "删除凭据" }));
+    await user.type(screen.getByLabelText("替换 API Key"), "new-ak");
+    await user.type(screen.getByLabelText("替换 Secret Key"), "new-sk");
+    await user.click(screen.getByRole("button", { name: "替换凭据" }));
+    expect(saveBaiduOCRCredentials).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: /删除/ }));
+    expect(deleteBaiduOCRCredentials).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "再次点击确认删除" })).toBeVisible();
   });
 
   it("shows only Baidu OCR metadata and supports verify and confirmed delete", async () => {
