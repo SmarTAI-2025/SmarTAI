@@ -535,8 +535,10 @@ class RecognitionRunService:
         reader = RecognitionLocalEvidenceReader(store=self.store, cache=self.cache, source=request.source,
             binding=binding, authorized_owner_id=authorized_owner_id, progress=self.progress)
         start = min(request.pages)
-        index = (await reader.read(source_bytes, PdfIndexRequest(start_page=start,
-            window_pages=min(request.search_window_pages, max(request.pages) - start + 1)))).evidence
+        index = (await reader.read(source_bytes, PdfIndexRequest(
+            start_page=start, window_pages=min(request.search_window_pages, max(request.pages) - start + 1),
+            detect_column_layout=request.purpose == "problems",
+        ))).evidence
         plan = plan_recognition(RecognitionPlanRequestV1(purpose=request.purpose, scope="pages",
             total_pages=index.total_pages, requested_pages=request.pages,
             observations=[page.observation for page in index.pages]),
