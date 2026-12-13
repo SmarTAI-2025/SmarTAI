@@ -282,6 +282,9 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
               onChange={(event) => setQuestionSourceTaskId(event.target.value || undefined)}
               className="mt-1 h-11 w-full rounded-lg border bg-card px-3 text-sm">
               <option value="">{locale === "zh-CN" ? "自行准备题目" : "Prepare new questions"}</option>
+              {questionSourceTaskId && !preparedTasks.data?.some(item => item.task_id === questionSourceTaskId) && (
+                <option value={questionSourceTaskId}>{locale === "zh-CN" ? "已选历史任务（名称不可用）" : "Selected task (name unavailable)"}</option>
+              )}
               {preparedTasks.data?.map((item) => <option key={item.task_id} value={item.task_id}>{item.name}</option>)}
             </select>
             {preparedTasks.isError && <button type="button" className="mt-1 text-sm underline" onClick={() => void preparedTasks.refetch()}>

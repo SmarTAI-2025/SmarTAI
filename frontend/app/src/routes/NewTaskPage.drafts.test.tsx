@@ -24,7 +24,7 @@ vi.mock("@/api/hooks", () => ({
   useCourseSearch: () => ({ data: { items: [] } }),
   useTagSearch: () => ({ data: { items: [] } }),
   useCreateCourse: () => ({}), useCreateTag: () => ({}),
-  usePreparedQuestionSources: () => ({ data: [{ task_id: "source", name: "Prepared task" }] }),
+  usePreparedQuestionSources: () => state.catalogUnavailable ? { isError: true } : { data: [{ task_id: "source", name: "Prepared task" }] },
   useCreateTask: () => ({ mutateAsync: state.create }),
   useUpdateTask: () => ({ mutateAsync: state.update }),
   useExperts: () => ({ data: [] }),
@@ -102,6 +102,23 @@ it("creates from the selected prepared task and opens question review", async ()
   fireEvent.click(screen.getByRole("button", { name: "创建并复核题目" }));
   await screen.findByText("Review reused questions");
   expect(state.create).toHaveBeenCalledWith(expect.objectContaining({ question_source_task_id: "source" }));
+});
+
+it("keeps a restored question source visible and removable when its catalog fails", async () => {
+  const { router } = mount();
+  fireEvent.change(name(), { target: { value: "Linked task" } });
+  const source = () => screen.getByRole("combobox", { name: "复用历史任务的题目资料" });
+  fireEvent.change(source(), { target: { value: "source" } });
+  await saveDraft();
+  await act(() => router.navigate("/settings/byok"));
+  state.catalogUnavailable = true;
+  await act(() => router.navigate(-1));
+  await waitFor(() => expect(name()).toHaveValue("Linked task"));
+  expect(source()).toHaveValue("source");
+  fireEvent.change(source(), { target: { value: "" } });
+  fireEvent.submit(document.querySelector("form")!);
+  await screen.findByText("Upload problems");
+  expect(state.create.mock.calls[0][0]).not.toHaveProperty("question_source_task_id");
 });
 
 it("keeps formal success and a visible warning when local cleanup fails", async () => {

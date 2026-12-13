@@ -99,6 +99,19 @@ describe("KnowledgeBasePage storage quota", () => {
       mocks.locale = "zh-CN";
     }
   });
+  it("can clear a group filter even if the group list becomes unavailable", async () => {
+    mocks.failedList = "materials";
+    try {
+      const page = () => <MemoryRouter><KnowledgeBasePage /></MemoryRouter>;
+      const view = render(page());
+      await userEvent.click(screen.getByRole("button", { name: "Course A" }));
+      mocks.failedList = "groups";
+      view.rerender(page());
+      await userEvent.click(screen.getByRole("button", { name: "清除分组筛选" }));
+      expect(screen.getByText("notes.pdf")).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent("资料分组");
+    } finally { mocks.failedList = ""; }
+  });
   it.each(["library-group:missing", "library-material:missing"])("localizes an unavailable draft target (%s)", async scope => {
     mocks.locale = "en-US";
     try {

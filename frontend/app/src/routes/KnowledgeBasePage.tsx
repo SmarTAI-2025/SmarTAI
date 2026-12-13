@@ -160,9 +160,9 @@ export function KnowledgeBasePage() {
           ))}
         </div>
 
-        {activeGroup ? (
+        {groupId ? (
           <button type="button" className="inline-flex h-8 max-w-full items-center gap-2 rounded-full bg-teal-50 px-4 text-sm font-medium text-teal-700 outline-none hover:bg-teal-100 focus-visible:ring-2 focus-visible:ring-ring dark:bg-teal-950/50 dark:text-teal-200" onClick={() => setGroupId("")}>
-            <span className="truncate">{activeGroup.name}</span>
+            <span className="truncate">{activeGroup?.name ?? tx(locale, "清除分组筛选", "Clear group filter")}</span>
             <X aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           </button>
         ) : null}
