@@ -487,7 +487,10 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         causes = {row["reason_code"] for row in source_rows if row["status"] == "failed"}
         # Correct older snapshots that promoted a member error. Retain independent
         # operation-level errors such as a deadline or an interrupted commit.
-        if incomplete_submissions or workflow.error_code in causes:
+        # An active file may also hit the memory limit. Unread members
+        # make the memory stop a job-level reason even in a mixed batch.
+        memory_stop = workflow.error_code == "submission_memory_busy" and source_summary["pending"]
+        if incomplete_submissions or (workflow.error_code in causes and not memory_stop):
             submission_error_code = submission_failure_code(causes)
     if incomplete_submissions:
         status = "error"

@@ -88,10 +88,12 @@ describe("submission recognition completion", () => {
     expect(screen.queryByText("synthetic.txt")).toBeNull();
   });
 
-  it("keeps unread members retryable after a memory stop even with an invalid first file", async () => {
+  it.each([false, true])("keeps unread members retryable after a memory stop with an invalid first file (worker failure %s)", async workerFailed => {
+    const rows = [archiveFailure()];
+    if (workerFailed) rows.push({ ...source("failed"), source_id: "pdf", reason_code: "submission_memory_busy" });
     snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: "submission_memory_busy",
-      submission_recognition_provider_id: "test-provider", submission_sources: [archiveFailure()],
-      submission_source_summary: { uploaded: 3, parsed: 0, failed: 1, pending: 2, identity_needs_review: 0 } };
+      submission_recognition_provider_id: "test-provider", submission_sources: rows,
+      submission_source_summary: { uploaded: 2 + rows.length, parsed: 0, failed: rows.length, pending: 2, identity_needs_review: 0 } };
     show();
     expect(screen.getByRole("alert")).toHaveTextContent("服务器可用内存持续不足");
     expect(screen.getByText(/2 份未开始/)).toBeVisible();

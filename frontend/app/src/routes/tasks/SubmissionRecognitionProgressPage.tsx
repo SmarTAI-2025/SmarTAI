@@ -156,7 +156,9 @@ export function SubmissionRecognitionProgressPage() {
     const paused = status === "submissions_paused";
     const info = classifyRecoverableError(progressFailure, {
       locale,
-      submissionSources: retryError ? undefined : currentSources,
+      // A memory stop explains the unread files. Keep each attempted
+      // file's reason in the panel without replacing the stop notice.
+      submissionSources: retryError || (unread && taskState?.error === "submission_memory_busy") ? undefined : currentSources,
       providerFailures: retryError ? undefined : progressQuery.progress?.provider_failures,
       phase: progressQuery.progress?.current_step ?? progressQuery.progress?.phase ?? "submission_recognition",
       jobId: failedJobId,

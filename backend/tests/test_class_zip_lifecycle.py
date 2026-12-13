@@ -371,9 +371,9 @@ async def test_manual_review_does_not_copy_uncertainty_from_another_member(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("temporary", [False, True])
-async def test_lost_retry_member_cannot_prevent_a_second_members_real_retry(monkeypatch, temporary):
-    from backend.domain.errors import ValidationError
+@pytest.mark.parametrize("fault", ["missing", "storage", "memory"])
+async def test_lost_retry_member_cannot_prevent_a_second_members_real_retry(monkeypatch, fault):
+    from backend.domain.errors import RecognitionError, ValidationError
     from backend.services import class_zip_sources
 
     case = teacher(monkeypatch)
@@ -389,21 +389,26 @@ async def test_lost_retry_member_cannot_prevent_a_second_members_real_retry(monk
         patch.setattr(task_facade, "read_question_source", first_pass)
         manifest = await run(case, job)
     await retire()
+    temporary = fault != "missing"
     if temporary:
         read_member = class_zip_sources.read_member
 
-        def timeout(file, *args):
+        def interrupted_read(file, *args):
             if file.original_name.startswith("S1_"):
+                if fault == "memory":
+                    raise RecognitionError("submission_memory_busy")
                 raise TimeoutError("storage")
             return read_member(file, *args)
 
-        monkeypatch.setattr(class_zip_sources, "read_member", timeout)
+        monkeypatch.setattr(class_zip_sources, "read_member", interrupted_read)
     else:
         get_storage().delete(manifest["members"]["0"]["key"])
     await run(case, await retry(case, job))
     rows = state(case)["submission_sources"]
-    assert rows[0]["reason_code"] == ("submission_archive_processing_unavailable" if temporary
-                                      else "submission_retry_source_unavailable")
+    assert rows[0]["reason_code"] == {
+        "storage": "submission_archive_processing_unavailable", "memory": "submission_memory_busy",
+        "missing": "submission_retry_source_unavailable",
+    }[fault]
     assert rows[0]["requires_reupload"] is not temporary
     assert [r["status"] for r in rows] == ["failed", "parsed", "parsed"]
     assert case.calls == Counter([2, 3])

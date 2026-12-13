@@ -872,6 +872,7 @@ async def prepare_submission_sources(
                 code = exc.code if isinstance(exc, DomainError) else "submission_archive_processing_unavailable"
                 if code not in {
                     "submission_retry_source_unavailable", "submission_archive_processing_unavailable",
+                    "submission_memory_busy",
                 }:
                     raise
                 await source_ready(PreparedSubmissionSource(

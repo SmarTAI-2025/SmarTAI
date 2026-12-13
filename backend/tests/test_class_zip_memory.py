@@ -328,3 +328,42 @@ async def test_unstarted_members_stay_pending_and_retry_really_reads_them(host, 
     assert sorted(registered) == list(range(6))
     assert case.calls == {i: 1 for i in range(1 if where != "after_invalid" else 2, 7)}
     assert state(case)["submission_source_summary"]["pending"] == 0
+
+
+@pytest.mark.asyncio
+async def test_memory_stop_keeps_unread_count_when_two_attempted_files_have_different_errors(host, monkeypatch):
+    import pymupdf
+    from backend.services import task_facade
+    from backend.tests.test_class_zip_lifecycle import teacher, submit, operation, run, retry, state
+
+    monkeypatch.setattr(task_facade, "SUBMISSION_UPLOAD_MAX_BYTES", 100)
+    monkeypatch.setattr(memory, "MEMORY_WAIT_SECONDS", 0.01)
+    case = teacher(monkeypatch)
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((60, 60), "StudentCode2. 1. This is a synthetic example answer.")
+        body = archive([("S1_Student1.txt", b""), ("S2_Student2.pdf", pdf.tobytes()),
+                        ("S3_Student3.txt", b"StudentCode3. 1. This is a synthetic example answer.")])
+    job = (await submit(case, body))["job_id"]
+    read = files._read_archive_member
+
+    def dip_before_worker(stream, maximum):
+        if stream.name.endswith(".pdf"):
+            host.available = 480
+        return read(stream, maximum)
+
+    monkeypatch.setattr(files, "_read_archive_member", dip_before_worker)
+    await run(case, job)
+    assert operation(case, job).error_code == "submission_memory_busy"
+    stopped = task_facade.task_state(task_id=case.task, owner_id=case.user.id)
+    assert stopped["submission_source_summary"]["pending"] == 1
+    assert [s["reason_code"] for s in stopped["submission_sources"]] == [
+        "submission_source_empty", "submission_memory_busy"]
+    assert stopped["error"] == state(case)["error"] == "submission_memory_busy"
+    assert not case.calls
+
+    host.available = 730
+    monkeypatch.setattr(files, "_read_archive_member", read)
+    await run(case, await retry(case, job))
+    assert case.calls == {2: 1, 3: 1}
+    summary = state(case)["submission_source_summary"]
+    assert (summary["parsed"], summary["failed"], summary["pending"]) == (2, 1, 0)
