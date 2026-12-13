@@ -751,6 +751,21 @@ class IncrementalQuestionPreparation:
         known_numbers = {normalize_question_number(number) for number in [*self.wanted, *self.outline]}
         single_question = (len(items) == 1 and bool(normalize_question_number(items[0].get("number"))) and all_questions_read
             and known_numbers.issubset({normalize_question_number(items[0].get("number"))}))
+        # One document can address a whole question while another addresses
+        # its children. Only actual subpart labels authorize that association.
+        majors = {teacher_material_number(n) for n in known_numbers}
+        parents = {}
+        for row in items:
+            major = teacher_material_number(row.get("number"))
+            majors.add(major)
+            for part in row["question_structure"]["subparts"]:
+                local = part["label"].strip("()")
+                if major and local.isdecimal():
+                    parents[f"{major}.{int(local)}"] = major
+        for material in materials:
+            label = teacher_material_number(material.get("number"))
+            if label not in majors and label in parents and "test_cases" not in material.get("material_provenance", {}):
+                material["number"] = parents[label]
         numbered_answer_sources = {source["source_token"] for material in materials
                                    if (source := material.get("material_provenance", {}).get("reference_answer"))
                                    and source.get("scope") == "question" and material.get("number")}
