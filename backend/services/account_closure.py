@@ -9,6 +9,7 @@ import time
 import uuid
 from sqlalchemy import delete, func, select, update
 from backend.db.session import session_scope
+from backend.domain.errors import InvalidTransition, NotFound
 from backend.db.models import (AccountClosureRecord, BlockedRegistrationEmailRecord, UserRecord,
     AssignmentRecord, KnowledgeDocumentRecord, KnowledgeStorageRecord, StoredFileRecord,
     SourceStorageReservationRecord, EmailVerificationRequestRecord, InviteCodeRecord,
@@ -50,6 +51,19 @@ def _release(closure_id, token, code=None):
             row.error_code = code
 
 
+def _cleanup_each(items, cleanup):
+    """Try independent items in this phase, then require retry before advancing."""
+    failure = None
+    for item in items:
+        try:
+            cleanup(item)
+        except (NotFound, InvalidTransition, OSError) as exc:
+            if failure is None:
+                failure = exc
+    if failure is not None:
+        raise failure
+
+
 def process_one_closure(*, raise_errors: bool = False, frontier_only: bool = False) -> bool:
     claimed = _claim(frontier_only=frontier_only)
     if claimed is None:
@@ -65,8 +79,7 @@ def process_one_closure(*, raise_errors: bool = False, frontier_only: bool = Fal
             task_ids = list(session.scalars(select(AssignmentRecord.id).where(AssignmentRecord.teacher_id == user_id)))
         if task_ids:
             from backend.services.task_facade import delete_task
-            for task_id in task_ids:
-                delete_task(task_id=task_id, owner_id=user_id)
+            _cleanup_each(task_ids, lambda task_id: delete_task(task_id=task_id, owner_id=user_id))
             _release(closure_id, token, "waiting_for_task_cleanup")
             return True
         with session_scope() as session:
@@ -78,8 +91,7 @@ def process_one_closure(*, raise_errors: bool = False, frontier_only: bool = Fal
             documents = list(session.scalars(select(KnowledgeDocumentRecord.id).where(KnowledgeDocumentRecord.owner_id == user_id)))
         if documents:
             from backend.db.knowledge_storage_repository import request_document_cleanup
-            for document_id in documents:
-                request_document_cleanup(document_id, user_id)
+            _cleanup_each(documents, lambda document_id: request_document_cleanup(document_id, user_id))
             _release(closure_id, token, "waiting_for_knowledge_cleanup")
             return True
         with session_scope() as session:
@@ -97,8 +109,7 @@ def process_one_closure(*, raise_errors: bool = False, frontier_only: bool = Fal
         if any(backend != getattr(storage, "name", settings.storage_backend) for backend, _ in files):
             raise RuntimeError("storage_backend_unavailable")
         keys = set(storage.list_keys(f"users/{user_id}/")) | {key for _, key in files}
-        for key in sorted(keys):
-            storage.delete(key)
+        _cleanup_each(sorted(keys), storage.delete)
         if storage.list_keys(f"users/{user_id}/"):
             raise RuntimeError("storage_cleanup_pending")
         # Both idempotency and final-admin mutation use the same management lock.

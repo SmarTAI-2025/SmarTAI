@@ -1093,6 +1093,15 @@ describe("FrontierLiveDemoPage", () => {
     expect(screen.getByRole("button", { name: /start real OCR \+ grading/i })).toBeEnabled();
   });
 
+  it.each(["en-US", "zh-CN"])("distinguishes one oversized Demo request from daily exhaustion in %s", async locale => {
+    window.localStorage.setItem("smartai_locale", locale);
+    vi.mocked(getTaskState).mockResolvedValue({ ...taskState("error"), error: "shared_pool_request_too_large" });
+    renderLive("asg_demo123");
+    expect(await screen.findByText(locale === "zh-CN" ? /输入超出共享模型单次限制/ : /Input exceeds the shared request limit/)).toBeVisible();
+    expect(screen.queryByText(/日额度已用完|daily quota is exhausted/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: locale === "zh-CN" ? "重试失败项" : "Retry failed items" })).toBeEnabled();
+  });
+
   it("explains when the daily demo allowance is exhausted", async () => {
     window.localStorage.setItem("smartai_locale", "zh-CN");
     vi.mocked(getTaskState)

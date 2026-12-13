@@ -88,11 +88,17 @@ def test_failed_object_delete_retains_durable_retry_until_verified_empty(enabled
     owner = guest["user"]["id"]
     storage = LocalStorage(tmp_path)
     storage.save(f"users/{owner}/orphan", b"synthetic")
+    storage.save(f"users/{owner}/second", b"independent")
     monkeypatch.setattr(account_closure, "get_storage", lambda: storage)
     frontier_demo.queue_cleanup(owner_id=owner)
     original = storage.delete
-    monkeypatch.setattr(storage, "delete", lambda key: (_ for _ in ()).throw(OSError("synthetic")))
+    def fail_first(key):
+        if key.endswith("/orphan"):
+            raise OSError("synthetic")
+        original(key)
+    monkeypatch.setattr(storage, "delete", fail_first)
     account_closure.process_one_closure(frontier_only=True)
+    assert storage.list_keys("") == [f"users/{owner}/orphan"]
     with session_scope() as session:
         assert session.get(UserRecord, owner) is not None
         pending = session.scalar(select(AccountClosureRecord))
@@ -106,6 +112,66 @@ def test_failed_object_delete_retains_durable_retry_until_verified_empty(enabled
         assert session.get(UserRecord, owner) is None
         assert session.scalar(select(AccountClosureRecord)) is None
         assert session.scalar(select(FrontierDemoDailyUsageRecord)).sessions == 1
+
+
+@pytest.mark.parametrize("from_api", [True, False])
+def test_guest_cleanup_continues_after_missing_task(enabled, monkeypatch, from_api):
+    from backend.services import task_facade
+    from backend.domain.errors import NotFound
+    from backend.db.models import AssignmentRecord
+    guest = issue(enabled)
+    owner = guest["user"]["id"]
+    ids = {task(enabled, guest, key)["task_id"] for key in ("one", "two")}
+    original = task_facade.delete_task
+    calls = []
+
+    def fail_first(*, task_id, owner_id):
+        calls.append(task_id)
+        if len(calls) == 1:
+            raise NotFound("assignment")
+        return original(task_id=task_id, owner_id=owner_id)
+
+    monkeypatch.setattr(task_facade, "delete_task", fail_first)
+    if from_api:
+        result = enabled.post("/auth/frontier-demo-session/end", headers=headers(guest["token"]))
+        assert result.json() == {"status": "ended", "cleanup": "queued", "tasks_removed": 1}
+    else:
+        frontier_demo.queue_cleanup(owner_id=owner)
+        assert account_closure.process_one_closure(frontier_only=True)
+    assert len(calls) == 2 and set(calls) == ids
+    with session_scope() as session:
+        assert session.get(AssignmentRecord, calls[0]).deletion_requested_at is None
+        assert session.get(AssignmentRecord, calls[1]).deletion_requested_at is not None
+        assert session.scalar(select(AccountClosureRecord)).user_id == owner
+    release_claim(owner)
+    assert account_closure.process_one_closure(frontier_only=True, raise_errors=True)
+    with session_scope() as session:
+        assert session.get(AssignmentRecord, calls[0]).deletion_requested_at is not None
+
+
+def test_cleanup_defers_only_the_frozen_document(enabled, monkeypatch):
+    from backend.db import knowledge_storage_repository
+    from backend.db.models import KnowledgeDocumentRecord
+    from backend.domain.errors import InvalidTransition
+    owner = issue(enabled)["user"]["id"]
+    with session_scope() as session:
+        for key in ("first", "second"):
+            session.add(KnowledgeDocumentRecord(id=key, owner_id=owner, title=key,
+                original_name=key, size_bytes=1, sha256=key))
+    calls = []
+
+    def cleanup(document_id, owner_id):
+        calls.append((document_id, owner_id))
+        if len(calls) == 1:
+            raise InvalidTransition(code="knowledge_document_in_active_grading_run")
+
+    monkeypatch.setattr(knowledge_storage_repository, "request_document_cleanup", cleanup)
+    frontier_demo.queue_cleanup(owner_id=owner)
+    assert account_closure.process_one_closure(frontier_only=True)
+    assert sorted(calls) == [("first", owner), ("second", owner)]
+    with session_scope() as session:
+        assert session.get(UserRecord, owner) is not None
+        assert session.scalar(select(AccountClosureRecord)).error_code == "cleanup_retry_required"
 
 
 @pytest.mark.parametrize("blocked_by", ["storage_failure", "task_cleanup"])

@@ -370,13 +370,19 @@ def create_frontier_demo_session(request: Request, response: Response):
 @router.post("/frontier-demo-session/end")
 def end_frontier_demo_session(response: Response, current: User = Depends(get_frontier_cleanup_user)):
     """Discard only this guest's tasks through the normal durable cleanup path."""
+    from backend.domain.errors import NotFound
     from backend.services import frontier_demo, task_facade
     frontier_demo.queue_cleanup(owner_id=current.id)
-    tasks = task_facade.list_tasks(owner_id=current.id)
-    for task_id in tasks:
-        task_facade.delete_task(task_id=task_id, owner_id=current.id)
+    removed = 0
+    for task_id in task_facade.list_tasks(owner_id=current.id):
+        try:
+            task_facade.delete_task(task_id=task_id, owner_id=current.id)
+            removed += 1
+        except NotFound:
+            # The queued worker may already have removed this task.
+            continue
     response.headers["Cache-Control"] = "no-store"
-    return {"status": "ended", "cleanup": "queued", "tasks_removed": len(tasks)}
+    return {"status": "ended", "cleanup": "queued", "tasks_removed": removed}
 
 
 class PasswordChangeRequest(BaseModel):
