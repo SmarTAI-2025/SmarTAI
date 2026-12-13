@@ -10,6 +10,7 @@ from backend.recognition import math_regions
 from backend.recognition.budget import RecognitionBudget
 from backend.recognition.engine import EngineReadInputV1, RecognitionEngine
 from backend.recognition.executor import (
+    LOCAL_IMAGE_FAILURES,
     ImageDetailPageV1, ReadUnitV1, RecognitionReadBatchV1, _can_continue_after_failure, _snapshot, build_read_batch,
 )
 from backend.recognition.local_limits import bounded_recognition_progress
@@ -71,14 +72,20 @@ async def read_image_plan(
                 if math_read == "crop":
                     token_limit = budget.output_limit(8192)
                 command = ImagePrepareRequest(content_type=source.content_type, region=region.as_tuple())
-                if local_reader is not None:
-                    prepared = (await local_reader.read(
-                        image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"),
-                    )).evidence
-                else:
-                    prepared = await read_image_evidence(
-                        image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"), progress=progress,
-                    )
+                try:
+                    if local_reader is not None:
+                        prepared = (await local_reader.read(
+                            image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"),
+                        )).evidence
+                    else:
+                        prepared = await read_image_evidence(
+                            image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"), progress=progress,
+                        )
+                except (PdfEvidenceError, RecognitionError) as exc:
+                    if math_read != "crop" or exc.code not in LOCAL_IMAGE_FAILURES:
+                        raise
+                    stops.append(exc.code)
+                    continue
                 metadata = ImagePreparedMetadata.model_validate({
                     name: getattr(prepared, name) for name in ImagePreparedMetadata.model_fields
                 })

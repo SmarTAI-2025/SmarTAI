@@ -26,7 +26,7 @@ from backend.recognition.local_cache import RecognitionByteCache
 from backend.recognition.models import EvidenceModel, RecognitionSourceRefV1, RecognitionPolicyV1
 from backend.recognition.runtime import RecognitionCapacity
 from backend.services.recognition_artifacts import RecognitionArtifactStore
-from backend.services.recognition_runs import RecognitionRunService
+from backend.services.recognition_runs import RecognitionRunService, page_read_errors
 from backend.services.recognition_timeouts import apply_source_timeout_profile
 from backend.services.question_preparation_diagnostics import formula_conflict_map, formula_conflict_rows, normalize_formula_issue
 from backend.services.question_source_batches import printed_formula_summary, read_question_pdf_batches, saved_page_evidence
@@ -362,19 +362,9 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
 def recognition_page_diagnostics(assembly):
     """Public-safe page facts only; never provider response text or credentials."""
     coverage = assembly.document.coverage
-    errors = []
-    batch = assembly.raw.read_batch
-    for unit in batch.units if batch else []:
-        candidate = unit.candidate
-        if candidate.status != "error":
-            continue
-        for page in unit.page_numbers:
-            if page in coverage.failed_pages:
-                errors.append(dict(page=page, error_code=candidate.safe_error_code or "recognition_response_invalid",
-                                   status_code=candidate.upstream_status_code))
     return dict(total_pages=coverage.total_pages, processed_pages=coverage.processed_pages,
                 failed_pages=coverage.failed_pages, unprocessed_pages=coverage.unprocessed_pages,
-                page_errors=errors)
+                page_errors=page_read_errors(assembly))
 
 
 def recognition_has_failure(summary):

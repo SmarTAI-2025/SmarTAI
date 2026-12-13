@@ -97,6 +97,16 @@ class PendingReadRegionV1(EvidenceModel):
     input_mode: Literal["page_image", "document"]
 
 
+LOCAL_PDF_FAILURES = frozenset({
+    "pdf_render_limit_exceeded", "pdf_processing_failed", "pdf_response_too_large",
+    "pdf_evidence_busy", "pdf_evidence_timeout", "recognition_timeout",
+})
+LOCAL_IMAGE_FAILURES = frozenset({
+    "image_processing_failed", "image_response_too_large",
+    "pdf_evidence_busy", "pdf_evidence_timeout", "recognition_timeout",
+})
+
+
 class RecognitionReadBatchV1(EvidenceModel):
     contract: Literal["smartai.recognition.read_batch"] = "smartai.recognition.read_batch"
     schema_version: Literal[1] = 1
@@ -108,6 +118,7 @@ class RecognitionReadBatchV1(EvidenceModel):
     submission_views: dict[str, FormulaView] = Field(default_factory=dict, max_length=24, exclude_if=lambda v: not v)
     native_only_pages: list[int] = Field(default_factory=list, max_length=24)
     failed_pages: list[int] = Field(default_factory=list, max_length=10000)
+    local_page_errors: dict[int, Code] = Field(default_factory=dict, max_length=24, exclude_if=lambda v: not v)
     unprocessed_pages: list[int] = Field(default_factory=list, max_length=10000)
     unprocessed_regions: list[PendingReadRegionV1] = Field(default_factory=list, max_length=24)
     stop_codes: list[Code] = Field(default_factory=list, max_length=32)
@@ -182,6 +193,12 @@ class RecognitionReadBatchV1(EvidenceModel):
             raise ValueError("call evidence must uniquely match planned regions")
         if len(pending) != len(set(pending)) or set(pending) != planned - set(attempted):
             raise ValueError("unread regions must remain explicit, including partially read pages")
+        if self.local_page_errors and (
+            self.plan.source_kind != "pdf"
+            or not self.local_page_errors.keys() <= set(self.failed_pages) & set(numbers) & {p for p, _, _ in pending}
+            or not set(self.local_page_errors.values()) <= LOCAL_PDF_FAILURES.intersection(self.stop_codes)
+        ):
+            raise ValueError("local failures require an unsent PDF region and its recorded cause")
         return self
 
     def _validate_formula_views(self):
@@ -281,6 +298,7 @@ checks here do not replace the caller's storage ACL and operation lease.
     submission_views = {}
     native_pages: list[int] = []
     failed: set[int] = set()
+    local_errors = {}
     stops: list[str] = []
 
     async def pdf_read(request):
@@ -347,23 +365,29 @@ checks here do not replace the caller's storage ACL and operation lease.
                                               and plan.policy.version == "submission-truncated-page-v1" else 4096)
             if math_read == "crop":
                 token_limit = budget.output_limit(8192)
-            if mode == "document":
-                rendered = await pdf_read(PdfPagesRequest(operation="export_pages", pages=numbers))
-                if not isinstance(rendered, PdfExportResult):
-                    raise RecognitionError("recognition_response_invalid")
-            else:
-                command = recognition_page_render(by_number[numbers[0]], region.as_tuple(), plan.purpose, math_crop=math_read == "crop")
-                try:
+            try:
+                if mode == "document":
+                    rendered = await pdf_read(PdfPagesRequest(operation="export_pages", pages=numbers))
+                    if not isinstance(rendered, PdfExportResult):
+                        raise RecognitionError("recognition_response_invalid")
+                else:
+                    command = recognition_page_render(by_number[numbers[0]], region.as_tuple(), plan.purpose, math_crop=math_read == "crop")
                     from backend.services.submission_page_window import rendering_page
                     async with rendering_page():
                         rendered = await pdf_read(command)
-                except PdfEvidenceError as exc:
-                    if exc.code == "pdf_render_limit_exceeded":
-                        failed.add(command.page_number)
+                    if not isinstance(rendered, PdfRenderResult):
+                        raise RecognitionError("recognition_response_invalid")
+                payload = decode_pdf_payload(rendered)
+            except (PdfEvidenceError, RecognitionError) as exc:
+                if exc.code not in LOCAL_PDF_FAILURES:
                     raise
-                if not isinstance(rendered, PdfRenderResult):
-                    raise RecognitionError("recognition_response_invalid")
-            payload = decode_pdf_payload(rendered)
+                # No engine request exists for this region. The next planned
+                # group still has its own render and all normal budget checks.
+                failed.update(numbers)
+                for number in numbers:
+                    local_errors.setdefault(number, exc.code)
+                stops.append(exc.code)
+                continue
             request = EngineReadInputV1(
                 math_read="crop" if math_read == "crop" else None, purpose=plan.purpose, input_mode=mode, page_number=numbers[0], region=region,
                 document_pages=numbers if mode == "document" else [],
@@ -444,6 +468,7 @@ checks here do not replace the caller's storage ACL and operation lease.
         stops.append(exc.code)
 
     return build_read_batch(source=source, plan=plan, pages=detail_pages, units=units,
+                            local_page_errors=local_errors,
                             native_pages=native_pages, failed=failed, stops=stops, started=started,
                             call_session=call_session, formula_windows=formula_windows, submission_views=submission_views)
 
@@ -473,7 +498,7 @@ def build_read_batch(
     *, source: RecognitionSourceRefV1, plan: RecognitionPlanV1,
     pages: list[PdfDetailPage | ImageDetailPageV1], units: list[ReadUnitV1],
     native_pages: list[int], failed: set[int], stops: list[str], started: float,
-    call_session=None, formula_windows=(), submission_views=None,
+    call_session=None, formula_windows=(), submission_views=None, local_page_errors=None,
 ) -> RecognitionReadBatchV1:
     """Account for every planned region, including partially read source pages."""
     seen = set(native_pages)
@@ -498,6 +523,7 @@ def build_read_batch(
         source=source, plan=plan, pages=pages, units=units, native_only_pages=native_pages,
         formula_windows=list(formula_windows), submission_views=submission_views or {},
         failed_pages=sorted(failed), unprocessed_pages=unprocessed, unprocessed_regions=pending_regions,
+        local_page_errors=local_page_errors or {},
         stop_codes=list(dict.fromkeys(stops)),
         usage=RecognitionUsageV1(
             initial_calls=len(candidates), duration_ms=(time.monotonic() - started) * 1000,

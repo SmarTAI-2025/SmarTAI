@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.recognition.budget import RecognitionBudget, validate_budget_accounting, validate_budget_timing
 from backend.recognition.engine import EngineRepairInputV1, RecognitionEngine
+from backend.recognition.executor import LOCAL_IMAGE_FAILURES, LOCAL_PDF_FAILURES
 from backend.recognition.formula_focus import difference, witnessed
 from backend.recognition.formula_panel import PRINTED_DISPUTE_POLICY, SPLIT_SPAN_POLICIES
 from backend.recognition.local_limits import bounded_recognition_progress
@@ -149,7 +150,7 @@ def _no_confirmation(target, calls, policy_version):
     if target.context.formula_view != "confirm" or not calls:
         return False
     previous = calls[-1].result
-    return (previous is not None and previous.context.formula_view == "focus"
+    return previous is None or (previous.context.formula_view == "focus"
             and previous.context.span_id == target.context.span_id and _witness(previous)[1] is None)
 
 
@@ -178,8 +179,10 @@ def _validate_execution(initial, execution):
                 raise ValueError("an unreadable first view cannot authorize its confirming read")
             continue
         if call.result is None:
-            if index != len(execution.calls) - 1 or call.safe_error_code not in execution.stop_codes:
-                raise ValueError("local or budget failure must stop without a paid outcome")
+            local = LOCAL_PDF_FAILURES if raw.request.source.content_type == "application/pdf" else LOCAL_IMAGE_FAILURES
+            independent = call.safe_error_code in local or call.safe_error_code == "repair_" + target.kind + "_limit"
+            if call.safe_error_code not in execution.stop_codes or (index != len(execution.calls) - 1 and not independent):
+                raise ValueError("only recorded local failures permit another independent recheck")
             continue
         candidate = call.result.candidate
         if (caps is None or call.result.context != target.context
@@ -648,13 +651,23 @@ async def recheck_recognition(
                     # Page operations share the original window's allowance.
                     # Keep the selected-but-unsubmitted outcome as evidence;
                     # neither it nor a restart is permission for an extra call.
-                    stops.append("repair_" + target.kind + "_limit")
-                    break
+                    reason = "repair_" + target.kind + "_limit"
+                    calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=reason))
+                    stops.append(reason)
+                    continue
                 if progress:
                     await progress.set_current_step("recognition_recheck", message="Rechecking uncertain source evidence")
                 token_limit = budget.output_limit(target.context.output_token_limit)
-                payload, image = await _prepare_image(source_bytes, raw, target, budget, progress,
-                                                      local_reader=local_reader)
+                try:
+                    payload, image = await _prepare_image(source_bytes, raw, target, budget, progress,
+                                                          local_reader=local_reader)
+                except (RecognitionError, PdfEvidenceError) as exc:
+                    local = LOCAL_PDF_FAILURES if source.content_type == "application/pdf" else LOCAL_IMAGE_FAILURES
+                    if exc.code not in local:
+                        raise
+                    calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=exc.code))
+                    stops.append(exc.code)
+                    continue
                 unit = units[target.unit_id]
                 try:
                     _validate_image(raw, target, unit, image)

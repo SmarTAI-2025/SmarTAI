@@ -327,8 +327,13 @@ def locate_native_targets(request: NativeLocatorRequestV1) -> NativeLocatorResul
         location.status == "needs_detail" and len(location.candidate_pages) > 24 for location in locations
     )
     if over_budget:
-        selected = []
+        # An oversized set of unverified index hits cannot displace an
+        # independently resolved page or the user's explicit hint.
+        resolved = {p for item in locations if item.resolved_scope == "page_only" for p in item.selected_pages}
+        selected = sorted(resolved) if len(resolved) <= 24 else []
         for location in locations:
+            if selected and location.resolved_scope == "page_only":
+                continue
             if location.selected_pages:
                 location.selected_pages = []
                 location.status = "needs_hint"

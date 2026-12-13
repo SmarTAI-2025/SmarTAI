@@ -81,6 +81,8 @@ def local_read_failure(candidate) -> bool:
             or "provider_refused" in candidate.warning_codes or candidate.safe_error_code in {
                 "provider_response_invalid", "recognition_response_invalid", "provider_request_rejected",
                 "provider_image_payload_invalid", "provider_result_too_large", "provider_result_unavailable",
+                "shared_pool_request_too_large", "provider_endpoint_response_too_large",
+                "ocr_file_too_large", "ocr_input_invalid", "provider_task_failed", "provider_request_failed",
                 "provider_overloaded", "provider_unreachable", "provider_unavailable", "provider_timeout",
                 "provider_upstream_unavailable", "provider_capacity_unavailable", "provider_rate_limited",
             })

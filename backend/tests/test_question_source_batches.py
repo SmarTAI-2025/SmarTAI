@@ -50,6 +50,49 @@ async def test_local_index_error_on_page_two_does_not_stop_other_pages(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_invalid_page_checkpoint_does_not_stop_unsent_siblings_or_grant_extra_calls(tmp_path):
+    from backend.db.session import session_scope
+    from backend.db.workflow_repository import WorkflowOperationRecord
+    from backend.tests.test_recognition_response_deadlines import new_runner
+    from backend.skills.recognition_reader import PROMPT_VERSION
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=3, initial=["[unclear] + 1 = 3"] * 4)
+    page = req.model_copy(update={"scope": "pages", "pages": [2]})
+    first = await service.run(page, data, engine=engine, prompt_version=PROMPT_VERSION,
+                              authorized_owner_id=req.source.owner_id)
+    assert engine.sends == [("recognize", 2), ("repair", 2)]
+    with session_scope() as session:
+        row = session.get(WorkflowOperationRecord, first.operation_id)
+        row.checkpoint = {**row.checkpoint, "calls": ["unreadable"]}
+    engine.sends.clear()
+    opts = dict(service=service, request=req, content=data, engine=engine, total_pages=3,
+                reporter=ProgressReporter("bad-checkpoint"), allow_partial=True, on_pages=AsyncMock())
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**opts)
+        assert sorted(engine.sends) == [("recognize", 1), ("recognize", 3)]
+        assert summary["coverage"]["processed_pages"] == [1, 3]
+        assert summary["page_diagnostics"]["page_errors"] == [
+            dict(page=2, error_code="recognition_artifact_invalid", status_code=None)]
+
+
+@pytest.mark.asyncio
+async def test_full_teacher_window_retry_actually_dispatches_all_gaps_once(tmp_path):
+    from backend.tests.test_recognition_response_deadlines import new_runner
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=12, initial=["[unclear] + 1 = 3"])
+    opts = dict(service=service, request=req, content=data, engine=engine, total_pages=12,
+                reporter=ProgressReporter("full-window-retry"), on_pages=AsyncMock(),
+                retry_key="fresh-window", fresh_failed_retry=True)
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**opts)
+        assert summary["coverage"]["processed_pages"] == list(range(1, 13))
+        assert sorted(n for kind, n in engine.sends if kind == "recognize") == list(range(1, 13))
+        repairs = [n for kind, n in engine.sends if kind == "repair"]
+        assert len(set(repairs)) == len(repairs) == req.policy.max_patches
+        assert set(repairs) <= set(range(1, 13))
+
+
+@pytest.mark.asyncio
 async def test_index_ownership_failure_stops_before_any_dispatch():
     service = SimpleNamespace(run=AsyncMock(),
         inspect_page_window=AsyncMock(side_effect=RecognitionError("recognition_source_mismatch")))

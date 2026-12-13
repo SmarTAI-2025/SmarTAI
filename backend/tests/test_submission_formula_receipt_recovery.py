@@ -11,12 +11,14 @@ from backend.tests.test_recognition_durable_runs import runner
 
 
 @pytest.mark.asyncio
-async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_receipt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cause", ["provider_vision_not_supported", "pdf_evidence_timeout", "image_processing_failed"])
+async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_receipt(tmp_path, monkeypatch, cause):
     from backend.domain.errors import RecognitionError
     from backend.services.question_source_batches import read_with_truncation_recovery
     from backend.services.submission_page_recovery import completed_recognition_pages
 
-    monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file", lambda **_: synthetic_source(True))
+    is_pdf = cause != "image_processing_failed"
+    monkeypatch.setattr("backend.tests.test_recognition_v2_artifacts.source_file", lambda **_: synthetic_source(is_pdf))
     service, req, pdf, _ = runner(tmp_path)
     req = req.model_copy(update={
         "source": req.source.model_copy(update={"scope": "submission_source"}),
@@ -24,6 +26,17 @@ async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_rece
         "policy": RecognitionPolicyV1(version=regions.POLICY, force_visual=True, timeout_mode="response_only"),
     })
     reader = IndexedReader(True, LOCAL, LOCAL)
+    if cause != "provider_vision_not_supported":
+        from backend.domain.errors import PdfEvidenceError
+        from backend.services import recognition_local_evidence
+        from backend.tools.pdf_evidence import ImagePrepareRequest, PdfRenderRequest
+        method = "read_pdf_evidence" if is_pdf else "read_image_evidence"
+        render = getattr(recognition_local_evidence, method)
+        async def fail_crop(content, command, **kwargs):
+            if isinstance(command, (PdfRenderRequest, ImagePrepareRequest)) and command.region != (0, 0, 1, 1):
+                raise PdfEvidenceError(cause)
+            return await render(content, command, **kwargs)
+        monkeypatch.setattr(recognition_local_evidence, method, fail_crop)
     normal_read = reader.recognize
     async def read(unit):
         if unit.math_read == "crop":
@@ -35,6 +48,7 @@ async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_rece
     assert result.status == "completed" and result.safe_error_code is None
     assert result.assembly.document.final_markdown == ORIGINAL and len(reader.reads) == 1
     assert result.assembly.raw.read_batch.unprocessed_regions
+    assert cause in result.assembly.raw.read_batch.stop_codes
     from backend.recognition.fusion import only_optional_formula_regions_pending
     repair = result.assembly.repair_execution
     different_failure = result.assembly.model_copy(update={
@@ -44,7 +58,7 @@ async def test_unsent_optional_formula_crop_preserves_page_and_recovers_old_rece
     row = service.repository.get_operation(result.operation_id, owner_id=req.source.owner_id)
     old = row  # detached historical row
     old.status = "needs_review"
-    old.terminal_summary = dict(row.terminal_summary, error_code="provider_vision_not_supported")
+    old.terminal_summary = dict(row.terminal_summary, error_code=cause)
     monkeypatch.setattr(service.repository, "get_operation", lambda *a, **kw: old)
     prior = [(row.id, req.source.stored_file_id)]
     restored = await completed_recognition_pages(service.store.storage, req, prior, [1])

@@ -16,7 +16,7 @@ from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.recognition.budget import BudgetSnapshot, RecognitionBudget, validate_budget_accounting, validate_budget_timing
 from backend.recognition.cache_identity import model_cache_identity
 from backend.recognition.engine import EngineLocateInputV1, LocatorImageV1, RecognitionEngine
-from backend.recognition.executor import RecognitionReadBatchV1, read_pdf_plan
+from backend.recognition.executor import LOCAL_PDF_FAILURES, RecognitionReadBatchV1, read_pdf_plan
 from backend.recognition.image_executor import read_image_plan
 from backend.recognition.locator import (
     NativeLocatorRequestV1, NativeLocatorResultV1, PageNumber, TargetId, locate_native_targets,
@@ -24,7 +24,7 @@ from backend.recognition.locator import (
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import Code, EvidenceModel, Purpose, RecognitionPolicyV1, RecognitionSourceRefV1
 from backend.recognition.planner import EngineCapabilitiesV1, PageObservationV1, RecognitionPlanRequestV1, plan_recognition
-from backend.recognition.runtime import RecognitionCapacity, run_locator_call
+from backend.recognition.runtime import RecognitionCapacity, local_read_failure, run_locator_call
 from backend.recognition.scan_locator import ScanLocatorResultV1, parse_scan_locations
 from backend.tools.pdf_evidence import (
     PdfContactSheetMetadata, PdfContactSheetRequest, PdfContactSheetResult, PdfDetailPage,
@@ -81,6 +81,12 @@ class LocatorCallEvidenceV1(EvidenceModel):
     requested_output_tokens: int = Field(strict=True, ge=1, le=32768)
     submission_may_exist: bool = False
 
+    @property
+    def blocks_other_reads(self):
+        return self.submission_may_exist or (
+            self.result.parse_status == "error" and not local_read_failure(self.result.candidate)
+        )
+
     @model_validator(mode="after")
     def exact_input_scope(self):
         pages = [number for sheet in self.sheets for number in sheet.metadata.page_numbers]
@@ -133,13 +139,23 @@ class RecognitionWorkflowReadV1(EvidenceModel):
             raise ValueError("native locator belongs to another request")
         if self.locator_halted and self.read_batch is not None:
             raise ValueError("failed localization must stop downstream dispatch")
-        for call in self.locator_calls:
+        if not self.locator_halted and any(c.result.parse_status != "ok" for c in self.locator_calls):
+            native = self.native_location.locations if self.native_location else ()
+            supported = {item.target for item in native if item.resolved_scope == "page_only"}
+            supported.update(item.target for call in self.locator_calls for item in call.result.locations
+                             if item.status == "candidate")
+            if not self.selected_pages or set(self.request.targets) - supported - set(self.unlocated_targets):
+                raise ValueError("a failed scan cannot establish a target location")
+        for index, call in enumerate(self.locator_calls):
             if self.engine_capabilities is None or not self.engine_capabilities.target_location:
                 raise ValueError("locator evidence requires its frozen capability")
             if (call.result.candidate.provider_route_id != self.engine_capabilities.route_id
                     or call.result.candidate.kind != self.engine_capabilities.candidate_kind):
                 raise ValueError("locator evidence belongs to another route")
-            if (call.submission_may_exist or call.result.parse_status != "ok") and not self.locator_halted:
+            if call.blocks_other_reads and (not self.locator_halted or index != len(self.locator_calls) - 1):
+                raise ValueError("pending or shared locator failures must stop dispatch")
+            if (call.result.parse_status != "ok" and not self.locator_halted and self.unlocated_targets
+                    and not set(call.result.reason_codes) <= set(self.stop_codes)):
                 raise ValueError("failed locator outcomes cannot be ignored")
             if any(sheet.metadata.total_pages != self.total_pages for sheet in call.sheets):
                 raise ValueError("locator sheet belongs to another document extent")
@@ -321,7 +337,8 @@ class RecognitionAgent:
                         detail_pages=details, page_hints=request.page_hints,
                     ))
                     resolved = {item.target for item in native.locations if item.resolved_scope == "page_only"}
-                    selected = sorted({p for item in native.locations if item.resolved_scope == "page_only" for p in item.selected_pages})
+                    native_pages = sorted({p for item in native.locations if item.resolved_scope == "page_only" for p in item.selected_pages})
+                    selected, scan_stops = native_pages, []
                     unresolved = [target for target in request.targets if target not in resolved]
                     if unresolved and capabilities and capabilities.target_location:
                         scanned, scan_stops, locator_halted = await self._scan(
@@ -329,7 +346,6 @@ class RecognitionAgent:
                             local_reader=local_reader, call_session=call_session,
                         )
                         calls.extend(scanned)
-                        stops.extend(scan_stops)
                         model_pages = {p for call in calls for item in call.result.locations for p in item.pages}
                         model_found = {item.target for call in calls for item in call.result.locations if item.status == "candidate"}
                         ambiguous = {item.target for item in native.locations if item.status == "ambiguous" and item.resolved_scope == "none"}
@@ -337,11 +353,20 @@ class RecognitionAgent:
                         ambiguous_pages = {p for item in native.locations if item.target in ambiguous for p in item.candidate_pages}
                         known_anchors = {proof.page_number for item in native.locations for proof in item.evidence
                                          if proof.kind in {"literal", "local_label"}}
+                        # A rejected sheet supplies no page suggestions. Keep
+                        # only independent native evidence and valid sheets.
+                        if set(scan_stops) - {"target_location_needs_hint"} and not any(call.result.parse_status == "ok" for call in calls):
+                            ambiguous_pages = known_anchors = set()
                         selected = sorted(set(selected) | model_pages | ambiguous_pages | known_anchors)
                         unresolved = [target for target in unresolved if target not in model_found or target in ambiguous]
                     if len(selected) > policy.max_detail_pages:
-                        selected, unresolved = [], list(request.targets)
+                        selected = native_pages if len(native_pages) <= policy.max_detail_pages else []
+                        unresolved = [target for target in request.targets if not selected or target not in resolved]
                         stops.append("target_selection_limit_exceeded")
+                    if not selected and any(call.result.parse_status != "ok" for call in calls):
+                        locator_halted = True
+                    if unresolved or locator_halted:
+                        stops.extend(scan_stops)
                     if unresolved:
                         stops.append("target_location_needs_hint")
                     requested = selected
@@ -423,7 +448,7 @@ class RecognitionAgent:
         remaining = list(targets)
         try:
             for offset in range(0, len(ordered), width):
-                if not remaining or len(calls) >= policy.max_locator_calls:
+                if not remaining or offset >= width * policy.max_locator_calls:
                     break
                 if self.progress:
                     await self.progress.set_current_step("recognition_locate", message="Locating candidate source pages")
@@ -433,13 +458,19 @@ class RecognitionAgent:
                 images, evidence = [], []
                 for part in range(0, len(numbers), 8):
                     command = PdfContactSheetRequest(pages=sorted(numbers[part:part + 8]))
-                    if local_reader is not None:
-                        sheet = (await local_reader.read(
-                            source_bytes, command, timeout_seconds=budget.local_timeout(10, "locator"),
-                        )).evidence
-                    else:
-                        sheet = await read_pdf_evidence(source_bytes, command,
-                                                       timeout_seconds=budget.local_timeout(10, "locator"), progress=self.progress)
+                    try:
+                        if local_reader is not None:
+                            sheet = (await local_reader.read(
+                                source_bytes, command, timeout_seconds=budget.local_timeout(10, "locator"),
+                            )).evidence
+                        else:
+                            sheet = await read_pdf_evidence(source_bytes, command,
+                                                           timeout_seconds=budget.local_timeout(10, "locator"), progress=self.progress)
+                    except (RecognitionError, PdfEvidenceError) as exc:
+                        if exc.code not in LOCAL_PDF_FAILURES:
+                            raise
+                        stops.append(exc.code)
+                        continue
                     if not isinstance(sheet, PdfContactSheetResult) or sheet.total_pages != index.total_pages:
                         raise RecognitionError("recognition_response_invalid")
                     payload = decode_pdf_payload(sheet)
@@ -447,6 +478,9 @@ class RecognitionAgent:
                     evidence.append(LocatorSheetEvidenceV1(metadata=PdfContactSheetMetadata.model_validate(
                         {field: getattr(sheet, field) for field in PdfContactSheetMetadata.model_fields}),
                         payload_sha256=hashlib.sha256(payload).hexdigest()))
+                if not images:
+                    continue
+                numbers = [p for image in images for p in image.page_numbers]
                 locate_input = EngineLocateInputV1(purpose=request.purpose, targets=remaining, images=images,
                                                    max_output_tokens=token_limit)
                 if self.truncated_locator_key and capabilities.bounded_output_tokens and token_limit == LOCATOR_OUTPUT_TOKENS:
@@ -472,10 +506,12 @@ class RecognitionAgent:
                         stops.append(error)
                         halted = True
                         break
-                if result.parse_status != "ok":
+                if result.parse_status != "ok" or outcome.submission_may_exist:
                     if outcome.candidate.safe_error_code:
                         stops.append(outcome.candidate.safe_error_code)
                     stops.extend(result.reason_codes)
+                    if not calls[-1].blocks_other_reads:
+                        continue
                     halted = True
                     break
                 # Once a visible but uncertain cue exists, spend the next call on
