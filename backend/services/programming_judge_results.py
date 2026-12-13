@@ -82,10 +82,9 @@ def _case_rows(records, record, owner, assignment, frozen_question=None):
     audit = _record(records, audit_key, runs.AUXILIARY, owner, assignment)
     if audit_key in records and not audit:
         return None
+    # The shared validator checks length, bounds and uniqueness. Source numbers
+    # need not increase in execution order after teacher-preferred deduplication.
     positions = runs.prepared_case_positions(plan, audit["summary"] if audit else None, frozen_question=frozen_question)
-    if (len(positions) != len(cases) or any(type(n) is not int or n < 1 for n in positions)
-            or positions != sorted(set(positions))):
-        return None
     result = []
     for i, (raw_case, row) in enumerate(zip(cases, observations, strict=True)):
         case = TestCase.model_validate(raw_case, strict=True)
