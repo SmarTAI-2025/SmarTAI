@@ -8,6 +8,7 @@ from typing import Literal
 
 from backend.recognition.quality import has_unreadable_marker
 from backend.services.source_question_units import question_headings
+from backend.services.teacher_score_constraints import normalize_question_number
 
 
 QUESTION_IDENTIFIER_CONFLICT_FLAGS = frozenset({
@@ -28,6 +29,19 @@ def _parts(value):
     if not numbers or re.search(r"[^\s/.:：、()]", remainder):
         return ()
     return tuple(part for number in numbers for part in number.split("."))
+
+
+def teacher_material_number(value):
+    """Compare full exercise identifiers only, never a chapter-local suffix."""
+    number = normalize_question_number(value)
+    if part := re.fullmatch(r"([^()]+)(\([^()]+\))", number):
+        return teacher_material_number(part[1]) + part[2]
+    if not re.search(r"[./、章节]", number) or "(" in number:
+        return number
+    label = re.sub(r"[〇零一二三四五六七八九十百两]+(?:\s*大题)?",
+                   lambda match: normalize_question_number(match[0]), number)
+    parts = _parts(label)
+    return ".".join(part.lstrip("0") or "0" for part in parts) if len(parts) > 1 else number
 
 
 def question_number_candidates(number, problems):

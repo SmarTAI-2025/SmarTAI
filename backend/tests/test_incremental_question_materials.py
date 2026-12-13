@@ -638,14 +638,15 @@ async def test_partial_material_repair_preserves_saved_siblings_and_retries_inco
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role,field", [("rubric", "criterion"), ("reference_answer", "reference_answer")])
-async def test_duplicate_number_preserves_unassigned_material_in_manual_review(monkeypatch, role, field):
+@pytest.mark.parametrize("numbers,source", [(("7", "7"), "7"), (("一 / 1", "1.1"), "一.1")])
+async def test_duplicate_number_preserves_unassigned_material_in_manual_review(monkeypatch, role, field, numbers, source):
     from backend.services.task_execution import stop_task_run
     literal = "Literal material from the separate file."
     owner, task, operation, pipeline = await material_setup(monkeypatch, [(role, literal)])
-    extracted = [row(7, stem=f"Compute the determinant of matrix {name}.", criterion=f"Rubric {name}",
-                     reference_answer=f"Answer {name}") for name in ("A", "B")]
+    extracted = [row(n, stem=f"Compute the determinant of matrix {name}.", criterion=f"Rubric {name}",
+                     reference_answer=f"Answer {name}") for n, name in zip(numbers, ("A", "B"))]
     monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows(extracted)))
-    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=parsed_material("7", literal)))
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=parsed_material(source, literal)))
     await pipeline.run()
     _, saved = persisted(owner, operation)
     workflow = workflow_repository.get_workflow(task, owner_id=owner)
@@ -901,3 +902,117 @@ async def test_repeated_example_headings_in_paginated_common_rubric_do_not_block
     for q in result.values():
         assert all(page["text"] in q["criterion"] for page in pages)
         assert not any(i["code"] == "recognition_partial" for i in q["preparation_issues"])
+
+@pytest.mark.asyncio
+async def test_hierarchical_teacher_material_uses_the_question_inventory(monkeypatch):
+    numbers = [f"一 / {i}" for i in range(1, 7)] + ["二 / 1", "三."]
+    answers = [f"Teacher solution {i}." for i in range(1, 8)]
+    rules = [f"Private rule {i}." for i in range(1, 8)]
+    reference = "Premise. " + " ".join(answers) + " Unassigned."
+    rubric = "General rule. " + " ".join(rules) + " Extra rule."
+    owner, _, operation, pipeline = await material_setup(monkeypatch, [
+        ("reference_answer", reference), ("rubric", rubric)])
+    pipeline.policy = QuestionScorePolicy(mode="default_10")
+    questions = [{**row(n), "printed_max_score": None} for n in numbers]
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows(questions)))
+
+    async def parse(provider, *, user_prompt, **kwargs):
+        if reference in user_prompt:
+            items = [{"source_quote": "Premise.", "context_for": ["一.1", "一.2"]},
+                     {"number": "四.1", "source_quote": "Unassigned."}]
+            labels = [f"一.{i}" for i in range(1, 7)] + ["二.1"]
+            values = answers
+        else:
+            assert rubric in user_prompt
+            items = [{"source_quote": "General rule."}, {"number": "四.1", "source_quote": "Extra rule."}]
+            labels = [f"１．{i}" for i in range(1, 7)] + ["2 / 1"]
+            values = rules
+        items.extend({"number": label, "source_quote": value} for label, value in zip(labels, values))
+        return inc._MaterialItems(items=items), None
+
+    calls = []
+    async def generate(data, targets, *args, **kwargs):
+        calls.extend((data["q1"]["number"], t["target"]) for t in targets)
+        return [generated(t["target"], "Missing solution.") for t in targets]
+
+    monkeypatch.setattr(inc, "structured_llm_call", parse)
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    result = await pipeline.run()
+    _, saved = persisted(owner, operation)
+    for rows in (result, saved):
+        assert [r["number"] for r in rows.values()] == numbers
+        for i, (answer, rule) in enumerate(zip(answers, rules), 1):
+            item = rows[f"q{i}"]
+            assert item["reference_answer"] == ("Premise.\n\n" if i <= 2 else "") + answer
+            assert item["material_provenance"]["reference_answer"]["authority"] == "uploaded_reference"
+            assert item["criterion"] == "General rule.\n\n" + rule
+            assert item["max_score_source"] == "default_10"
+        assert rows["q8"]["criterion"] == "General rule."
+        assert rows["q8"]["reference_answer"] == "Missing solution."
+    assert calls == [("三.", "reference_answer")]
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("第一大题 / ０１", "1.1"), ("一.1", "1.1"), ("1 / 1", "1.1"), ("二、1", "2.1"),
+    ("第二章第三节第一题", "2.3.1"), ("Section 2.3 / 01", "2.3.1"), ("第六题", "6"), ("1.2(3)", "1.2(3)"),
+    ("1", "1"), ("1-2", "1-2"), ("", ""),
+])
+def test_teacher_material_numbers_keep_all_levels_and_subpart_boundaries(label, expected):
+    assert inc.teacher_material_number(label) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,field", [("rubric", "criterion"), ("reference_answer", "reference_answer")])
+@pytest.mark.parametrize("second,extra", [("3 / 2", "3.9"), ("三（2）", "3(9)")])
+async def test_only_stated_children_bind_to_parent_and_standalone_labels_win(monkeypatch, role, field, second, extra):
+    text = "Shared. First. Second. Independent. Unrelated."
+    owner, _, op, pipeline = await material_setup(monkeypatch, [(role, text)])
+    sibling = "criterion" if field == "reference_answer" else "reference_answer"
+    questions = [row("三.", stem="Compare the sources.\n(1) Map\n(2) Letter\n(3) Photo", **{sibling: "Given."}),
+                 row("3.3", stem="Separate exercise.", **{sibling: "Given."})]
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows(questions)))
+    parsed = inc._MaterialItems(items=[
+        {"context_for": ["三.1", "三.2"], "source_quote": "Shared."},
+        {"number": "三.1", "source_quote": "First."}, {"number": second, "source_quote": "Second."},
+        {"number": "3.3", "source_quote": "Independent."}, {"number": extra, "source_quote": "Unrelated."}])
+    monkeypatch.setattr(inc, "structured_llm_call", AsyncMock(return_value=(parsed, None)))
+    generate = AsyncMock(side_effect=AssertionError("Both teacher materials are present"))
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    result = await pipeline.run()
+    _, saved = persisted(owner, op)
+    for rows in (result, saved):
+        second_text = "(2) Second." if second == "三（2）" else "3 / 2 Second."
+        assert [r[field] for r in rows.values()] == [f"Shared.\n\n三.1 First.\n\n{second_text}", "Independent."]
+    generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,field", [("rubric", "criterion"), ("reference_answer", "reference_answer")])
+@pytest.mark.parametrize("quoted,expected", [
+    (("8", "3"), "3.2 8\n\n3.1 3"),
+    (("允许小数近似", "不接受小数"), "3.2 允许小数近似\n\n3.1 不接受小数"),
+    (("3.2：允许小数近似", "3.1：不接受小数"), "3.2：允许小数近似\n\n3.1：不接受小数"),
+    (("３．２：支持四舍五入", "３．１：必须精确"), "３．２：支持四舍五入\n\n３．１：必须精确"),
+    (("同一规则", "同一规则"), "3.2 同一规则\n\n3.1 同一规则"),
+    (("允许小数近似", "3.14 只能作为近似值"), "3.2 允许小数近似\n\n3.1 3.14 只能作为近似值"),
+])
+async def test_child_material_keeps_its_number_through_save_and_reload(monkeypatch, role, field, quoted, expected):
+    text = "\n".join(quoted) if "：" in quoted[0] else "3.2：{}\n3.1：{}".format(*quoted)
+    owner, _, op, pipeline = await material_setup(monkeypatch, [(role, text)])
+    sibling = "criterion" if field == "reference_answer" else "reference_answer"
+    question = row("3", stem="计算。\n(1) 甲\n(2) 乙", **{sibling: "Given."})
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([question])))
+    parsed = inc._MaterialItems(items=[{"number": n, "source_quote": q} for n, q in zip(("3.2", "3.1"), quoted)])
+    recognize = AsyncMock(return_value=(parsed, None))
+    generate = AsyncMock(side_effect=AssertionError("Merging teacher materials requires no generation"))
+    monkeypatch.setattr(inc, "structured_llm_call", recognize)
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    result = await pipeline.run()
+    _, saved = persisted(owner, op)
+    for rows in (saved, result):
+        item, = rows.values()
+        assert item["number"] == "3"
+        assert item[field] == expected
+        assert item[sibling] == "Given."
+    recognize.assert_awaited_once()
+    generate.assert_not_called()
