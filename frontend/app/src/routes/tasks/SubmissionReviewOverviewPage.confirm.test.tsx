@@ -210,6 +210,16 @@ it("requires confirmation before deleting one student through the original matri
   await waitFor(() => expect(state.remove).toHaveBeenCalledWith({ taskId: "task-1", studentId: "S001", expectedWorkflowRevision: 3 }));
 });
 
+it("dismisses a failed deletion with its student dialog", async () => {
+  renderPage();
+  state.remove.mockRejectedValueOnce(new Error());
+  await userEvent.click(screen.getByRole("button", { name: "删除学生 S001" }));
+  await userEvent.click(screen.getByRole("button", { name: "删除" }));
+  expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("keeps adding students available when the review matrix has no students", async () => {
   const originalStudents = state.data.student_data;
   state.data.student_data = {};
