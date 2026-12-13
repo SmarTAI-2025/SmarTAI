@@ -166,8 +166,9 @@ async def align_methods(problem, answer, experts, assessments, traces, plan, coo
             "a different part's work, a bare target, generic correctness rule, or a negated method mention "
             "cannot establish this part's method. Respect explicit frozen answer-to-part links. "
             "Use undetermined if either strategy or its subquestion ownership is unclear.", payload, validate_choices)
-        choices = {choice.part_id: choice for choice in selected.choices}
-        if any(choice.method == "undetermined" for choice in choices.values()):
+        # Leave unresolved parts to joint review without blocking other reassessments.
+        choices = {choice.part_id: choice for choice in selected.choices if choice.method != "undetermined"}
+        if not choices:
             return experts, {}
         revised = list(experts)
         unlocked = set()
