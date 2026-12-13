@@ -183,6 +183,14 @@ async def test_default_and_uniform_score_policies_do_not_call_provider():
     ("1", "(2 points) per item. Answer all five items below.", None),
     ("1", "[2 pts.] PER question.", None),
     ("1", "(2 points) for each item.", None),
+    ("1", "(2 points) for each item\n(a) A\n(b) B", None),
+    ("1", "(2 points) for each correct answer. Answer all five items below.", None),
+    ("1", "(2 points) for each correct answer, 5 items.", None),
+    ("1", "[2 pts] FOR EVERY CORRECT RESPONSE.", None),
+    ("1", "(2 marks) for each answer.", None),
+    ("1", "(8 marks) For each of the following, explain your reasoning.", 8),
+    ("1", "(8 points) For each item, show your work.", 8),
+    ("1", "(8 points) For each correct statement, explain why it holds.", 8),
     ("1", "(2 marks) each. Choose five.", None),
     ("1", "（2分）每项，共五项。", None),
     ("1", "(8 points) Each item must be justified.", 8),
@@ -310,13 +318,15 @@ async def test_repeated_numbers_cannot_swap_or_shift_points(source, stems, expec
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["default_10", "uniform", "per_question"])
-async def test_ocr_prose_is_not_a_score_or_a_teacher_conflict(mode):
+@pytest.mark.parametrize("rate", ["per item. Answer all five items below.", "for each correct answer"])
+async def test_ocr_prose_is_not_a_score_or_a_teacher_conflict(mode, rate):
     from backend.agents.question_preparation_agent import prepare_ocr_question_packages
     from backend.progress.tracker import ProgressReporter
 
     text = ("Question 1: 3 points determine a plane. Explain under what conditions.\n"
             "2. 3分线外投篮，命中率是多少？\n"
-            "Question 3: (2 points) per item. Answer all five items below.\n4. (8 points) Explain why.")
+            f"Question 3: (2 points) {rate}\n(a) A\n(b) B\n(c) C\n(d) D\n(e) E\n"
+            "4. (8 points) Explain why.")
     options = {"uniform_max_score": 10} if mode == "uniform" else (
         {"per_question_text": "第1–4题每题10分"} if mode == "per_question" else {})
     rows = await prepare_ocr_question_packages(

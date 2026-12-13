@@ -98,9 +98,12 @@ def printed_max_score(stem: str, number: str | None = None, *, allow_inline=Fals
     match = score_heading(stem, number, allow_inline=allow_inline)
     if not match:
         return None
-    # Distinguish "(2 points) each." from "(8 points) Each answer must ...".
+    # A standalone rate can end at a line break. "For each correct ..., explain"
+    # instead starts an instruction after the question's total.
     if re.match(r"\s*(?:per\b|/\s*(?:items?\b|parts?\b|小题|小问|项|空)|"
-                r"(?:each|for\s+each\s+(?:item|part|question)|每(?:小题|小问|项|空))\s*(?:$|[.,;:。]))",
+                r"for\s+(?:each|every)\s+(?:correct\s+[\w-]+|answer|response|item|part|question)"
+                r"[ \t]*(?:$|[\r\n.;:。(]|,\s*\d)|"
+                r"(?:each|每(?:小题|小问|项|空))\s*(?:$|[.,;:。]))",
                 match.string[match.end():], re.I):
         return None
     return float(match["points"])
