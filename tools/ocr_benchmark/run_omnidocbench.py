@@ -719,12 +719,14 @@ class _RecordingOCRSkill:
     def __init__(self, delegate: Any):
         self.delegate = delegate
         self.last_result: OCRResult | None = None
+        self.calls = 0
 
     async def recognize_images(
         self,
         images: list[OCRImage],
         purpose: str,
     ) -> OCRResult:
+        self.calls += 1
         result = await self.delegate.recognize_images(images, purpose)
         self.last_result = result
         return result
@@ -919,12 +921,23 @@ async def _execute_ocr_descriptor(
         descriptor["prediction_path"],
         label=f"prediction path for {sample_id}",
     )
-    cache = _load_valid_cache(
-        cache_path,
-        descriptor=descriptor,
-        provider_id=provider_id,
-        model=model,
-    )
+    try:
+        cache = _load_valid_cache(
+            cache_path,
+            descriptor=descriptor,
+            provider_id=provider_id,
+            model=model,
+        )
+    except (DryRunError, UnicodeDecodeError) as exc:
+        # A damaged page cache must not abort other samples or silently
+        # trigger a second bill. Only an explicit retry may replace it.
+        if not retry_failures or isinstance(exc.__cause__, OSError):
+            record = _result_base(descriptor, provider_id=provider_id, model=model, started_at=_utc_now())
+            record.update(status="failed", finished_at=_utc_now(), error_kind="cache_unreadable",
+                          error_message=_sanitize_error(exc))
+            await result_store.save(record)
+            return {"track": track, "sample_id": sample_id, "outcome": "failed", "model_calls": 0}
+        cache = None
     if cache is not None:
         started_at = _utc_now()
         t0 = time.perf_counter()
@@ -967,9 +980,9 @@ async def _execute_ocr_descriptor(
     last_result: OCRResult | None = None
     text = ""
 
+    recorder = _RecordingOCRSkill(ocr_skill)
     for attempt in range(1, max_retries + 2):
         attempts = attempt
-        recorder = _RecordingOCRSkill(ocr_skill)
         try:
             text = await extract_text_from_upload(
                 input_bytes,
@@ -1019,7 +1032,7 @@ async def _execute_ocr_descriptor(
             "track": track,
             "sample_id": sample_id,
             "outcome": "failed",
-            "model_calls": attempts,
+            "model_calls": recorder.calls,
         }
 
     text = text.strip()
@@ -1037,7 +1050,7 @@ async def _execute_ocr_descriptor(
             "track": track,
             "sample_id": sample_id,
             "outcome": "failed",
-            "model_calls": attempts,
+            "model_calls": recorder.calls,
         }
 
     _atomic_write_text(prediction_path, text + "\n")
@@ -1080,7 +1093,7 @@ async def _execute_ocr_descriptor(
         "track": track,
         "sample_id": sample_id,
         "outcome": "success",
-        "model_calls": attempts,
+        "model_calls": recorder.calls,
     }
 
 
