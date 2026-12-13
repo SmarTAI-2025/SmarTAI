@@ -982,6 +982,8 @@ def _read_archive_member(stream, maximum: int | None = None) -> bytes:
 
 
 def _archive_infrastructure_error(exc: Exception) -> bool:
+    if isinstance(exc, (MemoryError, TimeoutError)):
+        return True
     if rarfile is not None and isinstance(exc, rarfile.RarCannotExec):
         return True
     return isinstance(exc, OSError) and (

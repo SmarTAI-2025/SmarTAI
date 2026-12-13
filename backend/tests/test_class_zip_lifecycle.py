@@ -472,6 +472,46 @@ async def test_lost_retry_member_cannot_prevent_a_second_members_real_retry(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["temporary", "corrupt"])
+async def test_retry_distinguishes_host_io_from_invalid_members(monkeypatch, failure):
+    import errno
+    import fitz
+    from backend.tools import file_processing as files
+
+    case = teacher(monkeypatch)
+    monkeypatch.setattr(files, "SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES", 100)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as pack:
+        for i in (1, 2):
+            with fitz.open() as pdf:
+                pdf.new_page().insert_text((72, 72), f"StudentCode{i}. 1. Answer for this class.")
+                pack.writestr(f"S{i}_Student{i}.pdf", pdf.tobytes())
+    job = (await submit(case, data.getvalue()))["job_id"]
+    opened = zipfile.ZipFile.open
+
+    def interrupted(reader, info, *args, **kwargs):
+        if isinstance(info, zipfile.ZipInfo) and info.filename.startswith("S1_"):
+            if failure == "corrupt":
+                raise zipfile.BadZipFile("failed to read member")
+            raise OSError(errno.EIO, "temporary read failure")
+        return opened(reader, info, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(zipfile.ZipFile, "open", interrupted)
+        first = await run(case, job)
+    assert case.calls == Counter([2])
+    row = state(case)["submission_sources"][0]
+    if failure == "corrupt":
+        assert first["rejections"]["0"]["error"] == "submission_archive_member_unreadable"
+        assert row["requires_reupload"]
+        return
+    assert not first.get("rejections") and not row["requires_reupload"]
+    assert row["reason_code"] == "submission_archive_processing_unavailable"
+    assert (await run(case, await retry(case, job)))["complete"]
+    assert case.calls == Counter([1, 2])
+
+
+@pytest.mark.asyncio
 async def test_failed_member_put_leaves_pointer_and_retains_zip_until_recovery(monkeypatch):
     case = teacher(monkeypatch)
     data, total = archive(12)
