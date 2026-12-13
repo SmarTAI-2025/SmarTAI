@@ -27,11 +27,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { getAPIErrorCode, normalizeAPIError } from "@/api/client";
+import { type APIError, normalizeAPIError } from "@/api/client";
 import { getGradingSetup, saveGradingSetup } from "@/api/gradingSetup";
 import { preflightProblemSource, startQuestionPreparation } from "@/api/problemSources";
 import { contentLanguageFromLocale, initializeContentLanguage, type ContentLanguage } from "@/api/contentLanguage";
 import {
+  type CreateTaskInput,
   createTask,
   getTask,
   getTaskResult,
@@ -79,6 +80,14 @@ interface DemoRun {
   step: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
+interface DemoCreation {
+  generation: number;
+  fullWorkflow: boolean;
+  language: ContentLanguage;
+  input: CreateTaskInput;
+  task?: Awaited<ReturnType<typeof createTask>>;
+}
+
 interface RunStep {
   id: RunStepId;
   label: string;
@@ -102,12 +111,12 @@ export function FrontierLiveDemoPage() {
   const gradingIntent = useGradingIntent();
   const [searchParams] = useSearchParams();
   const taskIdFromUrl = safeTaskId(searchParams.get("taskId"));
-  const [taskId, setTaskId] = useState<string | null>(taskIdFromUrl);
+  const [taskId, setTaskId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<TaskStateSnapshot | null>(null);
   const limits = useWorkflowTimeouts(isWorkflowTimeout(snapshot?.progress?.messages?.at(-1)?.message));
   const [steps, setSteps] = useState<RunStep[]>(() => initialSteps(locale));
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ message: string; code?: string | null } | null>(null);
+  const [error, setError] = useState<string | APIError | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [providerLabel, setProviderLabel] = useState<string | null>(null);
   const [teacherReviewTask, setTeacherReviewTask] = useState<Task | null>(null);
@@ -117,6 +126,7 @@ export function FrontierLiveDemoPage() {
   const [materialsConfirmed, setMaterialsConfirmed] = useState(false);
   const activeStepRef = useRef<RunStepId | null>(null);
   const runRef = useRef<DemoRun | null>(null);
+  const creating = useRef<DemoCreation | null>(null);
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const contentData = demoResult ? {
@@ -173,8 +183,9 @@ export function FrontierLiveDemoPage() {
 
   useEffect(() => {
     // A newly created task adopts its URL without starting a second workflow.
-    if (runRef.current && runRef.current.taskId === taskIdFromUrl) return;
+    if (taskIdFromUrl && (taskIdFromUrl === taskId || runRef.current?.taskId === taskIdFromUrl)) return;
     runRef.current = null;
+    creating.current = null;
     setBusy(false);
     setTaskId(taskIdFromUrl);
     setSnapshot(null);
@@ -205,7 +216,7 @@ export function FrontierLiveDemoPage() {
         }
         if (state.status === "error") {
           const detail = state.progress?.error_detail || state.error || "workflow_error";
-          setError({ message: liveDemoWorkflowFailureMessage(locale, detail), code: detail });
+          setError(detail);
           return;
         }
         if (state.problem_count > 0 || state.status === "problems_ready" || isTaskAwaitingGrading(state.status) || state.status === "grading") {
@@ -240,7 +251,7 @@ export function FrontierLiveDemoPage() {
       } catch (caught) {
         if (run.isCurrent()) {
           failActiveStep();
-          setError(errorMessage(caught));
+          setError(normalizeAPIError(caught));
         }
       } finally {
         finishRun(run);
@@ -264,20 +275,27 @@ export function FrontierLiveDemoPage() {
 
   const elapsed = startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1_000)) : null;
   useEffect(() => {
-    if (!taskIdFromUrl && searchParams.get("workflow") === "full") void startFreshRun(true);
+    if (taskIdFromUrl || searchParams.get("workflow") !== "full") return;
+    // Do not submit for a discarded mount.
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void startFreshRun(true); });
+    return () => { cancelled = true; };
   }, [taskIdFromUrl, searchParams.get("workflow")]);
 
   const needsOcr = needsMaterialOcr(snapshot);
-  const failedSources = snapshot?.parse_job_id && snapshot.last_failed_job_id === snapshot.parse_job_id
-    ? snapshot.submission_sources?.filter(source => source.job_id === snapshot.parse_job_id) : undefined;
-  const recovery = error && classifyRecoverableError(error.code ?? snapshot?.error ?? error.message, {
+  // Only a persisted workflow error owns the saved job's diagnostics.
+  const failedJob = typeof error === "string" ? snapshot : null;
+  const failedSources = failedJob?.parse_job_id && failedJob.last_failed_job_id === failedJob.parse_job_id
+    ? failedJob.submission_sources?.filter(source => source.job_id === failedJob.parse_job_id) : undefined;
+  const recovery = error && classifyRecoverableError(error, {
     locale, taskId: taskId ?? undefined,
-    jobId: snapshot?.last_failed_job_id ?? snapshot?.grading_job_id ?? undefined,
+    jobId: failedJob?.last_failed_job_id ?? failedJob?.grading_job_id ?? undefined,
     submissionSources: failedSources,
-    phase: snapshot?.progress?.current_step ?? undefined,
-    providerFailures: snapshot?.progress?.provider_failures,
+    phase: failedJob?.progress?.current_step ?? undefined,
+    providerFailures: failedJob?.progress?.provider_failures,
   });
   async function retryFailedItems() {
+    if (creating.current?.generation === getFrontierGeneration()) return startFreshRun(creating.current.fullWorkflow, creating.current);
     if (!taskId) return startFreshRun();
     if (submissionReviewTask && isTaskAwaitingGrading(snapshot?.status)) return confirmSubmissionReview();
     const run = beginRun(taskId);
@@ -292,7 +310,7 @@ export function FrontierLiveDemoPage() {
         if (snapshot?.last_failed_job_id && snapshot.last_failed_job_id !== failedJobId) {
           // The displayed action belonged to another failure. Show the new one first.
           const code = current.progress?.error_detail || current.error || "workflow_error";
-          setError({ code, message: liveDemoWorkflowFailureMessage(locale, code) });
+          setError(code);
           return;
         }
         if (current.grading_job_id && (failedJobId === current.grading_job_id || status === "grading_paused")) {
@@ -305,7 +323,7 @@ export function FrontierLiveDemoPage() {
           if (!jobId) throw new Error(tx(locale, "当前没有可重试的任务记录。", "There is no current job to retry."));
           // Only the explicitly labelled action for this failed job grants consent.
           if (!submissions && needsMaterialOcr(current) && (!needsOcr || snapshot?.last_failed_job_id !== jobId)) {
-            setError({ code: "material_ocr_confirmation_required", message: "material_ocr_confirmation_required" });
+            setError("material_ocr_confirmation_required");
             return;
           }
           const recognitionProviderId = await run.step(() => demoRecognitionProvider(taskId));
@@ -322,14 +340,15 @@ export function FrontierLiveDemoPage() {
     } catch (caught) {
       if (run.isCurrent()) {
         failActiveStep();
-        setError(errorMessage(caught));
+        setError(normalizeAPIError(caught));
       }
     } finally { finishRun(run); }
   }
 
-  async function startFreshRun(fullWorkflow = false) {
-    const run = beginRun(null);
+  async function startFreshRun(fullWorkflow = false, retry?: DemoCreation) {
+    const run = beginRun(retry?.task?.task_id ?? null);
     if (!run) return;
+    setTaskId(run.taskId);
     setError(null);
     setSnapshot(null);
     setProviderLabel(null);
@@ -343,19 +362,29 @@ export function FrontierLiveDemoPage() {
     activeStepRef.current = null;
     try {
       markStep("task", "active", tx(locale, "正在创建任务…", "Creating the task…"));
-      const task = await run.step(() => createTask({
-        authScope: "frontier",
-        semester_id: getCurrentSemesterId(),
-        name: `SmarTAI Live Demo · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`,
-        idempotencyKey: createIdempotencyKey(),
-      }));
+      // Until creation is acknowledged, retry this intent, never the task we left.
+      const intent: DemoCreation = retry ?? {
+        generation: getFrontierGeneration(), fullWorkflow, language: contentLanguageFromLocale(locale),
+        input: {
+          authScope: "frontier",
+          semester_id: getCurrentSemesterId(),
+          name: `SmarTAI Live Demo · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`,
+          idempotencyKey: createIdempotencyKey(),
+        },
+      };
+      creating.current = intent;
+      const task = intent.task ?? await run.step(() => createTask(intent.input));
+      intent.task = task;
       rememberFrontierTask(task.task_id);
       run.taskId = task.task_id;
       setTaskId(task.task_id);
       markStep("task", "complete", tx(locale, "任务已创建", "Task created"));
       // Keep the created task reachable if saving its language needs a retry.
       navigate(`/frontier/live?taskId=${encodeURIComponent(task.task_id)}`, { replace: true });
-      const language = await run.step(() => initializeContentLanguage(task.task_id, contentLanguageFromLocale(locale)));
+      // Quick Demo now retries via the current saved workflow state.
+      if (!fullWorkflow) creating.current = null;
+      const language = await run.step(() => initializeContentLanguage(task.task_id, intent.language));
+      creating.current = null;
       run.contentLanguage = language.language;
       if (fullWorkflow) {
         navigate(`/tasks/${encodeURIComponent(task.task_id)}/edit`, { replace: true });
@@ -365,7 +394,7 @@ export function FrontierLiveDemoPage() {
     } catch (caught) {
       if (run.isCurrent()) {
         failActiveStep();
-        setError(errorMessage(caught));
+        setError(normalizeAPIError(caught));
       }
     } finally {
       finishRun(run);
@@ -383,7 +412,7 @@ export function FrontierLiveDemoPage() {
     } catch (caught) {
       if (run.isCurrent()) {
         failActiveStep();
-        setError(errorMessage(caught));
+        setError(normalizeAPIError(caught));
       }
     } finally {
       finishRun(run);
@@ -420,7 +449,7 @@ export function FrontierLiveDemoPage() {
     } catch (caught) {
       if (run.isCurrent()) {
         failActiveStep();
-        setError(errorMessage(caught));
+        setError(normalizeAPIError(caught));
       }
     } finally {
       finishRun(run);
@@ -454,7 +483,8 @@ export function FrontierLiveDemoPage() {
     setSteps(stepsFromSnapshot(state, locale));
     if (state.status === "error") {
       const detail = state.progress?.error_detail || state.error || "workflow_error";
-      throw new Error(liveDemoWorkflowFailureMessage(locale, detail));
+      setError(detail);
+      return false;
     }
     if (state.status === "grading" || state.status === "grading_paused") {
       // Reuse the current read before observing another page's grading. If
@@ -576,7 +606,9 @@ export function FrontierLiveDemoPage() {
       if (targets.includes(state.status)) return state;
       if (state.status === "error") {
         const detail = state.progress?.error_detail || state.error || "workflow_error";
-        throw new Error(liveDemoWorkflowFailureMessage(locale, detail));
+        failActiveStep();
+        setError(detail);
+        return null;
       }
       if (state.status !== activeStatus) {
         // Another tab may advance or reset the task while this stage is watched.
@@ -684,7 +716,7 @@ export function FrontierLiveDemoPage() {
                 {tx(locale, "开始批改", "Start grading")}
               </Button>
             ) : !error && (!taskId || snapshot?.status === "draft") ? (
-              <Button className="h-12 px-6 text-sm shadow-sm" onClick={() => { if (taskId && snapshot?.status === "draft") { const run = beginRun(taskId); if (run) void continueWorkflow(run, taskId, "draft").catch(e => { if (run.isCurrent()) setError(errorMessage(e)); }).finally(() => finishRun(run)); } else void startFreshRun(); }} disabled={busy}>
+              <Button className="h-12 px-6 text-sm shadow-sm" onClick={() => { if (taskId && snapshot?.status === "draft") { const run = beginRun(taskId); if (run) void continueWorkflow(run, taskId, "draft").catch(e => { if (run.isCurrent()) setError(normalizeAPIError(e)); }).finally(() => finishRun(run)); } else void startFreshRun(); }} disabled={busy}>
                 {busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                 {busy ? tx(locale, "正在运行真实流程…", "Running real workflow…") : tx(locale, "开始真实 OCR + 批改", "Start real OCR + grading")}
               </Button>
@@ -1301,29 +1333,6 @@ function stepsFromSnapshot(snapshot: TaskStateSnapshot, locale: Locale): RunStep
 
 function tx(locale: Locale, zh: string, en: string) {
   return locale === "zh-CN" ? zh : en;
-}
-
-function liveDemoWorkflowFailureMessage(locale: Locale, detail: string) {
-  if (detail === "provider_unreachable") {
-    return tx(
-      locale,
-      "模型服务暂时不可用，请稍后重试。已完成的内容可在任务中查看。",
-      "The model service is unavailable. Retry later or open the task to view completed work.",
-    );
-  }
-  if (detail === "shared_pool_daily_limit_reached") {
-    return tx(
-      locale,
-      "已超出每日体验限额，请在额度重置后再试。",
-      "The daily demo limit has been reached. Please try again after the allowance resets.",
-    );
-  }
-  return tx(locale, `本次运行已停止：${detail}`, `This run stopped: ${detail}`);
-}
-
-function errorMessage(error: unknown) {
-  const normalized = normalizeAPIError(error);
-  return { message: normalized.message || "Unknown live-demo error.", code: getAPIErrorCode(normalized) };
 }
 
 function createIdempotencyKey() {

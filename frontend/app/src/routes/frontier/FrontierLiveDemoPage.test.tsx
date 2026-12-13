@@ -195,6 +195,45 @@ describe("FrontierLiveDemoPage", () => {
     expect(startQuestionPreparation).toHaveBeenCalledWith(expect.objectContaining({ generationLanguage: language }));
   });
 
+  it("replays an uncertain creation without retrying the previous task", async () => {
+    const previous = { ...taskState("error"), grading_job_id: "old-grade", last_failed_job_id: "old-grade", error: "provider_timeout" };
+    vi.mocked(getTaskState).mockResolvedValue(previous);
+    vi.mocked(createTask).mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValueOnce({ ...taskState("draft"), task_id: "asg_new" });
+    vi.mocked(getGradingSetup).mockRejectedValueOnce(new Error("setup unavailable"));
+    const user = userEvent.setup();
+    renderLive(previous.task_id);
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Start over" }));
+    await user.click(screen.getByRole("button", { name: "Change language" }));
+    await user.click(await screen.findByRole("button", { name: "重试失败项" }));
+    expect(startGrading).not.toHaveBeenCalled();
+    expect(getTaskState).toHaveBeenCalledTimes(1);
+    expect(createTask).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(createTask).mock.calls[1]).toEqual(vi.mocked(createTask).mock.calls[0]);
+    expect(initializeContentLanguage).toHaveBeenCalledExactlyOnceWith("asg_new", "en");
+    expect(getGradingSetup).toHaveBeenCalledExactlyOnceWith("asg_new");
+  });
+
+  it("keeps the full workflow after a language save failure without recreating or starting recognition", async () => {
+    vi.mocked(getTaskState).mockResolvedValue(taskState("draft"));
+    vi.mocked(createTask).mockResolvedValue(taskState("draft"));
+    vi.mocked(initializeContentLanguage).mockRejectedValueOnce(new Error("lost response"));
+    const user = userEvent.setup();
+    render(<StrictMode><I18nProvider><MemoryRouter initialEntries={["/frontier/live?workflow=full"]}>
+      <Routes>
+        <Route path="/frontier/live" element={<FrontierLiveDemoPage />} />
+        <Route path="/tasks/:taskId/edit" element={<p>Task editor</p>} />
+      </Routes>
+    </MemoryRouter></I18nProvider></StrictMode>);
+    await user.click(await screen.findByRole("button", { name: "Retry failed items" }));
+    expect(await screen.findByText("Task editor")).toBeVisible();
+    expect(createTask).toHaveBeenCalledTimes(1);
+    expect(initializeContentLanguage).toHaveBeenCalledTimes(2);
+    expect(getGradingSetup).not.toHaveBeenCalled();
+    expect(preflightProblemSource).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("ignores late creation during confirmed exit (cleanup complete: %s)", async (cleanupComplete) => {
     const creation = deferred<TaskStateSnapshot>();
     const ending = deferred<{ status: string }>();
@@ -794,6 +833,19 @@ describe("FrontierLiveDemoPage", () => {
     expect(preflightProblemSource).not.toHaveBeenCalled();
     expect(parseSubmissions).not.toHaveBeenCalled();
     expect(startGrading).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed retry request separately from the saved job error", async () => {
+    vi.mocked(getTaskState).mockResolvedValue({ ...taskState("error"), error: "provider_rate_limited",
+      extract_job_id: "failed", last_failed_job_id: "failed" });
+    vi.mocked(getGradingSetup).mockResolvedValue(gradingSetup());
+    vi.mocked(retryQuestionPreparation).mockRejectedValueOnce(new client.APIError(0, "Network Error"));
+    const user = userEvent.setup();
+    renderLive("asg_demo123");
+    await user.click(await screen.findByRole("button", { name: "Retry failed items" }));
+    expect(retryQuestionPreparation).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot connect to the service");
+    expect(screen.getByRole("button", { name: "Retry failed items" })).toBeEnabled();
   });
 
   it("explains a recorded Gemini 503 in the quick Demo instead of showing an unknown cause", async () => {
