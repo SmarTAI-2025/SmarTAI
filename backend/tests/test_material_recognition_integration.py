@@ -59,7 +59,7 @@ async def test_material_preflight_freezes_parser_and_never_applies_or_runs(tmp_p
     assert response["status"] == "ready" and response["recognition"] is None
     source = workflow_repository.get_operation(response["source_token"], owner_id=owner)
     assert source.payload["parser_provider_id"] == "test-provider"
-    assert source.payload["enable_material_ocr"] is False
+    assert source.payload["enable_material_ocr"] is True
     route = StageProviderRoute(route_id="test-provider", kind="llm", provider=registry.provider)
     api._validate_material_parser_route(source.payload, route, registry, owner)
     with pytest.raises(RecognitionError, match="recognition_route_changed"):
@@ -92,7 +92,7 @@ async def test_compatibility_auxiliary_upload_only_starts_review_plan(monkeypatc
     result = await api._apply_auxiliary_upload(task_id="task", file=None, current=SimpleNamespace(id="owner"),
                                               registry=None, target="test_cases")
     assert result["job_id"] == "candidate-plan"
-    assert preflight.call_args.kwargs["enable_material_ocr"] is False
+    assert preflight.call_args.kwargs["enable_material_ocr"] is True
     assert json.loads(preflight.call_args.kwargs["targets"]) == ["test_cases"]
     mutate.assert_not_called()
 

@@ -546,10 +546,10 @@ def test_question_preparation_capabilities_keep_teacher_images_but_ocr_default_o
     assert ".jpg" in capabilities["source_roles"]["problem"]["accepted_extensions"]
     assert ".webp" in capabilities["source_roles"]["rubric"]["accepted_extensions"]
     assert ".jpg" in capabilities["source_roles"]["programming_tests"]["accepted_extensions"]
-    assert capabilities["source_roles"]["rubric"]["allow_vision"] is False
-    assert capabilities["source_roles"]["programming_tests"]["allow_vision"] is False
+    assert capabilities["source_roles"]["rubric"]["allow_vision"] is True
+    assert capabilities["source_roles"]["programming_tests"]["allow_vision"] is True
     assert capabilities["reader"]["material_ocr_opt_in_supported"] is True
-    assert capabilities["reader"]["material_ocr_default_enabled"] is False
+    assert capabilities["reader"]["material_ocr_default_enabled"] is True
     assert capabilities["reader"]["images"] is True
 
 
