@@ -692,14 +692,17 @@ def test_stem_repair_keeps_ambiguous_source_and_respects_repeated_labels(source,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("use_default", [True, False])
 async def test_printed_points_reach_generation_and_saved_review(monkeypatch, use_default):
+    from backend.agents import ingest_agent
     from backend.models import QuestionScorePolicy
     from backend.tests.part_rubric_fixtures import freeze_reply
 
-    stem = "(8 points) Explain item one."
+    stem = "Explain item one. (8 points)"
     owner, task, operation, pipeline = await setup(monkeypatch, text="1. " + stem)
     if use_default:
         pipeline.policy = QuestionScorePolicy()
-    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([row(1, stem=stem)])))
+    reply = {"problems": [{**row(1, stem=stem), "printed_max_score": 8}]}
+    extract = AsyncMock(return_value=SimpleNamespace(content=json.dumps(reply)))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", extract)
     expected = 8 if use_default else 10
 
     def candidates(data, targets, *_args, **_kwargs):
@@ -712,6 +715,7 @@ async def test_printed_points_reach_generation_and_saved_review(monkeypatch, use
         await pipeline.run()
     else:
         await api.run_durable_question_preparation(operation)
+    extract.assert_awaited_once()
     generate.assert_awaited_once()
     finished, rows = persisted(owner, operation)
     assert rows["q1"]["max_score"] == expected
