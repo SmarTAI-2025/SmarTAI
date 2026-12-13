@@ -895,11 +895,7 @@ def _current_grading_run(workflow, runs):
     # Older façade rows may predate the pointer.  Only status values that
     # explicitly describe a result allow a one-time legacy fallback.  A rewind
     # sets an earlier status and a null pointer, so historical runs stay hidden.
-    if workflow.presentation_status in {
-        "draft", "grading", "graded", "finalized",
-        # Read historical rows through the current run; never emit old stages.
-        "review_confirmed", "generating_analysis",
-    }:
+    if workflow.presentation_status in education.LEGACY_GRADING_RESULT_STATUSES:
         return runs[-1] if runs else None
     return None
 

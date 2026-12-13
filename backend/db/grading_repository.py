@@ -1519,8 +1519,39 @@ def list_results_for_run(run_id: str, *, include_missing: bool = False) -> list[
         return [_result_to_dto(r, reviews.get(r.id)) for r in records]
 
 
+def assignment_result_run_id(assignment_id: str, *, teacher_id: str | None = None,
+                             released_only: bool = False) -> str | None:
+    """Use the selected generation. Only legacy assignments can fall back to history."""
+    from backend.db.workflow_repository import AssignmentWorkflowRecord as Workflow
+
+    run = GradingRunRecord
+    query = (
+        select(run.id)
+        .join(AssignmentRecord, AssignmentRecord.id == run.assignment_id)
+        .outerjoin(Workflow, Workflow.assignment_id == run.assignment_id)
+        .where(
+            run.assignment_id == assignment_id,
+            run.teacher_id == AssignmentRecord.teacher_id,
+            AssignmentRecord.deletion_requested_at.is_(None),
+            Workflow.assignment_id.is_(None) | (Workflow.owner_id == run.teacher_id),
+            Workflow.assignment_id.is_(None) | (Workflow.grading_job_id == run.id)
+            | (Workflow.grading_job_id.is_(None) & Workflow.presentation_status.in_(
+                education.LEGACY_GRADING_RESULT_STATUSES)),
+        )
+    )
+    if teacher_id is not None:
+        query = query.where(run.teacher_id == teacher_id)
+    if released_only:
+        query = query.where(run.released_at.is_not(None)).order_by(run.released_at.desc())
+    with session_scope() as session:
+        return session.scalar(query.order_by(run.created_at.desc(), run.id.desc()).limit(1))
+
+
 def list_results_for_review(assignment_id: str) -> list[education.GradeResultDTO]:
-    """Failed/needs_review results across the latest runs of an assignment."""
+    """Only the current generation contributes to the review queue."""
+    run_id = assignment_result_run_id(assignment_id)
+    if run_id is None:
+        return []
     with session_scope() as session:
         records = session.scalars(
             select(GradeResultRecord)
@@ -1532,6 +1563,7 @@ def list_results_for_review(assignment_id: str) -> list[education.GradeResultDTO
             )
             .where(
                 GradingRunRecord.assignment_id == assignment_id,
+                GradingRunRecord.id == run_id,
                 AssignmentRecord.deletion_requested_at.is_(None),
                 GradeResultRecord.result_status.in_(
                     education.REVIEW_QUEUE_RESULT_STATUSES

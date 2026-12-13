@@ -1416,6 +1416,52 @@ def test_heartbeat_tombstone_cancels_inflight_provider_work(
         assert persisted.status == education.GradingRunStatus.RUNNING.value
 
 
+def test_review_queues_follow_current_run_without_losing_history(setup_assignment):
+    from types import SimpleNamespace
+    from backend.api import grading_runs as grading_api, results as results_api
+    from backend.db import workflow_repository
+
+    teacher = SimpleNamespace(id=setup_assignment["teacher_id"])
+    task = setup_assignment["assignment_id"]
+
+    def grade(status):
+        run = grading_runs.create_run(teacher_id=teacher.id, assignment_id=task)
+        revision, = grading_repository.list_frozen_submissions(run.id)
+        failed = status == "failed"
+        grading_runs.persist_results(run_id=run.id, worker_id="worker", results=[
+            education.GradeResultDTO(
+                id="", grading_run_id=run.id, submission_revision_id=revision.id,
+                question_id=setup_assignment["question_id"], student_id=revision.student_id,
+                q_id="q1", ai_score=None if failed else 8, ai_max_score=10,
+                result_status=status, requires_review=status != "graded", created_at=0, updated_at=0,
+            )
+        ])
+        grading_repository.mark_completed(run.id, worker_id="worker", completed=1, failed=int(failed))
+        return run.id
+
+    def check(*expected):
+        for api in (grading_api, results_api):
+            assert [r["grading_run_id"] for r in api.review_queue(task, current=teacher)] == list(expected)
+
+    first = grade("failed")
+    check(first)
+    second = grade("needs_review")
+    check(second)
+    grading_runs.release(teacher_id=teacher.id, run_id=second)
+    grade("graded")
+    check()
+    student = SimpleNamespace(id=setup_assignment["student_id"])
+    published, = results_api.student_result(task, current=student)
+    assert published["result_status"] == "needs_review"
+    workflow_repository.ensure_workflow(assignment_id=task, owner_id=teacher.id)
+    workflow_repository.update_workflow(task, owner_id=teacher.id, grading_job_id=second)
+    check(second)
+    workflow_repository.update_workflow(task, owner_id=teacher.id, grading_job_id=None, presentation_status="problems_ready")
+    check()
+    assert results_api.student_result(task, current=student) == []
+    assert grading_repository.list_results_for_run(first)[0].result_status == "failed"
+
+
 def test_student_results_use_only_latest_released_run(setup_assignment):
     teacher_id = setup_assignment["teacher_id"]
     assignment_id = setup_assignment["assignment_id"]
