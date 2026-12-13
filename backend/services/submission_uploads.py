@@ -6,12 +6,18 @@ import hashlib
 import json
 import uuid
 
+from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from backend.agents.ingest_agent import SubmissionSourceInput, parse_student_answer_sources
 from backend.db import assignment_repository, file_repository, submission_repository, workflow_repository
 from backend.db import submission_upload_repository
-from backend.domain.errors import DomainError, ValidationError
+from backend.domain.errors import (
+    DomainError, PdfEvidenceError, RecognitionError, SourceStorageIntegrityFailed,
+    SourceStorageQuotaExceeded, SourceStorageReservationConflict, SourceStorageWriteFailed, ValidationError,
+)
+from backend.domain.source_outcomes import submission_failure_code
+from backend.services.background_errors import classify_background_error
 from backend.services.recognition_artifacts import RecognitionArtifactBindingV1
 from backend.services.question_sources import read_question_source
 from backend.services.programming_submission_mapping import is_source_file, native_source
@@ -180,22 +186,54 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                     raise ValidationError(PROJECT_MESSAGE, code=MULTIPLE_SOURCE_FILES)
                 native = False
                 texts = []
-                for item in raw_sources:
+                failures = []
+                read_keys = (operation.checkpoint or {}).get("read_keys", {})
+                next_keys = dict(read_keys)
+                for index, item in enumerate(raw_sources, 1):
                     if item.pre_error_code or item.content is None:
-                        raise ValidationError("One upload source cannot be read.",
-                                              code=item.pre_error_code or "submission_source_empty")
-                    stored = await persist_original(item.filename, item.content, item.content_type)
+                        failures.append(dict(index=index, code=item.pre_error_code or "submission_source_empty"))
+                        continue
+                    try:
+                        stored = await persist_original(item.filename, item.content, item.content_type)
+                    except (SourceStorageWriteFailed, SourceStorageIntegrityFailed,
+                            SourceStorageQuotaExceeded, SourceStorageReservationConflict) as exc:
+                        if len(raw_sources) == 1:
+                            raise
+                        failures.append(dict(index=index, code=exc.code))
+                        continue
                     await reporter.set_current_step("recognizing_submission_source", message="Reading submitted work")
-                    result = await read_question_source(owner_id=teacher_id, task_id=assignment_id,
-                        content=item.content, filename=item.filename, content_type=item.content_type,
-                        route=route, registry=registry, stored_file_id=stored.id, purpose="submissions",
-                        reporter=reporter, binding=binding)
+                    try:
+                        result = await read_question_source(owner_id=teacher_id, task_id=assignment_id,
+                            content=item.content, filename=item.filename, content_type=item.content_type,
+                            route=route, registry=registry, stored_file_id=stored.id, purpose="submissions",
+                            reporter=reporter, binding=binding, retry_key=read_keys.get(stored.id))
+                    except (RecognitionError, PdfEvidenceError, HTTPException) as exc:
+                        code = ("provider_submit_uncertain" if getattr(exc, "submission_may_exist", False)
+                                else classify_background_error(exc, "submission_parse_failed"))
+                        # Only a later upload can retry this file. Keep the same
+                        # child for successful reads and unresolved dispatches.
+                        if isinstance(exc, RecognitionError) and code not in {
+                                "provider_submit_uncertain", "recognition_already_running"}:
+                            next_keys[stored.id] = worker_id
+                        if len(raw_sources) == 1:
+                            if next_keys != read_keys:
+                                await checkpoint("submission_read_failed", read_keys=next_keys)
+                            raise
+                        failures.append(dict(index=index, code=code))
+                        continue
                     if len(raw_sources) == 1:
                         native = await run_in_threadpool(native_source, item.filename, result.text, problems) is not None
                     texts.append(result.text if native else f"[Source file: {item.filename}]\n{result.text}")
                     if sum(map(len, texts)) > MAX_TRANSCRIPT_CHARS:
                         raise ValidationError("Submission text exceeds the parse budget; it was not truncated.",
                                               code="submission_upload_limit_exceeded")
+                if failures:
+                    # The archive describes a single revision. Never pass a
+                    # partial transcript to the parser or publish it as complete.
+                    if next_keys != read_keys:
+                        await checkpoint("submission_read_failed", read_keys=next_keys)
+                    raise ValidationError("One or more upload sources could not be read.",
+                        code=submission_failure_code(f["code"] for f in failures), details={"sources": failures})
                 if not native:
                     await checkpoint("submission_parser_pending", parser_pending=True)
                 parsed = (await parse_student_answer_sources(

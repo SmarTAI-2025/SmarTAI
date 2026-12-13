@@ -584,11 +584,13 @@ class RecognitionRunService:
         return all(page.action in {"native", "blank"} for page in plan.decisions), panels
 
     async def _restored(self, row, request, identity, *, status):
+        pending = False
         try:
             checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
             if (checkpoint.identity_key != identity.key or checkpoint.operation_id != row.id
                     or checkpoint.attempt != row.attempt):
                 raise ValueError
+            pending = status == "needs_review" and any(call.state == "pending" for call in checkpoint.calls)
             assembly = None
             if checkpoint.final_artifact_id:
                 envelope = await _storage_step(self.store.load(
@@ -601,6 +603,8 @@ class RecognitionRunService:
                     raise ValueError
                 assembly = envelope.payload
             error = (row.terminal_summary or {}).get("error_code")
+            if pending:
+                error = "provider_submit_uncertain"
             return RecognitionRunResultV1(
                 status, row.id, assembly, _zero(), operation_usage(checkpoint, now=row.completed_at or self.clock()),
                 tuple(row.artifact_refs or []), error,
@@ -610,7 +614,8 @@ class RecognitionRunService:
         except (ValidationError, ValueError, TypeError, AttributeError, RecognitionError) as exc:
             return RecognitionRunResultV1("needs_review", row.id, None, _zero(),
                                           RecognitionUsageV1(input_tokens=None, output_tokens=None, usage_complete=False),
-                                          safe_error_code=("recognition_artifact_unavailable" if
+                                          safe_error_code=("provider_submit_uncertain" if pending else
+                                              "recognition_artifact_unavailable" if
                                               request.policy.timeout_mode == "response_only" and isinstance(exc, RecognitionError)
                                               and exc.code == "recognition_artifact_unavailable" else "recognition_artifact_invalid"))
 
@@ -894,6 +899,10 @@ class RecognitionRunService:
             code = "recognition_timeout" if isinstance(exc, TimeoutError) else (
                 exc.code if isinstance(exc, DomainError) and exc.code in RECOGNITION_ERROR_CODES else "recognition_artifact_unavailable")
             if context.checkpoint is not None:
+                # A failed receipt write cannot turn a pending dispatch into
+                # permission to resend it on the next upload.
+                if any(call.state == "pending" for call in context.checkpoint.calls):
+                    code = "provider_submit_uncertain"
                 try:
                     await context.write(context.checkpoint, status="needs_review", error=code)
                 except DomainError:

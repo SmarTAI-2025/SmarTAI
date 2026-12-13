@@ -34,6 +34,78 @@ def upload_args(student, assignment, provider, registry):
 
 
 @pytest.mark.asyncio
+async def test_individual_archive_retries_only_failed_read_before_atomic_publication():
+    import io
+    import zipfile
+
+    from PIL import Image
+    from backend.llm.providers import ProviderRequestError
+    from backend.tests.test_recognition_reader import llm
+
+    _, student, task = _published_assignment("individual_archive")
+    prior = submissions.submit_online(student_id=student, assignment_id=task,
+        answers=[{"q_id": "q1", "content": "previous"}])
+    provider, _ = llm()
+    provider.ainvoke = provider_fixture()[0].ainvoke
+    registry = SimpleNamespace(list_configs=lambda: [dict(provider_id=provider.provider_id, enabled=True)])
+    response = provider.ainvoke_vision.return_value
+    provider.ainvoke_vision.side_effect = [
+        ProviderRequestError("provider_request_rejected", status_code=400), response, response,
+    ]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name, color in [("left.png", "white"), ("right.png", "gray")]:
+            image = io.BytesIO()
+            Image.new("RGB", (80, 120), color).save(image, "PNG")
+            bundle.writestr(name, image.getvalue())
+    args = dict(upload_args(student, task, provider, registry), filename="work.zip",
+                content=archive.getvalue(), content_type="application/zip")
+    with pytest.raises(DomainError) as failure:
+        await submissions.submit_student_file_with_ocr(**args)
+    assert provider.ainvoke_vision.await_count == 2
+    assert failure.value.code == "provider_request_rejected"
+    assert failure.value.details["sources"] == [{"index": 1, "code": "provider_request_rejected"}]
+    assert submission_repository.get_submission_for_student(task, student_id=student).current_revision_id == prior.id
+    provider.ainvoke.assert_not_awaited()
+    revision = await submissions.submit_student_file_with_ocr(**args)
+    assert (await submissions.submit_student_file_with_ocr(**args)).id == revision.id != prior.id
+    first, second, retry = [call.args[1][0] for call in provider.ainvoke_vision.await_args_list]
+    assert first == retry and first != second
+    provider.ainvoke.assert_awaited_once()
+    assert submission_repository.get_revision(revision.id, actor_id=student).answers == revision.answers
+
+
+@pytest.mark.asyncio
+async def test_individual_upload_missing_dispatch_receipt_is_not_replayed(monkeypatch):
+    from backend.tests.test_recognition_reader import llm
+    from backend.tests.test_recognition_recheck import source_file
+
+    _, student, task = _published_assignment("unconfirmed_image")
+    provider, _ = llm()
+    provider.ainvoke = AsyncMock()
+    registry = SimpleNamespace(list_configs=lambda: [dict(provider_id=provider.provider_id, enabled=True)])
+    args = dict(upload_args(student, task, provider, registry), filename="work.png",
+                content=source_file()[0], content_type="image/png")
+    original = workflow_repository.save_operation_checkpoint
+
+    def drop_receipt(*args, **kwargs):
+        if any(call["state"] == "stored" for call in kwargs["checkpoint"].get("calls", [])):
+            raise uploads.RecognitionError("recognition_artifact_unavailable")
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workflow_repository, "save_operation_checkpoint", drop_receipt)
+        with pytest.raises(DomainError) as failure:
+            await submissions.submit_student_file_with_ocr(**args)
+    assert failure.value.code == "provider_submit_uncertain"
+    with pytest.raises(DomainError) as replay:
+        await submissions.submit_student_file_with_ocr(**args)
+    assert replay.value.code == failure.value.code
+    provider.ainvoke_vision.assert_awaited_once()
+    provider.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_exhausted_timeout_parser_is_not_replayed_and_old_revision_remains():
     _, student, assignment = _published_assignment("uncertain_parser")
     previous = submissions.submit_online(student_id=student, assignment_id=assignment,
