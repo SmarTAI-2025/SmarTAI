@@ -472,7 +472,7 @@ async def test_lost_retry_member_cannot_prevent_a_second_members_real_retry(monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["temporary", "corrupt"])
+@pytest.mark.parametrize("failure", ["temporary", "unknown", "corrupt"])
 async def test_retry_distinguishes_host_io_from_invalid_members(monkeypatch, failure):
     import errno
     import fitz
@@ -493,6 +493,8 @@ async def test_retry_distinguishes_host_io_from_invalid_members(monkeypatch, fai
         if isinstance(info, zipfile.ZipInfo) and info.filename.startswith("S1_"):
             if failure == "corrupt":
                 raise zipfile.BadZipFile("failed to read member")
+            if failure == "unknown":
+                raise RuntimeError("reader interrupted")
             raise OSError(errno.EIO, "temporary read failure")
         return opened(reader, info, *args, **kwargs)
 

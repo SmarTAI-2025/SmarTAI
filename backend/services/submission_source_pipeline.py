@@ -33,7 +33,7 @@ from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES, valida
 from backend.tools.file_processing import (
     ARCHIVE_EXTENSIONS,
     RawUploadSource,
-    _archive_infrastructure_error,
+    archive_member_read_error,
     class_zip_memory_available,
     extract_raw_files_from_archive,
     extract_text_from_upload,
@@ -771,10 +771,7 @@ async def prepare_submission_sources(
                     raise RuntimeError("submission_archive_processing_unavailable")
                 raw = await run_in_threadpool(raw.load_pdf)
             except Exception as exc:
-                # Deferred reads must follow the same rule as eager extraction.
-                # A host error is not evidence of a corrupt member.
-                code = ("submission_archive_processing_unavailable" if _archive_infrastructure_error(exc)
-                        else classify_background_error(exc, "submission_archive_member_unreadable"))
+                code = archive_member_read_error(exc)
                 raw = replace(raw, load_pdf=None, pre_error_code=code, failure_phase="archive",
                               retryable=is_retryable_background_error(code))
         original = originals.get(order_index)

@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import logging
+import lzma
 import mimetypes
 import posixpath
 import re
@@ -22,6 +23,7 @@ import tarfile
 import tempfile
 import threading
 import zipfile
+import zlib
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
@@ -972,9 +974,13 @@ def _validate_archive_members(sizes: List[int], maximum: int | None = None) -> N
         raise _ArchiveLimitExceeded("submission_archive_limit_exceeded")
 
 
+class _InvalidArchiveMember(ValueError):
+    pass
+
+
 def _validate_extracted_member(data: bytes, maximum: int | None = None) -> None:
     if len(data) > (SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES if maximum is None else maximum):
-        raise ValueError("Submission archive contains an oversized file")
+        raise _InvalidArchiveMember("Submission archive contains an oversized file")
 
 
 def _read_archive_member(stream, maximum: int | None = None) -> bytes:
@@ -983,6 +989,24 @@ def _read_archive_member(stream, maximum: int | None = None) -> bytes:
     data = stream.read(maximum + 1)
     _validate_extracted_member(data, maximum)
     return data
+
+
+def archive_member_read_error(exc: Exception) -> str:
+    # Requiring a new upload needs evidence about the member. Reader and
+    # host failures, including unknown ones, leave the original retryable.
+    if isinstance(exc, (_InvalidArchiveMember, zipfile.BadZipFile, tarfile.TarError,
+                        zlib.error, lzma.LZMAError, EOFError, NotImplementedError)):
+        return "submission_archive_member_unreadable"
+    if rarfile is not None and isinstance(exc, (rarfile.BadRarFile, rarfile.RarCRCError,
+                                                rarfile.PasswordRequired, rarfile.NeedFirstVolume)):
+        return "submission_archive_member_unreadable"
+    if py7zr is not None:
+        errors = py7zr.exceptions
+        if isinstance(exc, (errors.Bad7zFile, errors.CrcError, errors.DecompressionError,
+                            errors.UnsupportedCompressionMethodError, errors.PasswordRequired,
+                            errors.DecompressionBombError, errors.AbsolutePathError)):
+            return "submission_archive_member_unreadable"
+    return "submission_archive_processing_unavailable"
 
 
 def _archive_infrastructure_error(exc: Exception) -> bool:
@@ -1181,8 +1205,8 @@ def _extract_raw_files_from_archive(
                 if item.file_size > maximum:
                     add_failure(clean, index, "submission_archive_member_too_large")
                     continue
-                if large_batch and item.compress_type == zipfile.ZIP_LZMA:
-                    # The decoder dictionary can exceed the size of the PDF itself.
+                if item.flag_bits & 1 or (large_batch and item.compress_type == zipfile.ZIP_LZMA):
+                    # No password is available. Large LZMA dictionaries can exceed the reader budget.
                     add_failure(clean, index, "submission_archive_member_unreadable")
                     continue
                 if saved_members and index in saved_members:
@@ -1204,9 +1228,7 @@ def _extract_raw_files_from_archive(
                 except _ArchiveLimitExceeded:
                     raise
                 except Exception as exc:
-                    add_failure(clean, index, "submission_archive_processing_unavailable"
-                                if _archive_infrastructure_error(exc)
-                                else "submission_archive_member_unreadable")
+                    add_failure(clean, index, archive_member_read_error(exc))
         return sources
 
     if lower.endswith(".rar"):
@@ -1237,9 +1259,7 @@ def _extract_raw_files_from_archive(
                     except _ArchiveLimitExceeded:
                         raise
                     except Exception as exc:
-                        add_failure(clean, index, "submission_archive_processing_unavailable"
-                                    if _archive_infrastructure_error(exc)
-                                    else "submission_archive_member_unreadable")
+                        add_failure(clean, index, archive_member_read_error(exc))
         except rarfile.Error as exc:
             if _archive_infrastructure_error(exc):
                 raise RuntimeError("submission_archive_processing_unavailable") from exc
@@ -1274,18 +1294,15 @@ def _extract_raw_files_from_archive(
                     with py7zr.SevenZipFile(io.BytesIO(file_bytes), "r") as member_archive:
                         member_archive.extract(path=root, targets=[item.filename])
                     extracted = (root / clean).resolve()
-                    extracted.relative_to(root)
-                    if not extracted.is_file() or extracted.is_symlink():
-                        raise ValueError("unsafe extracted member")
+                    if not extracted.is_relative_to(root) or not extracted.is_file() or extracted.is_symlink():
+                        raise _InvalidArchiveMember("unsafe extracted member")
                     extracted.chmod(0o600)
                     with extracted.open("rb") as handle:
                         add(clean, _read_archive_member(handle, member_limit), member_limit)
                 except _ArchiveLimitExceeded:
                     raise
                 except Exception as exc:
-                    add_failure(clean, index, "submission_archive_processing_unavailable"
-                                if _archive_infrastructure_error(exc)
-                                else "submission_archive_member_unreadable")
+                    add_failure(clean, index, archive_member_read_error(exc))
         return sources
 
     if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2")):
@@ -1310,15 +1327,13 @@ def _extract_raw_files_from_archive(
                 try:
                     extracted = archive.extractfile(item)
                     if extracted is None:
-                        raise ValueError("archive member is unreadable")
+                        raise _InvalidArchiveMember("archive member is unreadable")
                     with extracted:
                         add(clean, _read_archive_member(extracted, member_limit), member_limit)
                 except _ArchiveLimitExceeded:
                     raise
                 except Exception as exc:
-                    add_failure(clean, index, "submission_archive_processing_unavailable"
-                                if _archive_infrastructure_error(exc)
-                                else "submission_archive_member_unreadable")
+                    add_failure(clean, index, archive_member_read_error(exc))
         return sources
 
     error_code = submission_source_error(filename, container_inspection, file_bytes)

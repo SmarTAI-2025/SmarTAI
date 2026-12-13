@@ -569,7 +569,8 @@ def test_archive_temp_storage_error_is_retryable(monkeypatch, error):
     assert is_retryable_background_error(code)
 
 
-def test_missing_rar_executable_preserves_healthy_member(monkeypatch):
+@pytest.mark.parametrize("failure", ["RarCannotExec", "RarMemoryError", "RarCRCError"])
+def test_rar_member_failure_preserves_healthy_member(monkeypatch, failure):
     from backend.tools import file_processing
     rarfile = pytest.importorskip("rarfile")
     from types import SimpleNamespace
@@ -581,7 +582,7 @@ def test_missing_rar_executable_preserves_healthy_member(monkeypatch):
             return [SimpleNamespace(filename=name, file_size=2, is_dir=lambda: False) for name in ["healthy.txt", "broken.txt"]]
         def open(self, item):
             if item.filename == "broken.txt":
-                raise rarfile.RarCannotExec("missing executable")
+                raise getattr(rarfile, failure)("reader failure")
             return io.BytesIO(b"ok")
     monkeypatch.setattr(rarfile, "RarFile", FakeRar)
     inspect = file_processing.inspect_upload_content
@@ -589,16 +590,21 @@ def test_missing_rar_executable_preserves_healthy_member(monkeypatch):
     sources = extract_raw_files_from_archive(b"RAR", "answers.rar")
     assert sources[0].content == b"ok"
     assert sources[0].pre_error_code is None
+    if failure == "RarCRCError":
+        assert sources[1].pre_error_code == "submission_archive_member_unreadable"
+        assert not sources[1].retryable
+        return
     assert sources[1].pre_error_code == "submission_archive_processing_unavailable"
     assert sources[1].retryable is True
 
 
-def test_archive_member_disk_failure_preserves_healthy_source(monkeypatch):
+@pytest.mark.parametrize("error", [OSError(28, "disk full"), OSError("reader unavailable")])
+def test_archive_member_disk_failure_preserves_healthy_source(monkeypatch, error):
     archive = _zip_bytes({"healthy.txt": b"ok", "broken.txt": b"no"})
     original_open = zipfile.ZipFile.open
     def fail_one(self, name, mode="r", *args, **kwargs):
         if getattr(name, "filename", name) == "broken.txt":
-            raise OSError(28, "disk full")
+            raise error
         return original_open(self, name, mode, *args, **kwargs)
     monkeypatch.setattr(zipfile.ZipFile, "open", fail_one)
     sources = extract_raw_files_from_archive(archive, "answers.zip")
