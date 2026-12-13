@@ -257,6 +257,12 @@ async def test_retriever_rejects_dim_mismatch():
             task_id="T1", doc_id="d2", filename="b.txt", sha256="b",
             chunks=["beta"], embedder=e1_alias,
         )
+    assert [c.source for c in await r.retrieve("alpha", scope="T1")] == ["a.txt"]
+    await r.add_document(
+        task_id="T1", doc_id="d2", filename="b.txt", sha256="b",
+        chunks=["beta"], embedder=e1,
+    )
+    assert (await r.retrieve("beta", scope="T1"))[0].source == "b.txt"
 
 
 @pytest.mark.asyncio

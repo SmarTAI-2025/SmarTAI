@@ -149,19 +149,18 @@ class InMemoryTaskRetriever(KnowledgeRetriever):
                 KnowledgeChunk(content=c, source=filename, score=0.0)
                 for c in chunks
             ]
-            kb.chunks.extend(new_chunks)
-            kb.chunk_doc_ids.extend([doc_id] * len(new_chunks))
-
-            # Append vectors. Pad/init as needed.
+            # Validate and combine vectors before publishing any parallel rows.
+            if new_vecs.ndim != 2 or new_vecs.shape[0] != len(new_chunks):
+                raise ValueError("Expected one vector per chunk")
             if kb.vectors is None or kb.vectors.shape[0] == 0:
-                kb.vectors = new_vecs
+                vectors = new_vecs
             else:
                 if kb.vectors.shape[1] != new_vecs.shape[1]:
                     raise ValueError(
                         f"Vector dim mismatch (existing {kb.vectors.shape[1]} "
                         f"vs new {new_vecs.shape[1]})"
                     )
-                kb.vectors = np.concatenate([kb.vectors, new_vecs], axis=0)
+                vectors = np.concatenate([kb.vectors, new_vecs], axis=0)
 
             entry = DocEntry(
                 doc_id=doc_id,
@@ -172,6 +171,9 @@ class InMemoryTaskRetriever(KnowledgeRetriever):
                 library_material_id=library_material_id,
                 saved_to_library=saved_to_library,
             )
+            kb.chunks.extend(new_chunks)
+            kb.chunk_doc_ids.extend([doc_id] * len(new_chunks))
+            kb.vectors = vectors
             kb.docs[doc_id] = entry
             kb.embedder = embedder
             self._tasks[task_id] = kb
