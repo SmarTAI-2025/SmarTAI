@@ -470,12 +470,6 @@ async def _extract_problems_call(
         if partial_source else "")
     if repair_reason:
         user_content += "\n[Extraction retry]\nRe-extract this chunk from the supplied text. " + repair_reason
-    if dotted_headers:
-        user_content += ("\n[Source heading typography] These spaced headings are ambiguous, not confirmed numbers. "
-                     "Use the surrounding source and requested question numbers to distinguish a hierarchical "
-                     "heading (e.g. 1. 10 \u2460 means 1.10) from a list item (1. 2 numbers means question 1, "
-                     "whose stem starts with 2). Do not move a stem's leading number into its question number.\n"
-                     + json.dumps(dotted_headers[:200], ensure_ascii=False))
     user_content += (
         "\n[Question boundaries] " + MULTIPART_QUESTION_SCOPE
         + " For each such parent return a single problems entry with the combined printed_max_score, "
@@ -485,6 +479,12 @@ async def _extract_problems_call(
         "Check that no shared question heading or combined "
         "total has been repeated across output entries. Never compute an unstated total."
     )
+    if dotted_headers:
+        user_content += ("\n[Source heading typography] These spaced headings are ambiguous, not confirmed numbers. "
+                     "Use the surrounding source and requested question numbers to distinguish a hierarchical "
+                     "heading (e.g. 1. 10 \u2460 means 1.10) from a list item (1. 2 numbers means question 1, "
+                     "whose stem starts with 2). Do not move a stem's leading number into its question number.\n"
+                     + json.dumps(dotted_headers[:200], ensure_ascii=False))
     messages = [
         SystemMessage(content=PROB_SYSTEM_PROMPT + recovery_guidance),
         HumanMessage(content=user_content),

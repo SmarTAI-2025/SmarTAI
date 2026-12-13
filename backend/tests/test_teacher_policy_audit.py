@@ -508,3 +508,25 @@ async def test_explicit_alternative_edit_supersedes_shared_scope_and_unprovided_
     assert not generated.plan.part_rubric.parts[0].alternative.use_primary
     with pytest.raises(ValueError, match="Without a supplied teacher rubric"):
         material(alternative={"use_primary": True})
+
+
+@pytest.mark.asyncio
+async def test_method_scope_repair_rechecks_shared_rules_without_adding_a_rate():
+    row = make_row("列式3分、计算结果7分。得到等价结果时，其他方法同样给分。")
+    rules = proposed(quotes=("列式3分", "计算结果7分"))
+
+    class CorrectingProvider(PolicyProvider):
+        async def ainvoke(self, messages, **kwargs):
+            if len(self.calls) == 2:
+                request = json.loads(messages[1].content)
+                assert request["policy_discrepancies"][0]["type"] == "method_scope"
+                assert "Check every affected part" in messages[0].content
+                self.candidate = deepcopy(rules)
+                self.candidate["parts"][0]["alternative"] = {"use_primary": True}
+                self.verdict = "consistent"
+            return await super().ainvoke(messages, **kwargs)
+
+    provider = CorrectingProvider(rules, verdict="inconsistent")
+    draft = await compile_parts_draft(row, provider)
+    assert len(provider.calls) == 4
+    assert draft.plan.part_rubric.parts[0].alternative.model_dump() == {"use_primary": True}

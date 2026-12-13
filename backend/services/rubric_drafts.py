@@ -1628,7 +1628,18 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
                    "and its reference answer, using the stated maximum score.")
     async def compile_request():
         try:
-            await structured_llm_call(provider, system_prompt=system, user_prompt=json.dumps(request, ensure_ascii=False),
+            prompt = system
+            if any(item.get("type") == "method_scope" for item in request.get("policy_discrepancies", ())):
+                prompt += (
+                    "\nCheck every affected part separately, even when one finding names several parts. "
+                    "When a finding flags an unauthorized separate error rate, check whether the given "
+                    "solution merely illustrates how to earn each award. If so, replace that alternative "
+                    'with {"use_primary":true,"deduct_per_error":null}. Keep each original award and state '
+                    "the equivalent work that earns it in the primary step. A method not mentioned by the "
+                    "teacher is not by itself a reason to introduce a separate rate. Respect explicit "
+                    "method restrictions and retain separate rules for truly method-specific steps."
+                )
+            await structured_llm_call(provider, system_prompt=prompt, user_prompt=json.dumps(request, ensure_ascii=False),
                                       output_model=proposal_model, validate_output=validate)
         except MissingAlternativeRates as exc:
             proposal = pending_candidate.root

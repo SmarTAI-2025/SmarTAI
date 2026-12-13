@@ -929,6 +929,12 @@ def bind_parts(rubric: PartRubric, problem: dict, *, previous: PartRubric | None
         for part in rubric.parts:
             for item in (*part.steps, *part.deductions):
                 if item.source_quote and (part.id, item.id) not in anchors and not match_source_quote(teacher, item.source_quote):
+                    if teacher.count(item.source_quote) > 1:
+                        raise ValueError(
+                            f"{part.id}/{item.id}: repeated text cannot identify one rule. "
+                            "For each repeated award use a unique rubric:N-M range including both "
+                            "its solution step and its score, not the score line alone."
+                        )
                     raise ValueError(f"{part.id}/{item.id}: quote one original teacher passage or cite its rubric line address.")
     if interpret_methods:
         allocation_policies.append(_method_scope_check(teacher, rubric))

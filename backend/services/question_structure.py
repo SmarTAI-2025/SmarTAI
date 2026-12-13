@@ -556,7 +556,7 @@ def _allocation_marker_pattern(label: str) -> str:
     ordinal = _ordinal_token(token)
     return (
         rf"(?:第\s*(?:{parenthesized}|{ordinal})\s*(?:小[问题]|问)|"
-        rf"(?:小[问题]|\b(?:subpart|part)\s+)\s*(?:{parenthesized}|{ordinal}(?![a-z0-9]))|"
+        rf"(?:(?<!每)(?<!每个)(?<!每一)(?<!各)小[问题]|\b(?:subpart|part)\s+)\s*(?:{parenthesized}|{ordinal}(?![a-z0-9]))|"
         rf"{parenthesized})"
     )
 

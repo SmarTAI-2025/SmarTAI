@@ -516,3 +516,27 @@ def test_shared_score_heading_does_not_spend_the_budget_twice(heading, count, va
     _, draft = generated_rubric(row, definition)
     assert [part.total_pts for part in draft.plan.part_rubric.parts] == [value] * count
     assert saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")})
+
+
+def test_duplicate_score_lines_require_a_range_with_distinct_step_evidence():
+    row = make_row("列式\n（5分）\n计算结果\n（5分）")
+
+    def definition(quotes):
+        return RubricDefinition(part_rubric=proposed(points=(5, 5), quotes=quotes))
+
+    with pytest.raises(RubricAllocationError, match="rubric:N-M"):
+        generated_rubric(row, definition(("（5分）", "（5分）")))
+    _, draft = generated_rubric(row, definition(("列式\n（5分）", "计算结果\n（5分）")))
+    assert [s.total_pts for s in draft.plan.part_rubric.parts[0].steps] == [5, 5]
+
+
+@pytest.mark.parametrize("prefix", ["每", "每个", "每一", "各"])
+def test_per_item_rate_is_not_a_reference_to_one_numbered_child(prefix):
+    import re
+
+    from backend.services.question_structure import _allocation_marker_pattern
+
+    pattern = _allocation_marker_pattern("(2)")
+    assert not re.search(pattern, prefix + "小题 2 分")
+    assert re.search(pattern, "第2小题给分")
+    assert re.search(pattern, "小题 2 采用其他方法")
