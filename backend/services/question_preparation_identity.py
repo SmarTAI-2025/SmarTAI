@@ -57,6 +57,7 @@ def question_preparation_input_hash(
     acknowledged_restart_from: str | None = None,
     model_retry_origin: str | None = None,
     manual_retry_origin: str | None = None,
+    enable_material_ocr: bool = False,
     generation_language: str | None = None,
 ) -> str:
     """Hash the ordered logical input independently of retry claim revisions."""
@@ -78,6 +79,7 @@ def question_preparation_input_hash(
                 **({"acknowledged_restart_from": acknowledged_restart_from}
                    if acknowledged_restart_from else {}),
                 **({"model_retry_origin": model_retry_origin} if model_retry_origin else {}),
+                **({"enable_material_ocr": True} if enable_material_ocr is True else {}),
                 **({"manual_retry_origin": manual_retry_origin} if manual_retry_origin else {}),
             },
             sort_keys=True,

@@ -83,7 +83,7 @@ function AddProblemsLoader() {
   // the submitting editor mounted so its success handler can clear and navigate.
   if (!hydrated.current) {
     if (taskQuery.isLoading || (taskQuery.isFetching && !taskQuery.isFetchedAfterMount) || inputQuery.isLoading || (inputQuery.isFetching && !inputQuery.isFetchedAfterMount)) return <div role="status"><LoaderCircle className="animate-spin" /></div>;
-    if (inputQuery.isError) return <RecoverableActionState locale={locale} info={classifyRecoverableError(inputQuery.error, { locale })} workflowRecovery={{ retry: { onClick: () => void inputQuery.refetch() }, configurationHref: `/tasks/${taskId}/edit` }} />;
+    if (inputQuery.isError) return <RecoverableActionState locale={locale} info={classifyRecoverableError(inputQuery.error, { locale })} workflowRecovery={{ retry: { label: locale === "zh-CN" ? "重新读取配置" : "Reload settings", onClick: () => void inputQuery.refetch() }, configurationHref: `/tasks/${taskId}/edit` }} />;
     hydrated.current = true;
   }
   if (contentLanguage.error) return <RecoverableActionState locale={locale} info={classifyRecoverableError(contentLanguage.error, { locale })} primaryAction={{ label: locale === "zh-CN" ? "重试" : "Retry", onClick: contentLanguage.retry }} />;

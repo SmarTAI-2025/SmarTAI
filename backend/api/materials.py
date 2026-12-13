@@ -250,7 +250,7 @@ async def upload_course_material(
             content_type=file.content_type,
             title=Path(filename).stem,
             retention_policy="retained",
-            native_only=native_only,
+            native_only=native_only, retry_incomplete=True,
             recognition_route_id=recognition_route_id,
         )
     except HTTPException:

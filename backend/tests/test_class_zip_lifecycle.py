@@ -508,7 +508,7 @@ async def test_cancel_before_claim_and_manual_commit_can_retire_zip(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_s3_exact_version_checked_before_delete_and_saved_form_reads_only_failure(monkeypatch):
+async def test_s3_exact_version_checked_before_delete_and_saved_form_restarts_whole_class(monkeypatch):
     import hashlib
     from backend import storage
     from backend.storage.object import S3Storage
@@ -549,7 +549,8 @@ async def test_s3_exact_version_checked_before_delete_and_saved_form_reads_only_
         queued = await submit(case, None, reuse_input_from_job_id=job,
                               expected_workflow_revision=state(case)["workflow_revision"])
         await run(case, queued["job_id"])
-        assert gets == [manifest["members"]["1"]["key"]] and case.calls == Counter([1, 2, 2])
+        assert "retry_from" not in operation(case, queued["job_id"]).payload
+        assert sorted(gets) == sorted(keys) and case.calls == Counter([1, 2, 1, 2])
     finally:
         get_storage.cache_clear()
 

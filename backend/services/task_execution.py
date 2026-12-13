@@ -71,7 +71,11 @@ def continue_auxiliary_run(*, task_id: str, owner_id: str, job_id: str, expected
         row.status, row.error_code, row.completed_at = "pending", None, None
         row.attempt += 1
         row.updated_at = time.time()  # list_claimable_operations uses this new submission time.
-        row.progress = {**(row.progress or {}), "phase": "init", "model_waits": [], "error_detail": None}
+        # The queue must not expose the stopped attempt's errors, waits or deadline.
+        # Verified candidate files remain discoverable by their fenced attempt name.
+        row.progress = {"phase": "init", "model_waits": [], "error_detail": None}
+        row.checkpoint = {}
+        row.checkpoint_stage, row.checkpoint_revision = None, 0
         row.terminal_summary = None
         workflow.active_job_id, workflow.active_operation = job_id, row.operation_type
         workflow.presentation_status, workflow.error_code = "problems_ready", None

@@ -112,6 +112,7 @@ function QuestionMaterialImportPageForm() {
   );
 
 
+  const submitting = useRef(false);
   const isSubmitting = preflightImport.isPending || startImport.isPending;
   const isDirty = hasUserChanges;
 
@@ -203,7 +204,8 @@ function QuestionMaterialImportPageForm() {
       return;
     }
 
-    if (!taskId || gateMessage || references.blocked || preparedStatus !== "ready" || localDraft.conflict) return;
+    if (submitting.current || !taskId || gateMessage || references.blocked || preparedStatus !== "ready" || localDraft.conflict) return;
+    submitting.current = true;
     setHasUserChanges(true);
     try {
       const preflight = prepared?.signature === sourceSignature ? { source_token: prepared.token } : await preflightImport.mutateAsync({
@@ -233,7 +235,13 @@ function QuestionMaterialImportPageForm() {
       }
     } catch (error) {
       if (!localDraft.isCurrent()) return;
+      const code = getAPIErrorCode(normalizeAPIError(error));
+      if (code && ["recognition_route_changed", "material_import_source_changed", "material_import_source_unavailable", "stale_revision"].includes(code)) {
+        setPrepared(null);
+      }
       setFormError(localizeImportError(error, locale));
+    } finally {
+      submitting.current = false;
     }
   }
 
@@ -597,7 +605,7 @@ function localizeImportError(error: unknown, locale: "zh-CN" | "en-US") {
   const known: Record<string, [string, string]> = {
     material_ocr_confirmation_required: ["图片识别未启用，资料尚未发给模型。请重新提交或改用纯文本。", "Image recognition was off. The model did not receive this material. Submit it again or use plain text."],
     material_parser_provider_required: ["请为资料解析选择文本模型。", "Choose a text model for material parsing."],
-    recognition_route_changed: ["模型配置已变化，请重新准备资料。", "The model configuration changed. Prepare the material again."],
+    recognition_route_changed: ["模型配置已变化，未发送解析请求。请核对模型后重新提交。", "Model settings changed. No parsing request was sent. Check the model and submit again."],
     material_import_requires_problems_ready: ["请先完成题目准备。", "Finish question preparation first."],
     material_import_source_changed: ["课程资料已发生变化，请重新选择。", "The Course Library material changed. Select it again."],
     material_import_source_unavailable: ["资料来源已失效，请重新选择。", "The material source expired. Select it again."],

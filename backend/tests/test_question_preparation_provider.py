@@ -179,6 +179,11 @@ async def test_shared_completion_worker_never_switches_to_luna_or_personal_defau
     saved = {'provider_id': selected, 'candidates': []}
     monkeypatch.setattr(task_preparation, '_find_auxiliary_result_artifact', lambda **_: artifact)
     monkeypatch.setattr(task_preparation, '_read_auxiliary_result', lambda _: saved)
+    with pytest.raises(ValidationError, match='No verified AI result'):
+        await task_preparation.run_durable_ai_completion(context)
+    run.assert_not_awaited()
+    saved['candidates'] = [{'target_id': 'q1:criterion', 'q_id': 'q1',
+                            'target': 'criterion', 'text_value': 'Award 10 points for a correct answer.'}]
     await task_preparation.run_durable_ai_completion(context)
     assert run.await_args.kwargs['provider'] is None
     assert run.await_args.kwargs['result_provider_id'] == selected

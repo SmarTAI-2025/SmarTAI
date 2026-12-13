@@ -83,7 +83,8 @@ def _project_interrupted_save(operation):
         generation_language=payload.get("generation_language"),
         acknowledged_restart_from=payload.get("acknowledged_restart_from"),
         model_retry_origin=payload.get("model_retry_origin"),
-        manual_retry_origin=payload.get("manual_retry_origin"))
+        manual_retry_origin=payload.get("manual_retry_origin"),
+        enable_material_ocr=payload.get("enable_material_ocr") is True)
     if expected_hash != operation.input_hash:
         unavailable()
     context = SimpleNamespace(operation_id=operation.id, owner_id=operation.owner_id,

@@ -20,6 +20,7 @@ async def ingest_document(*, owner_id: str, original_name: str, content: bytes,
                           content_type: str | None = None, title: str | None = None,
                           retention_policy: str = "retained", origin_assignment_id: str | None = None,
                           registry=None, recognition_route_id=None, native_only: bool = False,
+                          retry_incomplete: bool = False,
                           media_slot_timeout_seconds: float | None = 10) -> KnowledgeDocument:
     """Persist before queueing. Upload completion is not whole-book completion.
 
@@ -61,10 +62,17 @@ async def ingest_document(*, owner_id: str, original_name: str, content: bytes,
     document = get_document(upload.document_id, owner_id)
     if document is None:
         raise RuntimeError("Published knowledge upload has no document record")
-    if not upload.created and document.status == "ready":
+    # An explicit upload of the same bytes may repair a failed document.
+    # Attaching an existing item or saving a question source to the library
+    # must never start that work implicitly.
+    summary = document.ingestion_summary or {}
+    retry = bool(retry_incomplete and not upload.created and summary.get("id")
+                 and summary.get("status") in {"partial", "failed", "paused", "cancelled"})
+    if not retry and not upload.created and document.status == "ready":
         return document
     # Repair a crash between original publication and queue creation as well.
-    job_id = await run_in_threadpool(queue_document, document.id, owner_id, configuration)
+    job_id = await run_in_threadpool(queue_document, document.id, owner_id, configuration,
+        new_version=retry, retry_failed_only=retry, expected_ingestion_id=summary["id"] if retry else None)
     if not visual and len(content) <= 256 * 1024:
         await KnowledgeIngestionWorker(registry_factory=lambda _: registry).run_once(job_id)
     return get_document(document.id, owner_id) or document

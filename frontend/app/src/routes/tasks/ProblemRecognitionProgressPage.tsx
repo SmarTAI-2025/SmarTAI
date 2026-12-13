@@ -26,7 +26,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import type { Locale, MessageKey } from "@/i18n/messages";
 import { cn } from "@/lib/cn";
 import { getTaskDestination, manualReviewDestination } from "@/lib/taskFlow";
-import { classifyRecoverableError } from "@/lib/taskActionGuards";
+import { classifyRecoverableError, materialOcrRetryLabel, needsMaterialOcr } from "@/lib/taskActionGuards";
 import type { JobProgress, TaskStatus } from "@/types";
 
 const QUESTION_WORKSPACE_STATUSES = new Set<TaskStatus>([
@@ -141,6 +141,7 @@ export function ProblemRecognitionProgressPage() {
       returnTo: `/tasks/${taskId}/problems/progress`,
     });
     const failedJobId = taskState?.last_failed_job_id;
+    const needsOcr = needsMaterialOcr({ error: taskState?.error, progress: progressQuery.progress });
     const openManualReview = async () => {
       if (!failedJobId || openingManual || manualPreparation.isPending || taskState?.workflow_revision === undefined) return;
       setOpeningManual(true);
@@ -171,6 +172,7 @@ export function ProblemRecognitionProgressPage() {
         await retryPreparation.mutateAsync({
           taskId,
           jobId: failedJobId,
+          ...(needsOcr ? { enableMaterialOcr: true } : {}),
           recognitionProviderId,
           expectedWorkflowRevision: taskState.workflow_revision,
           ...(paused || submissionUncertain || taskState.error === "operation_cancelled" ? { acknowledgePossibleDuplicateCall: true } : {}),
@@ -190,7 +192,7 @@ export function ProblemRecognitionProgressPage() {
             progress={progressQuery.progress}
             locale={locale}
           />}
-          {paused && !retryFailure && !info.retryUnavailable ? <TaskPausedState status="problems_paused"
+          {paused && !needsOcr && !retryFailure && !info.retryUnavailable ? <TaskPausedState status="problems_paused"
             onContinue={() => void retryPreparedSources()} onManual={failedJobId ? () => void openManualReview() : undefined}
             busy={isRefreshing || retryPreparation.isPending || manualPreparation.isPending || openingManual}
             manualBusy={openingManual} disabled={!canRetryPreparedSources} /> : <RecoverableActionState
@@ -199,6 +201,7 @@ export function ProblemRecognitionProgressPage() {
             usageContext={{ providerIds: [recognitionProviderId], providers: expertsQuery.data ?? [] }}
             workflowRecovery={{
               retry: { onClick: () => void retryPreparedSources(),
+                label: needsOcr ? materialOcrRetryLabel(locale) : undefined,
                 busy: isRefreshing || retryPreparation.isPending,
                 disabled: openingManual || !canRetryPreparedSources },
               configurationHref: `/tasks/${taskId}/upload/problems`,

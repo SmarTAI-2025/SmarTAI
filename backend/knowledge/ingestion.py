@@ -58,12 +58,19 @@ def frozen_configuration(owner_id, registry, requested_route_id=None, *, native_
         route_fingerprint=stage_provider_configuration_fingerprint(owner_id=owner_id, route=route, registry=registry) if route else None)
 
 
+NATIVE_INPUT_ERRORS = {"source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}
+
+
 def _read_source(job):
+    return read_original(job.document_id, job.owner_id)
+
+
+def read_original(document_id, owner_id):
     maximum = MAX_STORED_FILE_BYTES
-    document = get_document(job.document_id, job.owner_id)
+    document = get_document(document_id, owner_id)
     if document is None:
         raise RecognitionError("recognition_source_unavailable")
-    stored = get_file(file_id=document.stored_file_id, owner_id=job.owner_id)
+    stored = get_file(file_id=document.stored_file_id, owner_id=owner_id)
     if stored is None or stored.availability_status != "available" or stored.size_bytes > maximum:
         raise RecognitionError("recognition_source_unavailable")
     storage = get_storage()
@@ -124,6 +131,9 @@ def _page_result(run):
     if not document.coverage.complete:
         state = "failed"
         evidence["warning_codes"] = sorted(set(warnings + ["coverage_incomplete"]))
+    elif run.safe_error_code and not getattr(run, "retained_source_after_optional_read", False):
+        # Partial text stays searchable, but a failed read must stay a gap.
+        state = "failed"
     elif all(page.verified_blank for page in document.pages) and document.pages:
         state = "blank_confirmed"
     elif not document.final_markdown.strip():
@@ -182,7 +192,7 @@ class KnowledgeIngestionWorker:
         except Exception as exc:
             code = exc.code if isinstance(exc, DomainError) else "knowledge_ingestion_failed"
             try:
-                immutable = code in {"source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}
+                immutable = code in NATIVE_INPUT_ERRORS
                 await run_in_threadpool(repo.release, job, status="failed" if immutable else "paused", error=code)
             except DomainError:
                 pass

@@ -565,7 +565,7 @@ function ReviewDetailForm() {
           />
           {savingReviews ? <p id="result-confirm-progress" role="status" className="mt-2 rounded-lg bg-primary/5 px-3 py-2 text-xs text-primary">{savingNavigationMessage}</p> : null}
 
-          {student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
+          {student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} jobId={taskQuery.data?.grading_job_id} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
 
 
           <ResultQuestionQuery fixedOrder className="mt-3" locale={locale} taskId={taskId} filter={questionFilter}

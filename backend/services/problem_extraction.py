@@ -68,7 +68,7 @@ async def run_problem_extraction(
     )
     registry = None
     provider = None
-    if text is None:
+    if text is None or not text.strip():
         await operation.update_progress(_stage_progress("reading_source", 0))
         registry = registry_factory(operation.owner_id)
         route = resolve_stage_provider_route(owner_id=operation.owner_id, registry=registry,
@@ -91,6 +91,7 @@ async def run_problem_extraction(
                 extraction_hint=str(options.get("extraction_hint") or ""), options=options.get("recognition_options"),
                 text_reader=extract_text, reporter=reporter,
                 retry_key=f"{operation.operation_id}:{operation.attempt}" if operation.attempt > 1 else None,
+                fresh_failed_retry=operation.attempt > 1,
                 media_slot_timeout_seconds=None,
             )
         finally:
@@ -134,6 +135,8 @@ async def run_problem_extraction(
         owner_id=operation.owner_id,
         assignment_id=operation.assignment_id,
     )
+    if problem_data == {}:
+        raise ValidationError("No verified questions were saved.", code="provider_response_invalid")
     if problem_data is None:
         if registry is None:
             registry = registry_factory(operation.owner_id)
@@ -156,6 +159,8 @@ async def run_problem_extraction(
             confirmed_candidates=list(options.get("confirmed_candidates") or []),
             manage_progress_lifecycle=False,
         )
+        if not problem_data:
+            raise ValidationError("No questions were extracted.", code="provider_response_invalid")
         body = json.dumps(
             problem_data,
             ensure_ascii=False,

@@ -21,7 +21,7 @@ vi.mock("@/api/hooks/gradingSetup", () => ({
   useGradingSetup: () => ({ data: { grading_setup: { primary_provider_id: state.primaryProviderId } } }),
 }));
 vi.mock("@/api/hooks/tasks", () => ({
-  useStartGrading: () => ({ mutate: state.retry }),
+  useStartGrading: () => ({ mutateAsync: state.retry }),
   useTask: () => ({ data: state.task, refetch: state.refetch }),
   useTaskResult: () => ({ data: state.result, refetch: state.refetch }),
   useTeacherComments: () => ({ data: { comments: {} }, refetch: state.refetch }),
@@ -493,9 +493,22 @@ describe("one-click grading review", () => {
     state.result.results = [{ student_id: "S1", corrections: [correction("Q1"), correction("Q2", { score: null, provisional_score: null, result_status: "failed" })] }];
     show();
     await userEvent.click(screen.getByRole("button", { name: "Retry failed items" }));
-    expect(state.retry).toHaveBeenCalledWith(expect.objectContaining({taskId: "T1", retryScope: "failed_only", expectedWorkflowRevision: 5}), expect.anything());
+    expect(state.retry).toHaveBeenCalledWith(expect.objectContaining({taskId: "T1", retryScope: "failed_only", expectedWorkflowRevision: 5}));
     expect(screen.getByText(/Successful results and teacher scores/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Some answers could not be graded" })).toBeInTheDocument();
+  });
+  it("deduplicates a double click and replays only an uncertain submission", async () => {
+    state.result.grading_run_status = "partial_failed";
+    state.result.results = [{ student_id: "S1", corrections: [correction("Q1", { score: null, provisional_score: null, result_status: "failed" })] }];
+    state.retry.mockRejectedValueOnce(new Error("connection lost")).mockResolvedValueOnce({ status: "already_running" });
+    show();
+    const retry = screen.getByRole("button", { name: "Retry failed items" });
+    await act(async () => { retry.click(); retry.click(); });
+    expect(state.retry).toHaveBeenCalledTimes(1);
+    await userEvent.click(retry);
+    expect(state.retry).toHaveBeenCalledTimes(2);
+    expect(state.retry.mock.calls[1][0]).toEqual(state.retry.mock.calls[0][0]);
+    expect(await screen.findByText("Grading recovery progress")).toBeVisible();
   });
   it("bulk-confirms suggested results while a required item stays blocked", async () => {
     state.result.results = [{student_id:"S1", corrections:[correction("Q1"), correction("Q2", {score:null, provisional_score:null, result_status:"failed"})]}];

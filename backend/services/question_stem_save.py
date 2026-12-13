@@ -68,10 +68,12 @@ def start_field(*, task_id, owner_id, q_id, field, value, expected_workflow_revi
     if field != "stem":
         payload["field"] = field
     if retry_of is not None:
+        # The preceding failed save identifies the click, not the input.
+        # Returning to A after A and B both failed must not replay A's error.
         failed = workflow_repository.get_operation(retry_of, owner_id=owner_id)
         if (failed.assignment_id != task_id or failed.operation_type != QUESTION_STEM_SAVE_OPERATION
                 or failed.status != "error" or failed.payload["q_id"] != q_id
-                or failed.payload.get("field", "stem") != field or failed.payload.get(field) != value):
+                or failed.payload.get("field", "stem") != field):
             raise NotFound("question_stem_save")
     input_hash = sha256(json.dumps([payload, retry_of], sort_keys=True).encode()).hexdigest()
     row, _ = workflow_repository.create_operation(

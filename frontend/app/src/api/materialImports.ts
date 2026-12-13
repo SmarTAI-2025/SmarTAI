@@ -12,6 +12,7 @@ export async function preflightMaterialImport(
   input: MaterialImportPreflightInput,
 ): Promise<MaterialImportPreflightResponse> {
   const formData = new FormData();
+  formData.append("request_id", crypto.randomUUID());
   if (input.file) formData.append("file", input.file);
   if (input.libraryMaterialId) formData.append("library_material_id", input.libraryMaterialId);
   if (input.recognitionProviderId) formData.append("recognition_provider_id", input.recognitionProviderId);

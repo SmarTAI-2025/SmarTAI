@@ -134,7 +134,7 @@ async def upload_document(file: UploadFile = File(...), recognition_route_id: st
             content_type=file.content_type,
             retention_policy="retained",
             recognition_route_id=recognition_route_id,
-            native_only=native_only,
+            native_only=native_only, retry_incomplete=True,
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -203,14 +203,17 @@ def document_coverage(document_id: str, offset: int = Query(default=0, ge=0),
         return domain_error_response(exc)
 
 
+class ResumeDocumentRequest(BaseModel):
+    expected_ingestion_id: str | None = Field(default=None, max_length=64)
+    recognition_route_id: str | None = Field(default=None, max_length=240)
+
+
 @router.post("/documents/{document_id}/resume")
-def resume_document(document_id: str, current: User = Depends(get_current_user)):
-    from backend.db.knowledge_ingestion_repository import resume
-    try:
-        resume(document_id, current.id)
-        return {"status": "queued"}
-    except DomainError as exc:
-        return domain_error_response(exc)
+async def resume_document(document_id: str, request: ResumeDocumentRequest | None = None,
+                          current: User = Depends(get_current_user)):
+    request = request or ResumeDocumentRequest()
+    return await _retry_gaps(document_id, current, request.recognition_route_id,
+                             request.expected_ingestion_id, resume=True)
 
 
 @router.post("/documents/{document_id}/cancel")
@@ -227,20 +230,35 @@ def cancel_document(document_id: str, current: User = Depends(get_current_user))
 async def retry_document(document_id: str, recognition_route_id: str | None = Form(default=None),
                          expected_ingestion_id: Annotated[str | None, Form(max_length=64)] = None,
                          current: User = Depends(get_current_user)):
-    from backend.db.knowledge_ingestion_repository import queue_document, manifest
-    from backend.knowledge.ingestion import frozen_configuration
+    return await _retry_gaps(document_id, current, recognition_route_id, expected_ingestion_id)
+
+
+async def _retry_gaps(document_id, current, recognition_route_id, expected_ingestion_id, *, resume=False):
+    from backend.db.knowledge_ingestion_repository import queue_document, manifest, resume as resume_ingestion
+    from backend.knowledge.ingestion import frozen_configuration, read_original, native_units, NATIVE_INPUT_ERRORS
     from backend.services.task_facade import _registry_for_owner
     from starlette.concurrency import run_in_threadpool
     try:
         # Authorize before loading provider credentials or creating a job.
-        await run_in_threadpool(manifest, document_id, current.id, limit=1)
-        registry = await run_in_threadpool(_registry_for_owner, current.id)
+        coverage = await run_in_threadpool(manifest, document_id, current.id, limit=1)
+        if coverage["summary"].get("error_code") in NATIVE_INPUT_ERRORS:
+            # Preserve immediate feedback for unsupported Word/text originals,
+            # using the current decoder and limits rather than a saved verdict.
+            original, body = await run_in_threadpool(read_original, document_id, current.id)
+            await native_units(original.original_name, body)
+        native_only = bool(coverage["summary"].get("native_only") and not recognition_route_id)
+        registry = None if native_only else await run_in_threadpool(_registry_for_owner, current.id)
         document = await run_in_threadpool(get_document, document_id, current.id)
-        configuration = frozen_configuration(current.id, registry, recognition_route_id,
+        configuration = frozen_configuration(current.id, registry, recognition_route_id, native_only=native_only,
             require_visual=bool(document and (document.content_type or "").startswith("image/")))
+        if resume:
+            job_id = await run_in_threadpool(resume_ingestion, document_id, current.id,
+                configuration=configuration, selected_route=bool(recognition_route_id),
+                expected_ingestion_id=expected_ingestion_id or coverage["summary"].get("id"))
+            return {"status": "queued", "id": job_id}
         job_id = await run_in_threadpool(queue_document, document_id, current.id, configuration,
                                         new_version=True, resubmit_uncertain=True,
-                                        retry_failed_only=True, expected_ingestion_id=expected_ingestion_id)
+                                        retry_failed_only=True, expected_ingestion_id=expected_ingestion_id or coverage["summary"].get("id"))
         return {"status": "queued", "id": job_id}
     except DomainError as exc:
         return domain_error_response(exc)

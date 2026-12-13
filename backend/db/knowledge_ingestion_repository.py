@@ -78,16 +78,13 @@ def queue_document(document_id, owner_id, configuration, *, new_version=False, r
             if existing and existing.configuration.get("retry_from_ingestion_id") == expected_ingestion_id:
                 return existing.id
             raise VersionConflict("The document ingestion changed before retry.", code="stale_revision")
-        if existing and new_version and existing.error_code in {
-                "source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large"}:
-            raise RecognitionError(existing.error_code)
         if existing and (not new_version or existing.status in {"queued", "processing"}):
             return existing.id
         job_id = create_ingestion_in_session(session, doc, dict(configuration,
             resubmit_uncertain=bool(new_version and resubmit_uncertain),
             retry_failed_only=retry_failed_only,
             **({"retry_from_ingestion_id": expected_ingestion_id} if expected_ingestion_id else {}),
-            manual_gap_retry=bool(new_version and retry_failed_only and resubmit_uncertain)))
+            manual_gap_retry=bool(new_version and retry_failed_only and (resubmit_uncertain or expected_ingestion_id))))
         if retry_failed_only and existing and existing.total_pages:
             _seed_gap_retry(session, session.get(KnowledgeIngestionRecord, job_id), existing)
         return job_id
@@ -121,7 +118,8 @@ def _seed_gap_retry(session, row, previous):
         indices = range(start, start + count)
         # Provisional text can be searchable even when its read failed. A
         # missing published chunk also leaves this page unverified.
-        if manual and (error or any(index not in chunks for index in indices)):
+        if manual and not uncertain and (error or (not count and old.state != "blank_confirmed")
+                       or any(index not in chunks or not chunks[index].content.strip() for index in indices)):
             continue
         if uncertain and row.configuration.get("resubmit_uncertain"):
             continue
@@ -383,6 +381,7 @@ def _publish(session, row):
         failed_pages=counts.get("failed", 0), coverage_complete=complete,
         unit=row.configuration.get("unit", "page"), error_code=row.error_code,
         policy_version=row.configuration.get("policy_version"), extra_calls_reserved=row.extra_reserved,
+        **({"native_only": True} if row.configuration.get("native_only") else {}),
         usage=row.configuration.get("usage", {}), execution_deadline=clock)
     # The first version may publish incrementally. Reprocessing never replaces
     # an already readable version with failed or incomplete content.
@@ -460,17 +459,37 @@ def manifest(document_id, owner_id, *, offset=0, limit=100, issues_only=False):
             query = query.where(KnowledgePageRecord.state.not_in(GOOD_PAGES))
         pages = list(session.scalars(query.order_by(KnowledgePageRecord.page_number)
             .offset(max(0, offset)).limit(min(100, max(1, limit)))))
-        return dict(summary=doc.ingestion_summary or {}, content_version=doc.active_version or "legacy",
+        summary = dict(doc.ingestion_summary or {})
+        if job_id:
+            job = session.get(KnowledgeIngestionRecord, job_id)
+            if job and job.configuration.get("native_only"):
+                summary["native_only"] = True
+        return dict(summary=summary, content_version=doc.active_version or "legacy",
             pages=[dict(page_number=p.page_number, state=p.state, **p.evidence) for p in pages],
             offset=offset, next_offset=offset + len(pages) if len(pages) == limit else None)
 
 
-def resume(document_id, owner_id):
+def resume(document_id, owner_id, *, configuration=None, selected_route=False, expected_ingestion_id=None):
     with session_scope() as session:
         doc = live_document(session, document_id, owner_id, lock=True)
         row = session.get(KnowledgeIngestionRecord, (doc.ingestion_summary or {}).get("id"))
+        if expected_ingestion_id and (row is None or row.id != expected_ingestion_id):
+            if row and row.configuration.get("retry_from_ingestion_id") == expected_ingestion_id:
+                return row.id
+            raise VersionConflict("The document ingestion changed before resuming.", code="stale_revision")
         if row is None or row.status not in {"paused", "cancelled"}:
             raise InvalidTransition("Only a paused or cancelled ingestion can resume.")
+        if configuration is not None:
+            # A user's resume action has the same gap-only semantics as retry.
+            # Keep a local-only upload local unless a model was explicitly selected.
+            if row.configuration.get("native_only") and not selected_route:
+                configuration = dict(configuration, native_only=True, route_id=None, route_fingerprint=None)
+            job_id = create_ingestion_in_session(session, doc, dict(configuration, retry_failed_only=True,
+                # Only the explicit retry-failed action authorizes another possibly billed call.
+                resubmit_uncertain=False, manual_gap_retry=True, retry_from_ingestion_id=row.id))
+            if row.total_pages:
+                _seed_gap_retry(session, session.get(KnowledgeIngestionRecord, job_id), row)
+            return job_id
         from backend.services.workflow_deadlines import CHECKPOINT_KEY
         configuration = {k: v for k, v in row.configuration.items() if k not in {CHECKPOINT_KEY, "abandoned_claims"}}
         failed_page = session.scalar(select(KnowledgePageRecord.id).where(

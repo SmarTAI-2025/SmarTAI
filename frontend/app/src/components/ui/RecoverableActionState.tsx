@@ -142,7 +142,7 @@ function ActionControl({ action, primary = false }: { action: RecoveryAction; pr
     </>
   );
   const className = cn(
-    "inline-flex h-10 items-center justify-center gap-2 rounded-[8px] px-4 text-sm font-semibold outline-none transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+    "inline-flex min-h-10 items-center justify-center gap-2 rounded-[8px] px-4 py-2 text-sm font-semibold outline-none transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
     primary ? "bg-primary text-primary-foreground hover:opacity-90" : "border bg-card text-foreground hover:bg-muted",
     (action.disabled || action.busy) && "pointer-events-none opacity-50",
   );

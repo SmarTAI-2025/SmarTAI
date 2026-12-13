@@ -75,7 +75,9 @@ async def read_with_truncation_recovery(service, request, content, *, reserve_re
     restored = getattr(run, "restored_at", None)
     if (started is not None and restored is not None and restored < started and run.status == "needs_review"
             and not options.get("retry_key") and run.safe_error_code != "provider_submit_uncertain"):
-        return await service.run(request, content, **{**options, "retry_key": budget.job_id})
+        return await _read_with_truncation_recovery(
+            service, request, content, reserve_recovery=reserve_recovery,
+            **{**options, "retry_key": budget.job_id, "fresh_failed_retry": True})
     return run
 
 
@@ -89,6 +91,10 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
     if getattr(run, "retained_source_after_optional_read", False):
         # Advance the source consumer without changing the original receipt or its recorded usage.
         return replace(run, status="completed" if run.current_usage.total_calls else "already_done", safe_error_code=None)
+    if getattr(run, "restored_at", None) is not None and not options.get("retry_key"):
+        from backend.services.submission_work_budget import current_budget
+        if run.restored_at < (getattr(current_budget(), "request_started_at", None) or 0):
+            return run  # Historical failures have no say in the new request's token budget.
     fresh_retry = bool(options.get("fresh_failed_retry") and options.get("retry_key"))
     if (request.purpose not in TEACHER_OCR_PURPOSES or (options.get("retry_key") and not fresh_retry)
             or not request.policy.enable_repair

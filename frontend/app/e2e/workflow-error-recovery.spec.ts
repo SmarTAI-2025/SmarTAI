@@ -433,3 +433,26 @@ test("uploads a question and navigates all four material steps before starting r
   await expect.poll(() => calls.some(call => call.path.endsWith("/question-preparation/jobs"))).toBeTruthy();
   expect(errors).toEqual([]);
 });
+
+for (const locale of ["zh-CN", "en-US"]) {
+  test(`explicit OCR consent retries the saved material with the selected model ${locale}`, async ({ page }) => {
+    const zh = locale === "zh-CN";
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { calls, errors } = await fixture(page, "problems", "material_ocr_confirmation_required", true, undefined, locale);
+    await page.goto("/tasks/recovery-task/problems/progress");
+    const retry = page.getByRole("button", { name: zh ? /允许.*视觉 OCR 并重试/ : /Allow visual OCR/ });
+    await expect(retry).toBeEnabled();
+    await expect(page.getByRole("button", { name: /^(重试失败项|Retry failed items)$/ })).toHaveCount(0);
+    await page.reload();
+    await expect(retry).toBeEnabled();
+    if (!zh) await page.getByRole("combobox", { name: "Preset name" }).selectOption("new");
+    expect(calls).toHaveLength(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await retry.click();
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0].path).toContain("/question-preparation/problems-job/retry");
+    expect(JSON.parse(calls[0].body)).toEqual({ recognition_provider_id: zh ? "old" : "new",
+      expected_workflow_revision: 7, use_current_configuration: true, enable_material_ocr: true });
+    expect(errors).toEqual([]);
+  });
+}

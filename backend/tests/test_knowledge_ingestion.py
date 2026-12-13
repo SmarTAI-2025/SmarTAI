@@ -544,3 +544,19 @@ def test_gap_retry_text_budget_failure_rolls_back_without_changing_published_pag
     assert repo.manifest(doc_id, who) == before
     with session_scope() as session:
         assert list(session.scalars(select(KnowledgeIngestionRecord.id))) == [job_id]
+
+
+@pytest.mark.asyncio
+async def test_manual_retry_revalidates_a_formerly_rejected_text_file():
+    from backend.api.knowledge import retry_document
+
+    who = owner()
+    upload = persist_knowledge_upload(storage=get_storage(), owner_id=who, original_name="book.txt",
+        content=b"This text is within the current limit.", content_type="text/plain", retention_policy="retained")
+    job_id = repo.queue_document(upload.document_id, who, dict(policy_version=POLICY, native_only=True))
+    repo.release(repo.claim_next(job_id=job_id), status="failed", error="source_text_too_large")
+    result = await retry_document(upload.document_id, current=SimpleNamespace(id=who),
+        recognition_route_id=None, expected_ingestion_id=job_id)
+    assert result["id"] != job_id
+    await KnowledgeIngestionWorker().run_once(result["id"])
+    assert list_chunks([upload.document_id])[0].content == "This text is within the current limit."

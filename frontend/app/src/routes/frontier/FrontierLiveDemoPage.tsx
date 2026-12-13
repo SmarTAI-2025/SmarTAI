@@ -3,7 +3,7 @@ import { isTaskAwaitingGrading, isTaskPaused } from "@/lib/taskFlow";
 import { TASK_ACTION_KEYS, TASK_STAGE_KEYS } from "@/lib/taskPresentation";
 import { HANDWRITTEN_FIXTURE, QUESTION_FIXTURE, SUBMISSION_FIXTURE, DEMO_SCORE_POLICY, fixtureFile } from "@/lib/frontierFixtures";
 import { RecoverableActionState } from "@/components/ui/RecoverableActionState";
-import { classifyRecoverableError } from "@/lib/taskActionGuards";
+import { classifyRecoverableError, materialOcrRetryLabel, needsMaterialOcr } from "@/lib/taskActionGuards";
 import { useGradingIntent } from "@/hooks/useGradingIntent";
 import { getCurrentSemesterId } from "@/lib/semesters";
 import {
@@ -266,6 +266,13 @@ export function FrontierLiveDemoPage() {
     if (!taskIdFromUrl && searchParams.get("workflow") === "full") void startFreshRun(true);
   }, [taskIdFromUrl, searchParams.get("workflow")]);
 
+  const needsOcr = needsMaterialOcr(snapshot);
+  const recovery = error && classifyRecoverableError(error.code ?? snapshot?.error ?? error.message, {
+    locale, taskId: taskId ?? undefined,
+    jobId: snapshot?.grading_job_id ?? undefined,
+    phase: snapshot?.progress?.current_step ?? undefined,
+    providerFailures: snapshot?.progress?.provider_failures,
+  });
   async function retryFailedItems() {
     if (!taskId) return startFreshRun();
     if (submissionReviewTask && isTaskAwaitingGrading(snapshot?.status)) return confirmSubmissionReview();
@@ -278,17 +285,29 @@ export function FrontierLiveDemoPage() {
       let status = current.status;
       if (status === "error" || isTaskPaused(status)) {
         const failedJobId = current.last_failed_job_id;
+        if (snapshot?.last_failed_job_id && snapshot.last_failed_job_id !== failedJobId) {
+          // The displayed action belonged to another failure. Show the new one first.
+          const code = current.progress?.error_detail || current.error || "workflow_error";
+          setError({ code, message: liveDemoWorkflowFailureMessage(locale, code) });
+          return;
+        }
         if (current.grading_job_id && (failedJobId === current.grading_job_id || status === "grading_paused")) {
-          const response = await run.step(() => gradingIntent.execute(current.workflow_revision, request => startGrading(taskId, { ...request, retryScope: "failed_only" })));
+          const response = await run.step(() => gradingIntent.execute(current.workflow_revision, request => startGrading(taskId, { ...request, retryScope: "failed_only" }), JSON.stringify([taskId, current.grading_job_id, "failed_only"])));
           if (!response) return;
           status = "grading";
         } else {
           const submissions = current.parse_job_id && (failedJobId === current.parse_job_id || status === "submissions_paused");
           const jobId = submissions ? current.parse_job_id : current.extract_job_id && (failedJobId === current.extract_job_id || status === "problems_paused") ? current.extract_job_id : null;
           if (!jobId) throw new Error(tx(locale, "当前没有可重试的任务记录。", "There is no current job to retry."));
+          // Only the explicitly labelled action for this failed job grants consent.
+          if (!submissions && needsMaterialOcr(current) && (!needsOcr || snapshot?.last_failed_job_id !== jobId)) {
+            setError({ code: "material_ocr_confirmation_required", message: "material_ocr_confirmation_required" });
+            return;
+          }
           const recognitionProviderId = await run.step(() => demoRecognitionProvider(taskId));
           await run.step(() => (submissions ? retrySubmissionRecognition : retryQuestionPreparation)({
             taskId, jobId, recognitionProviderId, expectedWorkflowRevision: current.workflow_revision,
+            ...(!submissions && needsMaterialOcr(current) ? { enableMaterialOcr: true } : {}),
             // Quick Demo retries may repeat an uncertain call against the Demo quota.
             acknowledgePossibleDuplicateCall: true,
           }));
@@ -391,7 +410,7 @@ export function FrontierLiveDemoPage() {
           taskId, expectedWorkflowRevision: setup.workflow_revision, gradingSetup: defaults,
         }));
       }
-      const response = await run.step(() => gradingIntent.execute(setup.workflow_revision, request => startGrading(taskId, request)));
+      const response = await run.step(() => gradingIntent.execute(setup.workflow_revision, request => startGrading(taskId, request), JSON.stringify([taskId, "full_batch"])));
       if (!response) return;
       await continueWorkflow(run, taskId, "grading");
     } catch (caught) {
@@ -632,25 +651,20 @@ export function FrontierLiveDemoPage() {
                 tone: "danger", actionKind: "reselect", actionLabel: requiredReview.label, technicalDetails: [] }}
               primaryAction={{ label: requiredReview.label, href: requiredReview.href, busy }}
             />
-          ) : error ? (
+          ) : recovery ? (
             <RecoverableActionState locale={locale} className="mt-5"
-              info={{
-                ...classifyRecoverableError(error.code ?? snapshot?.error ?? error.message, {
-                  locale,
-                  taskId: taskId ?? undefined,
-                  jobId: snapshot?.grading_job_id ?? undefined,
-                  phase: snapshot?.progress?.current_step ?? undefined,
-                  providerFailures: snapshot?.progress?.provider_failures,
-                }),
+              info={recovery}
+              primaryAction={recovery.retryUnavailable ? undefined : {
+                label: needsOcr ? materialOcrRetryLabel(locale) : tx(locale, "重试失败项", "Retry failed items"),
+                onClick: () => void retryFailedItems(), busy,
               }}
-              primaryAction={{ label: tx(locale, "重试失败项", "Retry failed items"), onClick: () => void retryFailedItems(), busy }}
             />
           ) : null}
 
           <div className="mt-6 flex flex-wrap items-center gap-3">
             {!error && snapshot && isTaskPaused(snapshot.status) ? (
               <Button onClick={() => void retryFailedItems()} disabled={busy}>
-                {t(TASK_ACTION_KEYS[snapshot.status])}
+                {needsOcr ? materialOcrRetryLabel(locale) : t(TASK_ACTION_KEYS[snapshot.status])}
               </Button>
             ) : !error && !requiredReview && teacherReviewTask && !submissionReviewTask && snapshot?.status === "problems_ready" ? (
               <Button className="h-12 px-6 text-sm shadow-sm" onClick={() => void confirmTeacherMaterials()} disabled={busy}>

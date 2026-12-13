@@ -357,6 +357,7 @@ class RetryQuestionPreparationRequest(BaseModel):
     expected_workflow_revision: int = Field(ge=0)
     acknowledge_possible_duplicate_call: bool = Field(default=False, strict=True)
     use_current_configuration: bool = Field(default=False, strict=True)
+    enable_material_ocr: bool = Field(default=False, strict=True)
 
 
 class ManualQuestionPreparationRequest(BaseModel):
@@ -939,6 +940,8 @@ async def preflight_problem_source(
                         purpose=_source_role_ocr_purpose(role),
                         allow_vision=role not in {"rubric", "programming_tests"} or enable_material_ocr,
                         reporter=get_or_create_reporter(operation.id),
+                        retry_key=f"{operation.id}:{operation.attempt}" if operation.attempt > 1 else None,
+                        fresh_failed_retry=operation.attempt > 1,
                     )
                 except RecognitionError as exc:
                     detail = {"code": exc.code, "role": role, "filename": descriptor["filename"],
@@ -1019,7 +1022,7 @@ async def preflight_problem_source(
                 task_id=task_id,
                 role=role,
                 existing_material_id=library_material_id,
-                registry=registry, recognition_route_id=route.route_id,
+                registry=registry, recognition_route_id=route.route_id, enable_material_ocr=enable_material_ocr,
             )
         except DomainError as exc:
             _mark_problem_source_failed(
@@ -1340,6 +1343,7 @@ async def _extract_selected_source(
 
 async def _read_source(
     *, file: UploadFile | None, library_material_id: str | None,
+    retry_key: str | None = None,
     stored_file_id: str | None = None, inline_text: str | None, owner_id: str,
     registry: ExpertRegistry, role: str, provider=None, task_id: str | None = None,
     route: StageProviderRoute | None = None, enable_material_ocr: bool = True,
@@ -1371,7 +1375,7 @@ async def _read_source(
             owner_id=owner_id, task_id=task_id, content=descriptor["_body"],
             filename=filename,
             content_type=descriptor.get("content_type"), route=route, registry=registry,
-            stored_file_id=stored_file_id,
+            stored_file_id=stored_file_id, retry_key=retry_key, fresh_failed_retry=bool(retry_key),
             purpose=_source_role_ocr_purpose(role), extraction_hint=extraction_hint, reporter=reporter,
             allow_vision=role not in {"rubric", "programming_tests"} or enable_material_ocr,
         )
@@ -1399,7 +1403,7 @@ def _validate_source_library_format(*, save: bool, filename: str) -> None:
 async def _save_source_to_library(
     *, save: bool, descriptor: dict, owner_id: str, task_id: str,
     role: str, existing_material_id: str | None,
-    registry=None, recognition_route_id: str | None = None,
+    registry=None, recognition_route_id: str | None = None, enable_material_ocr: bool = False,
     media_slot_timeout_seconds: float | None = 10,
 ) -> dict | None:
     if not save:
@@ -1419,6 +1423,7 @@ async def _save_source_to_library(
         raise InvalidTransition("library_source_bytes_unavailable")
     filename = Path(str(descriptor.get("filename") or "source.txt")).name
     _validate_source_library_format(save=save, filename=filename)
+    native_only = role in {"rubric", "programming_tests", "material_import"} and enable_material_ocr is not True
     document = await ingest_document(
         owner_id=owner_id,
         original_name=filename,
@@ -1426,8 +1431,8 @@ async def _save_source_to_library(
         content_type=descriptor.get("content_type"),
         title=Path(filename).stem,
         retention_policy="retained",
-        registry=registry, recognition_route_id=recognition_route_id,
-        media_slot_timeout_seconds=media_slot_timeout_seconds,
+        registry=registry, recognition_route_id=None if native_only else recognition_route_id,
+        native_only=native_only, media_slot_timeout_seconds=media_slot_timeout_seconds,
     )
     if document.status not in {"ready", "partial", "processing", "failed"}:
         raise InvalidTransition("knowledge_document_not_ready")
@@ -1598,6 +1603,7 @@ async def _start_question_preparation(
     automatic_recovery_attempt: int = 0,
     continuation_checkpoint: dict | None = None,
     use_current_configuration: bool = False,
+    enable_material_ocr: bool = False,
     manual_saved_sources: dict | None = None,
 ):
     # Kept in the endpoint signature for API compatibility. Question
@@ -1770,6 +1776,11 @@ async def _start_question_preparation(
         ):
             model_retry_origin = retry_origin_id
         manual_retry_origin = retry_origin_id if not automatic_recovery_attempt else None
+        # Consent belongs to this immutable set of sources. Never infer it from
+        # a model change, an error code or an acknowledgement about billing.
+        material_ocr = previous_input.get("enable_material_ocr") is True or (
+            bool(manual_retry_origin) and enable_material_ocr is True
+        )
         operation_hash = _question_preparation_input_hash(
             ordered_source_inputs=ordered_source_inputs,
             logical_input_revision=logical_input_revision,
@@ -1784,6 +1795,7 @@ async def _start_question_preparation(
             acknowledged_restart_from=restart_origin,
             model_retry_origin=model_retry_origin,
             manual_retry_origin=manual_retry_origin,
+            enable_material_ocr=material_ocr,
         )
         replay = task_facade.find_task_operation(
             task_id=task_id, owner_id=current.id,
@@ -1837,6 +1849,7 @@ async def _start_question_preparation(
             **({"retry_origin_id": inherited_from} if inherited_from else {}),
             **({"automatic_recovery_attempt": automatic_recovery_attempt} if automatic_recovery_attempt else {}),
             **({"model_retry_origin": model_retry_origin} if model_retry_origin else {}),
+            **({"enable_material_ocr": True} if material_ocr else {}),
             **({"manual_retry_origin": manual_retry_origin} if manual_retry_origin else {}),
             **({"acknowledged_restart_from": restart_origin} if restart_origin else {}),
             "contract_version": 1,
@@ -2079,6 +2092,10 @@ async def _retry_question_preparation(task_id, job_id, request, background_tasks
         payload = dict(failed.payload or {})
         if "manual_saved_sources" in payload or payload.get("question_preparation_version") != 2:
             raise InvalidTransition("Saved-text AI recovery has been retired.", code="saved_text_recovery_retired")
+        if (not automatic and not request.enable_material_ocr and not payload.get("enable_material_ocr")
+                and (failed.error_code == "material_ocr_confirmation_required"
+                     or (getattr(failed, "progress", None) or {}).get("material_ocr_required"))):
+            raise InvalidTransition("Allow visual recognition or supply text.", code="material_ocr_confirmation_required")
         frozen_provider_id = payload.get("recognition_provider_id")
         if not isinstance(frozen_provider_id, str) or not frozen_provider_id:
             raise InvalidTransition(
@@ -2146,6 +2163,7 @@ async def _retry_question_preparation(task_id, job_id, request, background_tasks
             automatic_recovery_attempt=(failed.payload or {}).get("automatic_recovery_attempt", 0) + 1 if automatic else 0,
             continuation_checkpoint=continuation_checkpoint(failed) if automatic else None,
             use_current_configuration=request.use_current_configuration,
+            enable_material_ocr=request.enable_material_ocr,
             # Acknowledged uncertainty starts a distinct operation, preserving the
             # original evidence and never weakening automatic replay protection.
             acknowledged_restart_from=(f"{failed.id}:{failed.attempt}" if submission_uncertain or
@@ -2446,6 +2464,7 @@ def _rehydrate_question_preparation_inputs(operation):
         acknowledged_restart_from=payload.get("acknowledged_restart_from"),
         model_retry_origin=payload.get("model_retry_origin"),
         manual_retry_origin=payload.get("manual_retry_origin"),
+        enable_material_ocr=payload.get("enable_material_ocr") is True,
     )
     manual_origin = payload.get("manual_retry_origin")
     if expected_input_hash != operation.input_hash or (
@@ -2529,7 +2548,9 @@ async def _recognize_saved_question_sources(sources, *, operation, route, regist
             route=route, registry=registry, stored_file_id=stored.id,
             extraction_hint=draft.extraction_hint, options=payload.get("recognition_options"),
             purpose=_source_role_ocr_purpose(draft.role), reporter=reporter,
-            allow_vision=draft.role not in {"rubric", "programming_tests"} or payload.get("enable_material_ocr") is True,
+            allow_vision=(draft.role not in {"rubric", "programming_tests"}
+                          or payload.get("enable_material_ocr") is True
+                          or (operation.payload or {}).get("enable_material_ocr") is True),
             retry_key=retry_key,
             acknowledge_pending_retry=bool((operation.payload or {}).get("acknowledged_restart_from")),
             **({"prior_page_runs": [(op_id, file_id) for op_id in prior_page_runs]} if prior_page_runs else {}),
@@ -2542,7 +2563,7 @@ async def _recognize_saved_question_sources(sources, *, operation, route, regist
         )
         if not result.text.strip():
             raise RecognitionError("ocr_empty_result")
-        if not pending:
+        if not pending and not (operation.payload or {}).get("enable_material_ocr"):
             # Eligibility is rechecked without rewriting previously frozen
             # transcripts or claiming the historical OCR result is native.
             resolved.append((draft, text, payload))
@@ -2555,6 +2576,7 @@ async def _recognize_saved_question_sources(sources, *, operation, route, regist
             owner_id=operation.owner_id, task_id=operation.assignment_id,
             role=draft.role, existing_material_id=draft.library_material_id,
             registry=registry, recognition_route_id=route.route_id,
+            enable_material_ocr=payload.get("enable_material_ocr") is True or (operation.payload or {}).get("enable_material_ocr") is True,
             media_slot_timeout_seconds=None,
         )
         updated = {**payload, "recognition": result.recognition, "saved_material": saved}
@@ -2620,6 +2642,10 @@ async def run_durable_question_preparation(operation) -> None:
         snapshot = (await reporter.snapshot()).model_dump(mode="json")
         if isinstance(exc, RecognitionError) and exc.details:
             snapshot["recognition_failure"] = exc.details
+        # A sibling source can fail first. Keep the opt-in visible alongside
+        # its error even when that error is the primary diagnosis.
+        if "material_ocr_confirmation_required" in (operation.checkpoint_data.get("incremental_errors") or {}).values():
+            snapshot["material_ocr_required"] = True
         snapshot = _merge_question_preparation_checkpoint_progress(snapshot, operation.checkpoint_data)
         task_facade._fail_operation(
             operation.assignment_id, operation.owner_id, operation.operation_id, operation.attempt,
@@ -2861,6 +2887,7 @@ async def preflight_material_import(
     file: UploadFile | None = File(default=None),
     library_material_id: str | None = Form(default=None),
     targets: str = Form(...),
+    request_id: str | None = Form(default=None, min_length=1, max_length=96),
     structure_mode: str = Form(default="organized"),
     extraction_hint: str = Form(default=""),
     save_to_library: bool = Form(default=False),
@@ -2902,6 +2929,8 @@ async def preflight_material_import(
         if file is not None:
             _validate_source_library_format(save=save_to_library, filename=file.filename or "source")
         text, descriptor = await _read_source(
+            # Replaying one click reuses its child even after a lost response.
+            retry_key=f"material:{request_id}" if isinstance(request_id, str) else None,
             file=file, library_material_id=library_material_id, save_to_library=save_to_library,
             inline_text=None, owner_id=current.id, registry=registry,
             role=_material_import_source_role(requested_targets),
@@ -2940,7 +2969,7 @@ async def preflight_material_import(
             task_id=task_id,
             role=target_role,
             existing_material_id=library_material_id,
-            registry=registry, recognition_route_id=route.route_id,
+            registry=registry, recognition_route_id=route.route_id, enable_material_ocr=enable_material_ocr,
         )
         effective_material_id = (
             library_material_id
@@ -3077,11 +3106,7 @@ async def start_material_import(
             operation_type="material_import", input_hash=operation_hash,
         )
         if replay is not None and not task_facade._operation_is_retryable(replay):
-            state = (
-                "already_running" if replay.status in {"pending", "running"}
-                else "plan_ready" if replay.status == "ready"
-                else "already_done"
-            )
+            state = "plan_ready" if replay.status == "ready" else task_facade._operation_state(replay)
             return {
                 "status": state, "job_id": replay.id, "task_id": task_id,
                 "request_fingerprint": operation_hash,
@@ -3115,11 +3140,7 @@ async def start_material_import(
             initial_status="preparing",
         )
         if not created:
-            state = (
-                "already_running" if job.status in {"pending", "running"}
-                else "plan_ready" if job.status == "ready"
-                else "already_done"
-            )
+            state = "plan_ready" if job.status == "ready" else task_facade._operation_state(job)
             return {"status": state, "job_id": job.id, "task_id": task_id,
                     "request_fingerprint": operation_hash,
                     "workflow_revision": workflow.workflow_revision}
@@ -3176,13 +3197,15 @@ async def _run_material_import(
                 extraction_hint=str(source_payload.get("extraction_hint") or ""),
                 provider=provider, reporter=reporter,
             )
-            if durable_operation is not None:
+            if candidates and durable_operation is not None:
                 result_artifact = _save_auxiliary_result_artifact(
                     operation=durable_operation,
                     kind="material_import_result",
                     stage="material-candidates",
                     payload=[item.model_dump(mode="json") for item in candidates],
                 )
+        if not candidates:
+            raise ValidationError("No verified candidates were returned.", code="provider_response_invalid")
         if durable_operation is not None and result_artifact is not None and (
             durable_operation.checkpoint_data.get("result_artifact_id")
             != result_artifact.id
@@ -3327,9 +3350,11 @@ async def run_durable_material_import(operation) -> None:
         _read_auxiliary_candidates(result_artifact, MaterialImportCandidateOutput)
         if result_artifact is not None else None
     )
-    registry = task_facade._registry_for_owner(operation.owner_id)
+    if recovered_candidates == [] and _prior_auxiliary_result(operation, result_artifact, "material-candidates"):
+        recovered_candidates = result_artifact = None
     provider = None
     if recovered_candidates is None:
+        registry = task_facade._registry_for_owner(operation.owner_id)
         route = resolve_stage_provider_route(owner_id=operation.owner_id, registry=registry,
             requested_route_id=source_payload.get("parser_provider_id") or (operation.payload or {}).get("provider_id"))
         _validate_material_parser_route(source_payload, route, registry, operation.owner_id)
@@ -3697,7 +3722,7 @@ async def confirm_ai_completion(
             initial_status="preparing",
         )
         if not created:
-            state = "already_running" if job.status in {"pending", "running"} else "already_done"
+            state = task_facade._operation_state(job)
             return {"status": state, "job_id": job.id, "task_id": task_id,
                     "request_fingerprint": input_hash, "workflow_revision": task["workflow_revision"]}
         remove_reporter(job.id)
@@ -3954,6 +3979,10 @@ async def run_durable_ai_completion(operation) -> None:
             AICompletionCandidateOutput.model_validate(item)
             for item in raw_candidates
         ]
+        if not recovered_candidates:
+            if not _prior_auxiliary_result(operation, result_artifact, "ai-candidates"):
+                raise ValidationError("No verified AI result was saved.", code="provider_response_invalid")
+            recovered_candidates = result_artifact = result_provider_id = None
     payload = operation.payload or {}
     selected_provider_id = payload.get("provider_id")
     provider = None
@@ -3991,6 +4020,13 @@ async def run_durable_ai_completion(operation) -> None:
 
 def _auxiliary_result_name(operation, stage: str) -> str:
     return f"{operation.operation_id}-attempt-{operation.attempt}-{stage}.json"
+
+
+def _prior_auxiliary_result(operation, artifact, stage: str) -> bool:
+    # A stopped attempt may have left an empty file. Only a manual continuation
+    # can start a new call. A worker reclaim of the same attempt stays fenced.
+    return bool((operation.payload or {}).get("resume_saved_results")
+                and artifact.original_name != _auxiliary_result_name(operation, stage))
 
 
 def _find_auxiliary_result_artifact(*, operation, kind: str, stage: str):

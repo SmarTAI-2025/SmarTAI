@@ -623,9 +623,20 @@ class RecognitionRunService:
                 payload=dict(identity_key=identity.key, binding=binding.model_dump(), full_page_read_limit=first_read,
                              output_budget=_teacher_output_budget(request, first_read), page_output_ceiling=ceiling),
             ), response_only=response_only)
+        if fresh_failed_retry and not recover_retry_truncation and self.repository is workflow_repository:
+            from backend.services.submission_work_budget import current_budget
+            if getattr(current_budget(), "request_started_at", None) is not None:
+                # Synchronous preflights have no parent list of completed pages.
+                # Revalidate a successful child before retrying its failed parent.
+                verified = await run_in_threadpool(self.repository.completed_recognition_for_input,
+                                                   **scope, identity_key=identity.key)
+                if verified is not None:
+                    row = verified
         if retry_key is not None and row is not None and row.status == "completed":
             restored = await self._restored(row, request, identity, status="already_done")
-            if restored.safe_error_code is None and restored.assembly is not None:
+            document = restored.assembly.document if restored.assembly else None
+            if (restored.safe_error_code is None and document and document.coverage.complete
+                    and (document.final_markdown.strip() or (document.pages and all(p.verified_blank for p in document.pages)))):
                 return restored
         completed_page_reads = retry_receipts = ()
         if retry_key is not None and (fresh_failed_retry or row.status not in {"pending", "running"}):

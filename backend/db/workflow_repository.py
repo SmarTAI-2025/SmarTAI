@@ -1419,6 +1419,19 @@ def get_operation(operation_id: str, *, owner_id: str) -> WorkflowOperationRecor
         return _detach_operation(row)
 
 
+def completed_recognition_for_input(*, assignment_id, owner_id, operation_type, identity_key):
+    """Successful preflight children have distinct input hashes. Match the full OCR identity."""
+    with session_scope() as session:
+        row = session.scalar(select(WorkflowOperationRecord).where(
+            WorkflowOperationRecord.assignment_id == assignment_id,
+            WorkflowOperationRecord.owner_id == owner_id,
+            WorkflowOperationRecord.operation_type == operation_type,
+            WorkflowOperationRecord.status == "completed",
+            WorkflowOperationRecord.payload["identity_key"].as_string() == identity_key,
+        ).order_by(WorkflowOperationRecord.completed_at.desc()).limit(1))
+        return _detach_operation(row) if row else None
+
+
 def find_operations_by_hashes(*, assignment_id: str, owner_id: str,
                               operation_type: str, input_hashes: list[str]):
     """Read a bounded group of source operations without creating or claiming it."""
