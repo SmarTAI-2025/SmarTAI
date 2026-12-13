@@ -873,6 +873,7 @@ async def test_settled_malformed_response_is_not_an_unknown_charge(admin, schedu
     from backend.db.shared_key_models import SharedKey
     from backend.llm.request_timeouts import response_timeout_scope
     from backend.services.background_errors import classify_background_error
+    from backend.skills.base import classify_skill_error
     from backend.tools.structured_llm import PermanentLLMError, ainvoke_with_retry
 
     conn, (key, spare) = add(admin, count=2)
@@ -901,6 +902,7 @@ async def test_settled_malformed_response_is_not_an_unknown_charge(admin, schedu
             assert not scope.last_attempt_rejected
         assert len(sent) == 1
         assert classify_background_error(caught.value, "workflow_failed") == "provider_response_invalid"
+        assert classify_skill_error(caught.value)[0] == "parse_failed"
         assert (await ainvoke_with_retry(provider, [HumanMessage(content="second")])).content == "OK"
         assert len(sent) == 2
     with session_scope() as session:
