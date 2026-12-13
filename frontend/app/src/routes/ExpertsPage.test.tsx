@@ -579,6 +579,8 @@ describe("ExpertsPage editable vendor Base URL", () => {
     ["provider_model_access_denied", "en-US", /provider or relay rejected this request due to team\/model access. If the model works in other calls/, "Model denied"],
     ["provider_endpoint_tls_failed", "zh-CN", /HTTPS 安全连接失败/, "安全连接失败"],
     ["provider_endpoint_tls_failed", "en-US", /HTTPS secure connection failed/, "TLS failed"],
+    ["provider_credentials_unavailable", "zh-CN", /无法读取这条连接的密钥/, "无法读取密钥"],
+    ["provider_credentials_unavailable", "en-US", /saved key for this connection could not be read/, "Key unavailable"],
   ])("keeps %s compact in %s text and image results with accessible details", async (code, locale, message, summary) => {
     window.localStorage.setItem("smartai_locale", locale);
     hookState.experts = [{

@@ -313,7 +313,10 @@ def _save_connection(record, *, new_key: str | None, display_name: str | None, r
     master_key = settings.provider_encryption_key
     if not master_key:
         raise provider_encryption_not_configured_error(api_key_was_submitted=bool(new_key))
-    key = new_key or byok_repository.connection_key(record, master_key)
+    try:
+        key = new_key or byok_repository.connection_key(record, master_key)
+    except (ValueError, LookupError):
+        raise HTTPException(422, detail={"code": "provider_credentials_unavailable"}) from None
     catalog = _discovery(record.owner_id, record.provider_type, record.base_url, record.wire_protocol, key)
     saved = byok_repository.update_connection(
         record, api_key=new_key, master_key=master_key, display_name=display_name, rpm=rpm, catalog=catalog,
@@ -548,12 +551,15 @@ def set_default_provider(
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Set the single owner default used to prefill task stages and Ask."""
-    if getattr(registry.get(request.provider_id), "is_shared_pool", False):
+    provider = registry.get(request.provider_id)
+    if getattr(provider, "is_shared_pool", False):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             detail={"code": "default_provider_platform_managed"},
         )
     try:
+        if provider is None:
+            raise DefaultProviderNotEnabled(request.provider_id)
         provider_id = set_default_provider_id(current.id, request.provider_id)
     except DefaultProviderNotEnabled as exc:
         raise HTTPException(
@@ -587,6 +593,8 @@ def update_provider(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Provider not found")
     model = request.model.strip()
     provided_key = _validated_api_key(request.api_key or "")
+    if not provided_key and existing.selection_error == "provider_credentials_unavailable":
+        raise HTTPException(422, detail={"code": existing.selection_error})
     if not model:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,

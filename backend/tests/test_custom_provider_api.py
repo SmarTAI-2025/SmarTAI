@@ -135,6 +135,50 @@ def test_legacy_invalid_byok_key_reports_local_error_without_provider_call(monke
     invoke.assert_not_called()
 
 
+def test_unreadable_credential_does_not_block_an_independently_selected_route(monkeypatch):
+    from backend.llm.providers import SafeRelayProvider
+    from backend.llm.registry import _build_scoped_registry
+
+    owner = "independent-routes"
+    headers = _teacher(owner)
+    master = settings.provider_encryption_key
+    old = upsert_provider_config(owner, ProviderConfig(**_payload()), master_key="previous-key")
+    good = upsert_provider_config(owner, ProviderConfig(**{**_payload(), "model": "current"}),
+                                  master_key=master)
+    calls = []
+
+    async def respond(self, messages, **kwargs):
+        calls.append(self.model)
+        return LLMResponse("OK", self.provider_id, self.model, 1)
+
+    monkeypatch.setattr(SafeRelayProvider, "ainvoke", respond)
+    client = TestClient(app)
+    listed = client.get("/experts/available", headers=headers)
+    assert listed.status_code == 200
+    entries = {row["provider_id"]: row for row in listed.json()}
+    assert not entries[old.id]["enabled"]
+    assert entries[old.id]["verification_error_code"] == "provider_credentials_unavailable"
+    assert entries[good.id]["enabled"] and not entries[good.id]["is_default"]
+    registry = _build_scoped_registry(User(id=owner, username=owner))
+    assert registry.pick_default() is None and registry.pick_default_id() is None
+    assert client.put("/experts/default", headers=headers, json={"provider_id": old.id}).status_code == 422
+    assert client.put("/experts/default", headers=headers, json={"provider_id": good.id}).status_code == 200
+    assert registry.pick_default_id() == good.id and registry.pick_default() is registry.get(good.id)
+    assert _payload()["api_key"] not in listed.text
+    assert client.post(f"/experts/{old.id}/verify", headers=headers).json()["detail"]["code"] == "provider_credentials_unavailable"
+    assert client.post(f"/experts/{good.id}/verify", headers=headers).status_code == 200
+    assert calls == ["current"]
+    assert get_provider_config(owner, good.id, master_key=master).verification_status == "verified"
+    monkeypatch.setattr("backend.api.experts.resolve_public_endpoint", _public_resolution)
+    edit = f"/experts/{old.id}"
+    assert client.put(edit, headers=headers, json={**_payload(), "api_key": ""}).status_code == 422
+    assert client.put(edit, headers=headers, json=_payload()).status_code == 200
+    reloaded = client.get("/experts/available", headers=headers).json()
+    assert next(row for row in reloaded if row["provider_id"] == old.id)["enabled"]
+    monkeypatch.setattr(settings, "provider_encryption_key", "no-matching-key")
+    assert client.get("/experts/available", headers=headers).status_code == 503
+
+
 def test_verification_preserves_team_model_denial_without_raw_upstream_text(monkeypatch, caplog):
     import httpx
     from backend.llm.providers import SafeRelayProvider
