@@ -343,6 +343,21 @@ export function classifyRecoverableError(
     ? `/tasks/${encodeURIComponent(taskId)}${suffix}`
     : undefined;
 
+  if (code === "material_ocr_confirmation_required") {
+    const pages = safeFailurePages(detail?.failed_pages);
+    const source = pages.length
+      ? tx(locale, `PDF 第 ${pages.join("、")} 页`, `PDF page${pages.length === 1 ? "" : "s"} ${pages.join(", ")}`)
+      : tx(locale, "这份资料", "this material");
+    return {
+      title: tx(locale, "未启用图片识别", "Image recognition is off"),
+      description: tx(locale,
+        `${source}需要图片识别，尚未发给模型。请允许识别后重试，或改用纯文本。`,
+        `The model did not receive ${source}. Allow image recognition and retry, or use plain text.`),
+      actionLabel: tx(locale, "修改资料", "Edit materials"),
+      actionKind: "reselect", actionHref: taskHref("/upload/problems"), tone: "warning", technicalDetails,
+    };
+  }
+
   if (code === "question_source_pages_out_of_range") {
     return {
       title: tx(locale, "请调整识别范围", "Adjust the recognition scope"),

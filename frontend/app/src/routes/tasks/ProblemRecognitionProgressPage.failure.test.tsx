@@ -61,6 +61,21 @@ vi.mock("@/i18n/I18nProvider", () => ({
 }));
 
 describe("ProblemRecognitionProgressPage generation failure", () => {
+  it("identifies unread PDF pages without implying that rubric generation failed", () => {
+    failureCode = "material_ocr_confirmation_required";
+    failedPages = [1, 2, 3, 4];
+    generationProgress = { preparation_review: [
+      { q_id: "q1", number: "1", issues: [{ issue_id: "r", field: "rubric", code: "generation_failed", status: "open", severity: "blocking" }] },
+    ] };
+    render(<MemoryRouter initialEntries={["/tasks/task-1/problems/progress"]}>
+      <Routes><Route path="/tasks/:taskId/problems/progress" element={<ProblemRecognitionProgressPage />} /></Routes>
+    </MemoryRouter>);
+    expect(screen.getByRole("heading", { name: "未启用图片识别" })).toBeVisible();
+    expect(screen.getByText(/PDF 第 1、2、3、4 页/)).toHaveTextContent("尚未发给模型");
+    expect(screen.getByText(/评分标准待补全/)).toBeVisible();
+    expect(screen.queryByText(/评分标准未生成|请稍后重试/)).toBeNull();
+  });
+
   it("shows all saved stems and the shared incomplete rubric label before manual review", () => {
     failureCode = "provider_response_invalid";
     generationProgress = {
