@@ -64,6 +64,7 @@ async def test_ambiguous_ocr_heading_is_not_asserted_as_a_question_number(mode):
     await _extract_problems_call(text, provider, structure_mode=mode)
     message = provider.calls[0][-1].content
     assert text in message
+    assert "[Question boundaries]" in message
     hints = json.loads(message.split("[Source heading typography]", 1)[1].split("\n", 1)[1])
     assert hints[0]["possible_numbers"] == ["1.2", "1"]
     assert hints[1]["possible_numbers"] == ["3.24", "3"]

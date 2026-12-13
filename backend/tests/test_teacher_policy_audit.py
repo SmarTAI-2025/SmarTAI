@@ -508,3 +508,64 @@ async def test_explicit_alternative_edit_supersedes_shared_scope_and_unprovided_
     assert not generated.plan.part_rubric.parts[0].alternative.use_primary
     with pytest.raises(ValueError, match="Without a supplied teacher rubric"):
         material(alternative={"use_primary": True})
+
+
+@pytest.mark.asyncio
+async def test_method_scope_repair_rechecks_shared_rules_without_adding_a_rate():
+    row = make_row("列式3分、计算结果7分。得到等价结果时，其他方法同样给分。")
+    rules = proposed(quotes=("列式3分", "计算结果7分"))
+
+    class CorrectingProvider(PolicyProvider):
+        async def ainvoke(self, messages, **kwargs):
+            if len(self.calls) == 2:
+                request = json.loads(messages[1].content)
+                assert request["policy_discrepancies"][0]["type"] == "method_scope"
+                assert "Check every affected part" in messages[0].content
+                self.candidate = deepcopy(rules)
+                self.candidate["parts"][0]["alternative"] = {"use_primary": True}
+                self.verdict = "consistent"
+            return await super().ainvoke(messages, **kwargs)
+
+    provider = CorrectingProvider(rules, verdict="inconsistent")
+    draft = await compile_parts_draft(row, provider)
+    assert len(provider.calls) == 4
+    assert draft.plan.part_rubric.parts[0].alternative.model_dump() == {"use_primary": True}
+
+
+@pytest.mark.asyncio
+async def test_reference_steps_have_a_reviewable_fallback_before_grading_either_strategy():
+    from backend.services.part_rubric import TEACHER_METHOD_SCOPE
+    from backend.services.rubric_display import accept_display_plan, alternative_display, show_alternative
+    from backend.skills.part_scoring import PartDecision, settle_parts
+    from backend.tests.test_alternative_route import ANSWER, alternate, error
+
+    row = make_row("配方3分，开方求根7分。")
+    row.update(stem="解方程并写出过程。", reference_answer="用配方法解得 1 和 2。")
+    rules = proposed(names=("配方", "开方求根"), quotes=("配方3分", "开方求根7分"))
+    wrong = deepcopy(rules)
+    wrong["parts"][0]["alternative"] = {"use_primary": True}
+
+    class Repair(PolicyProvider):
+        async def ainvoke(self, messages, **kwargs):
+            assert TEACHER_METHOD_SCOPE in messages[0].content
+            if len(self.calls) == 2:
+                assert json.loads(messages[1].content)["policy_discrepancies"][0]["type"] == "method_scope"
+                self.candidate = rules
+            return await super().ainvoke(messages, **kwargs)
+
+    provider = Repair(wrong, verdict="inconsistent")
+    draft = await compile_parts_draft(row, provider)
+    frozen = saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")}).plan.part_rubric
+    part, = frozen.parts
+    assert not part.alternative.use_primary and part.alternative.deduct_per_error == 2
+    view = accept_display_plan({"parts": [{"part_id": "p", "response": "reasoning",
+        "alternative_relevant": False, "evidence": [row["stem"]]}]}, frozen)
+    assert view and show_alternative(frozen, part, view)
+    assert "每个独立错误扣 2 分" in alternative_display(part)
+    same = PartDecision(part_id="p", target_quote="part:p", student_quote="student:1",
+        method="minor_variant", relevance="partial", progress="只完成配方。",
+        steps=[dict(id="eq", outcome="earned", evidence="student:1", reason="配方正确"),
+               dict(id="val", outcome="missed", evidence="", reason="缺少开方求根")])
+    assert settle_parts(frozen, [same], "(2x-3)^2=1", row["stem"])[0] == 3
+    assert settle_parts(frozen, [alternate(errors=[error()])], ANSWER, row["stem"])[0] == 8
+    assert len(provider.calls) == 3

@@ -204,6 +204,36 @@ def _bind_ordered_award(match, scope, anchors):
         anchors[part.id, step.id] = (condition, source)
 
 
+def _without_repeated_score_heading(text, rules):
+    """Exclude only a repeated, matching question budget from step matching."""
+    from backend.services.question_structure import shared_part_budget
+    from backend.skills.question_score import printed_max_score, score_heading
+
+    def compact(value):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value)).casefold()
+
+    line, newline, rest = text.partition("\n")
+    if len(rules.parts) > 1 and (budget := shared_part_budget(line)):
+        group, rate, maximum = budget
+        if (compact(line) == compact(rules.stem.partition("\n")[0])
+                and maximum == Decimal(str(rules.total_pts))
+                and all(Decimal(str(p.total_pts)) == rate for p in rules.parts)):
+            return line[:group.start()] + line[group.end():] + newline + rest
+
+    heading = score_heading(line, rules.label)
+    if not (heading and heading.start() and heading["bracket"]
+            and unicodedata.normalize("NFKC", line[:heading.end()]) == heading.string[:heading.end()]
+            and printed_max_score(line, rules.label) == rules.total_pts == printed_max_score(rules.stem, rules.label)):
+        return text
+    stem = score_heading(rules.stem, rules.label)
+    # A numbered rule can also start with a bracketed amount. Require the
+    # opening words of the actual question immediately following both scores.
+    opening = re.match(r"\s*([^\W\d_]+)", heading.string[heading.end():])
+    if opening and stem.string[stem.end():].lstrip().startswith(opening[1]):
+        return text[heading.end():]
+    return text
+
+
 def _allocation_clauses(text, labels):
     """Keep the source span for each assignment, including shared-unit lists."""
     from backend.services.math_rubric_plan import _AMOUNT, _NUMBER, _scoring_numeric_text, _source_clauses
@@ -343,7 +373,7 @@ def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None, s
     labels = [(p, re.compile(_allocation_marker_pattern(p.label), re.I)) for p in parts if p.label]
     anchors = {}
     ordered_parts = set()
-    for source_clause, clause in _allocation_clauses(ordinary, labels):
+    for source_clause, clause in _allocation_clauses(_without_repeated_score_heading(ordinary, rules), labels):
         if ordered := _ORDERED_POINTS.fullmatch(source_clause):
             # Conditional or exceptional awards cannot be verified from a bare list.
             following = ordinary.partition(source_clause)[2].lstrip(" .;。；\t\r\n")
@@ -490,6 +520,38 @@ def validate_teacher_point_items(rules, ordinary, *, allocation_policies=None, s
         if part.id in ordered_parts and any((part.id, s.id) not in anchors for s in part.steps):
             raise ValueError(f"{part.id}: the listed awards and other teacher allocations must account for the part budget.")
     return anchors
+
+
+def teacher_award_splits(parts):
+    """Find one teacher award funding several steps after source binding."""
+    from backend.services.math_rubric_plan import _amount_value, _scoring_amounts
+
+    for part in parts:
+        by_quote = {}
+        for step in part.steps:
+            if quote := step.source_quote.strip():
+                by_quote.setdefault(quote, []).append(Decimal(str(step.total_pts)))
+        for quote, values in by_quote.items():
+            if len(values) < 2:
+                continue
+            amounts = _scoring_amounts(quote)
+            if len(amounts) != 1:
+                continue
+            # Per-item awards repeat the unit rate. An explicit equal split
+            # also determines the individual amounts without AI input.
+            try:
+                award = _amount_value(*amounts[0], part.total_pts)
+            except ValueError:
+                continue
+            if award != sum(values) or award <= 0:
+                continue
+            if len(set(values)) == 1 and re.search(
+                r"(?:平分|均分|平均分配|均摊)\s*(?:\d|[一二三四五六七八九十两]+分|[该此]?分值|[，。；,;]|$)"
+                r"|(?:步骤|给分|分值|得分|占分)各半|\b(?:marks?|points?|split|divided|shared|allocated)"
+                r"\s+(?:equally|evenly)\b|\bequal shares?\b", quote, re.I
+            ):
+                continue
+            yield part.label, award, values
 
 
 def bind_step_conditions(parts, ordinary, anchors):

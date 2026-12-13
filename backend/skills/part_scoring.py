@@ -165,8 +165,8 @@ Do not supply an alternate operation to rescue an explicitly false step, or add 
 that the student never made. A necessary impossible consequence under a stated assumption can
 finish a reductio. A reversible chain can establish both directions. Distinguish a formatting/OCR
 ambiguity from a mathematical error. Use each frozen step ID exactly once where a ledger is required.
-For a materially different strategy report method=alternative. With alternative.use_primary=true apply the
-same goals, deductions and caps to the work actually shown; otherwise use the separate alternative policy.
+Use the same method selection as for other parts. On the separate alternative route use its
+frozen policy and leave inferences empty.
 On a main route with goal1.absent/partial/local type grouped proof deductions, return goal_findings,
 one per group, and leave errors and inferences empty. Test each result against the whole argument
 before selecting the smallest necessary repair. Apply an earlier general result to specific objects
@@ -180,6 +180,16 @@ A new witness or an independent direction
 cannot be filled in from the desired answer. A written false equality must be checked as written.
 The examples in a rule do not exhaust the valid implications. For ordinary deductions return errors.
 Classify by mathematical strategy independently of correctness.
+"""
+
+
+METHOD_SELECTION = """
+Respect explicit teacher method rules and question restrictions first. When only reference steps
+were supplied and the alternative is an AI fallback, first test whether the original scoring goals
+can fairly assess the student's strategy. Use reference for equivalent work that maps to those goals.
+An error or omitted step in a comparable approach remains on that route. Use alternative only for
+a genuinely different strategy whose work cannot be mapped without imposing reference-only steps.
+Never invent a new rate or choose a route by the resulting score.
 """
 
 
@@ -207,7 +217,8 @@ For a direct answer to a result-only question use reference. If the applicable m
 cannot be identified, use undetermined with uncertain and request review. Do not guess a scoring route.
 Separate uncertainty from blank work. For a required omitted target, cite the original
 obligation, do not fabricate a student quote. A different notation/order is minor_variant.
-Use alternative only for a materially different strategy. Name both strategies then apply
+""" + METHOD_SELECTION + """
+For a materially different strategy outside those goals, name both strategies then apply
 the frozen scope: when alternative.use_primary=true use the primary step IDs and deduction IDs. Match
 equivalent mathematical work to the same goals without requiring reference-specific steps. Check every distinct requested result and direction against
 the submitted work, including independent deliverables. For a complete independent solution,

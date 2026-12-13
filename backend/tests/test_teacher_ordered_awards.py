@@ -26,6 +26,7 @@ def test_explicit_ordered_teacher_values_freeze_individual_awards(target, values
     row, raw, sentence = award_task(target, values)
     _, draft = generated_rubric(row, RubricDefinition(part_rubric=raw))
     frozen = draft.plan.part_rubric.parts[0].steps[1:]
+    assert not draft.plan.part_rubric.supplemented_primary
     assert draft.plan.original_criterion == row["criterion"]
     assert [s.total_pts for s in frozen] == [1.5] * 4
     assert [s.source_quote for s in frozen] == [sentence] * 4

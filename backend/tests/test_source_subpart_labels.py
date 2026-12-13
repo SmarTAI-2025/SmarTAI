@@ -53,3 +53,19 @@ def test_unverified_source_part_names_keep_the_missing_part_diagnostic(mismatch)
     with pytest.raises(StructuredOutputInvalidError) as error:
         source_bound_definition(definition, problem(8))
     assert "(1)" in error.value.repair_context
+
+
+@pytest.mark.parametrize("heading,items,expected", [
+    ("Classify each (3 marks each, 9 marks total)", "1. Red\n2. Blue\n3. Green", ["(1)", "(2)", "(3)"]),
+    ("概述各段（合计14分，每小问7分）", "a. 开篇\nb. 结尾", ["(a)", "(b)"]),
+    ("Section 2 (9 marks total)", "1. Red\n2. Blue", []),
+    ("Classify (3 points each, 9 points total)", "1. Red\n3. Green", []),
+    ("Classify (2 points each, 4 points total)", "1.1 First\n1.2 Second", []),
+    ("Classify (2 points each, 4 points total)", "1. Red\n3. Blue", []),
+])
+def test_dotted_list_requires_a_complete_scored_group(heading, items, expected):
+    from backend.services.question_structure import build_major_question_structure
+    row = {"number": "B", "stem": heading + "\n" + items}
+    structure = build_major_question_structure(row, major_order=0)
+    assert [part.label for part in structure.subparts] == expected
+    assert row["stem"] == heading + "\n" + items

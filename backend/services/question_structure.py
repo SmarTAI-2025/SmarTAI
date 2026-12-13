@@ -209,6 +209,23 @@ def _is_subpart_marker(stem: str, match: re.Match[str]) -> bool:
     return True
 
 
+def shared_part_budget(line: str):
+    """Read only an explicit per-part amount paired with an explicit total."""
+    amount = r"(\d{1,5}(?:\.\d{1,2})?)\s*(?:分|marks?|points?|pts?\.?)"
+    per = rf"(?:每(?:个)?小?[题问]|各小[题问]|each(?:\s+(?:item|part))?)\s*{amount}|{amount}\s*(?:each|per\s+(?:item|part))"
+    total = rf"(?:共计?|合计|总分|total)\s*{amount}|{amount}\s*(?:in\s+)?total"
+    for group in re.finditer(r"[（(]([^()（）\n]{1,100})[）)]", line):
+        items = re.split(r"\s*[,，;；]\s*", group[1].strip())
+        if len(items) != 2:
+            continue
+        for left, right in (items, reversed(items)):
+            rate = re.fullmatch(per, left, re.I)
+            maximum = re.fullmatch(total, right, re.I)
+            if rate and maximum:
+                return group, Decimal(rate[1] or rate[2]), Decimal(maximum[1] or maximum[2])
+    return None
+
+
 def _select_subpart_matches(stem: str) -> list[re.Match[str]]:
     """Prefer explicit line headings, otherwise require a consecutive inline run."""
     matches = [
@@ -224,6 +241,15 @@ def _select_subpart_matches(stem: str) -> list[re.Match[str]]:
         if indices == sorted(set(indices)) and (len(indices) > 1 or
                 stem[:headings[0].start()].rstrip().endswith((":", "："))):
             selected_headings = headings
+    if not matches and (budget := shared_part_budget(stem.partition("\n")[0])):
+        # The exercise has already been grouped. Accept unchanged printed list
+        # markers only with a complete sequence consistent with both amounts.
+        dotted = list(re.finditer(r"(?m)^[ \t]*[（(]?(?P<label>\d{1,2}|[a-zA-Z])[.．、][ \t]+(?=\S)", stem))
+        _, rate, maximum = budget
+        if len(dotted) > 1 and rate > 0 and rate * len(dotted) == maximum:
+            ids = [_label_family_and_value(m["label"]) for m in dotted]
+            if ids[0] and ids == [(ids[0][0], i) for i in range(1, len(ids) + 1)]:
+                return dotted
     if len(matches) < 2:
         return selected_headings
     for start in range(len(matches)):
@@ -530,7 +556,7 @@ def _allocation_marker_pattern(label: str) -> str:
     ordinal = _ordinal_token(token)
     return (
         rf"(?:第\s*(?:{parenthesized}|{ordinal})\s*(?:小[问题]|问)|"
-        rf"(?:小[问题]|\b(?:subpart|part)\s+)\s*(?:{parenthesized}|{ordinal}(?![a-z0-9]))|"
+        rf"(?:(?<!每)(?<!每个)(?<!每一)(?<!各)小[问题]|\b(?:subpart|part)\s+)\s*(?:{parenthesized}|{ordinal}(?![a-z0-9]))|"
         rf"{parenthesized})"
     )
 

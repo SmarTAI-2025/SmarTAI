@@ -1024,8 +1024,12 @@ def _math_rubric_advisory(question, plan, language: str) -> list[dict]:
         from backend.services.rubric_drafts import saved_draft
         draft = saved_draft(problem_from_question(question))
         plan = draft.plan if draft else None
-    supplemented = bool(plan and plan.part_rubric and plan.part_rubric.teacher_rubric and (
-        plan.part_rubric.supplemented_primary or any(p.origin_overrides.get("criterion") == "ai" for p in plan.part_rubric.parts)))
+    from backend.services.teacher_point_allocations import teacher_award_splits
+    rubric = plan.part_rubric if plan else None
+    # Previously saved drafts can lack the flag. Keep their scores and review state intact.
+    splits = list(teacher_award_splits(rubric.parts)) if rubric and rubric.teacher_rubric else []
+    supplemented = bool(rubric and rubric.teacher_rubric and (
+        splits or rubric.supplemented_primary or any(p.origin_overrides.get("criterion") == "ai" for p in rubric.parts)))
     if plan is None or not (supplemented or any(text.strip() for text in plan.advisories)):
         return []
     presentation = (question.source or {}).get("presentation") or {}
@@ -1043,8 +1047,17 @@ def _math_rubric_advisory(question, plan, language: str) -> list[dict]:
     details = {}
     if supplemented:
         details["reason"] = "supplemented_primary"
-        advice.insert(0, "AI 补充了本题评分标准，请核对并确认是否采用。" if zh else
-                      "AI added scoring rules for this question. Review them and confirm whether to use them.")
+        if splits:
+            if not advice:
+                for label, award, values in splits:
+                    scope = f"{label} " if label else ""
+                    points = " + ".join(f"{value.normalize():f}" for value in values)
+                    advice.append(f"{scope}{award.normalize():f} → {points}")
+            advice.insert(0, "AI 细分了本题配分，请核对并确认。" if zh else
+                          "Review and confirm the points split by AI.")
+        else:
+            advice.insert(0, "AI 补充了本题评分标准，请核对并确认是否采用。" if zh else
+                          "AI added scoring rules for this question. Review them and confirm whether to use them.")
     elif plan.part_rubric and plan.part_rubric.teacher_rubric:
         details["reason"] = "teacher_rule_interpretation"
     elif plan.part_rubric and plan.part_rubric.low_confidence:

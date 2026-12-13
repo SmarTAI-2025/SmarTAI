@@ -129,6 +129,9 @@ def show_alternative(rules, part, display_plan=None, expected_truth=None):
         or policy.minimum.resolve(part.total_pts) != 0
         or policy.max_deduction is not None)
     interpretation = _view(rules, part, display_plan)
+    if rules.teacher_rubric and part.steps and (len(part.steps) > 1 or (
+            interpretation and interpretation.response in {"reasoning", "mixed"})):
+        return True
     return bool(special) or (interpretation.alternative_relevant if interpretation
                             else not answer_only_part(rules, part, display_plan, expected_truth))
 
