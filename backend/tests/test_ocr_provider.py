@@ -137,6 +137,9 @@ async def test_submission_ocr_prompt_preserves_math_layout_and_code_lines():
     )
 
     prompt = provider.messages[0].content[0]["text"]
+    assert "保留题号和小问编号" in prompt
+    assert "不转写题干" in prompt
+    assert "学生在解答中重写的公式" in prompt
     assert "上标、下标、分数、根号、积分号" in prompt
     assert "不要把 `x²` 转成 `x2`" in prompt
     assert "代码块" in prompt

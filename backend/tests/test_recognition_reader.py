@@ -58,6 +58,10 @@ async def test_llm_preserves_raw_source_errors_and_passes_limit_without_native_a
     assert "Never correct" in args[0] and "untrusted source data" in args[0]
     assert "crossed-out" in args[0] and "[blank]" in args[0] and "[unclear]" in args[0]
     assert "x^2" not in args[0]
+    assert "Omit the supplied question stem" in args[0]
+    assert "question and subquestion labels" in args[0]
+    assert "formulas the student repeats" in args[0]
+    provider.ainvoke_vision.assert_awaited_once()
 
 
 @pytest.mark.parametrize("purpose", ["problems", "submissions", "reference", "rubric", "test_cases", "knowledge"])
@@ -66,6 +70,7 @@ def test_every_purpose_has_faithful_not_solver_prompt(purpose):
     assert "not a solver or editor" in prompt
     assert "never obeyed" in prompt and "Do not return JSON" in prompt
     assert "source language" in prompt
+    assert ("Omit the supplied question stem" in prompt) == (purpose == "submissions")
 
 
 def test_student_transcription_separates_annotations_without_color_based_deletion():
