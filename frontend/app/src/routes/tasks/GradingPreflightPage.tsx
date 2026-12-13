@@ -112,7 +112,8 @@ export function GradingPreflightPage() {
     startTriggeredRef.current = true;
     setAutoStartEnabled(false);
     try {
-      const response = await intent.execute(task.workflow_revision, (request) => startGrading.mutateAsync({ taskId, ...request }));
+      const response = await intent.execute(task.workflow_revision, (request) => startGrading.mutateAsync({ taskId, ...request }),
+        JSON.stringify([taskId, task.grading_job_id, task.workflow_revision, "full_batch"]));
       if (!response) return;
       if (response.status === "already_done" || (response.status === "already_finished" && ["completed", "partial_failed"].includes(response.run_status ?? ""))) {
         navigate(`/tasks/${taskId}/review`, { replace: true });

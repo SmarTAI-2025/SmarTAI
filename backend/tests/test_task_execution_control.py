@@ -211,6 +211,7 @@ def test_stop_preserves_inputs_fences_late_writes_and_continues_at_end_of_queue(
     resumed = flows.get_operation(op.id, owner_id=owner)
     assert resumed.attempt == op.attempt + 1
     assert resumed.payload["provider_id"] == "saved-provider"
+    assert not resumed.checkpoint and not resumed.progress.get("error_detail")
     order = [row.id for row in flows.list_claimable_operations(["material_import"])]
     assert order.index(queued.id) < order.index(op.id)
     resumed_claim = claim(owner, resumed)

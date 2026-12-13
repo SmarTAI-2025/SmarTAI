@@ -46,7 +46,7 @@ it.each([null, "knowledge_wall_time_limit_reached"])("resumes paused/timed-out i
   await waitFor(() => expect(screen.getByRole("button", { name: "继续处理" })).not.toBeDisabled());
   expect(api.postJSON).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "继续处理" }));
-  expect(api.postJSON).toHaveBeenCalledWith("/knowledge/documents/book/resume", {});
+  expect(api.postJSON).toHaveBeenCalledWith("/knowledge/documents/book/resume", { expected_ingestion_id: "run" });
 });
 
 it("refreshes an active retry and stops polling when its current summary is terminal", async () => {
@@ -120,4 +120,46 @@ it("keeps a failed page visible when the model list is unavailable", async () =>
   await screen.findByText("模型列表暂不可用，请重新展开。");
   expect(screen.getByText("1: 内容不完整")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "重试缺页" })).not.toBeDisabled();
+});
+
+it("resumes the gaps with the selected model and deduplicates rapid clicks", async () => {
+  const summary = { id: "paused", status: "paused", failed_pages: 1 };
+  api.getJSON.mockResolvedValue({ summary, pages: [], next_offset: null });
+  models.listStageProviders.mockResolvedValue([{provider_id: "new", provider_type: "openai", model: "new-model", enabled: true}]);
+  render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
+  await userEvent.click(screen.getByText("已暂停"));
+  await screen.findByRole("option", { name: /new-model/ });
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "配置名称" }), "new");
+  const resume = screen.getByRole("button", {name: "继续处理"});
+  act(() => { resume.click(); resume.click(); });
+  await waitFor(() => expect(api.postJSON).toHaveBeenCalledExactlyOnceWith("/knowledge/documents/book/resume",
+    { expected_ingestion_id: "paused", recognition_route_id: "new" }));
+});
+
+it.each(["failed", "paused"])("asks for a model only when a text-only read left a visual gap (%s)", async status => {
+  const summary = { id: "previous", status, failed_pages: 1 };
+  api.getJSON.mockResolvedValue({ summary: { ...summary, native_only: true },
+    pages: [{ page_number: 1, state: "failed", error_code: "visual_capability_unavailable" }], next_offset: null });
+  models.listStageProviders.mockResolvedValue([{ provider_id: "new", provider_type: "openai", model: "new-model", enabled: true }]);
+  render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
+  await userEvent.click(screen.getByText(status === "paused" ? "已暂停" : "处理未完成"));
+  await screen.findByText(/未发送给模型/);
+  if (status === "paused") expect(screen.getByRole("button", {name: "继续处理"})).toBeDisabled();
+  const retry = screen.getByRole("button", { name: "重试缺页" });
+  expect(retry).toBeDisabled();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "配置名称" }), "new");
+  expect(api.postMultipart).not.toHaveBeenCalled();
+  await userEvent.click(retry);
+  expect(api.postMultipart).toHaveBeenCalledExactlyOnceWith("/knowledge/documents/book/retry-failed", null,
+    { fields: { expected_ingestion_id: "previous", recognition_route_id: "new" } });
+});
+
+it("distinguishes resuming from authorizing a possibly billed second request", async () => {
+  const summary = { id: "run", status: "paused", failed_pages: 1 };
+  api.getJSON.mockResolvedValue({ summary, pages: [{ page_number: 1, state: "failed", error_code: "provider_submit_uncertain" }], next_offset: null });
+  render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
+  await userEvent.click(screen.getByText("已暂停"));
+  expect(await screen.findByText(/继续处理会跳过.*重试缺页.*重复计费/)).toBeVisible();
+  expect(api.postMultipart).not.toHaveBeenCalled();
+  expect(api.postJSON).not.toHaveBeenCalled();
 });

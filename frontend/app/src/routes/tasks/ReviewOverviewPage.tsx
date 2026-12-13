@@ -195,7 +195,7 @@ export function ReviewOverviewPage() {
           {!historyView && resultQuery.data?.grading_run_status === "partial_failed" ? (
             <section className="mt-5 rounded-[10px] border border-warning/40 bg-warning/5 p-5" aria-label={pausedGrading ? (locale === "zh-CN" ? "继续未完成批改" : "Resume incomplete grading") : (locale === "zh-CN" ? "批改失败重试" : "Retry failed grading")}>
               <h2 className="mb-2 text-base font-semibold">{locale === "zh-CN" ? "部分作答未完成批改" : "Some answers could not be graded"}</h2>
-              <RetryFailedGrading taskId={taskId} revision={task?.workflow_revision ?? 0} locale={locale} paused={pausedGrading} />
+              <RetryFailedGrading taskId={taskId} jobId={task?.grading_job_id} revision={task?.workflow_revision ?? 0} locale={locale} paused={pausedGrading} />
             </section>
           ) : null}
           <div className="mt-5 grid grid-cols-2 gap-4 xl:grid-cols-4 xl:gap-5">
@@ -275,7 +275,7 @@ export function ReviewOverviewPage() {
         onStay={() => setBlockedDialog(false)}
         onLeave={() => { setBlockedDialog(false); if (unresolvedHref) navigate(unresolvedHref); else void finalizationQuery.refetch(); }}
       >
-        {taskId && blockingReviewItems.some(item => effectiveCorrectionScore(item.correction) === null) ? <div className="mt-4"><RetryFailedGrading taskId={taskId} revision={task?.workflow_revision ?? 0} locale={locale} paused={pausedGrading} /></div> : null}
+        {taskId && blockingReviewItems.some(item => effectiveCorrectionScore(item.correction) === null) ? <div className="mt-4"><RetryFailedGrading taskId={taskId} jobId={task?.grading_job_id} revision={task?.workflow_revision ?? 0} locale={locale} paused={pausedGrading} /></div> : null}
         <ul className="mt-3 max-h-48 space-y-2 overflow-auto text-sm">{blockingReviewItems.flatMap(item => correctionReviewNotes(item.correction, locale).filter(note => note.severity === "blocking").map(note => <li key={`${reviewCellKey(item.student.id, item.question.id)}:${note.label}`}><Link className="text-primary underline" onClick={() => setBlockedDialog(false)} to={reviewDetailHref(taskId!, item.student.id, item.question.id, overviewReturnTo)}>{item.student.name} · {locale === "zh-CN" ? `第 ${item.question.label} 题` : `Question ${item.question.label}`} · {note.label}</Link></li>))}</ul>
       </UnsavedChangesDialog> : null}
     </div>

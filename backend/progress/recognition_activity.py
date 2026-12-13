@@ -150,6 +150,8 @@ def public_progress(progress, *, terminal=False):
             result["recognition_requests"] = [{"state": "retrying", "reason": "rate_limit",
                 **{k: wait[k] for k in ("attempt", "max_attempts", "retry_at")}}
                 for wait in result["model_waits"]]
+    if progress.get("material_ocr_required") is True:
+        result["material_ocr_required"] = True
     failure = progress.get("recognition_failure")
     if isinstance(failure, dict):
         result["recognition_failure"] = {key: [int(v) for v in rows(failure.get(key)) if number(v)] for key in ("failed_pages", "processed_pages")}

@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { APIError } from "@/api/client";
 import { QuestionMaterialImportPage } from "./QuestionMaterialImportPage";
 
 vi.mock("@/api/hooks/byok", () => ({
@@ -48,6 +49,21 @@ describe("bulk material upload contracts", () => {
     fireEvent.click(screen.getByRole("button", { name: "开始导入并匹配到题目" }));
     expect(preflight).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
+  });
+  it("discards an invalidated preflight token and keeps the file for the next click", async () => {
+    const input = openUpload();
+    const file = new File(["1. sample"], "answers.txt");
+    fireEvent.change(input, { target: { files: [file] } });
+    preflight.mockResolvedValueOnce({ source_token: "old" }).mockResolvedValueOnce({ source_token: "fresh" });
+    start.mockRejectedValue(new APIError(409, "changed", { detail: { code: "recognition_route_changed" } }));
+    const button = screen.getByRole("button", { name: "开始导入并匹配到题目" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByText("模型配置已变化，未发送解析请求。请核对模型后重新提交。");
+    expect(start).toHaveBeenCalledTimes(1);
+    fireEvent.click(button);
+    await waitFor(() => expect(start).toHaveBeenLastCalledWith({ taskId: "task-1", sourceToken: "fresh" }));
+    expect(preflight).toHaveBeenLastCalledWith(expect.objectContaining({ file }));
   });
   it("rejects empty and oversized files before preflight", () => {
     const input = openUpload();

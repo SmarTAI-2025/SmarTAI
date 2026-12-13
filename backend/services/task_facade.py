@@ -1417,6 +1417,9 @@ def _is_system_course(course_id: str) -> bool:
 
 
 def _operation_state(operation) -> str:
+    if operation.status == "error":
+        # Exact HTTP replay must not resubmit an uncertain call or report success.
+        raise InvalidTransition("The operation failed.", code=operation.error_code or "provider_submit_uncertain")
     return (
         "already_running"
         if operation.status in {"preparing", "pending", "running"}
@@ -2533,6 +2536,7 @@ async def run_task_problem_extraction(
             options=(extraction_options or {}).get("recognition_options"), reporter=reporter,
             text_reader=extract_text_from_upload,
             retry_key=f"{job_id}:{job_attempt}" if job_attempt > 1 else None,
+            fresh_failed_retry=job_attempt > 1,
             media_slot_timeout_seconds=None,
         )
         text = read.text

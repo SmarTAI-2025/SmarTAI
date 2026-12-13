@@ -451,3 +451,18 @@ async def test_worker_keeps_intermediate_subpart_score_and_blocks_only_progressi
     task_facade.update_problem(task_id=task, owner_id=owner, q_id="q1", patch={"max_score": 11})
     assert not task_facade._question_review_blockers([current(edit)])
     assert [item.points for item in saved_draft(problem_from_question(current(edit))).plan.routes[0].items] == [5, 6]
+
+
+@pytest.mark.asyncio
+async def test_return_to_failed_text_after_another_failed_edit(edit, monkeypatch):
+    original = current(edit)
+    first = submit(edit)
+    await run_once(worker(monkeypatch, None))
+    second = submit(edit, stem="Calculate 6 × 9.", retry_of=first["id"])
+    await run_once(worker(monkeypatch, None))
+    assert status(edit)["status"] == "error" and current(edit) == original
+    third = submit(edit, retry_of=second["id"])
+    assert third["id"] not in {first["id"], second["id"]}
+    assert submit(edit, retry_of=second["id"]) == third
+    await run_once(worker(monkeypatch, Provider([response()])))
+    assert status(edit)["status"] == "done" and current(edit).stem == NEW_STEM

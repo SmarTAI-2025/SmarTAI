@@ -277,7 +277,7 @@ function QuestionPreparationDetailPageForm() {
         throw new APIError(409, "The question has other unsaved edits.", { code: "question_stem_has_other_edits" });
       }
       const previousSave = stemSaves.forField(problem.q_id, field);
-      const retryOf = previousSave?.status === "error" && previousSave[field] === value
+      const retryOf = previousSave?.status === "error"
         ? previousSave.id : undefined;
       await stemSaves.submit({ qId: problem.q_id, field, value, expectedRevision, retryOf });
       return;

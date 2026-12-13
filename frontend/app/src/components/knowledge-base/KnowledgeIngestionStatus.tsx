@@ -37,6 +37,8 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const [coverage, setCoverage] = useState<Coverage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [commandError, setCommandError] = useState<unknown>(null);
+  const inFlight = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [experts, setExperts] = useState<ExpertConfig[]>([]);
   const [modelError, setModelError] = useState(false);
@@ -46,10 +48,12 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const identity = useRef(documentId);
   identity.current = documentId;
   useEffect(() => { setCoverage(null); setError(false); }, [documentId, ingestion?.id, ingestion?.processed_pages, ingestion?.status]);
-  useEffect(() => { setRouteId(""); }, [documentId]);
+  useEffect(() => { setRouteId(""); setCommandError(null); }, [documentId]);
   const summary = coverage?.summary ?? ingestion;
   const active = ["queued", "processing"].includes(summary?.status ?? "");
   const paused = ["paused", "cancelled"].includes(summary?.status ?? "");
+  const needsModel = !!summary?.native_only && !routeId && coverage?.pages.some(page =>
+    page.error_code === "visual_capability_unavailable" || page.error_code === "vision_provider_required");
   const canRetry = !active && !reuploadRequired.has(summary?.error_code ?? "")
     && (!!summary?.failed_pages || paused || summary?.status === "failed");
   useEffect(() => {
@@ -94,8 +98,9 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   }
   async function command(action: "resume" | "cancel" | "retry-failed") {
     const ingestionId = summary?.id;
-    if (!documentId || !ingestionId || (action === "retry-failed" && applyingModel)) return;
-    setBusy(true); setError(false);
+    if (!documentId || !ingestionId || inFlight.current || (action !== "cancel" && applyingModel)) return;
+    inFlight.current = true;
+    setBusy(true); setError(false); setCommandError(null);
     try {
       const path = `/knowledge/documents/${documentId}/${action}`;
       if (action === "retry-failed") {
@@ -103,11 +108,13 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
           expected_ingestion_id: ingestionId,
           ...(routeId ? { recognition_route_id: routeId } : {}),
         } });
+      } else if (action === "resume") {
+        await postJSON(path, { expected_ingestion_id: ingestionId, ...(routeId ? { recognition_route_id: routeId } : {}) });
       } else await postJSON(path, {});
       await load(); onChange?.();
     }
-    catch { setError(true); }
-    finally { setBusy(false); }
+    catch (cause) { if (identity.current === documentId) setCommandError(cause); }
+    finally { inFlight.current = false; setBusy(false); }
   }
   if (frontier || !documentId || !summary?.id) return <span className="text-xs text-muted-foreground">{label}</span>;
   const hasIssues = active || paused || effectiveStatus === "partial" || effectiveStatus === "failed" || !!summary.failed_pages;
@@ -124,21 +131,25 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
         {coverage?.pages.filter((page) => !["searchable", "searchable_with_warning", "blank_confirmed"].includes(page.state)).map((page) => <p key={page.page_number}>{page.page_number}: {pageStateLabel(page.state, zh)}{page.error_code ? ` · ${backgroundErrorTitle(page.error_code, zh ? "zh-CN" : "en-US")}` : ""}</p>)}
       </div>
       {error ? <p role="alert">{zh ? "暂时无法更新状态" : "Unable to update status"}</p> : null}
+      {commandError != null ? <p role="alert">{userFacingError(commandError, zh ? "zh-CN" : "en-US")}</p> : null}
       {expanded && canRetry ? <div className="space-y-1">
         <StageProviderSelect key={documentId} allowByok allowEmpty id={modelSelectId} locale={zh ? "zh-CN" : "en-US"}
-          label={zh ? "重试模型" : "Retry model"} placeholder={zh ? "当前默认模型" : "Current default model"}
+          label={zh ? "重试模型" : "Retry model"} placeholder={summary.native_only ? (zh ? "仅读取文字" : "Text only") : (zh ? "当前默认模型" : "Current default model")}
           hint={zh ? "仅处理缺页，保留已成功页面。" : "Only gaps are retried; successful pages are kept."}
           experts={experts} value={routeId} disabled={busy} onChange={setRouteId} onApplyingChange={setApplyingModel} />
+        {needsModel ? <p>{zh ? "上次仅读取文字，未发送给模型。请先选择模型再重试缺页。" : "Text-only processing sent nothing to a model. Select a model to retry missing pages."}</p> : null}
         {modelError ? <span role="alert">{zh ? "模型列表暂不可用，请重新展开。" : "Model list unavailable. Reopen to refresh."}</span> : null}
       </div> : null}
       {canRetry && (summary.error_code === "provider_submit_uncertain"
         || coverage?.pages.some(page => page.error_code === "provider_submit_uncertain")) ? (
-        <p>{zh ? "未收到结果的请求会重新发出，可能重复计费。" : "Requests with no confirmed result will be sent again and may incur duplicate charges."}</p>
+        <p>{paused
+          ? (zh ? "继续处理会跳过未收到结果的请求。选择“重试缺页”会重新发送，可能重复计费。" : "Resume skips requests without a confirmed result. Retry gaps resends them and may incur duplicate charges.")
+          : (zh ? "未收到结果的请求会重新发出，可能重复计费。" : "Requests with no confirmed result will be sent again and may incur duplicate charges.")}</p>
       ) : null}
       <div className="flex flex-wrap gap-2">
         <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void load()} title={zh ? "刷新状态" : "Refresh status"} aria-label={zh ? "刷新状态" : "Refresh status"}><RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "刷新状态" : "Refresh status"}</span></button>
-        {active || paused ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void command(paused ? "resume" : "cancel")} title={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")} aria-label={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}>{paused ? <Play aria-hidden="true" className="h-4 w-4 shrink-0" /> : <Pause aria-hidden="true" className="h-4 w-4 shrink-0" />}<span>{paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}</span></button> : null}
-        {canRetry ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy || applyingModel} onClick={() => void command("retry-failed")} title={zh ? "重试缺页" : "Retry gaps"} aria-label={zh ? "重试缺页" : "Retry gaps"}><RotateCcw aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "重试缺页" : "Retry gaps"}</span></button> : null}
+        {active || paused ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy || (paused && (applyingModel || needsModel))} onClick={() => void command(paused ? "resume" : "cancel")} title={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")} aria-label={paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}>{paused ? <Play aria-hidden="true" className="h-4 w-4 shrink-0" /> : <Pause aria-hidden="true" className="h-4 w-4 shrink-0" />}<span>{paused ? (zh ? "继续处理" : "Resume") : (zh ? "暂停处理" : "Pause")}</span></button> : null}
+        {canRetry ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy || applyingModel || needsModel} onClick={() => void command("retry-failed")} title={zh ? "重试缺页" : "Retry gaps"} aria-label={zh ? "重试缺页" : "Retry gaps"}><RotateCcw aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "重试缺页" : "Retry gaps"}</span></button> : null}
         {coverage?.next_offset != null ? <button type="button" className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted disabled:opacity-50" disabled={busy} onClick={() => void load(coverage.next_offset!)} title={zh ? "下一批页" : "Next pages"} aria-label={zh ? "下一批页" : "Next pages"}><ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0" /><span>{zh ? "下一批页" : "Next pages"}</span></button> : null}
       </div>
     </div>

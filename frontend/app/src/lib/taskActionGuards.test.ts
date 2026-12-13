@@ -768,3 +768,15 @@ it.each(["media_inspection_unavailable", "media_inspection_busy", "media_inspect
   expect(info.actionKind).toBe("retry");
   expect(info.description).toContain("这不代表文件格式不支持");
 });
+
+it("distinguishes local no-send errors from upstream failures and invalid originals", () => {
+  expect(classifyRecoverableError("provider_not_enabled").description).toContain("未发送请求");
+  for (const code of ["vision_provider_required", "visual_capability_unavailable", "shared_pool_daily_limit_reached", "shared_pool_weekly_limit_reached", "shared_pool_disabled"]) {
+    expect(classifyRecoverableError(code).description).toContain("未发送");
+  }
+  expect(classifyRecoverableError("recognition_route_changed").description).toContain("未按旧配置发送");
+  expect(classifyRecoverableError("provider_auth_failed").description).not.toContain("未发送请求");
+  expect(classifyRecoverableError("question_source_pages_out_of_range").retryUnavailable).toBe(true);
+  expect(classifyRecoverableError("pdf_encrypted").retryUnavailable).toBe(true);
+  expect(classifyRecoverableError("provider_timeout").retryUnavailable).toBeFalsy();
+});

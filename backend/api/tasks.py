@@ -526,7 +526,7 @@ async def parse_submissions_endpoint(
     if upload_id and (expected_workflow_revision is None or (file is None and roster_file is None)):
         raise HTTPException(422, detail={"code": "invalid_submission_upload"})
     acknowledge_possible_duplicate_call = acknowledge_possible_duplicate_call is True
-    restart_origin = saved_zip_job_id = retry_from = None
+    restart_origin = saved_zip_job_id = None
     from backend.services.workflow_inputs import load_submission_input, load_saved_roster, submission_inputs
     from contextlib import ExitStack
     from backend.services.class_zip_capacity import check_stored_read, large_zip_slot
@@ -579,9 +579,9 @@ async def parse_submissions_endpoint(
                     if (original.assignment_id == task_id and original.status in {"error", "done"}
                             and (original.payload or {}).get("class_zip")
                             and original.payload.get("input_file_id") == stored_file_id):
+                        # The settings form starts a whole batch, even with
+                        # unchanged settings. Only /retry inherits answers.
                         saved_zip_job_id = original.id
-                        if original.status == "error" and original.operation_type == "submission_recognition":
-                            retry_from = {"operation_id": original.id, "attempt": original.attempt}
                 if saved_zip_job_id:
                     from backend.db import file_repository
                     stored = file_repository.get_file(file_id=stored_file_id, owner_id=current.id)
@@ -624,11 +624,6 @@ async def parse_submissions_endpoint(
                 roster_entries = _parse_roster(roster_body, filename=roster_name)
             if roster_file is None and reuse_roster_from_job_id and identity_mode == "roster":
                 roster_entries, roster_name = load_saved_roster(task_id=task_id, owner_id=current.id, job_id=reuse_roster_from_job_id)
-            if retry_from and (original.payload.get("identity_mode") != identity_mode
-                    or (original.payload.get("roster_entries") or []) != roster_entries):
-                # An explicitly changed form starts a new identification pass.
-                # Reuse the verified originals, never identities from a different roster.
-                retry_from = None
             queued = task_facade.queue_task_submission_parsing(
                 task_id=task_id, owner_id=current.id,
                 filename=filename, content=body,
@@ -640,7 +635,7 @@ async def parse_submissions_endpoint(
                 replace_confirmed=replace_confirmed,
                 expected_workflow_revision=expected_workflow_revision,
                 acknowledged_restart_from=restart_origin,
-                saved_zip_job_id=saved_zip_job_id, retry_from=retry_from,
+                saved_zip_job_id=saved_zip_job_id,
                 large_zip_pdfs=class_zip and filename.lower().endswith(".zip"),
             )
             if upload_id and class_zip and queued["status"] != "started":
@@ -1222,6 +1217,7 @@ async def upload_task_knowledge(
     library_material_id: str | None = Form(default=None),
     save_to_library: bool = Form(default=False),
     native_only: bool = Form(default=False),
+    recognition_route_id: str | None = Form(default=None),
     expected_workflow_revision: int | None = Form(default=None),
     current: User = Depends(require_teacher),
 ):
@@ -1281,7 +1277,8 @@ async def upload_task_knowledge(
                 content=body, content_type=file.content_type,
                 retention_policy=("retained" if save_to_library else "task_only"),
                 origin_assignment_id=(None if save_to_library else task_id),
-                native_only=native_only,
+                native_only=native_only is True, retry_incomplete=True,
+                recognition_route_id=recognition_route_id if isinstance(recognition_route_id, str) else None,
             )
             document_id = document.id
             if not save_to_library:

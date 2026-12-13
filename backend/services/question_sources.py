@@ -282,6 +282,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
                 # An actual image rejection says nothing about native PDF text.
                 # Replan without vision; no second provider request is made.
                 return await read_native_question_pdf()
+            if not allow_vision and summary.get("error_code") == "visual_capability_unavailable":
+                summary["error_code"] = "material_ocr_confirmation_required"
             return QuestionSourceRead(text, summary, stored_file_id)
         timed_request = apply_source_timeout_profile(request, engine=engine, timeout_profile=timeout_profile,
                                                      total_pages=total_pages)
@@ -321,6 +323,8 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
             await on_pages(ready)
     incomplete = bool(coverage.failed_pages or coverage.unprocessed_pages or coverage.missing_targets)
     failure_code = run.safe_error_code or assembly.safe_error_code
+    if not allow_vision and failure_code == "visual_capability_unavailable":
+        failure_code = "material_ocr_confirmation_required"
     diagnostics = recognition_page_diagnostics(assembly)
     if purpose != "submissions":
         output_code, details = teacher_output_diagnostics(run)

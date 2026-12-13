@@ -325,6 +325,16 @@ const SOURCE_CHANGED_CODES = new Set([
   "material_import_plan_expired",
 ]);
 
+export function needsMaterialOcr(task: { error?: string | null; progress?: { error_detail?: string | null; material_ocr_required?: boolean } | null } | null | undefined) {
+  return task?.error === "material_ocr_confirmation_required"
+    || task?.progress?.error_detail === "material_ocr_confirmation_required"
+    || task?.progress?.material_ocr_required === true;
+}
+
+export function materialOcrRetryLabel(locale: Locale) {
+  return tx(locale, "允许评分标准和测试资料使用视觉 OCR 并重试", "Allow visual OCR for rubrics and tests and retry");
+}
+
 export function classifyRecoverableError(
   error: unknown,
   context: RecoverableErrorContext = {},
@@ -348,7 +358,7 @@ export function classifyRecoverableError(
       title: tx(locale, "请调整识别范围", "Adjust the recognition scope"),
       description: tx(locale, "填写的页码超出了 PDF 总页数。请使用文件中的页序号，而非书上印刷的页码。这份资料尚未调用识别模型。", "A page is outside this PDF. Use file page positions, not printed page numbers. No recognition model was called for this source."),
       actionLabel: tx(locale, "修改资料范围", "Edit source scope"),
-      actionKind: "reselect", actionHref: taskHref("/upload/problems"),
+      actionKind: "reselect", actionHref: taskHref("/upload/problems"), retryUnavailable: true,
       tone: "warning", technicalDetails,
     };
   }
@@ -1066,14 +1076,22 @@ export function classifyRecoverableError(
     };
   }
 
+  if (code === "recognition_route_changed") {
+    return {
+      title: tx(locale, "模型配置已变化", "Model settings changed"),
+      description: tx(locale, "未按旧配置发送新请求。请核对当前模型，再重新提交。", "No new request was sent with the old settings. Check the current model and submit again."),
+      actionLabel: tx(locale, "核对模型", "Check model"), actionKind: "reselect", tone: "warning", technicalDetails,
+    };
+  }
+
   if (code === "vision_provider_required" || code === "visual_capability_unavailable") {
     const byokReturnTo = context.returnTo?.trim();
     return {
       title: tx(locale, "尚未选择可用的视觉模型", "No usable vision model is selected"),
       description: tx(
         locale,
-        "请选用支持图片识别的模型，或上传可复制文字版文件。",
-        "Select a model that supports image recognition, or upload a text-based file.",
+        "需要识别的图片未发送。请选用支持图片识别的模型，或上传可复制文字版文件。",
+        "The required image was not sent. Select a model that supports image recognition, or upload a text-based file.",
       ),
       actionLabel: tx(locale, "选择支持 OCR 的模型", "Choose an OCR-capable model"),
       actionHref: `/settings/byok${byokReturnTo ? `?returnTo=${encodeURIComponent(byokReturnTo)}` : ""}`,
@@ -1271,7 +1289,9 @@ export function classifyRecoverableError(
   ) {
     return {
       title: tx(locale, "需要配置可用模型", "A model configuration is required"),
-      description: tx(
+      description: code && ["no_provider_configured", "recognition_provider_not_enabled", "provider_not_enabled", "no_enabled_expert"].includes(code)
+        ? tx(locale, "未发送请求。请选择已启用的模型，或先到 BYOK 添加模型。", "No request was sent. Choose an enabled model or add one in BYOK.")
+        : tx(
         locale,
         "当前没有可用于此操作的模型。前往 BYOK 添加或启用模型后，可以回到当前页面继续。",
         "No model is available for this action. Add or enable a BYOK model, then return here to continue.",
@@ -1475,6 +1495,9 @@ export function classifyRecoverableError(
     return {
       title: tx(locale, "这份文件暂时无法处理", "This file cannot be processed"),
       description: fileErrorDescription(code, message, detail, locale),
+      retryUnavailable: !!code && ["pdf_invalid", "pdf_encrypted", "pdf_page_out_of_range",
+        "image_invalid", "image_format_mismatch", "image_mode_unsupported", "image_multiframe_unsupported",
+        "image_pixel_limit_exceeded", "source_docx_invalid", "source_docx_incomplete"].includes(code),
       actionLabel: tx(locale, "重新选择文件", "Choose another file"),
       actionKind: "reupload",
       tone: "danger",
@@ -1619,14 +1642,14 @@ function providerConfigurationErrorCopy(
       "请使用供应商支持的接入环境，或在 BYOK 中选择其他已获授权的模型。剩余页面不会自动重复请求。",
       "Use a provider-supported access environment or select another authorized BYOK model. Remaining pages are not retried automatically.",
     ],
-    shared_pool_weekly_limit_reached: ["本期共享额度不足。", "Insufficient shared allowance.", "请等待共享额度重置，或使用自己的 BYOK 模型。", "Wait until the shared allowance resets or use your own BYOK model."],
+    shared_pool_weekly_limit_reached: ["本期共享额度不足。", "Insufficient shared allowance.", "未发送本次模型请求。请等待共享额度重置，或使用自己的 BYOK 模型。", "This model request was not sent. Wait until the shared allowance resets or use your own BYOK model."],
     shared_pool_budget_pending: ["共享调用结算中。", "Shared calls are settling.", "请稍后重试。", "Retry shortly."],
     shared_pool_usage_unavailable: ["调用用量待确认。", "Usage is unconfirmed.", "预留金额保留，请联系管理员或使用自己的 BYOK 模型。", "The reservation remains held. Contact an administrator or use your own BYOK model."],
     shared_pool_billing_unavailable: ["共享计费暂不可用。", "Shared billing is unavailable.", "请联系管理员或使用自己的 BYOK 模型。", "Contact an administrator or use your own BYOK model."],
     shared_pool_request_too_large: ["输入超出共享模型单次限制。", "Input exceeds the shared request limit.", "请减少内容或使用自己的 BYOK 模型。", "Reduce input or use your own BYOK model."],
-    shared_pool_daily_limit_reached: ["共享模型日额度已用完。", "Shared model daily allowance exhausted.", "请等待 UTC 00:00 重置、联系管理员调整，或在模型与 BYOK 页面配置自己的模型。", "Wait for UTC midnight, contact an administrator, or use your own BYOK model."],
+    shared_pool_daily_limit_reached: ["共享模型日额度已用完。", "Shared model daily allowance exhausted.", "未发送本次模型请求。请等待 UTC 00:00 重置、联系管理员调整，或在模型与 BYOK 页面配置自己的模型。", "This model request was not sent. Wait for UTC midnight, contact an administrator, or use your own BYOK model."],
     shared_pool_sol_daily_limit_reached: ["Sol 今日半额已用完。", "Sol's daily half-allowance is exhausted.", "请选择 Luna、Terra 或自己的模型继续，或等待 UTC 00:00 重置。", "Choose Luna, Terra or your own model, or wait for UTC midnight."],
-    shared_pool_disabled: ["平台共享模型当前关闭。", "The shared model pool is disabled.", "请在模型与 BYOK 页面配置自己的模型。", "Configure your own BYOK model."],
+    shared_pool_disabled: ["平台共享模型当前关闭。", "The shared model pool is disabled.", "未发送本次模型请求。请在模型与 BYOK 页面配置自己的模型。", "This model request was not sent. Configure your own BYOK model."],
     provider_message_payload_not_supported: [
       "当前协议无法发送这类输入",
       "The selected protocol cannot encode this input",

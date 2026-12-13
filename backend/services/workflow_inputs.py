@@ -57,7 +57,9 @@ def question_inputs(*, task_id: str, owner_id: str) -> dict:
             "structure_mode": data.get("structure_mode", "organized"),
             "extraction_hint": data.get("extraction_hint", ""),
             "recognition_options": data.get("recognition_options") or {},
-            "enable_material_ocr": bool(data.get("enable_material_ocr")),
+            "enable_material_ocr": (data.get("enable_material_ocr") is True or (
+                data.get("role") in {"rubric", "programming_tests"} and payload.get("enable_material_ocr") is True
+            )),
             "save_to_library": bool(data.get("save_to_library")), "available": available,
         })
     result["input"] = {

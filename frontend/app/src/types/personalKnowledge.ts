@@ -1,4 +1,5 @@
 export interface KnowledgeIngestionSummary {
+  native_only?: boolean;
   id?: string;
   status?: string;
   total_pages?: number | null;

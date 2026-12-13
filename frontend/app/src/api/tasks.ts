@@ -240,6 +240,7 @@ export function retryQuestionPreparation(input: {
   recognitionProviderId: string;
   expectedWorkflowRevision: number;
   acknowledgePossibleDuplicateCall?: boolean;
+  enableMaterialOcr?: boolean;
 }): Promise<TaskMutationResponse & { reused_prepared_sources?: boolean }> {
   return postJSON(
     `/tasks/${encodeURIComponent(input.taskId)}/question-preparation/${encodeURIComponent(input.jobId)}/retry`,
@@ -248,6 +249,7 @@ export function retryQuestionPreparation(input: {
       expected_workflow_revision: input.expectedWorkflowRevision,
       ...(input.acknowledgePossibleDuplicateCall ? { acknowledge_possible_duplicate_call: true } : {}),
       use_current_configuration: true,
+      ...(input.enableMaterialOcr ? { enable_material_ocr: true } : {}),
     },
   );
 }

@@ -820,6 +820,36 @@ describe("FrontierLiveDemoPage", () => {
     expect(retryQuestionPreparation).not.toHaveBeenCalled();
   });
 
+  it("binds visual consent to the displayed failed Demo job and never to a later failure", async () => {
+    const failed = { ...taskState("error"), workflow_revision: 7, error: "material_ocr_confirmation_required",
+      extract_job_id: "older", last_failed_job_id: "older" };
+    const current = { ...failed, workflow_revision: 8, extract_job_id: "latest", last_failed_job_id: "latest" };
+    vi.mocked(getGradingSetup).mockResolvedValue(gradingSetup());
+    vi.mocked(getTaskState).mockResolvedValueOnce(failed).mockResolvedValueOnce(current).mockResolvedValueOnce(current)
+      .mockResolvedValue(taskState("problems_ready"));
+    vi.mocked(getTask).mockResolvedValue(taskWithQuestions());
+    vi.mocked(retryQuestionPreparation).mockResolvedValue({ status: "started", job_id: "retry" });
+    const user = userEvent.setup();
+    renderLive("asg_demo123");
+    const consent = () => screen.findByRole("button", { name: /Allow visual OCR/ });
+    await user.click(await consent());
+    expect(retryQuestionPreparation).not.toHaveBeenCalled();
+    await user.dblClick(await consent());
+    await waitFor(() => expect(retryQuestionPreparation).toHaveBeenCalledExactlyOnceWith({
+      taskId: "asg_demo123", jobId: "latest", recognitionProviderId: "demo:vision", expectedWorkflowRevision: 8,
+      enableMaterialOcr: true, acknowledgePossibleDuplicateCall: true,
+    }));
+  });
+
+  it("does not offer to retry an unavailable saved submission", async () => {
+    vi.mocked(getTaskState).mockResolvedValue({ ...taskState("error"), error: "submission_retry_source_unavailable",
+      parse_job_id: "failed", last_failed_job_id: "failed" });
+    renderLive("asg_demo123");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Original submission unavailable");
+    expect(screen.queryByRole("button", { name: "Retry failed items" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeEnabled();
+  });
+
   it.each(["questions", "submissions"] as const)("retries uncertain %s in the quick Demo without an extra confirmation", async stage => {
     const submissions = stage === "submissions";
     const retry = submissions ? retrySubmissionRecognition : retryQuestionPreparation;
