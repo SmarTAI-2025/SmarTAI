@@ -3483,7 +3483,6 @@ def apply_material_import(
     task_id: str, job_id: str, request: ApplyMaterialImportRequest,
     current: User = Depends(require_teacher),
 ):
-    job = None
     try:
         job = workflow_repository.get_operation(job_id, owner_id=current.id)
         if job.assignment_id != task_id or job.operation_type != "material_import":
@@ -3502,6 +3501,8 @@ def apply_material_import(
             raise InvalidTransition("Material import is not ready.", code="workflow_busy")
         if job.expires_at is not None and job.expires_at <= time.time():
             raise InvalidTransition("Material import expired.", code="stale_revision")
+        if payload.get("base_workflow_revision", request.expected_workflow_revision) != request.expected_workflow_revision:
+            raise VersionConflict("The task changed after material matching.", code="stale_revision")
         accepted = set(request.accepted_candidate_ids)
         overwrite = set(request.overwrite_candidate_ids)
         if not overwrite.issubset(accepted):
@@ -3584,12 +3585,7 @@ def apply_material_import(
             "workflow_revision": revised_revision,
         }
     except DomainError as exc:
-        if (job is not None and job.status not in {"applied", "error"}
-                and exc.code != "material_recognition_review_required"):
-            task_facade._fail_operation(
-                task_id, current.id, job.id, job.attempt,
-                task_facade._detail_error(exc, "material_import_failed"),
-            )
+        # A rejected apply request must leave the worker and any ready plan intact.
         return domain_error_response(exc)
 
 
