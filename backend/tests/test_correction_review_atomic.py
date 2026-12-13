@@ -147,6 +147,19 @@ def test_valid_boundary_review_commits_once_and_preserves_history(state, score, 
     assert _snapshot() == committed
 
 
+def test_review_targets_active_student_after_display_id_reuse():
+    seeded, client, url, payload = _case()
+    for student_id, active in [("removed", False), (seeded["student_id"], True)]:
+        workflow_repository.upsert_student_presentation(
+            assignment_id=seeded["task_id"], student_id=student_id,
+            display_student_id="shared-id", display_name="Student", is_active=active,
+        )
+    response = client.put(url.replace(seeded["student_id"], "shared-id"), json=payload)
+    assert response.status_code == 200, response.text
+    review = grading_repository.latest_teacher_review(seeded["optional_result_id"])
+    assert review.new_score == payload["teacher_score"]
+
+
 def test_unchanged_confirmation_still_records_teacher_review():
     seeded, client, url, payload = _case()
     response = client.put(url, json={**payload, "teacher_score": 9, "teacher_comment": ""})

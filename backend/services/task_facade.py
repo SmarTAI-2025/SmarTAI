@@ -7620,6 +7620,7 @@ def update_correction_review(
         ).where(
             workflow_repository.AssignmentStudentPresentationRecord.assignment_id == task_id,
             workflow_repository.AssignmentStudentPresentationRecord.display_student_id == display_student_id,
+            workflow_repository.AssignmentStudentPresentationRecord.is_active.is_(True),
         ))
         internal_id = presentation.student_id if presentation else display_student_id
         row = session.scalar(select(GradeResultRecord).where(
