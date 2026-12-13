@@ -331,6 +331,18 @@ beforeEach(() => {
   });
 });
 
+it.each(["zh-CN", "en-US"])("shows an advisory score conflict only on its own question (%s)", async locale => {
+  testState.locale = locale;
+  taskData.problem_data.Q2.preparation_issues = [{ issue_id: "score", field: "max_score", status: "open",
+    code: "max_score_conflict", severity: "warning", details: { stem_max_score: 7.5, teacher_max_score: 10 } }];
+  await renderPage();
+  const message = locale === "zh-CN" ? "题干标注 7.5 分，已按您设置的 10 分计分。请核对。"
+    : "The question shows 7.5 points. Your setting of 10 points applies. Please check.";
+  const note = screen.getByText(message);
+  expect(note.closest("li")).toHaveClass("text-amber-700");
+  expect(note.closest("[data-question-id]")).toHaveAttribute("data-question-id", "Q2");
+});
+
 it.each(["zh-CN", "en-US"])("shows both printed formulas on the affected question (%s)", async locale => {
   testState.locale = locale;
   const readings = [String.raw`\frac{x}{\log_t 2}`, String.raw`\frac{x}{\log_2 t}`];

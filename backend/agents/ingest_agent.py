@@ -75,9 +75,26 @@ _OCR_NUMBERED_HEADING = re.compile(
 )
 
 
-def _ocr_markdown_sections(text: str) -> list[tuple[str, str]]:
+# Some question headings use the point value itself as the separator,
+# e.g. "Question 2 (5 pts)". Keep answer and rubric splitting unchanged.
+_OCR_SCORE_HEADING = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:(?P<prefix>question|problem|q|题目?|第)[ \t]*)?"
+    r"(?P<number>\d+(?:\.\d+)*)(?![\d.])(?:[ \t]*题)?[ \t]*(?:[-–—][ \t]+)?(?P<title>\S[^\n]*)$"
+)
+
+
+def _ocr_markdown_sections(text: str, *, question_scores: bool = False) -> list[tuple[str, str]]:
     """Split conservative numbered Markdown without inventing content."""
     matches = list(_OCR_NUMBERED_HEADING.finditer(text))[:200]
+    if question_scores:
+        from backend.skills.question_score import score_heading
+        by_number_position = {m.start("number"): m for m in matches}
+        for heading in _OCR_SCORE_HEADING.finditer(text):
+            if not heading["prefix"] and heading["title"][0] not in "(（[【":
+                continue
+            if score_heading(heading["title"]) is not None:
+                by_number_position[heading.start("number")] = heading
+        matches = sorted(by_number_position.values(), key=lambda m: m.start())[:200]
     if not matches:
         body = text.strip()
         return [("1", body)] if body else []
@@ -107,7 +124,7 @@ async def extract_problems_from_ocr_markdown(
     This is the OCR-only continuation of the existing ingest agent. It does
     not call, impersonate, or silently select a second LLM provider.
     """
-    sections = _ocr_markdown_sections(text)
+    sections = _ocr_markdown_sections(text, question_scores=True)
     if not sections:
         raise ValueError("OCR returned no question text")
     problems: Dict[str, Dict[str, Any]] = {}
@@ -157,7 +174,8 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
 2. **Content Extraction**: Extract these key pieces of information for each problem:
     - `q_id`: Unique question identifier as a STRING, starting from "q1" and incrementing as "q2", "q3", etc. **Must be a string with the `q` prefix — not a bare integer.**
     - `number`: The question number as a STRING (e.g. "1", "2.3", "III.").
-    - `stem`: The complete question stem content, including all text, formulas, and code blocks.
+    - `stem`: The complete question stem content, including all text, formulas, and code blocks. Keep any printed point value beside the major question number verbatim at the start of the stem.
+    - `printed_max_score`: Include this additional field on every problem. Read the entire question to decide whether the heading explicitly assigns a total to this major question. Return that number only (e.g. 8 for "(8 points)", "[8 pts]" or "（8分）"). Return null for absent or ambiguous totals, per-item rates (e.g. "(2 points) per item"), subpart awards, step scores, section totals, or quantities in the question itself (e.g. "3 points determine a plane" or "3分线"). Never infer or add up points.
 
 3. **Problem Classification**: Classify what the student primarily has to demonstrate. **Use the specific Chinese terms below for the `type` field**:
     - **推理题**: Prove, derive, or justify a conclusion from assumptions, evidence, or cases. Includes proofs about definitions, logic puzzles (e.g. four statements with exactly one false), analyzing an algorithm's time complexity, and tracing the output of given code for a given input.
@@ -182,9 +200,9 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
 
 7. **Formatted Output**: List questions in the order their openings appear in the source, retaining section boundaries, repeated labels and intentionally nonascending sequences. Return a JSON object with key "problems" containing an array of objects with fields: "q_id", "number", "type", "stem", "criterion", "recognition_confidence". Text fields must be strings; recognition_confidence must be a number or null. Example shape:
 {"problems": [
-    {"q_id": "q1", "number": "1.1", "type": "概念题", "stem": "Please explain what 'Dependency Injection' is.", "criterion": "", "recognition_confidence": 0.98},
-    {"q_id": "q2", "number": "1.2", "type": "计算题", "stem": "Solve the equation $x^2 - 5x + 6 = 0$.", "criterion": "", "recognition_confidence": 0.96},
-    {"q_id": "q3", "number": "2", "type": "编程题", "stem": "Write a Quick Sort algorithm using Python.", "criterion": "", "recognition_confidence": 0.97}
+    {"q_id": "q1", "number": "1.1", "type": "概念题", "stem": "Please explain what 'Dependency Injection' is.", "criterion": "", "recognition_confidence": 0.98, "printed_max_score": null},
+    {"q_id": "q2", "number": "1.2", "type": "计算题", "stem": "(8 pts) Solve the equation $x^2 - 5x + 6 = 0$.", "criterion": "", "recognition_confidence": 0.96, "printed_max_score": 8},
+    {"q_id": "q3", "number": "2", "type": "编程题", "stem": "Write a Quick Sort algorithm using Python.", "criterion": "", "recognition_confidence": 0.97, "printed_max_score": null}
 ]}
 
 **[Important]: Output must start with `{` and end with `}`. No preamble, no markdown fences.**
@@ -515,6 +533,7 @@ async def _extract_problems_call(
                     if is_programming_question_type(fields["type"]):
                         fields["source_incomplete"] = dropped_items = True
             fields["test_cases"] = cases or None
+            fields["printed_max_score"] = item.get("printed_max_score")
             fields["code_output_candidate"] = item.get("code_output_candidate")
             retained.append(_PartialProblem.model_validate(fields))
         parsed = _PartialProblemSet(problems=retained)
@@ -576,6 +595,8 @@ async def _extract_problems_call(
             # Preserve absence vs explicit empty values until validation. A
             # full model_dump would fill missing expected_output with "".
             prob_dict[q.q_id]["test_cases"] = [case.model_dump(exclude_unset=True) for case in q.test_cases]
+    from backend.skills.question_score import verify_printed_scores
+    verify_printed_scores(prob_dict, {q.q_id: q.printed_max_score for q in parsed.problems}, text)
     # A parser-generated rubric is not an uploaded teacher instruction.
     for problem in prob_dict.values():
         for field in (("criterion", "reference_answer") if partial_source else ("criterion",)):
@@ -730,6 +751,8 @@ class _PartialTestCase(TestCase):
 
 class _CodeOutputCandidateProblem(ProblemInfo):
     code_output_candidate: Any = None
+    # An unusable optional score must never trigger extraction repair.
+    printed_max_score: Any = Field(default=None, exclude=True)
 
 
 class _CodeOutputCandidateProblemSet(BaseModel):

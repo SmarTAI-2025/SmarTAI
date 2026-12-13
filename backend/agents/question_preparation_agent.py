@@ -49,9 +49,10 @@ from backend.services.question_structure import (
     validate_generated_math_rubric_percentages,
     validate_rubric_points,
 )
-from backend.skills.question_score import resolve_question_score_policy
+from backend.skills.question_score import ResolvedQuestionScore, resolve_known_score, resolve_question_score_policy
 from backend.services.teacher_score_constraints import (
-    teacher_score_requirements, validate_teacher_subpart_rubric, validate_teacher_question_coverage,
+    explicit_teacher_scores, normalize_question_number, teacher_score_requirements,
+    validate_teacher_subpart_rubric, validate_teacher_question_coverage,
 )
 
 
@@ -780,13 +781,7 @@ async def prepare_question_packages(
             on_failed=(on_base_failed if has_provider_alignment_work else None),
         )
         for q_id, resolved in resolved_scores.items():
-            problem_data[q_id]["max_score"] = resolved.max_score
-            problem_data[q_id]["max_score_source"] = resolved.source
-            problem_data[q_id]["max_score_review_status"] = resolved.review_status
-            if resolved.issue_code:
-                issues[q_id].append(
-                    _issue(q_id, "max_score", resolved.issue_code, "warning", [])
-                )
+            _apply_score(q_id, problem_data[q_id], issues[q_id], resolved)
 
         selected_candidates: Dict[
             Tuple[str, str], List[Tuple[Any, ProblemSourceDraft]]
@@ -1091,21 +1086,12 @@ async def prepare_ocr_question_packages(
         reporter=reporter,
     )
 
+    outline = explicit_teacher_scores(score_policy.per_question_text or "")
     for q_id, problem in problem_data.items():
-        issues = list(problem.get("preparation_issues") or [])
-        if score_policy.mode == "uniform":
-            assert score_policy.uniform_max_score is not None
-            problem["max_score"] = float(score_policy.uniform_max_score)
-            problem["max_score_source"] = "uniform"
-            problem["max_score_review_status"] = "confirmed"
-        else:
-            problem["max_score"] = 10.0
-            problem["max_score_source"] = "default_10"
-            problem["max_score_review_status"] = "confirmed"
-            if score_policy.mode == "per_question":
-                problem["max_score_review_status"] = "needs_review"
-                issues.append(_issue(q_id, "max_score", "max_score_not_found", "warning", []))
-        problem["preparation_issues"] = issues
+        allocation = outline.get(normalize_question_number(problem.get("number")))
+        maximum = float(allocation.maximum) if allocation and allocation.maximum is not None else None
+        _apply_score(q_id, problem, problem.setdefault("preparation_issues", []),
+                     resolve_known_score(problem, score_policy, maximum))
         problem["rubric_generation_preferences"] = {"follow_through_strictness": score_policy.follow_through_strictness}
 
         try:
@@ -1218,6 +1204,16 @@ def _candidate_value(candidate: Any, target: str) -> str:
     if target == "test_cases":
         return str([case.model_dump() for case in (candidate.test_cases or [])])
     return str(candidate.text_value or "").strip()
+
+
+def _apply_score(q_id: str, problem: dict, issues: list, resolved: ResolvedQuestionScore) -> None:
+    problem.update(max_score=resolved.max_score, max_score_source=resolved.source,
+                   max_score_review_status=resolved.review_status)
+    if resolved.issue_code:
+        issue = _issue(q_id, "max_score", resolved.issue_code, "warning", [])
+        if resolved.stem_max_score is not None:
+            issue["details"] = {"stem_max_score": resolved.stem_max_score, "teacher_max_score": resolved.max_score}
+        issues.append(issue)
 
 
 def _issue_field(target: str) -> str:

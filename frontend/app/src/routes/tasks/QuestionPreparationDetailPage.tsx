@@ -1195,6 +1195,7 @@ function riskShortLabel(code: string, locale: string) {
 function maxScoreSourceLabel(source: ProblemInfo["max_score_source"], locale: string) {
   const labels = {
     default_10: ["系统默认 10 分", "System default of 10 points"],
+    question_stem: ["来自题干标注", "From the question text"],
     uniform: ["来自统一满分设置", "From the uniform score setting"],
     per_question_text: ["来自每题分值说明的识别结果", "Interpreted from the per-question score note"],
     teacher_edited: ["已由教师手动修改", "Manually edited by the teacher"],

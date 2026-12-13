@@ -176,6 +176,7 @@ def preparation_review(packages):
             safe = {key: deepcopy(details[key]) for key in (
                 "reason", "incomplete", "confidence", "confidence_scope", "confidence_reasons", "coverage", "error_code",
                 "required_fields", "review_display_reason", "provider_error_code", "provider_http_status", "alternative_caps",
+                "stem_max_score", "teacher_max_score",
             ) if key in details}
             draft = details.get("rubric_review_draft") or {}
             if draft.get("invalid_fields"):
@@ -210,7 +211,7 @@ def public_preparation_review(value):
     codes = {"recognition_partial", "recognition_needs_review", "low_confidence", "generation_failed",
              "manual_completion_required", "parse_anomaly", "source_conflict", "ambiguous_question_match",
              "rubric_step_reference_conflict", "invalid_test_case", "reference_solution_failed_case",
-             "math_rubric_advisory", "reference_answer_supplemented", "rubric_supplemented", "teacher_material_unclear", "ai_source_conflict", "unmapped_source_content", "max_score_not_found",
+             "math_rubric_advisory", "reference_answer_supplemented", "rubric_supplemented", "teacher_material_unclear", "ai_source_conflict", "unmapped_source_content", "max_score_not_found", "max_score_conflict",
              "material_recognition_review_required", "material_parser_provider_required"}
     fields = {"stem", "answer", "rubric", "source", "programming_tests", "max_score"}
     reasons = {"conflicting_printed_formula", "incomplete_question_text", "invalid_structured_rubric", "test_case_output_conflict", "alternative_cap_review",
@@ -235,6 +236,10 @@ def public_preparation_review(value):
                     safe.update(provider_error_code=diagnostic.code, provider_http_status=diagnostic.http_status)
                 except ValueError:
                     pass
+            if issue["code"] == "max_score_conflict":
+                for key in ("stem_max_score", "teacher_max_score"):
+                    if type(details.get(key)) in (int, float) and 0 < details[key] <= 10_000:
+                        safe[key] = details[key]
             if details.get("reason") in reasons:
                 safe["reason"] = details["reason"]
             if details.get("reason") == "alternative_cap_review" and isinstance(details.get("alternative_caps"), list):
