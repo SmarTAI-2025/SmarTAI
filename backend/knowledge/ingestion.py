@@ -233,13 +233,20 @@ class KnowledgeIngestionWorker:
         await run_in_threadpool(repo.initialize, job, total, unit=native["unit"] if native else "page",
                                warning_codes=native["warning_codes"] if native else ())
         route, registry = None, None
-        if visual and job.configuration.get("route_id"):
+        provider_stop = job.configuration.get("provider_stop")
+        if visual and not provider_stop and job.configuration.get("route_id"):
             registry = await run_in_threadpool(self.registry_factory, job.owner_id)
-            route = resolve_stage_provider_route(owner_id=job.owner_id, registry=registry,
-                                                 requested_route_id=job.configuration["route_id"])
-            fingerprint = stage_provider_configuration_fingerprint(owner_id=job.owner_id, route=route, registry=registry)
-            if fingerprint != job.configuration.get("route_fingerprint"):
-                raise RecognitionError("recognition_route_changed")
+            try:
+                route = resolve_stage_provider_route(owner_id=job.owner_id, registry=registry,
+                                                     requested_route_id=job.configuration["route_id"])
+                fingerprint = stage_provider_configuration_fingerprint(owner_id=job.owner_id, route=route, registry=registry)
+                if fingerprint != job.configuration.get("route_fingerprint"):
+                    raise RecognitionError("recognition_route_changed")
+            except (ValidationError, RecognitionError) as exc:
+                if document.content_type != "application/pdf":
+                    raise
+                # A frozen route cannot be replaced silently. Native reads need no credentials.
+                route, provider_stop = None, exc.code
         source = RecognitionSourceRefV1(owner_id=job.owner_id, scope="knowledge_document", business_id=document.id,
             stored_file_id=document.stored_file_id, input_sha256=document.sha256, original_name=document.original_name,
             content_type=document.content_type) if visual else None
@@ -274,15 +281,16 @@ class KnowledgeIngestionWorker:
                     service = RecognitionRunService(store=KnowledgeEvidenceStore(repository, progress=reporter),
                         capacity=recognition_capacity(), cache=_CACHE, progress=reporter,
                         operation_repository=repository, binding_resolver=repository.resolve_binding)
-                    run = await (self.page_reader or service.run)(request, body, engine=engine,
+                    run = await (self.page_reader or service.run)(request, body, engine=None if provider_stop else engine,
                         prompt_version=job.configuration["prompt_version"], authorized_owner_id=job.owner_id,
                         binding=RecognitionArtifactBindingV1(link="knowledge_document", business_id=document.id))
                     text, state, evidence = _page_result(run)
+                    if provider_stop and evidence.get("error_code") == "visual_capability_unavailable":
+                        evidence.update(error_code=None, model_skipped_reason=provider_stop)
                     extra_left -= min(1, run.operation_usage.patch_calls + run.operation_usage.empty_recovery_calls)
-                await run_in_threadpool(repo.finish_page, job, page.id, text=text, state=state, evidence=evidence, **clock_sample())
-                if evidence.get("error_code") in repo.PAUSE_PROVIDER_ERRORS:
-                    await run_in_threadpool(repo.release, job, status="paused", error=evidence["error_code"], **clock_sample())
-                    return True
+                stopped = await run_in_threadpool(repo.finish_page, job, page.id, text=text, state=state,
+                                                  evidence=evidence, **clock_sample())
+                provider_stop = provider_stop or stopped
         await run_in_threadpool(repo.release, job, **clock_sample())
 
     async def _watch_deadlines(self):

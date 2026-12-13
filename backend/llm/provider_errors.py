@@ -6,6 +6,7 @@ vendor-scoped so an arbitrary compatible relay cannot redefine another API.
 """
 from __future__ import annotations
 
+CONFIGURATION_FAILURE_LIMIT = 3
 CONFIGURATION_FAILURES = frozenset({
     "provider_auth_failed", "provider_permission_denied", "provider_region_unsupported",
     "provider_model_not_found", "provider_model_or_endpoint_not_found",

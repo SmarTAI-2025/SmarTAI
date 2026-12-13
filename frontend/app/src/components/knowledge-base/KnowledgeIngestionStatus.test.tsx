@@ -14,6 +14,19 @@ vi.mock("@/api/hooks/byok", () => ({
 vi.mock("@/api/client", async (importOriginal) => ({ ...await importOriginal<typeof import("@/api/client")>(), ...api }));
 beforeEach(() => { api.getJSON.mockReset(); api.postJSON.mockReset(); api.postMultipart.mockReset(); models.listStageProviders.mockReset().mockResolvedValue([]); });
 
+it.each([true, false])("distinguishes a rejected request from a page processed locally only (zh=%s)", async (zh) => {
+  const summary = { id: "run", status: "paused", total_pages: 3, processed_pages: 3, failed_pages: 2 };
+  api.getJSON.mockResolvedValue({ summary, pages: [
+    { page_number: 1, state: "failed", error_code: "provider_daily_quota_exceeded" },
+    { page_number: 2, state: "failed", model_skipped_reason: "provider_daily_quota_exceeded" },
+  ], next_offset: null });
+  render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh={zh} />);
+  await userEvent.click(screen.getByText(zh ? "已暂停 · 3/3" : "Paused · 3/3"));
+  const skipped = await screen.findByText(zh ? /未发送给模型/ : /Not sent to the model/);
+  expect(skipped).toHaveTextContent(/^2:/);
+  expect(screen.getByText(/^1:/)).not.toHaveTextContent(/未发送给模型|Not sent to the model/);
+});
+
 it("retries missing pages in one click, including requests with no confirmed result", async () => {
   const summary = { id: "run", status: "partial", total_pages: 1, processed_pages: 1, failed_pages: 1 };
   api.getJSON.mockResolvedValue({ summary, pages: [{ page_number: 1, state: "failed", error_code: "provider_submit_uncertain" }], next_offset: null });

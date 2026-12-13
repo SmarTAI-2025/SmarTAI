@@ -16,6 +16,8 @@ import time
 from typing import Awaitable, Callable
 from weakref import WeakKeyDictionary
 
+from backend.llm.provider_errors import CONFIGURATION_FAILURE_LIMIT
+
 _current: ContextVar[ExecutionControl | None] = ContextVar("execution_control", default=None)
 _running: dict[str, ExecutionControl] = {}
 logger = logging.getLogger(__name__)
@@ -87,8 +89,8 @@ class ExecutionControl:
         previous, count = self.configuration_failures.get(key, (None, 0))
         count = count + 1 if previous == code else 1
         self.configuration_failures[key] = (code, count)
-        if count == 3:
-            logger.warning("Stopping unsent model calls after consecutive configuration failures; code=%s count=3", code)
+        if count == CONFIGURATION_FAILURE_LIMIT:
+            logger.warning("Stopping unsent model calls after consecutive configuration failures; code=%s count=%d", code, count)
             self.block(provider, code)
 
     def rate_started(self, provider, *, started_at: float) -> None:

@@ -12,7 +12,7 @@ import { isWorkflowTimeout, workflowTimeoutNote } from "@/lib/workflowTimeouts";
 
 interface Coverage {
   summary: KnowledgeIngestionSummary;
-  pages: { page_number: number; state: string; error_code?: string; warning_codes?: string[] }[];
+  pages: { page_number: number; state: string; error_code?: string; model_skipped_reason?: string; warning_codes?: string[] }[];
   next_offset: number | null;
 }
 
@@ -131,7 +131,12 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
       {summary.partially_searchable_pages ? <p>{zh ? "可检索页中仍有内容缺口" : "Searchable pages with content gaps"}: {summary.partially_searchable_pages}</p> : null}
       {summary.error_code ? <p role="status">{summary.error_code.startsWith("source_docx_") ? userFacingError(summary.error_code, zh ? "zh-CN" : "en-US") : backgroundErrorTitle(summary.error_code, zh ? "zh-CN" : "en-US")}{workflowTimeoutNote(summary.error_code, zh ? "zh-CN" : "en-US", limits)}</p> : null}
       <div className="max-h-60 space-y-2 overflow-y-auto">
-        {coverage?.pages.filter((page) => !["searchable", "searchable_with_warning", "blank_confirmed"].includes(page.state)).map((page) => <p key={page.page_number}>{page.page_number}: {pageStateLabel(page.state, zh)}{page.error_code ? ` · ${backgroundErrorTitle(page.error_code, zh ? "zh-CN" : "en-US")}` : ""}</p>)}
+        {coverage?.pages.filter((page) => !["searchable", "searchable_with_warning", "blank_confirmed"].includes(page.state)).map((page) => {
+          const reason = page.error_code || page.model_skipped_reason;
+          return <p key={page.page_number}>{page.page_number}: {pageStateLabel(page.state, zh)}
+            {page.model_skipped_reason && (zh ? " · 未发送给模型" : " · Not sent to the model")}
+            {reason ? ` · ${backgroundErrorTitle(reason, zh ? "zh-CN" : "en-US")}` : ""}</p>;
+        })}
       </div>
       {error ? <p role="alert">{zh ? "暂时无法更新状态" : "Unable to update status"}</p> : null}
       {commandError != null ? <p role="alert">{userFacingError(commandError, zh ? "zh-CN" : "en-US")}</p> : null}
