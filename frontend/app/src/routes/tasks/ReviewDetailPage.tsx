@@ -2,7 +2,7 @@ import { ProgrammingCaseDetails } from "@/components/tasks/ProgrammingJudgeResul
 import { ScoreRoundingNotes } from "@/components/tasks/ScoreRoundingNotes";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
-import { validExpertResults, hasPartialExperts } from "@/components/tasks/resultsModel";
+import { validExpertResults, hasPartialExperts, correctionReviewResolved } from "@/components/tasks/resultsModel";
 import { isCorrectionReviewConfirmed, correctionReviewBlocked, correctionReviewNextBlocked } from "@/components/tasks/resultsReviewModel";
 import { focusReviewLocation, ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, RetryFailedGrading, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { type ReviewBlocker } from "@/lib/reviewConfirmation";
@@ -427,7 +427,7 @@ function ReviewDetailForm() {
     if (!taskQuery.data || !student || saveInFlightRef.current || batchSavingRef.current || updateReview.isPending) return;
     const pending = model.questions.filter((question) => {
       const correction = correctionByQuestionId.get(question.id);
-      return correction && (!Number.isFinite(correction.teacher_score) || correction.review_status !== "confirmed" || dirtyQuestionIds.has(question.id));
+      return correction && (dirtyQuestionIds.has(question.id) || (!isCorrectionReviewConfirmed(correction) && !correctionReviewResolved(correction)));
     });
     // Validate every draft before writing any of them; a blank score never becomes zero.
     const blockers: ReviewBlocker[] = [];
@@ -626,8 +626,8 @@ function ReviewDetailForm() {
           )}
 
           <ReviewStageActions className="mt-6"
-            note={tx(locale, "核对无误后可一次确认该学生已保存的批改结果。", "Confirm all saved grading results for this student.")}
-            confirmation={<ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
+            note={tx(locale, "可以一次确认该学生其余待复核的批改结果。", "Confirm the remaining reviews for this student at once.")}
+            confirmation={<ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} resolved={dirtyQuestionIds.size === 0 && student.corrections.every(correction => isCorrectionReviewConfirmed(correction) || correctionReviewResolved(correction))} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
             back={{ href: overviewHref, label: tx(locale, "返回复核总览", "Back to Review Overview") }}
             next={{ label: tx(locale, "查看结果分析", "View Results & Analysis"), pending: pendingSaves, onClick: () => {
               if (dirty) { toast.info(tx(locale, "请先保存修改后的分数和评语。", "Save your edited scores and comments first.")); return; }
@@ -716,7 +716,7 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={submitting && !dirty} disabled={!correction || saving || dirty} onClick={onConfirm} />
+          <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} resolved={Boolean(correction && !dirty && correctionReviewResolved(correction))} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={submitting && !dirty} disabled={!correction || saving || dirty} onClick={onConfirm} />
           <QuestionButtons locale={locale} previous={previous} next={next} onSelect={onNavigate} />
         </div>
       </header>

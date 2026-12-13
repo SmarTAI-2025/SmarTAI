@@ -199,6 +199,9 @@ export function questionReviewConfirmed(problem: ProblemInfo): boolean {
     problem.max_score_review_status === "confirmed" &&
     !(problem.preparation_issues ?? []).some(issue => issue.status === "open" && issue.code !== "math_rubric_advisory");
 }
+export function questionReviewResolved(problem: ProblemInfo): boolean {
+  return problem.review_status === "edited" && questionReviewIssues(problem).length === 0;
+}
 export interface ReviewBlocker { label: string; href: string }
 export function questionReviewBlocked(problem: ProblemInfo): boolean {
   if (!problem.number?.trim() || !hasQuestionType(problem.type) || !problem.stem?.trim() || !problem.criterion?.trim() || problem.rubric_point_summary?.is_valid === false) return true;

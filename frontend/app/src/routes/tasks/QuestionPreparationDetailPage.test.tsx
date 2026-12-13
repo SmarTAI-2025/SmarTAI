@@ -1044,7 +1044,7 @@ it("saves test points, code criteria and the input domain separately", async () 
 it.each([
   ["no_provider_configured", "请先在「模型与 BYOK」启用一个模型"],
   ["invalid_alternative_rule", "请核对其他解法的上下限与扣分规则"],
-  ["invalid_structured_rubric", "请核对评分标准中的分值、条件和对应小问"],
+  ["invalid_structured_rubric", "模型未能整理出可用的评分规则"],
   ["invalid_programming_test_award", "请在「测试配分」填写测试分"],
   ["provider_auth_failed", "请在「模型与 BYOK」检查模型密钥和调用权限"],
   ["provider_permission_denied", "请在「模型与 BYOK」检查模型密钥和调用权限"],

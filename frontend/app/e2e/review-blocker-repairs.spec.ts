@@ -115,7 +115,7 @@ for (const stage of ["submissions", "grading"] as const) for (const locale of ["
       }
       await expect.poll(() => writes.length).toBe(n);
       await expect(editor.getByRole("button", { name: zh ? "保存" : "Save", exact: true })).toHaveCount(0);
-      await expect(card.getByRole("button", { name: zh ? /待确认/ : /Confirm review/ })).toBeEnabled();
+      await expect(card.getByRole("button", { name: zh ? /已处理/ : /Resolved/ })).toBeDisabled();
       if (n === 1) {
         await page.getByRole("button", { name: next, exact: true }).click();
         await expect(dialog.getByRole("listitem")).toHaveCount(stage === "submissions" ? 1 : 2);

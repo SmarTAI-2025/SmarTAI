@@ -150,7 +150,8 @@ async def test_retry_of_teacher_rubric_recompiles_and_clears_old_review_issue(mo
     assert not any(i["severity"] == "blocking" and i["status"] == "open" for i in view["preparation_issues"])
 
 
-def test_first_manual_rubric_must_compile_before_confirmation_and_next_stage(monkeypatch):
+@pytest.mark.parametrize("edited_field", ["criterion", "stem", "max_score"])
+def test_first_manual_rubric_save_compiles_before_next_stage(monkeypatch, edited_field):
     from backend.tests.test_frozen_part_rubric import _persist_method_question
     from backend.db import assignment_repository
     from backend.services import task_facade
@@ -163,22 +164,20 @@ def test_first_manual_rubric_must_compile_before_confirmation_and_next_stage(mon
     presentation = dict(before.source["presentation"])
     presentation.pop("rubric_draft")
     presentation["review_status"] = "needs_review"
+    incomplete = {"criterion": "", "stem": "", "max_score": before.max_score + 2}
     assignment_repository.update_question(args["task_id"], teacher_id=args["owner_id"], q_id="q1",
-        expected_version=before.version, criterion="", source={"presentation": presentation})
+        expected_version=before.version, source={"presentation": presentation}, **{edited_field: incomplete[edited_field]})
+    patch = {edited_field: getattr(before, edited_field)}
     def unavailable(*_):
         raise ValidationError("Model unavailable", code="provider_auth_failed")
     monkeypatch.setattr(task_facade, "_compile_review_edit", unavailable)
-    # A draft save does not depend on model availability.
-    task_facade.update_problem(**args, patch={"criterion": before.criterion})
     draft = record()
-    assert draft.criterion == before.criterion
-    view = task_facade.get_task(task_id=args["task_id"], owner_id=args["owner_id"])
-    assert view["problem_data"]["q1"]["rubric_confirmation_required"] is True
     assert task_facade._question_review_blockers([draft]) == ["question_review_blocked"]
     with pytest.raises(ValidationError) as failure:
-        task_facade.update_problem(**args, patch={"review_status": "confirmed"})
+        task_facade.update_problem(**args, patch=patch)
     assert failure.value.code == "provider_auth_failed"
     assert record().version == draft.version
+    assert getattr(record(), edited_field) == incomplete[edited_field]
     assert record().source == draft.source
     calls = []
     def compile_current(_owner, edit, _run):
@@ -188,13 +187,48 @@ def test_first_manual_rubric_must_compile_before_confirmation_and_next_stage(mon
         assert edit.problem.criterion == before.criterion
         return valid
     monkeypatch.setattr(task_facade, "_compile_review_edit", compile_current)
-    result = task_facade.update_problem(**args, patch={"review_status": "confirmed"})
-    assert result["problem"]["review_status"] == "confirmed" and len(calls) == 1
+    result = task_facade.update_problem(**args, patch=patch)
+    assert result["problem"]["review_status"] == "edited" and len(calls) == 1
     assert result["problem"]["rubric_confirmation_required"] is False
     assert saved_draft(problem_from_question(record())) is not None
     assert task_facade._question_review_blockers([record()]) == []
     task_facade.update_problem(**args, patch={"review_status": "confirmed"})
-    assert len(calls) == 1  # A second confirmation reuses the current valid data.
+    assert len(calls) == 1  # An optional confirmation reuses the current valid data.
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_placeholder_generates_new_rubric_without_old_scoring_input(monkeypatch, legacy):
+    from backend.db import assignment_repository
+    from backend.services import task_facade
+    from backend.services.math_grading_context import problem_from_question
+    from backend.tests.test_alternative_route import _edit_provider
+    from backend.tests.test_frozen_part_rubric import _persist_method_question
+
+    args = _persist_method_question()
+    task_id, owner_id = args["task_id"], args["owner_id"]
+    before, = assignment_repository.list_questions(task_id, teacher_id=owner_id)
+    presentation = dict(before.source["presentation"])
+    if legacy:
+        presentation.pop("rubric_draft")
+    assignment_repository.update_question(task_id, teacher_id=owner_id, q_id="q1",
+        expected_version=before.version, stem="求未知数。", reference_answer="先列式，再计算。",
+        criterion="TODO" if legacy else before.criterion, source={"presentation": presentation})
+    provider = _edit_provider(monkeypatch, [json.dumps({"part_rubric": proposed()})])
+    patch = {"review_status": "confirmed"} if legacy else {"criterion": "TODO"}
+    result = task_facade.update_problem(**args, patch=patch)
+
+    request = json.loads(provider.calls[0][-1].content)
+    assert "Generate a complete new rubric" in provider.calls[0][0].content
+    assert request["criterion"] == "" and request["criterion_source"] == "ai"
+    assert request["reference_answer"] == "先列式，再计算。"
+    assert "previous_scoring_rules" not in request and "TODO" not in json.dumps(request)
+    saved, = assignment_repository.list_questions(task_id, teacher_id=owner_id)
+    draft = saved_draft(problem_from_question(saved))
+    assert draft is not None and draft.plan.original_criterion == saved.criterion
+    assert "列式" in saved.criterion and "TODO" not in saved.criterion
+    assert result["problem"]["ai_completion_provenance"]["criterion"]["source_kind"] == "ai_generated"
+    assert result["problem"]["rubric_confirmation_required"] is False
+    assert task_facade._question_review_blockers([saved]) == []
 
 
 @pytest.mark.asyncio

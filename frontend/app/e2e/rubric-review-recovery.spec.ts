@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const backend = process.env.SMARTAI_E2E_BACKEND_URL ?? "http://127.0.0.1:8000";
 
-for (const width of [1280, 390]) test(`saved rubric text needs confirmation before upload (${width}px)`, async ({ page }, info) => {
+for (const width of [1280, 390]) test(`legacy scoring text can retry rule generation before upload (${width}px)`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 900 });
   await page.addInitScript(() => {
     localStorage.setItem("smartai_token", "synthetic-review-token");
@@ -10,13 +10,14 @@ for (const width of [1280, 390]) test(`saved rubric text needs confirmation befo
   });
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
-  page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("console", m => { if (m.type() === "error" && !/Failed to load resource:.*422/.test(m.text())) errors.push(m.text()); });
   const question = { q_id: "q1", number: "1", type: "计算题", stem: "求 2 + 2。", max_score: 10,
     criterion: "结果正确得 10 分。", reference_answer: "4", rubric_confirmation_required: true,
     review_status: "edited", max_score_review_status: "confirmed", preparation_issues: [] };
   const task = { task_id: "rubric-confirm", name: "评分规则确认", status: "problems_ready", workflow_revision: 1,
     problem_data: { q1: question }, student_data: {}, problem_count: 1, student_count: 0, created_at: 1, updated_at: 1, kb_docs: {} };
   const path = "/tasks/rubric-confirm";
+  let attempts = 0;
   await page.route(`${backend}/**`, async route => {
     const request = route.request(), url = new URL(request.url()).pathname;
     const json = (value: unknown) => route.fulfill({ json: value });
@@ -26,6 +27,7 @@ for (const width of [1280, 390]) test(`saved rubric text needs confirmation befo
     if (url === path) return json(task);
     if (url === path + "/problems/q1" && request.method() === "PUT") {
       expect(request.postDataJSON()).toMatchObject({ expected_workflow_revision: 1, review_status: "confirmed" });
+      if (++attempts === 1) return route.fulfill({ status: 422, json: { error: { code: "invalid_structured_rubric" } } });
       question.rubric_confirmation_required = false;
       question.review_status = "confirmed";
       return json({ status: "ok", q_id: "q1", problem: question, workflow_revision: ++task.workflow_revision });
@@ -39,7 +41,10 @@ for (const width of [1280, 390]) test(`saved rubric text needs confirmation befo
   await expect(dialog).toContainText("评分标准文字已保存，请确认本题以生成评分规则。");
   await page.screenshot({ path: info.outputPath("rubric-confirmation.png") });
   await dialog.getByRole("button", { name: "前往问题位置" }).click();
-  await page.getByRole("button", { name: "第 1 题 · 待确认", exact: true }).click();
+  const confirm = page.getByRole("button", { name: "第 1 题 · 待确认", exact: true });
+  await confirm.click();
+  await expect(page.getByRole("alert").filter({ hasText: "模型未能整理出可用的评分规则" })).toContainText("可重新确认再试一次");
+  await confirm.click();
   await expect(page.getByRole("button", { name: "第 1 题 · 已确认", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "进入上传作答", exact: true }).click();
   await expect(page).toHaveURL(/submissions\/upload$/);
@@ -102,6 +107,8 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
         if (task.question_recognition_provider_id === "retry-model") {
           expect(request.postDataJSON().expected_workflow_revision).toBe(task.workflow_revision);
           question.criterion = request.postDataJSON().criterion;
+          question.review_status = "edited";
+          question.max_score_review_status = "confirmed";
           question.preparation_issues = [];
           task.workflow_revision++;
           return json({ problem: question, workflow_revision: task.workflow_revision });
@@ -164,11 +171,17 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
       : "Check the model's API key and permissions in Models & BYOK");
     await expect(input).toHaveValue(corrected);
     await page.keyboard.press("Escape");
+    code = "invalid_structured_rubric";
+    await save.click();
+    await expect(scoring.getByRole("alert")).toContainText(zh
+      ? "模型未能整理出可用的评分规则"
+      : "The model could not turn this into usable scoring rules");
+    await expect(input).toHaveValue(corrected);
     code = "provider_quota_exceeded";
     await save.click();
     await expect(page.getByRole("alertdialog")).toContainText(zh ? "请更换可用模型，或等模型额度恢复" : "Choose another available model");
     await expect(input).toHaveValue(corrected);
-    expect(saves).toBe(2);
+    expect(saves).toBe(3);
     await expect(page.getByText("private diagnostic")).toHaveCount(0);
     await expect(page.locator("vite-error-overlay")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -184,13 +197,13 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1280, 390]) for (c
     await save.click();
     await expect(input).toHaveCount(0);
     await expect(card.getByRole("complementary")).toHaveCount(0);
-    expect(saves).toBe(3);
+    expect(saves).toBe(4);
     expect(question.criterion).toBe(corrected);
-    await card.getByRole("button", { name: zh ? "第 1 题 · 待确认" : "Question 1 · Confirm review" }).click();
-    await expect(card.getByRole("button", { name: zh ? "第 1 题 · 已确认" : "Question 1 · Confirmed" })).toBeVisible();
-    expect(confirmations).toBe(1);
-    expect(saves).toBe(3);
-    await page.screenshot({ path: testInfo.outputPath("rubric-saved-confirmed.png"), fullPage: true });
+    await expect(card.getByRole("button", { name: zh ? "第 1 题 · 已处理" : "Question 1 · Resolved" })).toBeDisabled();
+    await page.getByRole("button", { name: zh ? "进入上传作答" : "Continue to Upload Submissions", exact: true }).click();
+    await expect(page).toHaveURL(/submissions\/upload$/);
+    expect(confirmations).toBe(0);
+    expect(saves).toBe(4);
     expect(errors).toEqual([]);
   });
 }

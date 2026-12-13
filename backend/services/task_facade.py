@@ -5849,6 +5849,12 @@ def _student_identity_invalid(student_id: str, student_name: str) -> bool:
                for value in (student_id, student_name))
 
 
+def _rubric_is_placeholder(value):
+    return str(value or "").strip().rstrip(".。!！").strip().casefold() in {
+        "todo", "tbd", "待补充", "待填写", "待定",
+    }
+
+
 def _manual_question_fields_missing(question, presentation, patch=None):
     patch = patch or {}
     fields = {field for issue in presentation.get("preparation_issues", [])
@@ -6381,10 +6387,12 @@ class _PendingRubricEdit:
     provider_id: str | None
     language: str
     alternative_ids: frozenset[str] | None
+    generate_fresh: bool = False
 
 
 def _compile_review_edit(owner_id, edit, run_async):
     from functools import partial
+    from backend.progress.tracker import ProgressReporter
     from backend.services.rubric_drafts import compile_parts_draft
 
     registry = _registry_for_owner(owner_id)
@@ -6394,7 +6402,19 @@ def _compile_review_edit(owner_id, edit, run_async):
     if provider is None:
         raise ValidationError("A language model is required to interpret the edited rubric.",
                               code="no_provider_configured")
-    compile_edit = partial(compile_parts_draft, edit.problem, provider,
+    problem = edit.problem
+    if edit.generate_fresh:
+        # Only the question, reference answer and assignment preferences may
+        # inform a new rubric. The placeholder and previous rules are absent.
+        problem = problem.model_copy(update={"criterion": ""})
+        presentation = (problem._math_rubric_source or {}).get("presentation") or {}
+        problem._math_rubric_source = {"presentation": {
+            **{key: presentation[key] for key in ("question_structure", "rubric_generation_preferences", "code_output")
+               if key in presentation},
+            "ai_completion_provenance": {"criterion": {"source_kind": "ai_generated"}},
+        }}
+    compile_edit = partial(compile_parts_draft, problem, provider,
+                           reporter=ProgressReporter(f"rubric-save-{uuid.uuid4().hex}", total_questions=1),
                            grading_setup={"feedback_language": edit.language}, previous=edit.prior,
                            alternative_ids=edit.alternative_ids)
     try:
@@ -6469,7 +6489,8 @@ def update_problem(
     # interpretation can publish the new text, scoring JSON and workflow revision.
     draft = _compile_review_edit(owner_id, result, run_async)
     return _save_problem_edit(**args, expected_revision=result.revision,
-                              compiled=draft, question_version=result.question_version)
+                              compiled=draft, question_version=result.question_version,
+                              generated_rubric=result.generate_fresh)
 
 
 def publish_linked_question_edit(operation, question_version, patch, compiled, *, run_async=None):
@@ -6484,7 +6505,7 @@ def publish_linked_question_edit(operation, question_version, patch, compiled, *
     pending = _save_problem_edit(**args, compiled=compiled)
     if isinstance(pending, _PendingRubricEdit):
         draft = _compile_review_edit(operation.owner_id, pending, run_async)
-        _save_problem_edit(**args, compiled=draft)
+        _save_problem_edit(**args, compiled=draft, generated_rubric=pending.generate_fresh)
 
 
 def _run_question_edit(call):
@@ -6500,8 +6521,11 @@ def _run_question_edit(call):
 
 
 def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
-                       compiled=None, question_version=None, linked_edit=None, teacher_patch=None):
+                       compiled=None, question_version=None, linked_edit=None, teacher_patch=None,
+                       generated_rubric=False):
     teacher_patch = patch if teacher_patch is None else teacher_patch
+    if generated_rubric:
+        patch = {**patch, "criterion": compiled.plan.original_criterion}
     workflow = workflow_repository.get_live_workflow(
         task_id, owner_id=owner_id
     )
@@ -6558,9 +6582,8 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             and (issue.get("details") or {}).get("reason") == "invalid_structured_rubric"
             for issue in ((question.source or {}).get("presentation") or {}).get("preparation_issues", [])
         )
-        # Manual recovery can save draft text offline. Confirmation must seal
-        # the current rules even when generation never produced a valid draft.
-        # Existing unresolved rule errors still require a substantive correction.
+        # Legacy drafts can still be confirmed. A new rubric edit must publish
+        # its text and validated rules together, including the first manual fill.
         changed_rule = bool(prior_rules or pending_rule_review) and (
             ("stem" in patch and patch["stem"] != question.stem)
             or ("type" in patch and normalize_question_type(patch["type"]) != normalize_question_type(question.type))
@@ -6573,14 +6596,16 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             patch.get("review_status") == "confirmed" and not pending_rule_review
             and uses_math_grading(patch.get("type", question.type))
         )
-        # An established written question can predate frozen rules. New teacher
-        # scoring conditions need the same compiler on the first substantive
-        # rubric edit as on a subsequent edit of an already verified plan.
-        changed_rule = changed_rule or bool(
-            question.criterion and question.reference_answer and "criterion" in patch and
-            uses_math_grading(patch.get("type", question.type)) and
-            scoring_stem(patch["criterion"] or "") != scoring_stem(question.criterion)
-        )
+        changed_rule = changed_rule or (uses_math_grading(patch.get("type", question.type)) and (
+            ("criterion" in teacher_patch and
+             scoring_stem(teacher_patch["criterion"] or "") != scoring_stem(question.criterion or ""))
+            or teacher_patch.get("max_score", question.max_score) != question.max_score
+            or (not str(question.stem or "").strip() and bool(str(teacher_patch.get("stem") or "").strip()))
+        ))
+        if ("criterion" in teacher_patch and teacher_patch["criterion"] != question.criterion
+                and _rubric_is_placeholder(teacher_patch["criterion"])
+                and not uses_math_grading(patch.get("type", question.type))):
+            raise ValidationError("Replace the placeholder with scoring rules.", code="rubric_placeholder")
         prior_problem = problem_from_question(question) if changed_rule else None
         source = dict(question.source or {})
         presentation = dict(source.get("presentation") or {})
@@ -6654,6 +6679,16 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             presentation["ai_completion_provenance"] = provenance
             if not linked_edit:
                 presentation.pop("stem_save_teacher_criterion", None)
+        if generated_rubric:
+            presentation.pop("alternative_rules", None)
+            presentation.pop("teacher_subpart_points", None)
+            presentation["ai_completion_provenance"] = {
+                **(presentation.get("ai_completion_provenance") or {}),
+                "criterion": {"source_kind": "ai_generated"},
+            }
+            materials = dict(presentation.get("material_provenance") or {})
+            materials.pop("criterion", None)
+            presentation["material_provenance"] = materials
         original_problem = _serialize_problem(question)
         if test_cases_edited and not patch.get("derived_test_cases") and is_programming_question_type(patch.get("type", question.type)):
             patch["test_cases"] = _attribute_edited_test_cases(
@@ -6880,8 +6915,11 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                     prior = saved_draft(original, allow_incomplete_alternative=True)
                     if prior:
                         prior_problem = original
-            draft = compiled or saved_draft(candidate) or rebind_review_edit(
-                prior, prior_problem, candidate, reuse_scoring_rules=patch.get("reuse_scoring_rules", False))
+            generate_fresh = _rubric_is_placeholder(question.criterion)
+            draft = compiled or saved_draft(candidate)
+            if draft is None and not generate_fresh:
+                draft = rebind_review_edit(prior, prior_problem, candidate,
+                                           reuse_scoring_rules=patch.get("reuse_scoring_rules", False))
             if draft is None:
                 # Free-text edits to just an alternative cannot change the main
                 # steps or any other part, even if the model proposes changes.
@@ -6889,13 +6927,16 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                     and candidate.criterion == prior_problem.criterion and candidate.max_score == prior_problem.max_score
                     and candidate.stem == prior_problem.stem and candidate.reference_answer == prior_problem.reference_answer)
                 pending = _PendingRubricEdit(
-                    problem=candidate, prior=prior, revision=workflow_row.workflow_revision,
+                    problem=candidate, prior=None if generate_fresh else prior, revision=workflow_row.workflow_revision,
                     question_version=question.version, provider_id=workflow.question_recognition_provider_id,
                     language=workflow_row.initial_content_language or "zh",
-                    alternative_ids=frozenset(patch["alternative_rule_edits"]) if only_alternatives else None,
+                    alternative_ids=frozenset(patch["alternative_rule_edits"]) if only_alternatives and not generate_fresh else None,
+                    generate_fresh=generate_fresh,
                 )
                 session.rollback()
                 return pending
+            if generated_rubric:
+                draft = retarget_draft(draft, candidate)
             if draft.content_fingerprint != draft_fingerprint(candidate):
                 _raise_stale_revision()
             presentation["rubric_draft"] = draft.model_dump(mode="json")

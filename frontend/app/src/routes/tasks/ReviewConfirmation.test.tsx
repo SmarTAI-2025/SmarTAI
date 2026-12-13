@@ -677,16 +677,13 @@ describe("one-click grading review", () => {
     await waitFor(() => expect(screen.getAllByRole("alert").some((element) => element.textContent?.includes("Confirmed 1/2"))).toBe(true));
     expect(state.update).toHaveBeenCalledTimes(2);
   });
-  it("confirms an unchanged teacher override that is still edited with one click", async () => {
+  it("treats a saved teacher override as resolved without another request", () => {
     state.result.results = [{ student_id: "S1", corrections: [correction("Q1", {
       teacher_score: 9, review_status: "edited", teacher_comment: "Keep my override",
     })] }];
     show(true);
-    await userEvent.click(screen.getAllByRole("button", { name: /Q1.*Confirm review/ })[0]);
-    expect(state.update).toHaveBeenCalledExactlyOnceWith({
-      taskId: "T1", studentId: "S1", qId: "Q1", expected_workflow_revision: 5,
-      teacher_score: 9, teacher_comment: "Keep my override", confirm: true,
-    });
+    expect(screen.getAllByRole("button", { name: /Q1.*Resolved/ })[0]).toBeDisabled();
+    expect(state.update).not.toHaveBeenCalled();
   });
   it.each(["single", "student batch"])("keeps the current student's drafts isolated during %s saving", async (mode) => {
     state.result.results = [

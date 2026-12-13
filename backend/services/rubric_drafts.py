@@ -1594,6 +1594,9 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
                    "or two obligations fail independently, a whole part is absent or merely incorrect. "
                    "Ordinary deduction items execute only for attempted work. Ensure both the executable "
                    "fields and the wording of each affected rule produce the intended scores.")
+    elif not binding_source["criterion"].strip():
+        system += ("\nNo scoring criteria were supplied. Generate a complete new rubric from the question "
+                   "and its reference answer, using the stated maximum score.")
     async def compile_request():
         try:
             await structured_llm_call(provider, system_prompt=system, user_prompt=json.dumps(request, ensure_ascii=False),
