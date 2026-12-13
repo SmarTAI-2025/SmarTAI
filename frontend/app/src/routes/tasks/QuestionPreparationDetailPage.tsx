@@ -7,7 +7,7 @@ import { rubricReviewText } from "@/lib/rubricReviewText";
 import { APIError, getAPIErrorCode, getAPIErrorDetail } from "@/api/client";
 import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
-import { questionReviewConfirmed, questionReviewIssues, questionReviewNotes, questionReviewBlocked, questionReviewNextBlocked, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
+import { questionReviewConfirmed, questionReviewResolved, questionReviewIssues, questionReviewNotes, questionReviewBlocked, questionReviewNextBlocked, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { focusReviewLocation, ReviewConfirmButton, ReviewSaveButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { linkedSaveLocations, questionSaveAnchor, questionSaveLocation, type QuestionSaveField } from "@/lib/questionSaveLocation";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
@@ -404,7 +404,7 @@ function QuestionPreparationDetailPageForm() {
       </p> : null}
       {failure ? <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50/40 p-4 text-sm">
         <p>{tx(locale, `已确认 ${failure.completed} 道题；请核对第 ${failure.problem.number || "—"} 题。`, `${failure.completed} questions confirmed. Review question ${failure.problem.number || "—"}.`)}</p>
-        <p className="mt-1">{questionSaveError(failure.error, locale)}</p>
+        <p className="mt-1">{questionSaveError(failure.error, locale, "confirm")}</p>
         <button type="button" onClick={() => void taskQuery.refetch()} className="mt-2 mr-4 font-semibold text-primary">{tx(locale, "重新加载", "Reload")}</button>
         <button type="button" onClick={() => {
           if (filtered.some((problem) => problem.q_id === failure.problem.q_id)) scrollToQuestion(failure.problem.q_id);
@@ -466,7 +466,7 @@ function QuestionPreparationDetailPageForm() {
 
             <ReviewStageActions
               note={tx(locale, `共 ${problems.length} 道题`, `${problems.length} questions`)}
-              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} busy={confirmingAll && confirming} disabled={savingQuestion || linkedLocked} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem)), true)} />}
+              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} busy={confirmingAll && confirming} disabled={savingQuestion || linkedLocked} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem) && !questionReviewResolved(problem)), true)} />}
               back={{ href: overviewHref, label: tx(locale, "返回题目资料总览", "Back to Question Material Overview") }}
               next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
                 if (hasDirty) { setShowUnsavedReview(true); return; }
@@ -541,7 +541,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />
+          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} resolved={questionReviewResolved(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />
           <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} />
         </div>
       </header>
@@ -637,7 +637,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
   const scoreHundredths = parseScoreHundredths(scoreDraft);
   const scoreValid = scoreHundredths !== null && scoreHundredths > 0 && scoreHundredths <= 1_000_000;
   const testHundredths = testPointsDraft.trim() ? parseScoreHundredths(testPointsDraft) : null;
-  const needsStructuredReview = programming || Boolean(problem.rubric_version || problem.preparation_issues?.some(
+  const needsStructuredReview = programming || Boolean(problem.rubric_version || problem.rubric_confirmation_required || problem.preparation_issues?.some(
     issue => issue.status === "open" && issue.field === "rubric" && issue.details?.reason === "invalid_structured_rubric",
   ));
   const draftSummary = useMemo(
@@ -651,6 +651,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
         : summarizeRubricPoints(criterionDraft, scoreDraft, problem.question_structure),
     [criterionDraft, editableCriterion, originalScore, problem.question_structure, problem.rubric_point_summary, needsStructuredReview, scoreDraft],
   );
+  const canSaveRubric = draftSummary.is_valid || (!programming && draftSummary.issue_code === "rubric_subpart_points_mismatch");
   const draftValues = { scoreDraft, criterionDraft, alternateDrafts,
     ...(programming ? { testPointsDraft, inputRulesDraft } : {}) };
   const localDraft = useDraftProtection({
@@ -699,7 +700,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
 
   async function save() {
     if (localDraft.conflict) return focusDraftConflict(localDraft.controller().scope);
-    if (!scoreValid || !draftSummary.is_valid) {
+    if (!scoreValid || !canSaveRubric) {
       setError(scoringValidationMessage(draftSummary, scoreValid, locale));
       return;
     }
@@ -834,7 +835,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
         </p>)}
       </div>}
       {editing && (dirty || localDraft.formalPending) && <div className="pointer-events-none sticky bottom-3 z-10 mt-3 flex justify-end [&>button]:pointer-events-auto">
-        <ReviewSaveButton locale={locale} dirty={dirty} pending={localDraft.formalPending} disabled={saving || !scoreValid || !draftSummary.is_valid} onClick={() => void save()} />
+        <ReviewSaveButton locale={locale} dirty={dirty} pending={localDraft.formalPending} disabled={saving || !scoreValid || !canSaveRubric} onClick={() => void save()} />
       </div>}
     </section>
   );
@@ -855,7 +856,7 @@ function RubricPointStatus({ summary, locale }: { summary: ProblemInfo["rubric_p
 function rubricIssueLabel(issueCode: NonNullable<NonNullable<ProblemInfo["rubric_point_summary"]>["issue_code"]>, locale: string) {
   if (issueCode === "rubric_subpart_points_duplicate") return tx(locale, "存在重复小问分项", "A subpart allocation is repeated");
   if (issueCode === "rubric_subpart_points_incomplete") return tx(locale, "仍有小问未分配", "A subpart allocation is missing");
-  return tx(locale, "请调整到与本题满分一致后再保存", "Match the major-question maximum before saving");
+  return tx(locale, "可先保存，请在下一步前调整至与满分一致。", "You can save now. Match the total to the maximum before continuing.");
 }
 
 function scoringValidationMessage(summary: NonNullable<ProblemInfo["rubric_point_summary"]>, scoreValid: boolean, locale: string) {

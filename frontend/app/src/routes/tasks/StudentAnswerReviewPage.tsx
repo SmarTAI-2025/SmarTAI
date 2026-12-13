@@ -4,7 +4,7 @@ import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { answerReviewNotes } from "@/lib/submissionReview";
 import { questionTypeLabel } from "@/lib/reviewLabels";
 import { focusReviewLocation, ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
-import { answerNeedsConfirmation, answerReviewAttention } from "@/lib/submissionReview";
+import { answerNeedsConfirmation, answerReviewAttention, answerReviewResolved } from "@/lib/submissionReview";
 import { submissionReviewBlockers, submissionConfirmationBlockers, answerReviewBlocked, studentIdentityIssue, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
@@ -1099,7 +1099,7 @@ function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, n
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          {answer ? <ReviewConfirmButton title={tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} locale={locale} confirmed={state === "reviewed" && !dirty} blocked={answerReviewAttention(answer) === "blocking"} busy={confirming} disabled={locked || dirty || assignmentDirty} onClick={onConfirm} /> : null}
+          {answer ? <ReviewConfirmButton title={tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} locale={locale} confirmed={state === "reviewed" && !dirty} resolved={answerReviewResolved(answer) && !dirty && !assignmentDirty} blocked={answerReviewAttention(answer) === "blocking"} busy={confirming} disabled={locked || dirty || assignmentDirty} onClick={onConfirm} /> : null}
           <Button type="button" variant="secondary" className="h-9 px-3" aria-label={t("answerReviewPreviousQuestion")} disabled={!previous} onClick={() => previous && onNavigate(previous.id)}>
             <ArrowUp aria-hidden="true" className="h-4 w-4" />{tx(locale, "上一题", "Previous")}
           </Button>

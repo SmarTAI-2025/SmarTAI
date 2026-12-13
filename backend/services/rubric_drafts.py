@@ -231,8 +231,7 @@ def _normalize_generated_points(proposal, source):
             (part.get("label") is None or isinstance(part["label"], str)) for part in parts)
             or _point_budget(proposal.get("total_pts")) is None
             or (source.get("criterion") and source.get("criterion_source") != "ai")
-            or source.get("rubric_draft")
-            or has_explicit_scoring_policy(structure.get("shared_stem") or source.get("stem") or "", total)):
+            or source.get("rubric_draft")):
         return proposal
     labels = [canonical_label(part.get("label"), source.get("number")) for part in parts]
     source_parts = {canonical_label(part["label"]): part for part in subparts}
@@ -240,6 +239,19 @@ def _normalize_generated_points(proposal, source):
         return proposal
     fixed = {canonical_label(label): _point_budget(points) for label, points in (
         source.get("teacher_subpart_points") or parallel_part_budgets(source)).items()}
+    printed = {}
+    if not fixed and len(source_parts) > 1:
+        # Soft guidance only. Never turn a guessed stem allocation into a
+        # teacher constraint that can reject the response or trigger retries.
+        from backend.services.question_structure import printed_part_score
+        printed = {label: Decimal(m["points"]) for label, part in source_parts.items()
+                   if (m := printed_part_score(part.get("stem") or ""))}
+    use_printed = len(printed) == len(labels) and sum(printed.values()) == total
+    shared = structure.get("shared_stem") or ("" if use_printed else source.get("stem"))
+    if has_explicit_scoring_policy(shared or "", total):
+        return proposal
+    if use_printed:
+        fixed = printed
     if not set(fixed) <= set(labels) or any(value is None for value in fixed.values()):
         return proposal
     stated = [_point_budget(part.get("total_pts")) for part in parts]
@@ -286,6 +298,15 @@ def _normalize_generated_points(proposal, source):
             # absolute follow-through awards and let schema checks enforce them.
             updated_steps.append({**step, "total_pts": float(amount)})
         normalized.append({**part, "total_pts": float(budget), "steps": updated_steps})
+    if use_printed:
+        # Absolute caps and follow-through awards may no longer fit. Keep
+        # the original proposal for review rather than forcing a repair.
+        from backend.services.part_rubric import RubricPart
+        try:
+            for part in normalized:
+                RubricPart.model_validate(part)
+        except ValueError:
+            return proposal
     return {**proposal, "total_pts": float(total), "parts": normalized}
 
 
@@ -1200,15 +1221,17 @@ def rebind_review_edit(prior, old_problem, problem, *, reuse_scoring_rules=False
     if old_text != new_text or old["max_score"] != new["max_score"]:
         # A single funded step for each part, with only its declared amount
         # changed. Never reinterpret numbers in mathematical criteria or limits.
-        if any(len(p.steps) != 1 or p.steps[0].source_quote for p in parts):
+        if any(len(p.steps) != 1 for p in parts):
             return None
-        old_lines, new_lines = old_text.strip().splitlines(), new_text.strip().splitlines()
+        old_lines = re.split(r"[\n;；+＋]", old_text.strip())
+        new_lines = re.split(r"[\n;；+＋]", new_text.strip())
         if len(old_lines) != len(parts) or len(new_lines) != len(parts):
             return None
         overrides = {(v["label"], v["stem"]): v.get("binding_text", v["text"]) for v in new.get("alternative_rules", {}).values()}
         for i, (part, before, after) in enumerate(zip(parts, old_lines, new_lines)):
             target = _allocation_marker_pattern(part.label) if part.label else ""
             statement = target + r"\s*(?:[：:]\s*)?(?:正确结果给|答对(?:给|得)|满分|共)?\s*(\d+(?:\.\d+)?)\s*分[。.]?\s*"
+            before, after = before.strip(), after.strip()
             was = re.fullmatch(statement, before)
             now = re.fullmatch(statement, after)
             if not was or not now or re.sub(r"\d+(?:\.\d+)?(?=\s*分)", "#", before) != re.sub(
@@ -1217,7 +1240,13 @@ def rebind_review_edit(prior, old_problem, problem, *, reuse_scoring_rules=False
             if Decimal(was[1]) != Decimal(str(part.total_pts)):
                 return None
             points = float(now[1])
-            step = part.steps[0].model_copy(update={"total_pts": points})
+            step = part.steps[0]
+            if step.source_quote:
+                from backend.services.math_source_evidence import match_source_quote
+                if not match_source_quote(before, step.source_quote):
+                    return None
+                step = step.model_copy(update={"source_quote": after})
+            step = step.model_copy(update={"total_pts": points})
             resized = part.model_copy(update={"total_pts": points, "steps": (step,)})
             try:
                 policy = bind_alternative(
@@ -1594,6 +1623,9 @@ async def compile_parts_draft(problem, provider, *, grading_setup=None, reporter
                    "or two obligations fail independently, a whole part is absent or merely incorrect. "
                    "Ordinary deduction items execute only for attempted work. Ensure both the executable "
                    "fields and the wording of each affected rule produce the intended scores.")
+    elif not binding_source["criterion"].strip():
+        system += ("\nNo scoring criteria were supplied. Generate a complete new rubric from the question "
+                   "and its reference answer, using the stated maximum score.")
     async def compile_request():
         try:
             await structured_llm_call(provider, system_prompt=system, user_prompt=json.dumps(request, ensure_ascii=False),

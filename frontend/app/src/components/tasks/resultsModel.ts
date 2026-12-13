@@ -314,6 +314,10 @@ export function isCorrectionReviewConfirmed(correction: Correction): boolean {
   return Number.isFinite(correction.teacher_score) && correction.review_status === "confirmed" && !correctionReviewBlocked(correction);
 }
 
+export function correctionReviewResolved(correction: Correction): boolean {
+  return correction.review_status === "edited" && hasSavedCorrectionReview(correction) && !correctionReviewNextBlocked(correction);
+}
+
 /** A saved edit resolves general advice without implying score confirmation. */
 export function hasSavedCorrectionReview(correction: Correction): boolean {
   return validReviewScore(correction.teacher_score, correction.max_score)

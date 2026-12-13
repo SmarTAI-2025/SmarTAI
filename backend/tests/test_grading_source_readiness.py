@@ -524,7 +524,8 @@ def test_saved_question_repair_releases_next_stage_without_confirmation(
         question = session.scalar(select(AssignmentQuestionRecord))
         setattr(question, field, "")
         if manual_marker:
-            question.source = {"presentation": {"preparation_issues": [{
+            source = dict(question.source or {})
+            question.source = {**source, "presentation": {**(source.get("presentation") or {}), "preparation_issues": [{
                 "issue_id": "manual", "field": "source", "code": "manual_completion_required",
                 "severity": "blocking", "status": "open", "details": {"required_fields": [field]},
             }]}}
@@ -533,10 +534,6 @@ def test_saved_question_repair_releases_next_stage_without_confirmation(
         expected_revision=seeded["workflow"].workflow_revision)
     assert len(unchanged_type_materials.calls) == (1 if field == "type" else 0)
     assert repaired["problem"]["review_status"] != "confirmed"
-    if manual_marker:
-        assert "question_review_blocked" in task_facade.grading_readiness(**args)["blocking_issues"]
-        repaired = task_facade.update_problem(**args, q_id="q1", patch={"review_status": "confirmed"},
-            expected_revision=repaired["workflow_revision"])
     assert "question_review_blocked" not in task_facade.grading_readiness(**args)["blocking_issues"]
     assert "question_manual_completion_required" not in task_facade.grading_readiness(**args)["blocking_issues"]
     if manual_marker:

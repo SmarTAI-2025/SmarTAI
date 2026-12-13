@@ -1,8 +1,13 @@
 import { getAPIErrorCode } from "@/api/client";
 const tx = (locale: string, zh: string, en: string) => locale === "zh-CN" ? zh : en;
 
-export function questionSaveError(error: unknown, locale: string) {
-  return questionSaveErrorCode(getAPIErrorCode(error), locale);
+export function questionSaveError(error: unknown, locale: string, action: "save" | "confirm" = "save") {
+  const code = getAPIErrorCode(error);
+  if (action === "confirm" && code === "invalid_structured_rubric") {
+    return tx(locale, "模型未能整理出可用的评分规则。可重新确认再试一次，或修改评分标准后保存。",
+      "The model could not turn this into usable scoring rules. Confirm again to retry, or edit and save the rubric.");
+  }
+  return questionSaveErrorCode(code, locale);
 }
 
 export function questionSaveErrorCode(code: string | null | undefined, locale: string) {
@@ -62,7 +67,7 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
     case "invalid_programming_test_award":
       return tx(locale, "请在「测试配分」填写测试分，并在代码评分规则中分配其余分数。", "Enter Test points separately and allocate the remaining points in the code rubric.");
     case "invalid_structured_rubric":
-      return tx(locale, "请核对评分标准中的分值、条件和对应小问，再保存。", "Check the points, conditions and matching question parts, then save again.");
+      return tx(locale, "模型未能整理出可用的评分规则。可核对分值和给分条件后再试，也可直接重试保存。", "The model could not turn this into usable scoring rules. Check the points and scoring criteria, or try saving again.");
     case "rubric_subpart_points_mismatch":
     case "rubric_subpart_points_missing":
       return tx(locale, "请补全各小问配分，并使合计等于本题满分。", "Complete the points for each part and make their sum equal this question's maximum.");

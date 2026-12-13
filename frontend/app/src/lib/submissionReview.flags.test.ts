@@ -93,9 +93,10 @@ describe("OCR review labels", () => {
       flag: ["authorship_uncertain"], review_status };
     expect(answerReviewAttention(answer)).toBe("none");
     expect(answerReviewNotes(answer, "zh-CN")).toEqual([]);
-    expect(answerNeedsConfirmation(answer)).toBe(review_status !== "confirmed");
+    expect(answerNeedsConfirmation(answer)).toBe(false);
     const failed = { ...answer, flag: ["recognition_failed", "recognition_failed_pages:2", "authorship_uncertain"] };
     expect(answerReviewAttention(failed)).toBe("blocking");
+    expect(answerNeedsConfirmation(failed)).toBe(true);
     expect(answerReviewNotes(failed, "zh-CN").every(note => note.severity === "blocking")).toBe(true);
   });
 

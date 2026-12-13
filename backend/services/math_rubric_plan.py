@@ -331,7 +331,7 @@ class _PartBudget:
     steps: tuple[tuple[str, Decimal], ...] = ()
 
 
-def _subpart_budgets(context) -> list[_PartBudget]:
+def _subpart_budgets(context, *, require_matching_total=True) -> list[_PartBudget]:
     """Recognize complete source budgets. Unrecognized text remains with the general compiler."""
     if context["type"] not in {"计算题", "推理题", "概念题", "其他", "其它"}:
         return []
@@ -368,7 +368,7 @@ def _subpart_budgets(context) -> list[_PartBudget]:
     except ValueError:
         return []
     if (not budgets or any(b.points <= 0 for b in budgets)
-            or _allocated_points(budgets) != Decimal(str(context["max_score"]))):
+            or (require_matching_total and _allocated_points(budgets) != Decimal(str(context["max_score"])))):
         return []
     by_label = {b.label: b.points for b in budgets}
     for label, points in context["teacher_subpart_points"].items():
@@ -387,7 +387,7 @@ def _listed_part_budgets(rule, parts):
     headers = []
     for label, stem in parts:
         marker = _allocation_marker_pattern(label)
-        matches = list(re.finditer(rf"(?:^|(?<=[。；;\n]))\s*{marker}\s*[:：]?\s*(?:共|满分)?\s*"
+        matches = list(re.finditer(rf"(?:^|(?<=[。；;\n+＋]))\s*{marker}\s*[:：]?\s*(?:共|满分)?\s*"
                                    rf"({_NUMBER})\s*(?:分|points?\b|marks?\b)", rule, re.I))
         if len(matches) != 1:
             return []
@@ -398,8 +398,8 @@ def _listed_part_budgets(rule, parts):
     budgets = {}
     for i, (header, label, stem) in enumerate(headers):
         end = headers[i + 1][0].start() if i + 1 < len(headers) else len(rule)
-        quote = rule[header.start():end].strip(" \t\r\n。；;")
-        tail = rule[header.end():end].strip(" \t\r\n,，:：。；;.")
+        quote = rule[header.start():end].strip(" \t\r\n。；;+＋")
+        tail = rule[header.end():end].strip(" \t\r\n,，:：。；;.+＋")
         points = _number_value(header[1])
         steps = []
         if tail:

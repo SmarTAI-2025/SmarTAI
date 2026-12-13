@@ -154,10 +154,10 @@ async def test_manual_completion_preserves_success_and_requires_saved_fields_onl
     assert "question_manual_completion_required" in task_facade.grading_readiness(task_id=task, owner_id=owner)["blocking_issues"]
     with pytest.raises(ValidationError, match="Fix the failed recognition"):
         task_facade.update_problem(task_id=task, owner_id=owner, q_id="q2", patch={"review_status": "confirmed"})
-    task_facade.update_problem(task_id=task, owner_id=owner, q_id="q2",
+    repaired = task_facade.update_problem(task_id=task, owner_id=owner, q_id="q2",
         patch={"criterion": "Award 10 points for the solution.", **({"reference_answer": "Teacher solution"} if fill_reference else {})})
-    assert "question_review_blocked" in task_facade.grading_readiness(task_id=task, owner_id=owner)["blocking_issues"]
-    task_facade.update_problem(task_id=task, owner_id=owner, q_id="q2", patch={"review_status": "confirmed"})
+    assert repaired["problem"]["review_status"] == "edited"
+    assert not repaired["problem"]["rubric_confirmation_required"]
     blockers = task_facade.grading_readiness(task_id=task, owner_id=owner)["blocking_issues"]
     assert "question_manual_completion_required" not in blockers
     assert "question_review_blocked" not in blockers

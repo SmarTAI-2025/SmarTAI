@@ -2796,7 +2796,11 @@ async def generate_missing_question_materials(
         if teacher_rubric:
             guidance += "\n" + TEACHER_RULE_INSTRUCTION
         if any(len(entry["rubric_question"]["parts"]) > 1 for entry in problem_context if entry.get("rubric_question")):
-            guidance += (" Give unweighted parallel instances of the same task and response form equal budgets. "
+            guidance += (" Use teacher_subpart_points first. Otherwise preserve clearly printed point values "
+                         "by subpart label in total_pts and its steps. Allocate remaining points to unmarked parts. "
+                         "Distinguish scores from prose (e.g. 3 points determine a plane, 3分线) and step awards. "
+                         "If ambiguous or inconsistent, use context and keep the question maximum. "
+                         "Give unweighted parallel instances of the same task and response form equal budgets. "
                          "Use parallel_part_budgets verbatim when present; distinct deliverables may differ.")
         from backend.services.rubric_drafts import written_proposal_schema
         schema = written_proposal_schema(teacher_rubric=teacher_rubric)

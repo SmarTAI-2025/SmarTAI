@@ -112,8 +112,12 @@ export function answerHasOptionalAdvice(answer?: StudentAnswerInfo): boolean {
 
 }
 
+export function answerReviewResolved(answer?: StudentAnswerInfo): boolean {
+  return answer?.review_status === "edited" && answerReviewAttention(answer) === "none";
+}
+
 export function answerNeedsConfirmation(answer?: StudentAnswerInfo): boolean {
-  return Boolean(answer && (answer.review_status !== "confirmed" || answerReviewBlocked(answer)));
+  return Boolean(answer && !answerReviewResolved(answer) && (answer.review_status !== "confirmed" || answerReviewBlocked(answer)));
 }
 
 export function getSubmissionReviewStats(

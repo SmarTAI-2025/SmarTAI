@@ -5,7 +5,7 @@ import { questionSaveError } from "@/lib/questionSaveError";
 import { questionIssueCodeLabel as issueCodeLabel } from "@/lib/reviewLabels";
 import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
-import { questionIssueNeedsReview, questionReviewConfirmed, questionReviewIssues, questionReviewNextBlocked, questionReviewNotes, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
+import { questionIssueNeedsReview, questionReviewConfirmed, questionReviewResolved, questionReviewIssues, questionReviewNextBlocked, questionReviewNotes, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { MatrixViewLink } from "@/components/tasks/MatrixViewLink";
 import { MatrixQueueWorkspace } from "@/components/tasks/MatrixQueueWorkspace";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
@@ -159,14 +159,14 @@ export function QuestionPreparationOverviewPage() {
 
         {failure ? <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50/40 p-4 text-sm">
         <p>{tx(locale, `已确认 ${failure.completed} 道题；请核对第 ${failure.problem.number || "—"} 题。`, `${failure.completed} questions confirmed. Review question ${failure.problem.number || "—"}.`)}</p>
-        <p className="mt-1">{questionSaveError(failure.error, locale)}</p>
+        <p className="mt-1">{questionSaveError(failure.error, locale, "confirm")}</p>
           <button type="button" onClick={() => void taskQuery.refetch()} className="mt-2 mr-4 font-semibold text-primary">{tx(locale, "重新加载", "Reload")}</button>
           <Link to={`/tasks/${taskId}/questions/${encodeURIComponent(failure.problem.q_id)}/content#question-${encodeURIComponent(failure.problem.q_id)}`} className="mt-2 font-semibold text-primary">{tx(locale, "前往该题", "Go to question")}</Link>
         </div> : null}
 
         {taskQuery.data?.linked_questions_locked && <p className="mt-3 text-sm text-muted-foreground">{tx(locale, "关联任务已开始识别作答，题目和评分标准已锁定。", "Answer recognition has started in a linked task. Questions and scoring rules are locked.")}</p>}
         {confirmStatus && <p id="question-confirm-progress" role="status" className="mt-3 text-sm">{confirmStatus}</p>}
-        <MatrixQueueWorkspace className="mt-4" queue={<QuestionReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} disabled={taskQuery.data?.linked_questions_locked} busy={confirming || updateProblem.isPending} onClick={async () => {
+        <MatrixQueueWorkspace className="mt-4" queue={<QuestionReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} disabled={taskQuery.data?.linked_questions_locked} busy={confirming || updateProblem.isPending} onClick={async () => {
               if (await confirm(problems.filter(problem => questionReviewIssues(problem).length > 0 && !questionReviewNextBlocked(problem, { confirming: true }) && rows.some(row => row.problem.q_id === problem.q_id)))) toast.success(tx(locale, "题目资料已确认。", "Question materials confirmed."));
             }} />} risks={allRisks.filter(row => rows.some(item => item.problem.q_id === row.problem.q_id))} taskId={taskId ?? ""} locale={locale} />} matrix={<div className="overflow-hidden rounded-[10px] border bg-card">
           {taskQuery.isLoading || readingCompletion ? (

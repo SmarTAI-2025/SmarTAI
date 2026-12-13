@@ -61,6 +61,12 @@ export function recognitionIssueLabel(issue: PreparationIssue, locale: string, v
   if (issue.details?.reason === "required_programming_tests_missing") return locale === "zh-CN"
     ? "评分标准包含测试得分，但测试样例尚未准备完成。请重试或补齐后再批改。"
     : "The rubric awards test points, but the test cases are missing. Retry or complete them before grading.";
+  if (issue.details?.reason === "subpart_points_conflict" && Array.isArray(issue.details.differences)) {
+    const zh = locale === "zh-CN";
+    const parts = issue.details.differences.map(({ label, printed, rubric }) => zh
+      ? `${label} 题干 ${printed} 分，评分标准 ${rubric} 分` : `${label} shows ${printed} points in the question and ${rubric} in the rubric`);
+    return zh ? parts.join("；") + "。请核对。" : parts.join(". ") + ". Please review.";
+  }
   if (issue.details?.reason === "alternative_cap_review") {
     const caps = issue.details.alternative_caps;
     const values = Array.isArray(caps) ? caps.filter((cap): cap is { label: string; maximum: number; total: number } =>
@@ -198,6 +204,9 @@ export function questionReviewConfirmed(problem: ProblemInfo): boolean {
   return problem.review_status === "confirmed" && !problem.rubric_confirmation_required && !questionReviewBlocked(problem) &&
     problem.max_score_review_status === "confirmed" &&
     !(problem.preparation_issues ?? []).some(issue => issue.status === "open" && issue.code !== "math_rubric_advisory");
+}
+export function questionReviewResolved(problem: ProblemInfo): boolean {
+  return problem.review_status === "edited" && questionReviewIssues(problem).length === 0;
 }
 export interface ReviewBlocker { label: string; href: string }
 export function questionReviewBlocked(problem: ProblemInfo): boolean {

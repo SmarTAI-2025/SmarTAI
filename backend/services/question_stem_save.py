@@ -3,6 +3,7 @@ from functools import cache
 from hashlib import sha256
 import json
 import logging
+import re
 
 from anyio.from_thread import run as run_on_worker_loop
 from sqlalchemy import func, select
@@ -27,7 +28,7 @@ from backend.services.question_material_edits import (
     answer_sections, missing_answer_parts, missing_derivation, review_material_impact, semantic_text_edits, teacher_material,
 )
 from backend.services.programming_rubric import verified_test_points
-from backend.services.question_structure import build_major_question_structure
+from backend.services.question_structure import build_major_question_structure, printed_part_score
 from backend.services.rubric_drafts import RubricDraft, edit_alternatives, retarget_draft, saved_draft
 from backend.services.stage_provider_routing import baidu_ocr_credential_id, resolve_stage_provider_route
 from backend.services.workflow_worker import LeasedOperation
@@ -216,6 +217,34 @@ def _adopt_rubric(rubric, teacher_policy, prior, source, language):
     return criterion, draft.model_copy(update={"plan": plan})
 
 
+def _edited_part_points(before, after):
+    """Change only the numbers of a matching, allocation-only rubric."""
+    old, new = before["question_structure"], after["question_structure"]
+    if old["shared_stem"] != new["shared_stem"] or len(old["subparts"]) != len(new["subparts"]):
+        return None
+    rule = before.get("criterion") or ""
+    entries = re.split(r"([\n;；+＋])", rule)
+    if len(entries[::2]) != len(new["subparts"]):
+        return None
+    for i, (left, right) in enumerate(zip(old["subparts"], new["subparts"])):
+        if left["label"] != right["label"]:
+            return None
+        line = entries[2 * i]
+        entry = re.fullmatch(rf"\s*{re.escape(left['label'])}\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:分|points?|marks?)\s*", line, re.I)
+        if not entry:
+            return None
+        if left["stem"] == right["stem"]:
+            continue
+        was, now = printed_part_score(left["stem"]), printed_part_score(right["stem"])
+        if not was or not now or float(entry[1]) != float(was["points"]):
+            return None
+        if was.string[:was.start("points")] + now["points"] + was.string[was.end("points"):] != now.string:
+            return None
+        entries[2 * i] = line[:entry.start(1)] + now["points"] + line[entry.end(1):]
+    revised = "".join(entries)
+    return revised if revised != rule else None
+
+
 async def prepare(question, workflow, patch, *, owner_id, reporter, operation=None):
     """Prepare all affected fields outside the transaction; teacher inputs win."""
     before = task_facade._serialize_problem(question)
@@ -247,6 +276,10 @@ async def prepare(question, workflow, patch, *, owner_id, reporter, operation=No
         supplements.pop(key, None)
     prior = saved_draft(problem_from_question(question), allow_incomplete_alternative=True)
     source, teacher_policy = _generation_input(question, before, patch, prior, edited)
+    if (edited == {"stem"} and uses_math_grading(question.type) and not before.get("code_output")
+            and not presentation.get("alternative_rules") and not presentation.get("teacher_subpart_points")):
+        if revised := _edited_part_points(before, source):
+            return {**patch, "criterion": revised}, None
     if "stem" in edited and before.get("code_output"):
         from backend.domain.code_output import rebind_edited_code_output
         descriptor = rebind_edited_code_output(
