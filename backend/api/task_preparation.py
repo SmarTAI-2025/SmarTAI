@@ -781,6 +781,16 @@ async def preflight_problem_source(
         )
         if replay is not None and not task_facade._operation_is_retryable(replay):
             if replay.status == "ready" and (replay.payload.get("text") or replay.payload.get("recognition_pending")):
+                # An explicit preflight rechecked the input and matched its full
+                # fingerprint. Never return a token the start endpoint will reject.
+                if replay.expires_at is not None and replay.expires_at <= time.time():
+                    _validated_question_source_ref(
+                        operation=replay, payload=replay.payload, task_id=task_id, owner_id=current.id,
+                    )
+                    replay = workflow_repository.update_operation(
+                        replay.id, owner_id=current.id, expected_attempt=replay.attempt,
+                        expires_at=time.time() + SOURCE_TTL_SECONDS,
+                    )
                 return _problem_source_preflight_response(
                     operation=replay,
                     workflow_revision=workflow.workflow_revision,
