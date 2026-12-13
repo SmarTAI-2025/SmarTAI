@@ -150,18 +150,26 @@ async def test_durable_class_zip_recognizes_a_15_mib_pdf(monkeypatch):
 @pytest.mark.asyncio
 async def test_large_pdf_zip_keeps_completed_work_after_memory_pressure_and_retry(monkeypatch):
     import fitz
-    from backend.tools import file_processing as files
-    from backend.services import submission_source_pipeline as pipeline
+    from backend.tools import class_zip_memory, file_processing as files
     from backend.llm import concurrency
 
     # This host has room for exactly one PDF reader at a time.
-    monkeypatch.setattr(concurrency, "read_memory", lambda: (828 * 1024**2, 1906 * 1024**2))
+    available = 828
+    monkeypatch.setattr(concurrency, "read_memory", lambda: (available * 1024**2, 1906 * 1024**2))
+    monkeypatch.setattr(class_zip_memory, "MEMORY_WAIT_SECONDS", 0.01)
     owner, task = _seed_task(with_question=True)
     registry = _registry(monkeypatch, lambda _: _response())
     monkeypatch.setattr(files, "SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES", 100)
     monkeypatch.setattr(task_facade, "SUBMISSION_UPLOAD_MAX_BYTES", 100)
-    checks = iter([True, True, False])
-    monkeypatch.setattr(pipeline, "class_zip_memory_available", lambda _: next(checks, True))
+    read = files._read_archive_member
+
+    def dip_before_pdf_worker(stream, maximum):
+        nonlocal available
+        if stream.name.startswith("S2_"):
+            available = 480
+        return read(stream, maximum)
+
+    monkeypatch.setattr(files, "_read_archive_member", dip_before_pdf_worker)
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as pack:
         for name in ("S1_Student One", "S2_Student Two"):
@@ -173,12 +181,16 @@ async def test_large_pdf_zip_keeps_completed_work_after_memory_pressure_and_retr
         filename="class.zip", content=archive.getvalue(), content_type="application/zip", registry=registry)
     first = _claim(owner, queued["job_id"])
     assert first.payload["large_class_zip"]
-    await task_facade.run_durable_submission_recognition(first)
+    await asyncio.wait_for(task_facade.run_durable_submission_recognition(first), 10)
     snapshot = task_facade.get_task(task_id=task, owner_id=owner)
     assert snapshot["submission_source_summary"]["parsed"] == 1
     assert snapshot["submission_source_summary"]["failed"] == 1
+    assert snapshot["submission_sources"][1]["reason_code"] == "submission_memory_busy"
+    assert snapshot["submission_sources"][1]["retryable"]
     assert registry.provider.ainvoke.await_count == 1
 
+    available = 828
+    monkeypatch.setattr(files, "_read_archive_member", read)
     retry = await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=queued["job_id"],
         request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=snapshot["workflow_revision"]),
         background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)

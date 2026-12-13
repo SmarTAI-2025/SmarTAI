@@ -1,7 +1,7 @@
 import { checkClassZip, CLASS_ZIP_UPLOAD_LIMIT } from "@/lib/classZip";
 import { enabledStageProviders } from "@/lib/modelPresentation";
 import { userFacingError } from "@/lib/taskActionGuards";
-import { submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
+import { hasUnstartedSubmissions, submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
 import { ManualReviewButton } from "@/components/tasks/ManualReviewButton";
 import { DemoSourceUpload } from "@/components/tasks/DemoSourceUpload";
 import { useFrontierWorkspace } from "@/lib/frontierContext";
@@ -120,7 +120,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   const [missingUpload, setMissingUpload] = useState<"submission" | "roster" | null>(null);
 
   const task = taskQuery.data;
-  const requiresReupload = !selectedFile && (submissionRequiresReupload(task?.submission_sources)
+  const requiresReupload = !selectedFile && ((!hasUnstartedSubmissions(task) && submissionRequiresReupload(task?.submission_sources))
     || getAPIErrorCode(recognitionError) === "submission_retry_requires_reupload");
   const reuploadMessage = userFacingError("submission_retry_requires_reupload", locale);
   const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");

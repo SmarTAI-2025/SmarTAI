@@ -9,7 +9,8 @@ import sys
 from fastapi import HTTPException
 
 from backend.domain.errors import RecognitionError
-from backend.services.submission_work_budget import current_budget, wait_for_admission
+from backend.services.submission_work_budget import current_budget
+from backend.tools.class_zip_memory import acquire_worker
 from backend.tools.image_evidence_worker import FORMATS, MAX_INPUT_BYTES as MAX_IMAGE_BYTES, MAX_PIXELS, MAX_SIDE
 from backend.tools.pdf_worker_lifecycle import reap_pdf_worker
 
@@ -66,15 +67,10 @@ async def validate_media_content(
     if budget is not None:
         budget.check()
     slots = file_processing._PDF_EXTRACTION_SLOTS
-    deadline = (asyncio.get_running_loop().time() + slot_timeout_seconds
-                if slot_timeout_seconds is not None else None)
-    while not slots.acquire(blocking=False):
-        if budget is not None:
-            budget.check()
-        if not wait_for_slot or (deadline is not None and asyncio.get_running_loop().time() >= deadline):
-            raise HTTPException(429, detail={"code": "media_inspection_busy"})
-        # No slot is held while waiting, so cancellation needs no cleanup.
-        await wait_for_admission(asyncio.sleep(0.02))
+    permit = await acquire_worker(slots, wait=wait_for_slot, timeout=slot_timeout_seconds, image=image)
+    if permit is None:
+        raise HTTPException(429, detail={"code": "media_inspection_busy"})
+    count, worker_args = permit
     launch_task = None
     failure: BaseException | None = None
     work_started = False
@@ -85,7 +81,7 @@ async def validate_media_content(
         async with asyncio.timeout(timeout_seconds):
             launch_task = asyncio.create_task(asyncio.create_subprocess_exec(
                 sys.executable, str(file_processing._PDF_WORKER_PATH), "inspect-upload",
-                detected_content_type, str(max_pdf_pages or 0), *file_processing.class_zip_worker_args(),
+                detected_content_type, str(max_pdf_pages or 0), *worker_args,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             ))
@@ -138,4 +134,5 @@ async def validate_media_content(
         finally:
             if work_started:
                 budget.finish()
-            slots.release()
+            for _ in range(count):
+                slots.release()
