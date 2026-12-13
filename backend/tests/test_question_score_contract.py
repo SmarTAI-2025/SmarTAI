@@ -170,6 +170,12 @@ async def test_default_and_uniform_score_policies_do_not_call_provider():
     ("4", "4、共15分 求解。", 15),
     ("4", "第4题15分 求解。", 15),
     ("1", "3 points A, B and C form a triangle.", None),
+    ("1", "8 points A block slides on ice. Find its speed.", 8),
+    ("1", "8 points each. Answer the following.", None),
+    ("1", "(8 points) Each answer must be justified.", 8),
+    ("2", "Question 2 – 6 pts. Solve.", 6),
+    ("1", "(2 pts each) Choose two.", None),
+    ("1", "Point A lies on the circle.", None),
     ("1", "(8分] 括号不完整。", None),
     ("1", "第2题（20分）解答。", None),
     ("1", "(1) (3分) 第一问 (2) (4分) 第二问", None),
@@ -187,6 +193,32 @@ async def test_only_explicit_major_heading_points_replace_the_default(number, st
     assert scores["q1"].source == ("question_stem" if expected else "default_10")
     assert scores["q1"].review_status == "confirmed" and not scores["q1"].issue_code
     assert scores["q2"].max_score == 10 and scores["q2"].source == "default_10"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("annotation", [
+    "8 points", "8 PT", "8 pt.", "8Pts", "8 PTS.", "8 mark", "8 marks",
+    "8 point(s)", "8 pt(s)", "8 pts total", "Worth 8 points", "Points: 8", "Score: 8",
+])
+async def test_english_heading_scores_with_and_without_brackets(annotation):
+    rows = {"q1": dict(number="1", stem=f"Question 1: {annotation} Solve for x."),
+            "q2": dict(number="2", stem=f"({annotation}) Prove the claim.")}
+    scores = await resolve_question_score_policy(rows, QuestionScorePolicy(), None)
+    assert [s.max_score for s in scores.values()] == [8, 8]
+
+
+@pytest.mark.asyncio
+async def test_ocr_english_scores_with_no_separator_after_question_number():
+    from backend.agents.question_preparation_agent import prepare_ocr_question_packages
+    from backend.progress.tracker import ProgressReporter
+
+    text = ("Question 1 (1 point) Explain.\nProblem 2.1 [2.5 pts.] Calculate.\n"
+            "Q3 5 PT Solve.\n4. Explain.\nQuestion 12 points to another example.")
+    rows = await prepare_ocr_question_packages(
+        [(SimpleNamespace(role="problem", filename="paper.md"), text)],
+        provider_id="ocr", reporter=ProgressReporter("english-ocr-scores"), score_policy=QuestionScorePolicy(),
+    )
+    assert [(r["number"], r["max_score"]) for r in rows.values()] == [("1", 1), ("2.1", 2.5), ("3", 5), ("4", 10)]
 
 
 @pytest.mark.asyncio

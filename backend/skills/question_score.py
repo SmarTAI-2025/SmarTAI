@@ -48,31 +48,35 @@ class ResolvedQuestionScore(BaseModel):
 _HEADING = re.compile(
     r"(?:(?:question|problem|q|题目?|第)\s*)?"
     r"(?P<number>\d+(?:\.\d+)*|[IVXLCDM]+|[〇零一二三四五六七八九十百两]+)"
-    r"(?:\s*大?题\s*[.、:]?|[.、:)]|\s|(?=[(【\[]))\s*", re.I,
+    r"(?:\s*大?题\s*[.、:]?|[.、:)]|\s*[-–—]\s+|\s|(?=[(【\[]))\s*", re.I,
 )
+_ENGLISH_UNIT = r"(?:point|pt|mark)(?:s|\(s\))?\.?"
 _POINTS = re.compile(
     r"(?P<bracket>[(【\[])?\s*(?:本题\s*)?(?:(?:共|满分|总分|worth|total)\s*[:=]?\s*)?"
-    r"(?P<points>[0-9]{1,5}(?:\.[0-9]{1,2})?)\s*(?P<unit>分|points?|pts?\.?|marks?)"
-    r"(?(bracket)\s*(?P<close>[)】\]])|(?=$|[\s,.:。、;]))", re.I,
+    rf"(?:(?P<label>{_ENGLISH_UNIT}|score)\s*[:=]\s*)?"
+    r"(?P<points>[0-9]{1,5}(?:\.[0-9]{1,2})?)"
+    rf"(?(label)|\s*(?P<unit>分|{_ENGLISH_UNIT}))"
+    r"(?:\s+total)?(?(bracket)\s*(?P<close>[)】\]])|(?=$|[\s,.:。、;]))", re.I,
 )
 
 
-def _stem_max_score(problem: dict[str, Any]) -> float | None:
-    text = unicodedata.normalize("NFKC", str(problem.get("stem") or "")[:256])
-    text = text.lstrip(" \t\r\n#").replace("**", "")
+def printed_max_score(stem: str, number: str | None = None) -> float | None:
+    text = unicodedata.normalize("NFKC", stem[:256]).replace("**", "").lstrip(" \t\r\n#")
     match = _POINTS.match(text)
-    if not match:
+    if not match and number:
         heading = _HEADING.match(text)
-        if not heading or normalize_question_number(heading["number"]) != normalize_question_number(problem.get("number")):
-            return None
-        match = _POINTS.match(text, heading.end())
+        if heading and normalize_question_number(heading["number"]) == normalize_question_number(number):
+            match = _POINTS.match(text, heading.end())
     if not match:
         return None
     if match["bracket"] and match["close"] != {"(": ")", "[": "]", "【": "】"}[match["bracket"]]:
         return None
-    # "3 points A, B and C ..." can be the start of a geometry question.
-    if (match["unit"].lower() in {"point", "points"} and match.start() == match.start("points")
-            and re.match(r"[ \t]+\w", text[match.end():])):
+    rest = text[match.end():]
+    if not match["bracket"] and re.match(r"[ \t]+(?:each\b|per\b)", rest, re.I):
+        return None
+    # Avoid treating "3 points A, B and C ..." as an award.
+    if ((match["unit"] or "").lower() in {"point", "points"} and match.start() == match.start("points")
+            and re.match(r"[ \t]+(?:[A-Z](?:[,，]|\s+and\b)|are\b|lie\b|form\b|on\b|in\b)", rest)):
         return None
     points = float(match["points"])
     return points if 0 < points <= 10_000 else None
@@ -84,7 +88,7 @@ def resolve_known_score(problem: dict[str, Any], policy: QuestionScorePolicy,
     if policy.mode == "per_question" and per_question_max is None:
         return ResolvedQuestionScore(max_score=DEFAULT_MAX_SCORE, source="default_10",
                                      review_status="needs_review", issue_code="max_score_not_found")
-    printed = _stem_max_score(problem)
+    printed = printed_max_score(str(problem.get("stem") or ""), str(problem.get("number") or ""))
     if policy.mode == "default_10":
         return ResolvedQuestionScore(max_score=printed or DEFAULT_MAX_SCORE,
                                      source="question_stem" if printed else "default_10",

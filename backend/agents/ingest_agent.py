@@ -75,9 +75,26 @@ _OCR_NUMBERED_HEADING = re.compile(
 )
 
 
-def _ocr_markdown_sections(text: str) -> list[tuple[str, str]]:
+# Some question headings use the point value itself as the separator,
+# e.g. "Question 2 (5 pts)". Keep answer and rubric splitting unchanged.
+_OCR_SCORE_HEADING = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:(?P<prefix>question|problem|q|题目?|第)[ \t]*)?"
+    r"(?P<number>\d+(?:\.\d+)*)(?![\d.])(?:[ \t]*题)?[ \t]*(?:[-–—][ \t]+)?(?P<title>\S[^\n]*)$"
+)
+
+
+def _ocr_markdown_sections(text: str, *, question_scores: bool = False) -> list[tuple[str, str]]:
     """Split conservative numbered Markdown without inventing content."""
     matches = list(_OCR_NUMBERED_HEADING.finditer(text))[:200]
+    if question_scores:
+        from backend.skills.question_score import printed_max_score
+        by_number_position = {m.start("number"): m for m in matches}
+        for heading in _OCR_SCORE_HEADING.finditer(text):
+            if not heading["prefix"] and heading["title"][0] not in "(（[【":
+                continue
+            if printed_max_score(heading["title"]) is not None:
+                by_number_position[heading.start("number")] = heading
+        matches = sorted(by_number_position.values(), key=lambda m: m.start())[:200]
     if not matches:
         body = text.strip()
         return [("1", body)] if body else []
@@ -107,7 +124,7 @@ async def extract_problems_from_ocr_markdown(
     This is the OCR-only continuation of the existing ingest agent. It does
     not call, impersonate, or silently select a second LLM provider.
     """
-    sections = _ocr_markdown_sections(text)
+    sections = _ocr_markdown_sections(text, question_scores=True)
     if not sections:
         raise ValueError("OCR returned no question text")
     problems: Dict[str, Dict[str, Any]] = {}
