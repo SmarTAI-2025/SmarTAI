@@ -106,6 +106,11 @@ def test_grading_state_exposes_count_without_internal_active_units(monkeypatch):
         step = reporter.step("anonymous-1", "q2", skill="ConceptSkill")
         await step.__aenter__()
         try:
+            # One sample finishing must not remove a concurrent sample with
+            # identical labels. Both belong to the same student/question.
+            async with reporter.step("anonymous-1", "q2", skill="ConceptSkill"):
+                active = await task_facade.async_task_state(task_id="task-1", owner_id="teacher-1")
+                assert active["progress"]["running_units"] == 1
             return await task_facade.async_task_state(
                 task_id="task-1", owner_id="teacher-1"
             )

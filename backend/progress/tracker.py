@@ -450,11 +450,8 @@ class ProgressReporter:
             yield unit
         finally:
             async with self._lock:
-                self._progress.active = [
-                    a for a in self._progress.active
-                    if not (a.student_id == student_id and a.q_id == q_id
-                            and a.skill == skill and a.expert == expert)
-                ]
+                # Concurrent samples can have identical labels.
+                self._progress.active = [active for active in self._progress.active if active is not unit]
             await self._emit(ProgressEvent(
                 message=f"Done grading {student_id}/{q_id} with {skill}" + (f" ({expert})" if expert else ""),
                 unit=unit,
