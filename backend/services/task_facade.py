@@ -676,6 +676,9 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
     summary = dict(empty)
     manifest = (operation.payload or {}).get("class_zip") or {}
     member_sizes = manifest.get("sizes") or []
+    same_questions = questions and (operation.payload or {}).get("question_snapshot") == [
+        [q.id, q.version] for q in questions]
+    question_ids = {q.q_id for q in questions} if same_questions else set()
     for result in results:
         if result.source.id in inactive_sources:
             continue
@@ -740,6 +743,16 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
             diagnostic_state = {**diagnostic_state, "answer_diagnostics": diagnostics[:20],
                 "answer_diagnostic_count": len(diagnostics),
                 "answer_required_diagnostic_count": len(public_answer_diagnostics(diagnostics, limit=None, required_only=True))}
+        diagnostics = public_answer_diagnostics(diagnostic_state.get("answer_diagnostics", []))
+        matched = outcome.matched_answer_count if outcome else 0
+        if (matched and question_ids and external_status == "failed" and safe_reason == "submission_parse_invalid"
+                and result.source.id not in current_diagnostics):
+            # Older workers counted generated slots. Bound the saved count only
+            # by proven gaps in this exact snapshot, never by all review flags.
+            gaps = {d["q_id"] for d in diagnostics if d["q_id"] in question_ids
+                    and not d["has_content"] and not d["number"] and "recognition_manual_pending" in d["flag"]}
+            if gaps:
+                matched = min(matched, len(question_ids) - len(gaps))
         size = result.source.size_bytes
         if result.source.is_reference:
             # The stored object holds a pointer. Only the original ZIP directory
@@ -766,8 +779,7 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
             ),
             "recognition_reason_code": safe_reason,
             "page_diagnostics": source_states.get(result.source.stored_file_id, {}).get("page_diagnostics"),
-            "answer_diagnostics": public_answer_diagnostics(
-                diagnostic_state.get("answer_diagnostics", [])),
+            "answer_diagnostics": diagnostics,
             "answer_diagnostic_count": diagnostic_state.get("answer_diagnostic_count", 0),
             "answer_required_diagnostic_count": diagnostic_state.get("answer_required_diagnostic_count", 0 if manual_review else None),
             "resolution_status": (
@@ -791,7 +803,7 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
                 else is_retryable_background_error(safe_reason or "")
             ),
             "student_candidate": outcome.student_candidate if outcome else None,
-            "matched_answer_count": outcome.matched_answer_count if outcome else 0,
+            "matched_answer_count": matched,
             "unknown_question_ids": list(outcome.unknown_question_ids) if outcome else [],
             "job_id": operation.id,
             "attempt": operation.attempt,
@@ -5482,9 +5494,13 @@ def task_state(*, task_id: str, owner_id: str, _live_claims: dict | None = None)
             except NotFound:
                 pass
     if (progress and payload["status"] == "error" and workflow.parse_job_id
-            and workflow.last_failed_job_id == workflow.parse_job_id == progress.get("job_id")
-            and payload.get("error") == "submission_batch_incomplete"):
-        progress["error_detail"] = payload["error"]
+            and workflow.last_failed_job_id == workflow.parse_job_id == progress.get("job_id")):
+        if payload.get("error") == "submission_batch_incomplete":
+            progress["error_detail"] = payload["error"]
+        metrics = progress.get("stage_metrics") or {}
+        if (metrics.get("files_processed") == metrics.get("files_total") == len(source_rows)
+                and any(row["reason_code"] == "submission_parse_invalid" for row in source_rows)):
+            progress["stage_metrics"] = {**metrics, "answers_split": sum(row["matched_answer_count"] for row in source_rows)}
     if progress and payload["status"] in {"problems_paused", "submissions_paused"}:
         progress.update(phase="paused", error_detail=None, model_waits=[], active=[])
     payload.update({

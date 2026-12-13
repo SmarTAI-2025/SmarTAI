@@ -280,6 +280,24 @@ async def test_missing_seventh_answer_is_not_counted_as_a_match(monkeypatch):
     assert row["matched_answer_count"] == operation(case, job).progress["stage_metrics"]["answers_split"] == 6
     assert row["answer_required_diagnostic_count"] == 1
 
+    # Legacy workers counted the server-created empty slot as a match. Correct
+    # the public count from this attempt's evidence without changing its audit.
+    from backend.db.source_outcome_repository import WorkflowSourceOutcomeRecord
+    with session_scope() as session:
+        session.get(WorkflowSourceOutcomeRecord, row["source_id"]).matched_answer_count = 7
+        saved = session.get(workflows.WorkflowOperationRecord, job)
+        saved.progress = {**saved.progress, "stage_metrics": {**saved.progress["stage_metrics"], "answers_split": 7}}
+    current = task_facade.task_state(task_id=case.task, owner_id=case.user.id)
+    assert current["submission_sources"][0]["matched_answer_count"] == 6
+    assert current["progress"]["stage_metrics"]["answers_split"] == 6
+    assert operation(case, job).progress["stage_metrics"]["answers_split"] == 7
+    with session_scope() as session:
+        assert session.get(WorkflowSourceOutcomeRecord, row["source_id"]).matched_answer_count == 7
+        saved = session.get(workflows.WorkflowOperationRecord, job)
+        saved.payload = {**saved.payload, "question_snapshot": []}
+    assert state(case)["submission_sources"][0]["matched_answer_count"] == 7
+    assert len(sends) == 3
+
 
 @pytest.mark.asyncio
 async def test_mixed_member_failures_are_order_independent_and_retry_each_file(monkeypatch):
