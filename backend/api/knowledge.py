@@ -203,8 +203,11 @@ def document_coverage(document_id: str, offset: int = Query(default=0, ge=0),
         return domain_error_response(exc)
 
 
-class ResumeDocumentRequest(BaseModel):
+class DocumentIngestionRequest(BaseModel):
     expected_ingestion_id: str | None = Field(default=None, max_length=64)
+
+
+class ResumeDocumentRequest(DocumentIngestionRequest):
     recognition_route_id: str | None = Field(default=None, max_length=240)
 
 
@@ -217,10 +220,11 @@ async def resume_document(document_id: str, request: ResumeDocumentRequest | Non
 
 
 @router.post("/documents/{document_id}/cancel")
-def cancel_document(document_id: str, current: User = Depends(get_current_user)):
+def cancel_document(document_id: str, current: User = Depends(get_current_user),
+                    request: DocumentIngestionRequest | None = None):
     from backend.db.knowledge_ingestion_repository import cancel
     try:
-        cancel(document_id, current.id)
+        cancel(document_id, current.id, expected_ingestion_id=request.expected_ingestion_id if request else None)
         return {"status": "cancelled"}
     except DomainError as exc:
         return domain_error_response(exc)

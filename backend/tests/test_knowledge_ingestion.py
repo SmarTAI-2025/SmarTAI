@@ -327,6 +327,30 @@ async def test_economy_math_native_plan_and_executor_agree():
     assert doc.ingestion_summary["usage"]["initial_calls"] == 0
 
 
+def test_late_cancel_cannot_stop_a_new_ingestion_of_the_same_document():
+    from fastapi.testclient import TestClient
+    from backend.auth import create_token
+    from backend.main import app
+
+    who, doc_id, first = queued()
+    client = TestClient(app, headers={"Authorization": "Bearer " + create_token(who, "teacher")})
+    path = f"/knowledge/documents/{doc_id}/cancel"
+    pause = {"expected_ingestion_id": first}
+    assert client.post(path, json=pause).is_success
+    assert repo.manifest(doc_id, who)["summary"]["status"] == "cancelled"
+    retry = repo.resume(doc_id, who, expected_ingestion_id=first, configuration={"policy_version": POLICY})
+    job = repo.claim_next(job_id=retry)
+    repo.initialize(job, 1)
+    late = client.post(path, json=pause)
+    assert late.status_code == 409 and late.json()["error"]["code"] == "stale_revision"
+    page = repo.next_pages(job)[0]
+    repo.prepare_page(job, page.id, batch_extra_remaining=0)
+    repo.finish_page(job, page.id, text="Current page", state="searchable", evidence={})
+    summary = repo.manifest(doc_id, who)["summary"]
+    assert summary["id"] == retry and summary["coverage_complete"]
+    client.close()
+
+
 def test_failed_new_version_keeps_published_chunks_and_cancel_fences():
     who, doc_id, job_id = queued()
     job = repo.claim_next(job_id=job_id)

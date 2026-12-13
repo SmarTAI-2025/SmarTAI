@@ -113,7 +113,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
         } });
       } else if (action === "resume") {
         await postJSON(path, { expected_ingestion_id: ingestionId, ...(routeId ? { recognition_route_id: routeId } : {}) });
-      } else await postJSON(path, {});
+      } else await postJSON(path, { expected_ingestion_id: ingestionId });
       await load(); onChange?.();
     }
     catch (cause) { if (identity.current === documentId) setCommandError(cause); }

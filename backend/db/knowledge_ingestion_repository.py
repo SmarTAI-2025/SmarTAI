@@ -530,10 +530,12 @@ def resume(document_id, owner_id, *, configuration=None, selected_route=False, e
         _publish(session, row)
 
 
-def cancel(document_id, owner_id):
+def cancel(document_id, owner_id, *, expected_ingestion_id=None):
     with session_scope() as session:
         doc = live_document(session, document_id, owner_id, lock=True)
         row = session.get(KnowledgeIngestionRecord, (doc.ingestion_summary or {}).get("id"))
+        if expected_ingestion_id is not None and (row is None or row.id != expected_ingestion_id):
+            raise VersionConflict("The document ingestion changed before cancellation.", code="stale_revision")
         if row and row.status in {"queued", "processing", "paused"}:
             row.status, row.lease_token, row.lease_expires_at = "cancelled", None, None
             _publish(session, row)

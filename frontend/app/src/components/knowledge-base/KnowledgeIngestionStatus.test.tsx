@@ -62,6 +62,15 @@ it.each([null, "knowledge_wall_time_limit_reached"])("resumes paused/timed-out i
   expect(api.postJSON).toHaveBeenCalledWith("/knowledge/documents/book/resume", { expected_ingestion_id: "run" });
 });
 
+it("pauses only the ingestion displayed for the document", async () => {
+  const summary = { id: "active", status: "processing" };
+  api.getJSON.mockResolvedValue({ summary, pages: [], next_offset: null });
+  render(<KnowledgeIngestionStatus documentId="book" ingestion={summary} zh />);
+  await userEvent.click(screen.getByText("后台处理中"));
+  await userEvent.click(screen.getByRole("button", { name: "暂停处理" }));
+  expect(api.postJSON).toHaveBeenCalledExactlyOnceWith("/knowledge/documents/book/cancel", { expected_ingestion_id: "active" });
+});
+
 it("refreshes an active retry and stops polling when its current summary is terminal", async () => {
   vi.useFakeTimers();
   try {
