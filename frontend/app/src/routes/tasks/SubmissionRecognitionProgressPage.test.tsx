@@ -132,7 +132,8 @@ describe("submission recognition completion", () => {
       submission_sources: files, submission_source_summary: { uploaded: 31, parsed: 19, failed: 12, pending: 0, identity_needs_review: 0 } };
     show();
     expect(screen.getByText("12 份文件未完成识别")).toBeVisible();
-    expect(screen.getByText(/8 份在图片读取步骤中止，4 份识别处理超时/)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("8 份文件：图片读取未完成");
+    expect(screen.getByRole("alert")).toHaveTextContent("4 份文件：识别超时");
   });
 
   it.each(["submission_time_limit_reached", "submission_wall_time_limit_reached"])("offers retry and manual review with retained results after %s", async code => {

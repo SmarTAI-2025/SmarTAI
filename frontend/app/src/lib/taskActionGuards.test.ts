@@ -634,7 +634,8 @@ describe("background task failure guidance", () => {
       locale: "zh-CN", jobId: "active", submissionSources: sources as NonNullable<Parameters<typeof classifyRecoverableError>[1]>["submissionSources"],
     });
     expect(result.title).toBe("2 份文件未完成识别");
-    expect(result.description).toContain("1 份在图片读取步骤中止，1 份识别处理超时");
+    expect(result.description).toContain("1 份文件：图片读取未完成");
+    expect(result.description).toContain("1 份文件：识别超时");
   });
 
   it("treats a bare rate-limit code like a 429 (retryable, with wait hint)", () => {
