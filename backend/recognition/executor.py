@@ -24,7 +24,7 @@ from backend.recognition.models import (
     RecognitionSourceRefV1, RecognitionUsageV1,
 )
 from backend.recognition.planner import PageObservationV1, RecognitionPlanV1
-from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, region_budget_key, run_initial_read
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, can_continue_reading, region_budget_key, run_initial_read
 from backend.tools.pdf_evidence import (
     ImagePreparedMetadata,
     PdfDetailPage, PdfDetailResult, PdfExportResult, PdfPagesRequest,
@@ -483,23 +483,7 @@ checks here do not replace the caller's storage ACL and operation lease.
 
 def _can_continue_after_failure(outcome, engine) -> bool:
     """A refused page does not condemn the next; run-wide stops stay authoritative."""
-    if outcome.submission_may_exist:
-        return False
-    from backend.llm.provider_errors import CONFIGURATION_FAILURES
-    from backend.recognition.runtime import local_read_failure
-    candidate = outcome.candidate
-    if local_read_failure(candidate):
-        return True
-    if candidate.safe_error_code not in CONFIGURATION_FAILURES:
-        return False
-    from backend.llm.providers import BaseProvider
-    from backend.llm.registry import _GuardedSharedProvider
-    from backend.services.execution_control import current_execution, provider_key
-    provider, control = getattr(engine, "provider", None), current_execution()
-    # Only the real LLM boundary can count these attempts. Standalone OCR and
-    # unknown engines retain their old fail-fast behavior.
-    return (isinstance(provider, (BaseProvider, _GuardedSharedProvider)) and control is not None
-            and provider_key(provider) not in control.blocked)
+    return not outcome.submission_may_exist and can_continue_reading(outcome.candidate, engine=engine)
 
 
 def build_read_batch(

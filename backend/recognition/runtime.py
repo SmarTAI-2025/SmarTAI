@@ -100,6 +100,24 @@ def _uses_model_scheduler(engine):
     return isinstance(getattr(engine, "provider", None), (BaseProvider, _GuardedSharedProvider))
 
 
+def can_continue_reading(candidate, *, engine) -> bool:
+    """A settled refusal only stops other units when the live run blocks the route."""
+    from backend.llm.provider_errors import CONFIGURATION_FAILURES
+
+    if local_read_failure(candidate):
+        return True
+    if candidate.kind != "vision" or candidate.safe_error_code not in CONFIGURATION_FAILURES:
+        return False
+    # Saved evidence has no live counter. A single refusal cannot prove a
+    # run-wide stop. Validation never authorizes dispatch.
+    if engine is None:
+        return True
+    from backend.services.execution_control import current_execution, provider_key
+    control = current_execution()
+    return (control is not None and _uses_model_scheduler(engine)
+            and provider_key(engine.provider) not in control.blocked)
+
+
 def _recognition_admission(engine, source, capacity):
     # Interactive LLM reads acquire their permit when the provider sends.
     if source.scope != "knowledge_document" and _uses_model_scheduler(engine):

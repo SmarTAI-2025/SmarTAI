@@ -239,6 +239,61 @@ async def test_single_pdf_uses_run_threshold_and_preserves_other_pages(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_locator_rejection_preserves_independently_identified_pages(monkeypatch, scheduler):
+    from backend.agents.recognition_agent import RecognitionWorkflowReadV1
+    from backend.recognition.models import RecognitionPolicyV1
+    from backend.skills.recognition_reader import LLMRecognitionEngine
+    from backend.tests.test_recognition_agent import pdf, read
+
+    sent = []
+    async def invoke(_):
+        sent.append(1)
+        if len(sent) == 1:
+            return httpx.Response(403, json={"error": {"message": "denied"}})
+        return SimpleNamespace(content="Q1. Known source.")
+
+    async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        engine = LLMRecognitionEngine(provider, route_id="owner-route", fingerprint="frozen")
+        data = pdf(["Q1. Known source.", None])
+        result = await run_controlled("locator", lambda: False, read(
+            data, engine, scope="targets", targets=["Q1", "Q2"], policy=RecognitionPolicyV1(force_visual=True)))
+    assert len(sent) == 2 and result.unlocated_targets == ["Q2"]
+    assert result.locator_calls[0].result.parse_status == "error"
+    assert [unit.page_numbers for unit in result.read_batch.units] == [[1]]
+    assert RecognitionWorkflowReadV1.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pages,rejections,expected", [
+    (2, {1}, [2]),          # Initial read rejected, other page still needs a recheck.
+    (2, {3}, [1, 2]),       # First recheck rejected.
+    (4, {5, 6, 7}, [1, 2, 3]),  # Third rejection blocks the remaining recheck.
+])
+async def test_pdf_rechecks_share_the_initial_read_threshold(tmp_path, monkeypatch, scheduler, pages, rejections, expected):
+    from backend.skills.recognition_reader import LLMRecognitionEngine
+    from backend.tests.test_recognition_durable_runs import run, runner
+    from backend.tests.test_recognition_response_deadlines import new_policy
+
+    sent = []
+    async def invoke(_):
+        sent.append(len(sent) + 1)
+        if sent[-1] in rejections:
+            return httpx.Response(403, json={"error": {"message": "denied"}})
+        return SimpleNamespace(content="[unclear]" if len(sent) <= pages else
+                               '{"decision":"replace","text":"visible","source_evidence":"visible ink"}')
+
+    async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        engine = LLMRecognitionEngine(provider, route_id="owner-route", fingerprint="frozen")
+        service, request, data, _ = runner(tmp_path, pdf=True, pages=pages)
+        request = new_policy(request, engine)
+        first = await run_controlled("pdf-recheck", lambda: False, run(service, request, data, engine))
+        restored = await run(service, request, None, engine)
+    assert len(sent) == first.current_usage.total_calls == pages + len(expected)
+    assert restored.current_usage.total_calls == 0 and restored.assembly == first.assembly
+    assert [call.result.context.page_number for call in restored.assembly.repair_execution.calls] == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["provider_recitation_blocked", "provider_content_blocked"])
 @pytest.mark.parametrize("uncertain", [False, True])
 async def test_content_refusal_continues_pdf_only_when_submission_is_known(code, uncertain):

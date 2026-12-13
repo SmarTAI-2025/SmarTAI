@@ -20,7 +20,7 @@ from backend.recognition.repair_records import (
 )
 from backend.recognition.repair_response import REPAIR_PROMPT_VERSION, parse_repair_response
 from backend.recognition.repair_selection import select_repair_targets
-from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, local_read_failure, region_budget_key, run_repair_call
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, can_continue_reading, region_budget_key, run_repair_call
 from backend.tools.pdf_evidence import (
     ImagePrepareRequest, ImagePreparedMetadata, ImagePreparedResult,
     PdfRenderResult, decode_pdf_payload, read_image_evidence, read_pdf_evidence,
@@ -38,7 +38,7 @@ def _codes(values, limit=32):
     return unique if len(unique) <= limit else unique[:limit - 1] + ["additional_diagnostics_omitted"]
 
 
-def _initial_halt(initial):
+def _initial_halt(initial, *, engine):
     raw = initial.raw
     if raw.schema_version == 2:
         provenance = [*raw.locator_provenance, *(raw.read_batch.provenance if raw.read_batch else [])]
@@ -52,18 +52,18 @@ def _initial_halt(initial):
         return "repair_initial_localization_failed"
     if raw.read_batch and any(
         (unit.candidate.status == "error" or unit.candidate.safe_error_code is not None)
-        and not local_read_failure(unit.candidate)
+        and not can_continue_reading(unit.candidate, engine=engine)
         for unit in raw.read_batch.units
     ):
         return "repair_initial_read_failed"
     return None
 
 
-def _halts_remaining_rechecks(call):
+def _halts_remaining_rechecks(call, *, engine):
     # Invalid, truncated and empty replies retain the original text. The
     # selector has already reserved distinct targets in the original budget.
     candidate = call.result.candidate
-    return call.submission_may_exist or (candidate.status == "error" and not local_read_failure(candidate))
+    return call.submission_may_exist or (candidate.status == "error" and not can_continue_reading(candidate, engine=engine))
 
 
 def _records(raw):
@@ -163,7 +163,7 @@ def _validate_execution(initial, execution):
         raise ValueError("rechecks must be a prefix of the selected original units")
     if len(execution.calls) < len(expected.targets) and not execution.stop_codes:
         raise ValueError("unattempted selected rechecks require an explicit stop")
-    halt = _initial_halt(initial)
+    halt = _initial_halt(initial, engine=None)
     if halt and (execution.calls or halt not in execution.stop_codes):
         raise ValueError("initial failed or pending submissions must halt every recheck")
     units = {unit.unit_id: unit for unit in raw.read_batch.units} if raw.read_batch else {}
@@ -197,7 +197,7 @@ def _validate_execution(initial, execution):
                 index == len(execution.calls) - 1 and execution.stop_codes
             ):
                 raise ValueError("failed recheck requires a recorded reason")
-            if index != len(execution.calls) - 1 and _halts_remaining_rechecks(call):
+            if index != len(execution.calls) - 1 and _halts_remaining_rechecks(call, engine=None):
                 raise ValueError("pending or shared recheck failure must halt subsequent calls")
         records.append((candidate, call.submission_may_exist, call.requested_output_tokens))
         counts[target.kind] += 1
@@ -633,7 +633,7 @@ async def recheck_recognition(
             raise RecognitionError("recognition_plan_changed")
     selection = select_repair_targets(initial)
     calls, stops = [], []
-    halt = _initial_halt(initial)
+    halt = _initial_halt(initial, engine=engine)
     if halt:
         stops.append(halt)
     else:
@@ -692,7 +692,7 @@ async def recheck_recognition(
                         break
                 if result.submission_may_exist or parsed.parse_status != "ok":
                     stops.append("repair_submission_pending" if result.submission_may_exist else parsed.reason_codes[0])
-                    if _halts_remaining_rechecks(calls[-1]):
+                    if _halts_remaining_rechecks(calls[-1], engine=engine):
                         break
             except (RecognitionError, PdfEvidenceError) as exc:
                 calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=exc.code))

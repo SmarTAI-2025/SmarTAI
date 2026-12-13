@@ -24,7 +24,7 @@ from backend.recognition.locator import (
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import Code, EvidenceModel, Purpose, RecognitionPolicyV1, RecognitionSourceRefV1
 from backend.recognition.planner import EngineCapabilitiesV1, PageObservationV1, RecognitionPlanRequestV1, plan_recognition
-from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, local_read_failure, run_locator_call
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, can_continue_reading, run_locator_call
 from backend.recognition.scan_locator import ScanLocatorResultV1, parse_scan_locations
 from backend.tools.pdf_evidence import (
     PdfContactSheetMetadata, PdfContactSheetRequest, PdfContactSheetResult, PdfDetailPage,
@@ -81,10 +81,9 @@ class LocatorCallEvidenceV1(EvidenceModel):
     requested_output_tokens: int = Field(strict=True, ge=1, le=32768)
     submission_may_exist: bool = False
 
-    @property
-    def blocks_other_reads(self):
+    def blocks_other_reads(self, *, engine):
         return self.submission_may_exist or (
-            self.result.parse_status == "error" and not local_read_failure(self.result.candidate)
+            self.result.parse_status == "error" and not can_continue_reading(self.result.candidate, engine=engine)
         )
 
     @model_validator(mode="after")
@@ -152,7 +151,7 @@ class RecognitionWorkflowReadV1(EvidenceModel):
             if (call.result.candidate.provider_route_id != self.engine_capabilities.route_id
                     or call.result.candidate.kind != self.engine_capabilities.candidate_kind):
                 raise ValueError("locator evidence belongs to another route")
-            if call.blocks_other_reads and (not self.locator_halted or index != len(self.locator_calls) - 1):
+            if call.blocks_other_reads(engine=None) and (not self.locator_halted or index != len(self.locator_calls) - 1):
                 raise ValueError("pending or shared locator failures must stop dispatch")
             if (call.result.parse_status != "ok" and not self.locator_halted and self.unlocated_targets
                     and not set(call.result.reason_codes) <= set(self.stop_codes)):
@@ -514,7 +513,7 @@ class RecognitionAgent:
                     if outcome.candidate.safe_error_code:
                         stops.append(outcome.candidate.safe_error_code)
                     stops.extend(result.reason_codes)
-                    if not calls[-1].blocks_other_reads:
+                    if not calls[-1].blocks_other_reads(engine=self.engine):
                         continue
                     halted = True
                     break
