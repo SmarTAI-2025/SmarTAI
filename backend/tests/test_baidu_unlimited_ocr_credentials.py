@@ -274,6 +274,52 @@ def test_verification_error_is_safely_projected_and_does_not_log_secrets(
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [0, 1])
+async def test_concurrent_ocr_verifications_keep_new_success(monkeypatch, late):
+    import asyncio
+    from fastapi import HTTPException
+    from backend.api.ocr_providers import verify_baidu_unlimited_ocr_credential
+    from backend.models import User
+
+    owner = "baidu-overlap"
+    _add_teacher(owner)
+    monkeypatch.setattr(settings, "provider_encryption_key", MASTER_KEY)
+    initial = upsert_baidu_unlimited_ocr_credential(owner, api_key="ak", secret_key="sk", master_key=MASTER_KEY)
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    calls = []
+
+    async def verify(**kwargs):
+        index = len(calls)
+        calls.append(index)
+        entered[index].set()
+        await release[index].wait()
+        if not index:
+            raise TimeoutError
+
+    tasks = []
+    results = [None, None]
+    try:
+        for index in range(2):
+            tasks.append(asyncio.create_task(verify_baidu_unlimited_ocr_credential(
+                initial.id, User(id=owner, username=owner), verify)))
+            await asyncio.wait_for(entered[index].wait(), 2)
+        for index in (1 - late, late):
+            release[index].set()
+            results[index], = await asyncio.gather(tasks[index], return_exceptions=True)
+    finally:
+        for event in release:
+            event.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert calls == [0, 1]
+    saved = get_baidu_unlimited_ocr_credential_metadata(owner, initial.id)
+    assert saved.verification_status == "credentials_verified" and saved.verification_error_code is None
+    assert results[1]["status"] == "credentials_verified"
+    assert isinstance(results[0], HTTPException)
+    assert results[0].detail["code"] == ("provider_timeout" if late else "expert_verification_superseded")
+
+
 @pytest.mark.parametrize("verification_fails", [False, True])
 def test_verification_does_not_write_result_after_concurrent_credential_replacement(
     monkeypatch,

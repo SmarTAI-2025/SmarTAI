@@ -565,6 +565,33 @@ def test_legacy_grok_configuration_cannot_select_or_call_an_unsupported_official
     assert repaired.config.model == "grok-4.7" and repaired.selection_error is None
 
 
+@pytest.mark.asyncio
+async def test_text_probe_binds_to_current_route_after_registry_was_built(monkeypatch):
+    from backend.db.provider_repository import update_provider_config
+    from backend.llm.providers import SafeRelayProvider
+    from backend.llm.registry import _build_scoped_registry
+
+    current = User(id="probe-replaced", username="probe-replaced")
+    _teacher(current.id)
+    monkeypatch.setattr(settings, "custom_provider_verification_cooldown_seconds", 0)
+    master = settings.provider_encryption_key
+    record = upsert_provider_config(current.id, ProviderConfig(**_payload()), master_key=master)
+    registry = _build_scoped_registry(current)
+    new = ProviderConfig(**{**_payload(), "model": "replacement"})
+    update_provider_config(current.id, record.id, new, master_key=master)
+    calls = []
+
+    async def respond(self, messages, **kwargs):
+        calls.append(self.model)
+        return LLMResponse("OK", self.provider_id, self.model, 1)
+
+    monkeypatch.setattr(SafeRelayProvider, "ainvoke", respond)
+    assert (await verify_provider(record.id, current, registry))["verification_status"] == "verified"
+    assert calls == ["replacement"]
+    saved = get_provider_config(current.id, record.id, master_key=master)
+    assert saved.config.model == "replacement" and saved.verification_status == "verified"
+
+
 class _FakeProvider:
     provider_type = "deepseek"
 
@@ -595,6 +622,7 @@ class _FakeRegistry:
 
 @pytest.mark.asyncio
 async def test_optional_connectivity_check_is_not_an_enablement_gate(monkeypatch):
+    monkeypatch.setattr("backend.api.experts.build_configured_provider", lambda *a, **kw: _FakeProvider())
     owner_id = "relay-api-verify"
     _teacher(owner_id)
     current = User(id=owner_id, username=owner_id)

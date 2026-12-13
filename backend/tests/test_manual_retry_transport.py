@@ -477,9 +477,9 @@ async def test_model_check_again_uses_a_fresh_request(monkeypatch, image, schedu
         provider = SafeRelayProvider(config.model_copy(update={"wire_protocol": "openai_chat_completions"}))
         provider._safe_async_client = http
         registry = SimpleNamespace(get=lambda _: provider)
+        monkeypatch.setattr(experts, "build_configured_provider", lambda *a, **kw: provider)
         if image:
             monkeypatch.setattr(experts, "make_image_challenge", lambda: (source_file()[0], "42"))
-            monkeypatch.setattr(experts, "build_configured_provider", lambda *a, **kw: provider)
             probe = experts.verify_provider_image
             assert (await probe(stored.id, current, registry))["image_capability_status"] != "passed"
             with pytest.raises(HTTPException) as limited:

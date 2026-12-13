@@ -182,6 +182,7 @@ def set_baidu_unlimited_ocr_verification(
     credential_id: str,
     *,
     expected_updated_at: float,
+    previous_checked_at: float | None = None,
     verification_status: str,
     checked_at: float,
     error_code: str | None = None,
@@ -189,6 +190,7 @@ def set_baidu_unlimited_ocr_verification(
     if verification_status not in {"credentials_verified", "failed"}:
         raise ValueError("invalid OCR credential verification status")
     with session_scope() as session:
+        last = OCRProviderCredentialRecord.last_checked_at
         result = session.execute(
             update(OCRProviderCredentialRecord)
             .where(
@@ -197,12 +199,14 @@ def set_baidu_unlimited_ocr_verification(
                 OCRProviderCredentialRecord.provider_type
                 == BAIDU_UNLIMITED_OCR_PROVIDER_TYPE,
                 OCRProviderCredentialRecord.updated_at == expected_updated_at,
+                (last == previous_checked_at) | (last < checked_at),
             )
             .values(
                 verification_status=verification_status,
                 last_checked_at=checked_at,
                 verification_error_code=error_code,
-                updated_at=checked_at,
+                # Checking a credential does not change its revision.
+                updated_at=OCRProviderCredentialRecord.updated_at,
             )
         )
         return result.rowcount == 1

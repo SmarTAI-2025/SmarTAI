@@ -409,12 +409,17 @@ def set_provider_verification(
     checked_at: float,
     error_code: str | None = None,
     expected_updated_at: float | None = None,
+    previous_checked_at: float | None = None,
 ) -> bool:
     # Atomic configuration CAS; verification itself is not a configuration edit.
     with session_scope() as session:
         conditions = [ProviderConfigRecord.id == provider_id, ProviderConfigRecord.owner_id == owner_id]
         if expected_updated_at is not None:
             conditions.append(ProviderConfigRecord.updated_at == expected_updated_at)
+            # Order concurrent probes by request start. A previously observed
+            # timestamp (including a skewed clock) never blocks a new check.
+            last = ProviderConfigRecord.last_checked_at
+            conditions.append((last == previous_checked_at) | (last < checked_at))
         result = session.execute(update(ProviderConfigRecord).where(*conditions).values(
             verification_status=verification_status, last_checked_at=checked_at,
             verification_error_code=error_code, updated_at=ProviderConfigRecord.updated_at,

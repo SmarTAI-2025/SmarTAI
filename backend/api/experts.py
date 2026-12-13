@@ -711,6 +711,12 @@ async def verify_provider(
         if not shared:
             _check_custom_probe_limit(current.id, "verify_text")
 
+    if not shared:
+        # The dependency's registry may predate a key/model edit. Bind the
+        # request and the result write to the same configuration revision.
+        provider = build_configured_provider(config.model_copy(update={"scheduling_owner": current.id}), stored=stored)
+    started_at = time.time()
+
     def persist_verification(state: str, checked_at: float, error_code: str | None = None) -> bool:
         if shared:
             from backend.db.shared_image_repository import set_shared_text_evidence
@@ -720,8 +726,12 @@ async def verify_provider(
                     checked_at=checked_at, reason=error_code):
                 raise HTTPException(409, detail={"code": "expert_verification_superseded"})
             return True
-        return set_provider_verification(current.id, provider_id, verification_status=state,
-            checked_at=checked_at, error_code=error_code, expected_updated_at=stored.updated_at)
+        saved = set_provider_verification(current.id, provider_id, verification_status=state,
+            checked_at=started_at, error_code=error_code, expected_updated_at=stored.updated_at,
+            previous_checked_at=stored.last_checked_at)
+        if not saved and provider_revision_matches(current.id, provider_id, stored.updated_at):
+            raise HTTPException(409, detail={"code": "expert_verification_superseded"})
+        return saved
 
     try:
         validate_provider_api_key(config.api_key)
@@ -760,7 +770,7 @@ async def verify_provider(
             _verification_http_status(error_code),
             detail={"code": error_code, "provider_id": provider_id},
         ) from exc
-    checked_at = time.time()
+    checked_at = time.time() if shared else started_at
     persisted = persist_verification("verified", checked_at)
     if not persisted:
         raise HTTPException(
