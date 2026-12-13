@@ -23,7 +23,7 @@ import {
 import { useEffect, useRef, useState, type CSSProperties, type ChangeEvent, type DragEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { getAPIErrorCode, getAPIErrorDetail } from "@/api/client";
+import { APIError, getAPIErrorCode, getAPIErrorDetail, normalizeAPIError } from "@/api/client";
 import { useWorkflowInput, type ProblemInput } from "@/api/workflowInputs";
 import {
   useStageProviders,
@@ -45,7 +45,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { gradingSetupText } from "@/lib/gradingSetupCopy";
 import { cn } from "@/lib/cn";
 import { parseQuestionRecognitionScope } from "@/lib/questionRecognitionScope";
-import { classifyRecoverableError } from "@/lib/taskActionGuards";
+import { classifyRecoverableError, isWorkflowRevisionConflictCode } from "@/lib/taskActionGuards";
 import type {
   PreparationSourceRole,
   ProblemLibraryMaterial,
@@ -110,7 +110,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   useImageRecoveryReturn(draft.protection.loaded, setRecognitionProviderId);
   const references = useProblemDraftReferences(taskId, sources, (id, patch) => updateSource(id, patch, false));
   const [formError, setFormError] = draft.field("formError");
-  const [preparationFailure, setPreparationFailure] = useState<PreparationFailure | null>(null);
+  const [failures, setFailures] = useState<PreparationFailure[]>([]);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [showStartRequirements, setShowStartRequirements] = useState(false);
 
@@ -120,7 +120,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   const enabledModelCount = modelChoices(enabledExperts).length;
   const [applyingModel, setApplyingModel] = useState(false);
   const replacementLocked = Boolean(taskQuery.data?.linked_question_replacement_locked);
-  const isBusy = applyingModel || preflight.isPending || startPreparation.isPending;
+  const isBusy = applyingModel || busyLabel !== null || preflight.isPending || startPreparation.isPending;
   const hasExistingProblems = Boolean(taskQuery.data?.problem_file_name || taskQuery.data?.problem_count);
   const hasRecognizedProblems = (taskQuery.data?.problem_count ?? 0) > 0;
   const hasProblemSource = configuredSources.some((source) => source.role === "problem");
@@ -170,7 +170,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
     setSources((current) => current.map((source) => source.id === id ? { ...source, ...patch } : source));
     if (clearFailure) {
       setFormError(null);
-      setPreparationFailure(null);
+      setFailures(current => current.filter(failure => failure.sourceId && failure.sourceId !== id));
     }
   }
 
@@ -178,13 +178,13 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
     setSources((current) => current.some(source => source.role === role)
       ? current : [...current, createSourceDraft(role)]);
     setFormError(null);
-    setPreparationFailure(null);
+    setFailures(current => current.filter(failure => failure.sourceId));
   }
 
   function removeSource(id: string) {
     setSources((current) => current.filter((source) => source.id !== id));
     setFormError(null);
-    setPreparationFailure(null);
+    setFailures(current => current.filter(failure => failure.sourceId && failure.sourceId !== id));
   }
 
   function moveRole(direction: -1 | 1) {
@@ -196,7 +196,6 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   async function handleStart() {
     if (submitting.current || isBusy) return;
     setFormError(null);
-    setPreparationFailure(null);
     const duplicateRole = SOURCE_ROLES.find(role => sources.filter(source => source.role === role).length > 1);
     if (duplicateRole) {
       setActiveRole(duplicateRole);
@@ -241,14 +240,13 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
       ? window.confirm(t("addProblemsOverwriteWarning"))
       : false;
     if (hasExistingProblems && !replaceConfirmed) return;
+    setFailures([]);
     submitting.current = true;
-    let activeSource: SourceDraft | undefined;
-    let phase: PreparationFailure["phase"] = "source_upload";
     try {
       const tokens: string[] = [];
+      const failed: PreparationFailure[] = [];
       for (let index = 0; index < configuredSources.length; index += 1) {
         const source = configuredSources[index];
-        activeSource = source;
         if (source.prepared?.signature === sourceSignature(source, recognitionProviderId)) {
           tokens.push(source.prepared.operationId);
           continue;
@@ -273,17 +271,27 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
           saveToLibrary: source.sourceMode === "upload" && source.saveToLibrary && canSaveSourceToLibrary(source.file?.name ?? source.fileName),
           recognitionProviderId,
           replaceConfirmed,
-        });
+        }).catch(normalizeAPIError);
         if (!draft.protection.isCurrent()) return;
+        if (result instanceof APIError) {
+          failed.push({ error: result, phase: "source_upload", sourceId: source.id, sourceRole: source.role });
+          const storedFileId = getAPIErrorDetail(result)?.stored_file_id;
+          if (typeof storedFileId === "string" && storedFileId) updateSource(source.id, { storedFileId }, false);
+          if (result.status === 401) break;
+          continue;
+        }
         const storedFileId = typeof result.source === "object" ? result.source?.stored_file_id ?? source.storedFileId : source.storedFileId;
         updateSource(source.id, { storedFileId, prepared: {
           operationId: result.source_token,
           signature: sourceSignature({ ...source, storedFileId }, recognitionProviderId),
-        } });
+        } }, false);
         tokens.push(result.source_token);
       }
-      phase = "question_preparation";
-      activeSource = undefined;
+      // Sources prepare independently. Never start with a partial set of materials.
+      if (failed.length) {
+        setFailures(failed);
+        return;
+      }
       setBusyLabel(tx(locale, "正在启动统一识别", "Starting unified preparation"));
       const response = await startPreparation.mutateAsync({
         taskId,
@@ -309,16 +317,8 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
           "Keep one source per material type. Remove the extra sources."));
         return;
       }
-      const storedFileId = getAPIErrorDetail(error)?.stored_file_id;
-      if (activeSource && typeof storedFileId === "string" && storedFileId) {
-        updateSource(activeSource.id, { storedFileId });
-      }
-      setPreparationFailure({
-        error,
-        phase,
-        sourceId: activeSource?.id,
-        sourceRole: activeSource?.role,
-      });
+      if (isWorkflowRevisionConflictCode(getAPIErrorCode(error))) references.retry();
+      setFailures([{ error, phase: "question_preparation" }]);
     } finally {
       submitting.current = false;
       setBusyLabel(null);
@@ -328,15 +328,24 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
   async function refreshTaskState() {
     setBusyLabel(tx(locale, "正在刷新任务状态", "Refreshing task status"));
     try {
-      const [taskResult] = await Promise.all([
+      const [taskResult, expertsResult] = await Promise.all([
         taskQuery.refetch(),
         expertsQuery.refetch(),
       ]);
-      setPreparationFailure(null);
+      if (!draft.protection.isCurrent()) return;
+      if (taskResult.isError) {
+        toast.error(tx(locale, "任务信息不可用，请刷新后重试。", "Task details are unavailable. Refresh and retry."));
+        return;
+      }
       if (taskResult.data?.status === "extracting_problems") {
         navigate(`/tasks/${taskId}/problems/progress`);
         return;
       }
+      if (expertsResult.isError) {
+        toast.error(tx(locale, "模型配置暂时不可用。", "Model configuration is unavailable."));
+        return;
+      }
+      setFailures(current => current.filter(failure => failure.sourceId));
       toast.success(tx(locale, "已刷新为最新任务状态。", "Task status refreshed."));
     } finally {
       setBusyLabel(null);
@@ -349,17 +358,11 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
     && !(source.sourceMode === "upload" && !source.file && !source.storedFileId)
     && !["missing", "unavailable", "checking"].includes(references.status(source.id) ?? ""));
   const navButtonClass = "inline-flex min-h-10 items-center justify-center gap-2 rounded-[8px] border px-4 py-2 text-sm font-semibold hover:bg-muted disabled:opacity-45";
-  const recoveryInfo = preparationFailure
-    ? classifyRecoverableError(preparationFailure.error, {
-      locale,
-      phase: preparationFailure.phase,
-      returnTo: taskReturnPath,
-    })
-    : null;
-  const recoveryPrimary = recoveryInfo && preparationFailure
-    ? getPreparationRecoveryAction({
+  function renderFailure(failure: PreparationFailure) {
+    const recoveryInfo = classifyRecoverableError(failure.error, { locale, phase: failure.phase, returnTo: taskReturnPath });
+    const recoveryPrimary = getPreparationRecoveryAction({
       info: recoveryInfo,
-      failure: preparationFailure,
+      failure,
       routeState,
       locale,
       onRetry: () => void handleStart(),
@@ -371,8 +374,25 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
           if (sourceId) document.getElementById(`problem-source-file-${sourceId}`)?.click();
         });
       },
-    })
-    : undefined;
+    });
+    const title = failure.sourceRole
+      ? roleMeta(failure.sourceRole, locale).sourceLabel + (locale === "zh-CN" ? "：" : ": ") + recoveryInfo.title
+      : recoveryInfo.title;
+    return (
+      <div key={failure.sourceId ?? failure.phase}>
+        <ImageRecognitionRecovery error={failure.error} expert={enabledExperts.find(e => e.provider_id === recognitionProviderId)} returnTo={taskReturnPath} controller={draft.protection.controller} isCurrent={draft.protection.isCurrent} locale={locale} />
+        <RecoverableActionState
+          info={{ ...recoveryInfo, title }}
+          locale={locale}
+          usageContext={{ providerIds: [recognitionProviderId], providers: expertsQuery.data ?? [] }}
+          compact
+          className="mt-4"
+          workflowRecovery={{ retry: { label: tx(locale, "重新识别全部资料", "Prepare All Materials Again"), onClick: () => void handleStart(), busy: isBusy }, configurationHref: taskReturnPath }}
+          additionalActions={[...(recoveryPrimary.onClick && recoveryInfo.actionKind !== "retry" ? [{ ...recoveryPrimary, disabled: isBusy }] : []), { label: tx(locale, "关闭提示", "Dismiss"), onClick: () => setFailures(current => current.filter(item => item !== failure)) }]}
+        />
+      </div>
+    );
+  }
   return (
     <div className="w-full max-w-[1300px]">
       <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
@@ -454,7 +474,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
                 onChange={(patch) => {
                   setScorePolicy((current) => ({ ...current, ...patch }));
                   setFormError(null);
-                  setPreparationFailure(null);
+                  setFailures(current => current.filter(failure => failure.sourceId));
                 }}
               />
               </>
@@ -506,12 +526,12 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
           )}
           experts={enabledExperts}
           value={recognitionProviderId}
-          disabled={preflight.isPending || startPreparation.isPending || expertsQuery.isLoading}
+          disabled={busyLabel !== null || preflight.isPending || startPreparation.isPending || expertsQuery.isLoading}
           locale={locale}
           onChange={(providerId) => {
             setRecognitionProviderId(providerId);
             setFormError(null);
-            setPreparationFailure(null);
+            setFailures([]);
           }}
           className="mt-4"
         />
@@ -553,18 +573,7 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
         </nav>
         <ManualReviewButton taskId={taskId} task={taskQuery.data} stage="questions" />
         {formError ? <p role="alert" className="mt-3 text-sm text-danger">{formError}</p> : null}
-        <ImageRecognitionRecovery error={preparationFailure?.error} expert={enabledExperts.find(e => e.provider_id === recognitionProviderId)} returnTo={taskReturnPath} controller={draft.protection.controller} isCurrent={draft.protection.isCurrent} locale={locale} />
-        {recoveryInfo ? (
-          <RecoverableActionState
-            info={recoveryInfo}
-            locale={locale}
-            usageContext={{ providerIds: [recognitionProviderId], providers: expertsQuery.data ?? [] }}
-            compact
-            className="mt-4"
-            workflowRecovery={{ retry: { label: tx(locale, "重新识别全部资料", "Prepare All Materials Again"), onClick: () => void handleStart(), busy: isBusy }, configurationHref: taskReturnPath }}
-            additionalActions={[...(recoveryPrimary?.onClick && recoveryInfo.actionKind !== "retry" ? [recoveryPrimary] : []), { label: tx(locale, "关闭提示", "Dismiss"), onClick: () => setPreparationFailure(null) }]}
-          />
-        ) : null}
+        {failures.map(renderFailure)}
       </div>
 
       <StartRequirementsDialog
@@ -841,12 +850,18 @@ function SourceEditor({
             </div>
             {!hasTaskCourse && source.libraryScope === "course" ? <p className="mt-3 text-xs text-warning">{tx(locale, "当前任务未选择课程，请改选全部资料。", "This task has no course; choose all materials.")}</p> : null}
             <div className="mt-3 max-h-44 overflow-y-auto rounded-[7px] border">
+              {libraryQuery.isError && <p role="alert" className="px-4 py-2 text-xs text-danger">
+                {tx(locale, "暂时无法读取资料库。", "Unable to load the course library. ")}
+                <button type="button" className="underline" disabled={disabled || libraryLoading} onClick={() => void libraryQuery.refetch()}>
+                  {tx(locale, "重新读取资料库", "Reload library")}
+                </button>
+              </p>}
               {libraryLoading ? <p className="px-4 py-6 text-center text-xs text-muted-foreground">{tx(locale, "正在读取资料库…", "Loading library…")}</p> : libraryItems.length ? libraryItems.map((material) => (
                 <button key={material.material_id} type="button" disabled={disabled} onClick={() => onUpdate({ libraryMaterial: material })} className={cn("flex w-full items-center justify-between gap-3 border-b px-4 py-3 text-left text-sm last:border-b-0", source.libraryMaterial?.material_id === material.material_id ? "bg-blue-50 text-primary dark:bg-blue-950/20" : "hover:bg-muted/50")}>
                   <span className="truncate font-medium">{material.filename}</span>
                   <span className="shrink-0 text-[11px] text-muted-foreground">{formatFileSize(material.size_bytes)}</span>
                 </button>
-              )) : <p className="px-4 py-6 text-center text-xs text-muted-foreground">{tx(locale, "没有匹配资料", "No matching material")}</p>}
+              )) : !libraryQuery.isError && <p className="px-4 py-6 text-center text-xs text-muted-foreground">{tx(locale, "没有匹配资料", "No matching material")}</p>}
             </div>
           </div>
         )}
