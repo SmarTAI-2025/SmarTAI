@@ -87,6 +87,18 @@ describe("submission recognition completion", () => {
     expect(screen.queryByText("upload-000.pdf")).toBeNull();
     expect(screen.queryByText("synthetic.txt")).toBeNull();
   });
+
+  it("keeps unread members retryable after a memory stop even with an invalid first file", async () => {
+    snapshot = { ...detail, status: "error", last_failed_job_id: "new-job", error: "submission_memory_busy",
+      submission_recognition_provider_id: "test-provider", submission_sources: [archiveFailure()],
+      submission_source_summary: { uploaded: 3, parsed: 0, failed: 1, pending: 2, identity_needs_review: 0 } };
+    show();
+    expect(screen.getByRole("alert")).toHaveTextContent("服务器可用内存持续不足");
+    expect(screen.getByText(/2 份未开始/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重试失败项" }));
+    await waitFor(() => expect(retryRecognition).toHaveBeenCalledTimes(1));
+  });
+
   it.each([
     ["provider_vision_not_supported", "recognition_result_save_unavailable"],
     ["recognition_result_save_unavailable", "recognition_result_save_unavailable"],

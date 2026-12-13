@@ -12,7 +12,7 @@ import { useManuallyCompleteSubmissionRecognition, useRetrySubmissionRecognition
 import { useStageProviders } from "@/api/hooks";
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { getAPIErrorCode } from "@/api/client";
-import { submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
+import { hasUnstartedSubmissions, submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
 import { SmarTAIMascot } from "@/components/brand/SmarTAIMascot";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { SubmissionSourceOutcomePanel } from "@/components/tasks/SubmissionSourceOutcomePanel";
@@ -64,11 +64,12 @@ export function SubmissionRecognitionProgressPage() {
   const causes = new Set(currentSources?.filter(source => source.status === "failed").map(source => source.reason_code));
   const uncertain = taskState?.error === "provider_submit_uncertain" || causes.has("provider_submit_uncertain")
     || getAPIErrorCode(retryError) === "provider_submit_uncertain";
+  const unread = hasUnstartedSubmissions(taskState);
   // Use the retry endpoint's classification of errors that need another upload;
   // mixed batches may still recover other files, including with another model.
   const requiresReupload = taskState?.error === "submission_retry_source_unavailable"
     || ["submission_retry_source_unavailable", "submission_retry_requires_reupload"].includes(getAPIErrorCode(retryError) ?? "")
-    || submissionRequiresReupload(currentSources);
+    || (!unread && submissionRequiresReupload(currentSources));
   async function continueManually() {
     if (!taskId || !failedJobId || !taskState || openingManual || manualRecognition.isPending) return;
     setRetryError(null);
@@ -178,6 +179,7 @@ export function SubmissionRecognitionProgressPage() {
           />}
           {!paused && <SubmissionSourceOutcomePanel
             requiredOnly
+            pendingNotStarted={unread}
             summary={taskState?.submission_source_summary}
             sources={currentSources}
             locale={locale}

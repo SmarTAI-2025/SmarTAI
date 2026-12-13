@@ -21,19 +21,19 @@ from backend.db.file_repository import (
     get_file,
     save_file,
 )
-from backend.domain.errors import DomainError, InvalidTransition, LeaseLost
+from backend.domain.errors import DomainError, InvalidTransition, LeaseLost, RecognitionError
 from backend.services.background_errors import (
     classify_background_error,
     is_retryable_background_error,
 )
 from backend.storage import get_storage
-from backend.services.class_zip_capacity import ClassZipReaders, PDF_READER_BYTES
+from backend.services.class_zip_capacity import ClassZipReaders
+from backend.tools.class_zip_memory import LARGE_CLASS_ZIP
 from backend.services.question_sources import recognition_has_failure
 from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES, validate_submission_upload
 from backend.tools.file_processing import (
     ARCHIVE_EXTENSIONS,
     RawUploadSource,
-    class_zip_memory_available,
     extract_raw_files_from_archive,
     extract_text_from_upload,
     infer_upload_content_type,
@@ -64,6 +64,15 @@ class PreparedSubmissionSource:
     read_pages: dict[int, str] | None = None
     leading_answer_headings: dict[int, str] | None = None
     boundary_number_aliases: dict[str, list[str]] | None = None
+
+
+class ClassZipPaused(RecognitionError):
+    """Only the already admitted members have outcomes. Leave the others in the ZIP."""
+
+    def __init__(self, prepared: list[PreparedSubmissionSource], total: int):
+        super().__init__("submission_memory_busy")
+        self.prepared = prepared
+        self.total = total
 
 
 def has_partial_page_failure(summary):
@@ -654,12 +663,15 @@ async def prepare_submission_sources(
     archive_error: str | None = None
     from backend.services import class_zip_sources
     originals = {}
+    readers = ClassZipReaders() if LARGE_CLASS_ZIP.get() else None
     fence = dict(owner_id=owner_id, assignment_id=task_id, operation_id=job_id,
                  expected_attempt=job_attempt, expected_lease_token=operation_lease_token)
     try:
         if zip_manifest:
-            container_file, raw_sources, originals = await run_in_threadpool(
-                class_zip_sources.prepare_members, owner_id, task_id, zip_manifest)
+            # Wait before touching storage. Poll memory, not the database or ZIP.
+            async with readers.slot() if readers else nullcontext():
+                container_file, raw_sources, originals = await run_in_threadpool(
+                    class_zip_sources.prepare_members, owner_id, task_id, zip_manifest, on_archive_members is not None)
         else:
             validate_submission_upload(filename, content, class_zip=large_zip_pdfs, owner_id=owner_id)
             raw_sources = await run_in_threadpool(
@@ -671,6 +683,10 @@ async def prepare_submission_sources(
                 defer_class_pdfs=large_zip_pdfs,
                 owner_id=owner_id,
             )
+    except RecognitionError as exc:
+        if readers and zip_manifest and exc.code == "submission_memory_busy":
+            raise ClassZipPaused([], len(zip_manifest["sizes"])) from exc
+        raise
     except (InvalidTransition, LeaseLost):
         raise
     except Exception as exc:
@@ -749,8 +765,9 @@ async def prepare_submission_sources(
             check_lease()
             await on_source_ready(source)
 
-    deferred_pdfs = any(raw.load_pdf is not None for raw in raw_sources) or bool(
-        originals and sum(zip_manifest["sizes"]) > 100 * 1024**2)
+    if readers is None and (any(raw.load_pdf is not None for raw in raw_sources)
+                            or (originals and sum(zip_manifest["sizes"]) > 100 * 1024**2)):
+        readers = ClassZipReaders()
     verified = set()
 
     async def member_ready(index):
@@ -766,8 +783,6 @@ async def prepare_submission_sources(
         raw_sources[order_index] = None  # The reader now owns this member.
         if raw.load_pdf is not None:
             try:
-                if not class_zip_memory_available(PDF_READER_BYTES):
-                    raise RuntimeError("submission_archive_processing_unavailable")
                 raw = await run_in_threadpool(raw.load_pdf)
             except Exception as exc:
                 code = classify_background_error(exc, "submission_archive_member_unreadable")
@@ -874,8 +889,6 @@ async def prepare_submission_sources(
         document_ocr_checkpointed = False
         recognition = None
         try:
-            if deferred_pdfs and not class_zip_memory_available(224 * 1024**2):
-                raise RuntimeError("submission_archive_processing_unavailable")
             if recognition_reader is not None:
                 recovered = (recovered_ocr_text_by_source or {}).get(source_id)
                 if recovered is not None:
@@ -954,11 +967,12 @@ async def prepare_submission_sources(
                         type(checkpoint_exc).__name__,
                     )
             code = classify_background_error(exc, "submission_parse_failed")
-            if deferred_pdfs and code in {"media_inspection_resource_limit", "pdf_processing_unavailable"}:
-                code = "submission_archive_processing_unavailable"
             if code == "vision_provider_required" and vision_unavailable_code:
                 code = vision_unavailable_code
-            retryable = is_retryable_background_error(code)
+            # A native worker failure belongs to its media, not the archive.
+            retryable = is_retryable_background_error(code) or (
+                readers is not None and code in {"media_inspection_resource_limit", "pdf_processing_unavailable"}
+            )
             if (
                 document_ocr_checkpointed
                 and bool(getattr(exc, "submission_may_exist", True))
@@ -982,7 +996,6 @@ async def prepare_submission_sources(
                 retryable=retryable,
             ))
     gate = asyncio.Semaphore(max(1, min(50, source_concurrency)))
-    readers = ClassZipReaders() if deferred_pdfs else None
     async def read_source(index):
         nonlocal lease_error
         try:
@@ -998,6 +1011,13 @@ async def prepare_submission_sources(
     tasks = [create_work_task(read_source(index)) for index in range(len(raw_sources))]
     try:
         await gather_work(*tasks)
+    except RecognitionError as exc:
+        if exc.code != "submission_memory_busy" or not readers or not readers.paused:
+            raise
+        # An idle reader exhausted the shared wait. No running file is
+        # cancelled, and no failure pointers are manufactured for the rest.
+        ready = sorted(prepared, key=lambda source: positions[source.source_id])
+        raise ClassZipPaused(ready, len(raw_sources)) from exc
     finally:
         for task in tasks:
             if not task.done():

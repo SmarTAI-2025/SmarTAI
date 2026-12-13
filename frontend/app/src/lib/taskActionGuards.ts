@@ -1475,6 +1475,15 @@ export function classifyRecoverableError(
     };
   }
 
+  if (code === "submission_memory_busy") {
+    return {
+      title: tx(locale, "服务器可用内存持续不足", "Server memory remained low"),
+      description: tx(locale, "本次识别已停止。原文件和已完成的结果已保留，请稍后重试未完成的部分。",
+        "Recognition stopped. Original files and completed results are retained. Retry unfinished work shortly."),
+      actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"),
+      actionKind: "retry", tone: "warning", technicalDetails,
+    };
+  }
   if (code === "submission_upload_server_busy") {
     return {
       title: tx(locale, "服务器暂时无法接收大压缩包", "The server is busy with a large upload"),

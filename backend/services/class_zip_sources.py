@@ -25,18 +25,18 @@ def _read(file, maximum):
     return data
 
 
-def _extract(container, manifest, saved):
+def _extract(container, manifest, saved, *, plan_code=False):
     data = _read(container, submission_upload_limit(container.original_name, True))
     if validate_submission_upload(container.original_name, data, class_zip=True) != sum(manifest["sizes"]):
         raise unavailable()
     members = extract_raw_files_from_archive(data, container.original_name, content_type=container.content_type,
-        large_zip_pdfs=True, defer_class_pdfs=True, saved_members=saved)
+        large_zip_pdfs=True, defer_class_pdfs=True, defer_class_text=not plan_code, saved_members=saved)
     if len(members) != len(manifest["sizes"]):
         raise unavailable()
     return members
 
 
-def prepare_members(owner_id, task_id, manifest):
+def prepare_members(owner_id, task_id, manifest, plan_code=True):
     files = {f.id: f for f in file_repository.list_files(owner_id=owner_id, assignment_id=task_id)}
     container = files.get(manifest["id"])
     validate_container(container, manifest, owner_id, task_id)
@@ -69,7 +69,7 @@ def prepare_members(owner_id, task_id, manifest):
     if saved and len(saved) == len(manifest["sizes"]):
         members = list(saved.values())
     else:
-        members = _extract(container, manifest, saved)
+        members = _extract(container, manifest, saved, plan_code=plan_code)
     return container, members, originals
 
 
