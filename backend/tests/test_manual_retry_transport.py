@@ -585,6 +585,17 @@ async def test_auxiliary_text_recovery(monkeypatch, kind):
                 request = api.ConfirmAICompletionRequest(target_ids=["q1:reference_answer"],
                     expected_workflow_revision=workflows.get_live_workflow(task, owner_id=owner).workflow_revision)
                 submit, worker = api.confirm_ai_completion, api.run_durable_ai_completion
+            if i == 0:
+                # A duplicate may see the first request before publication, either
+                # on lookup or while contending for the same insert.
+                preparing = SimpleNamespace(id="publishing", status="preparing", expires_at=None,
+                    operation_type="material_import" if kind == "material" else "ai_completion")
+                with monkeypatch.context() as race:
+                    race.setattr(workflows, "create_operation", lambda **_: (preparing, False))
+                    assert (await submit(**args, request=request))["status"] == "already_running"
+                    race.setattr(task_facade, "find_task_operation", lambda **_: preparing)
+                    assert (await submit(**args, request=request))["status"] == "already_running"
+                assert not posts
             result = await submit(**args, request=request)
             assert isinstance(result, dict), result.body
             assert result["status"] == "started"

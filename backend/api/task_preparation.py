@@ -3108,13 +3108,7 @@ async def start_material_import(
             operation_type="material_import", input_hash=operation_hash,
         )
         if replay is not None and not task_facade._operation_is_retryable(replay):
-            if replay.status == "error":
-                raise InvalidTransition("The previous submission could not be verified.", code="provider_submit_uncertain")
-            state = (
-                "already_running" if replay.status in {"pending", "running"}
-                else "plan_ready" if replay.status == "ready"
-                else "already_done"
-            )
+            state = "plan_ready" if replay.status == "ready" else task_facade._operation_state(replay)
             return {
                 "status": state, "job_id": replay.id, "task_id": task_id,
                 "request_fingerprint": operation_hash,
@@ -3148,13 +3142,7 @@ async def start_material_import(
             initial_status="preparing",
         )
         if not created:
-            if job.status == "error":
-                raise InvalidTransition("The material import failed.", code=job.error_code or "material_import_failed")
-            state = (
-                "already_running" if job.status in {"pending", "running"}
-                else "plan_ready" if job.status == "ready"
-                else "already_done"
-            )
+            state = "plan_ready" if job.status == "ready" else task_facade._operation_state(job)
             return {"status": state, "job_id": job.id, "task_id": task_id,
                     "request_fingerprint": operation_hash,
                     "workflow_revision": workflow.workflow_revision}
@@ -3736,7 +3724,7 @@ async def confirm_ai_completion(
             initial_status="preparing",
         )
         if not created:
-            state = "already_running" if job.status in {"pending", "running"} else "already_done"
+            state = task_facade._operation_state(job)
             return {"status": state, "job_id": job.id, "task_id": task_id,
                     "request_fingerprint": input_hash, "workflow_revision": task["workflow_revision"]}
         remove_reporter(job.id)
