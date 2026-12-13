@@ -199,8 +199,8 @@ def test_submission_queue_denies_invalid_container_before_publication(filename, 
 
 @pytest.mark.parametrize("alias", ["problem-sources/preflight", "question-preparation/sources/preflight"])
 @pytest.mark.parametrize("role", ["rubric", "programming_tests"])
-@pytest.mark.parametrize("opt_in", [False, True])
-def test_mounted_aliases_require_explicit_teacher_ocr_opt_in(client_registry, monkeypatch, alias, role, opt_in):
+@pytest.mark.parametrize("opt_in", [None, False, True])
+def test_mounted_aliases_auto_read_teacher_images_unless_explicitly_disabled(client_registry, monkeypatch, alias, role, opt_in):
     from unittest.mock import AsyncMock
     from backend.db import file_repository
     from backend.tests.test_task_background_workflows import _seed_task
@@ -218,7 +218,7 @@ def test_mounted_aliases_require_explicit_teacher_ocr_opt_in(client_registry, mo
     monkeypatch.setattr(provider, "ainvoke_vision", vision, raising=False)
     owner, task = _seed_task()
     response = client.post(f"/tasks/{task}/{alias}", headers=headers(owner),
-        data={"role": role, "enable_material_ocr": str(opt_in).lower()},
+        data={"role": role} if opt_in is None else {"role": role, "enable_material_ocr": str(opt_in).lower()},
         files={"file": ("teacher.png", _valid_png_1x1(), "image/png")})
     originals = [row for row in file_repository.list_files(owner_id=owner, assignment_id=task)
                  if row.kind == "problem_source"]
@@ -226,7 +226,7 @@ def test_mounted_aliases_require_explicit_teacher_ocr_opt_in(client_registry, mo
     from backend.storage import get_storage
     with get_storage().open(originals[0].storage_key) as stored:
         assert stored.read() == _valid_png_1x1()
-    if opt_in:
+    if opt_in is not False:
         assert response.status_code == 200, response.text
         invoke.assert_awaited_once()
     else:
@@ -292,15 +292,15 @@ def test_problem_upload_routes_bound_reads_by_effective_contract(client_registry
     assert response.status_code == 413, response.text
 
 
-def test_capabilities_explicitly_deny_restricted_ocr_without_disabling_other_roles(client_registry):
+def test_capabilities_allow_automatic_vision_for_all_question_sources(client_registry):
     from backend.tests.test_task_background_workflows import _seed_task
     client, _ = client_registry
     owner, task = _seed_task()
     response = client.get(f"/tasks/{task}/question-preparation/capabilities", headers=headers(owner))
     assert response.status_code == 200
     roles = response.json()["source_roles"]
-    assert roles["rubric"]["allow_vision"] is False
-    assert roles["programming_tests"]["allow_vision"] is False
+    assert roles["rubric"]["allow_vision"] is True
+    assert roles["programming_tests"]["allow_vision"] is True
     assert roles["problem"]["allow_vision"] is True
     assert roles["reference_answer"]["allow_vision"] is True
     assert response.json()["reader"]["docx"] is True

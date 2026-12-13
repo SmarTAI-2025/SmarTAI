@@ -167,6 +167,7 @@ describe("AddProblemsPage source limits", () => {
       }
       expect(screen.queryByRole("button", { name: add })).not.toBeInTheDocument();
       expect(screen.getAllByLabelText(upload)).toHaveLength(1);
+      expect(screen.queryByRole("checkbox", { name: /视觉 OCR/ })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "课程资料库" }));
       expect(screen.queryByRole("button", { name: add })).not.toBeInTheDocument();
       if (add === "添加评分标准") {
@@ -380,7 +381,7 @@ describe("AddProblemsPage upload capability contract", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("allows programming-test images and offers explicit OCR", async () => {
+  it("accepts programming-test images without an extra OCR switch", async () => {
     const user = userEvent.setup();
     renderPage();
     await user.click(screen.getByRole("button", { name: /4\. 测试样例/ }));
@@ -394,7 +395,7 @@ describe("AddProblemsPage upload capability contract", () => {
 
     expect(screen.getAllByText("cases.png")).toHaveLength(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("启用该资料的视觉 OCR")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/视觉 OCR/)).not.toBeInTheDocument();
     expect(screen.getByLabelText(/同时保存到课程资料库/)).not.toBeDisabled();
   });
 });

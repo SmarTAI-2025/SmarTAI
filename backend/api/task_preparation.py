@@ -412,6 +412,7 @@ def question_preparation_capabilities(
     common = {
         "course_library": True,
         "inline_text": True,
+        "allow_vision": True,
     }
     return {
         "contract_version": 2,
@@ -420,28 +421,24 @@ def question_preparation_capabilities(
         "source_roles": {
             "problem": {
                 **common,
-                "allow_vision": True,
                 "accepted_extensions": _accepted_source_extensions(
                     "problem", has_vision=has_vision
                 ),
             },
             "reference_answer": {
                 **common,
-                "allow_vision": True,
                 "accepted_extensions": _accepted_source_extensions(
                     "reference_answer", has_vision=has_vision
                 ),
             },
             "rubric": {
                 **common,
-                "allow_vision": False,
                 "accepted_extensions": _accepted_source_extensions(
                     "rubric", has_vision=has_vision
                 ),
             },
             "programming_tests": {
                 **common,
-                "allow_vision": False,
                 "accepted_extensions": _accepted_source_extensions(
                     "programming_tests", has_vision=has_vision
                 ),
@@ -453,7 +450,7 @@ def question_preparation_capabilities(
             "markdown": True,
             "json_programming_tests": True,
             "ocr": has_vision,
-            "material_ocr_default_enabled": False,
+            "material_ocr_default_enabled": True,
             "material_ocr_opt_in_supported": True,
             "vision": has_vision,
             "scanned_pdf": has_vision,
@@ -671,7 +668,7 @@ async def preflight_problem_source(
     recognition_provider_id: str | None = Form(default=None),
     replace_confirmed: bool = Form(default=False),
     recognition_options: str | None = Form(default=None),
-    enable_material_ocr: bool = Form(default=False),
+    enable_material_ocr: bool = Form(default=True),
     defer_recognition: bool = Form(default=False),
     current: User = Depends(require_teacher),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
@@ -682,7 +679,7 @@ async def preflight_problem_source(
         replace_confirmed = (
             replace_confirmed if isinstance(replace_confirmed, bool) else False
         )
-        enable_material_ocr = enable_material_ocr is True
+        enable_material_ocr = enable_material_ocr is not False
         defer_recognition = defer_recognition is True
         stored_file_id = (
             stored_file_id.strip()
@@ -1345,7 +1342,7 @@ async def _read_source(
     *, file: UploadFile | None, library_material_id: str | None,
     stored_file_id: str | None = None, inline_text: str | None, owner_id: str,
     registry: ExpertRegistry, role: str, provider=None, task_id: str | None = None,
-    route: StageProviderRoute | None = None, enable_material_ocr: bool = False,
+    route: StageProviderRoute | None = None, enable_material_ocr: bool = True,
     extraction_hint: str = "", reporter=None, save_to_library: bool = False,
 ) -> tuple[str, dict]:
     if task_id is None:
@@ -2869,11 +2866,12 @@ async def preflight_material_import(
     save_to_library: bool = Form(default=False),
     recognition_provider_id: str | None = Form(default=None),
     parser_provider_id: str | None = Form(default=None),
-    enable_material_ocr: bool = Form(default=False),
+    enable_material_ocr: bool = Form(default=True),
     current: User = Depends(require_teacher),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     draft = None
+    enable_material_ocr = enable_material_ocr is not False
     try:
         requested_targets = json.loads(targets)
         if (not isinstance(requested_targets, list) or not requested_targets
@@ -2908,7 +2906,7 @@ async def preflight_material_import(
             inline_text=None, owner_id=current.id, registry=registry,
             role=_material_import_source_role(requested_targets),
             provider=route.provider, route=route, task_id=task_id,
-            enable_material_ocr=enable_material_ocr is True, extraction_hint=extraction_hint,
+            enable_material_ocr=enable_material_ocr, extraction_hint=extraction_hint,
         )
         text_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
         # Create the durable producer before any task-owned object write.  The
@@ -2965,7 +2963,7 @@ async def preflight_material_import(
             "library_material_id": effective_material_id,
             "targets": requested_targets, "structure_mode": structure_mode,
             "extraction_hint": extraction_hint,
-            "enable_material_ocr": enable_material_ocr is True,
+            "enable_material_ocr": enable_material_ocr,
             "base_workflow_revision": workflow.workflow_revision,
             "parser_provider_id": parser_route.route_id,
             "parser_fingerprint": parser_fingerprint,
@@ -4111,7 +4109,7 @@ async def upload_test_cases(
 
 async def _apply_auxiliary_upload(
     *, task_id: str, file: UploadFile, current: User,
-    registry: ExpertRegistry, target: str, enable_material_ocr: bool = False,
+    registry: ExpertRegistry, target: str, enable_material_ocr: bool = True,
 ):
     """Compatibility uploads create candidates; only the apply endpoint mutates."""
     preflight = await preflight_material_import(

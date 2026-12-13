@@ -701,7 +701,7 @@ function recognitionProcessingCopy(locale: Locale): SubmissionSourceReasonCopy {
 }
 
 function recognitionOptInCopy(locale: Locale): SubmissionSourceReasonCopy {
-  return { title: tx(locale, "此资料尚未启用图像识别", "Image recognition is not enabled for this material"), description: tx(locale, "当前资料需要视觉读取，尚未提交模型调用。", "This material needs visual reading; no model request was submitted."), nextStep: tx(locale, "在资料上传设置中启用图片识别，或改用可复制文字版本。", "Enable image recognition in the upload settings or use a text-based version.") };
+  return { title: tx(locale, "此资料尚未启用图像识别", "Image recognition is not enabled for this material"), description: tx(locale, "当前资料需要视觉读取，尚未提交模型调用。", "This material needs visual reading; no model request was submitted."), nextStep: tx(locale, "请重新提交资料或改用纯文本。", "Submit the material again or use plain text.") };
 }
 
 function recognitionProviderCopy(locale: Locale): SubmissionSourceReasonCopy {

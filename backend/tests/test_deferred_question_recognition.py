@@ -77,8 +77,9 @@ async def test_upload_saves_original_before_recognition_and_worker_reports_failu
     ("rubric", False, False), ("rubric", True, True),
     ("programming_tests", False, False), ("programming_tests", True, True),
     ("problem", False, True),
+    ("rubric", None, True), ("programming_tests", None, True),
 ])
-async def test_deferred_material_read_preserves_explicit_ocr_opt_in(monkeypatch, role, enabled, expected_vision):
+async def test_deferred_material_read_defaults_to_auto_and_respects_explicit_choice(monkeypatch, role, enabled, expected_vision):
     from io import BytesIO
     from fastapi import UploadFile
     from backend.api import task_preparation as api
@@ -98,7 +99,8 @@ async def test_deferred_material_read_preserves_explicit_ocr_opt_in(monkeypatch,
             file=UploadFile(filename=source_role + ".pdf", file=BytesIO(pdf(["Question 1. Teacher material."]))),
             library_material_id=None, stored_file_id=None, inline_text=None, role=source_role,
             structure_mode="organized", extraction_hint="", save_to_library=False,
-            recognition_provider_id="test-provider", defer_recognition=True, enable_material_ocr=enabled,
+            recognition_provider_id="test-provider", defer_recognition=True,
+            **({} if enabled is None else {"enable_material_ocr": enabled}),
             current=SimpleNamespace(id=owner), registry=registry)
         assert isinstance(source, dict), getattr(source, "body", source)
         tokens.append(source["source_token"])
@@ -111,7 +113,7 @@ async def test_deferred_material_read_preserves_explicit_ocr_opt_in(monkeypatch,
     operation = _claim(owner, started["job_id"], "deferred-ocr-opt-in")
     inputs = api._rehydrate_question_preparation_inputs(operation)
     selected = [source for source in inputs["sources"] if source[0].role == role]
-    assert len(selected) == 1 and selected[0][2]["enable_material_ocr"] is enabled
+    assert len(selected) == 1 and selected[0][2]["enable_material_ocr"] is (enabled is not False)
     read = AsyncMock(return_value=QuestionSourceRead(text="Teacher material.", recognition={}))
     monkeypatch.setattr(api, "read_question_source", read)
     await api._recognize_saved_question_sources(selected, operation=operation, route=inputs["route"],

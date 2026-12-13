@@ -95,7 +95,7 @@ def test_material_preflight_reaches_shared_reader_without_applying(client_regist
     monkeypatch.setattr(task_preparation, "read_question_source", read)
     monkeypatch.setattr(task_preparation.task_facade, "apply_question_patches_atomic", mutate)
     response = client.post(f"/tasks/{task}/material-imports/preflight", headers=headers(owner),
-        data=dict(targets='["' + target + '"]', enable_material_ocr="true"),
+        data=dict(targets='["' + target + '"]'),
         files={"file": ("source.txt", b"1. literal -2", "text/plain")})
     assert response.status_code >= 400, response.text
     read.assert_awaited_once()
@@ -117,7 +117,7 @@ def test_auxiliary_upload_aliases_only_queue_review_plan(client_registry, monkey
         files={"file": ("source.txt", b"1. literal -2", "text/plain")})
     assert response.status_code == 200 and response.json()["job_id"] == "plan"
     assert preflight.call_args.kwargs["targets"] == '["' + target + '"]'
-    assert preflight.call_args.kwargs["enable_material_ocr"] is False
+    assert preflight.call_args.kwargs["enable_material_ocr"] is True
     start.assert_awaited_once()
 
 

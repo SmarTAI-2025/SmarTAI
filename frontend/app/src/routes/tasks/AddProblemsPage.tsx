@@ -272,7 +272,6 @@ function AddProblemsForm({ taskQuery, submittedInput, initialLanguage }: { taskQ
             : undefined,
           saveToLibrary: source.sourceMode === "upload" && source.saveToLibrary && canSaveSourceToLibrary(source.file?.name ?? source.fileName),
           recognitionProviderId,
-          enableMaterialOcr: source.enableMaterialOcr ?? false,
           replaceConfirmed,
         });
         if (!draft.protection.isCurrent()) return;
@@ -852,14 +851,8 @@ function SourceEditor({
           </div>
         )}
 
-        <div className="mt-3 grid gap-3 border-t pt-3 sm:grid-cols-[220px_minmax(0,1fr)]">
-          {source.sourceMode !== "inline_text" && (source.role === "rubric" || source.role === "programming_tests") ? (
-            <label className="flex items-center gap-2 text-xs sm:col-span-2">
-              <input type="checkbox" checked={source.enableMaterialOcr ?? false} disabled={disabled} onChange={(event) => onUpdate({ enableMaterialOcr: event.target.checked })} />
-              {tx(locale, "启用该资料的视觉 OCR", "Enable visual OCR for this material")}
-            </label>
-          ) : null}
-          {source.role === "problem" && (<>
+        {source.role === "problem" && (
+          <div className="mt-3 grid gap-3 border-t pt-3 sm:grid-cols-[220px_minmax(0,1fr)]">
             <div>
               <p className="text-xs font-semibold text-muted-foreground">
                 {tx(locale, "文件结构", "File Structure")}
@@ -875,8 +868,8 @@ function SourceEditor({
                 <textarea value={source.extractionHint} disabled={disabled} maxLength={1200} onChange={(event) => onUpdate({ extractionHint: event.target.value })} placeholder={tx(locale, "例如：第 3 章习题 1–8，保留完整题干和图表", "Example: Chapter 3, exercises 1–8, including complete conditions and diagrams")} className="min-h-[74px] resize-y rounded-[7px] border bg-card px-3 py-2 text-sm font-normal leading-5 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" />
               </label>
             ) : <p className="self-end pb-1 text-xs leading-5 text-muted-foreground">{tx(locale, "系统按明确题号匹配到同一道题。", "Content is matched by explicit question numbers.")}</p>}
-          </>)}
-        </div>
+          </div>
+        )}
 
         {source.sourceMode === "upload" ? (
           <label className="mt-3 inline-flex items-center gap-2 text-xs text-muted-foreground">

@@ -69,7 +69,6 @@ function QuestionMaterialImportPageForm() {
   const [showLibraryPicker, setShowLibraryPicker] = useState(true);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [saveToLibrary, setSaveToLibrary] = useState(false);
-  const [enableMaterialOcr, setEnableMaterialOcr] = useState(false);
   const [structureMode, setStructureMode] = useState<StructureMode>("organized");
   const [extractionHint, setExtractionHint] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -80,7 +79,7 @@ function QuestionMaterialImportPageForm() {
   const [referenceAttempt, setReferenceAttempt] = useState(0);
   const [materialModel, setMaterialModel] = useState("");
   const [applyingModel, setApplyingModel] = useState(false);
-  const sourceSignature = JSON.stringify([sourceMode, selectedMaterial?.material_id, selectedFile && [selectedFile.name, selectedFile.size, selectedFile.type, selectedFile.lastModified], targets, structureMode, extractionHint, saveToLibrary, enableMaterialOcr, materialModel]);
+  const sourceSignature = JSON.stringify([sourceMode, selectedMaterial?.material_id, selectedFile && [selectedFile.name, selectedFile.size, selectedFile.type, selectedFile.lastModified], targets, structureMode, extractionHint, saveToLibrary, materialModel]);
   useEffect(() => {
     if (!prepared || !taskId || prepared.signature !== sourceSignature) { setPreparedStatus("ready"); return; }
     let cancelled = false;
@@ -116,7 +115,7 @@ function QuestionMaterialImportPageForm() {
   const isSubmitting = preflightImport.isPending || startImport.isPending;
   const isDirty = hasUserChanges;
 
-  const localDraft = useDraftProtection({ scope: `material-import:${taskId}`, value: { targets, sourceMode, scope, librarySearch, selectedMaterial, selectedFile, saveToLibrary, enableMaterialOcr, structureMode, extractionHint, prepared, materialModel }, version: taskInputVersion(taskQuery.data, "material-import"), enabled: taskQuery.isSuccess, busy: isSubmitting, onRestore: (draft) => { setMaterialModel(draft.materialModel ?? ""); setTargets(draft.targets); setSourceMode(draft.sourceMode); setScope(draft.scope); setLibrarySearch(draft.librarySearch); setSelectedMaterial(draft.selectedMaterial); setSelectedFile(draft.selectedFile); setSaveToLibrary(draft.saveToLibrary); setEnableMaterialOcr(draft.enableMaterialOcr); setStructureMode(draft.structureMode); setExtractionHint(draft.extractionHint); setPrepared(draft.prepared); setHasUserChanges(true); } });
+  const localDraft = useDraftProtection({ scope: `material-import:${taskId}`, value: { targets, sourceMode, scope, librarySearch, selectedMaterial, selectedFile, saveToLibrary, structureMode, extractionHint, prepared, materialModel }, version: taskInputVersion(taskQuery.data, "material-import"), enabled: taskQuery.isSuccess, busy: isSubmitting, onRestore: (draft) => { setMaterialModel(draft.materialModel ?? ""); setTargets(draft.targets); setSourceMode(draft.sourceMode); setScope(draft.scope); setLibrarySearch(draft.librarySearch); setSelectedMaterial(draft.selectedMaterial); setSelectedFile(draft.selectedFile); setSaveToLibrary(draft.saveToLibrary); setStructureMode(draft.structureMode); setExtractionHint(draft.extractionHint); setPrepared(draft.prepared); setHasUserChanges(true); } });
   const references = useProblemDraftReferences(taskId, sourceMode === "library" && selectedMaterial ? [{ ...createSourceDraft("problem"), id: "material-import", sourceMode: "library", libraryMaterial: selectedMaterial }] : [], () => {});
   const referenceError = !references.blocked ? null : references.status("material-import") === "missing"
     ? (locale === "zh-CN" ? "资料库文件已删除或不可访问，请重新选择资料来源。" : "The library file was deleted or is inaccessible. Choose a source again.")
@@ -215,7 +214,6 @@ function QuestionMaterialImportPageForm() {
         structureMode,
         extractionHint: structureMode === "extract_from_source" ? extractionHint : "",
         saveToLibrary: sourceMode === "upload" && saveToLibrary && canSaveToLibrary,
-        enableMaterialOcr,
         ...(materialModel && { recognitionProviderId: materialModel, parserProviderId: materialModel }),
       });
       if (!localDraft.isCurrent()) return;
@@ -379,12 +377,6 @@ function QuestionMaterialImportPageForm() {
           experts={enabledExperts} disabled={isSubmitting} onApplyingChange={setApplyingModel}
           onChange={id=>{setMaterialModel(id);markChanged();}} />
         <div className="mt-5 flex min-h-10 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          {targets.includes("rubric") || targets.includes("tests") ? (
-            <label className="flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={enableMaterialOcr} disabled={isSubmitting} onChange={(event) => { setEnableMaterialOcr(event.target.checked); markChanged(); }} />
-              {locale === "zh-CN" ? "启用该资料的视觉 OCR" : "Enable visual OCR for this material"}
-            </label>
-          ) : null}
           <p id="material-import-action-message" role={formError || selectedFileError ? "alert" : undefined} className={cn(
             "min-w-0 text-[13px] leading-5",
             formError || selectedFileError ? "text-danger" : "text-muted-foreground",
@@ -603,7 +595,7 @@ function localizeImportError(error: unknown, locale: "zh-CN" | "en-US") {
   }
   const code = getAPIErrorCode(normalized) ?? "";
   const known: Record<string, [string, string]> = {
-    material_ocr_confirmation_required: ["该资料需要视觉识别，请勾选启用 OCR 或改用文本文件。", "Enable visual OCR for this material or use a text file."],
+    material_ocr_confirmation_required: ["图片识别未启用，资料尚未发给模型。请重新提交或改用纯文本。", "Image recognition was off. The model did not receive this material. Submit it again or use plain text."],
     material_parser_provider_required: ["请为资料解析选择文本模型。", "Choose a text model for material parsing."],
     recognition_route_changed: ["模型配置已变化，请重新准备资料。", "The model configuration changed. Prepare the material again."],
     material_import_requires_problems_ready: ["请先完成题目准备。", "Finish question preparation first."],

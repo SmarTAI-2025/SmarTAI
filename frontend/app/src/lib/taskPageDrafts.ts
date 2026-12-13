@@ -9,7 +9,7 @@ export type SourceDraft = {
   file: File | null; fileName: string; libraryScope: ProblemSourceScope;
   librarySearch: string; libraryMaterial: ProblemLibraryMaterial | null;
   inlineText: string; structureMode: ProblemStructureMode; extractionHint: string;
-  recognitionPages: string; recognitionTargets: string; enableMaterialOcr: boolean;
+  recognitionPages: string; recognitionTargets: string;
   saveToLibrary: boolean; storedFileId: string | null;
   prepared: { operationId: string; signature: string } | null;
 };
@@ -58,7 +58,7 @@ function codec<T>(encode: (value: T) => unknown, parse: (value: unknown) => T): 
 
 export function createSourceDraft(role: PreparationSourceRole): SourceDraft {
   return { id: globalThis.crypto?.randomUUID?.() ?? `source-${Date.now()}-${Math.random().toString(16).slice(2)}`, role, sourceMode: "upload", file: null, fileName: "", libraryScope: "course", librarySearch: "", libraryMaterial: null,
-    inlineText: "", structureMode: "organized", extractionHint: "", recognitionPages: "", recognitionTargets: "", enableMaterialOcr: false,
+    inlineText: "", structureMode: "organized", extractionHint: "", recognitionPages: "", recognitionTargets: "",
     saveToLibrary: false, storedFileId: null, prepared: null };
 }
 export function initialProblemDraft(): ProblemDraft {
@@ -97,7 +97,7 @@ export function problemDraftFromInput(input?: ProblemInput | null, initialLangua
         libraryMaterial: item.library_material_id ? { material_id: item.library_material_id, filename: item.filename } : null,
         inlineText: item.inline_text, structureMode: item.structure_mode, extractionHint: hint,
         recognitionPages: (item.recognition_options.pages ?? []).join(", "), recognitionTargets: (item.recognition_options.targets ?? []).join(", "),
-        enableMaterialOcr: item.enable_material_ocr, saveToLibrary: item.save_to_library, prepared: null };
+        saveToLibrary: item.save_to_library, prepared: null };
     }) };
 }
 export function submissionDraftFromInput(input?: SubmissionInput | null): SubmissionDraft {
@@ -120,7 +120,7 @@ function source(value: unknown): SourceDraft {
     librarySearch: string(data.librarySearch, 500), libraryMaterial: material(data.libraryMaterial), inlineText: string(data.inlineText),
     structureMode: choice(data.structureMode, ["organized", "extract_from_source"]), extractionHint: string(data.extractionHint, 2000),
     recognitionPages: string(data.recognitionPages, 160), recognitionTargets: string(data.recognitionTargets, 600),
-    enableMaterialOcr: boolean(data.enableMaterialOcr), saveToLibrary: boolean(data.saveToLibrary), storedFileId: nullableString(data.storedFileId),
+    saveToLibrary: boolean(data.saveToLibrary), storedFileId: nullableString(data.storedFileId),
     prepared: prepared ? { operationId: prepared[0], signature: prepared[1] } : null,
   };
 }
@@ -159,5 +159,5 @@ export function sourceSignature(source: SourceDraft, providerId: string) {
   // Pure signature: changing a setting invalidates only its prepared source, never uploads on restore.
   return JSON.stringify([source.role, source.sourceMode, source.storedFileId, source.libraryMaterial?.material_id,
     source.inlineText, source.structureMode, source.extractionHint, source.recognitionPages, source.recognitionTargets,
-    source.enableMaterialOcr, source.saveToLibrary, providerId]);
+    source.saveToLibrary, providerId]);
 }
