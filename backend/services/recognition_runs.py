@@ -560,7 +560,8 @@ class RecognitionRunService:
                     counts[call.kind] += 1
         return counts
 
-    async def inspect_page_window(self, request, source_bytes, *, engine, authorized_owner_id, binding=None):
+    async def inspect_page_window(self, request, source_bytes, *, engine, authorized_owner_id, binding=None,
+                                  rebuild_invalid=False):
         """Keep the native-text fast path batched; inspection itself never invokes a model."""
         from backend.recognition.planner import RecognitionPlanRequestV1, plan_recognition
         from backend.tools.pdf_evidence import PdfIndexRequest
@@ -569,7 +570,7 @@ class RecognitionRunService:
             return False, set()
         binding = binding or RecognitionArtifactBindingV1(link="assignment", business_id=request.source.business_id)
         reader = RecognitionLocalEvidenceReader(store=self.store, cache=self.cache, source=request.source,
-            binding=binding, authorized_owner_id=authorized_owner_id, progress=self.progress)
+            binding=binding, authorized_owner_id=authorized_owner_id, progress=self.progress, rebuild_invalid=rebuild_invalid)
         start = min(request.pages)
         index = (await reader.read(source_bytes, PdfIndexRequest(
             start_page=start, window_pages=min(request.search_window_pages, max(request.pages) - start + 1),
@@ -830,9 +831,11 @@ class RecognitionRunService:
             await context.write(checkpoint)
             if progress:
                 await progress.set_current_step("recognition_resume", message="Checking durable recognition progress")
-            local = RecognitionLocalEvidenceReader(store=self.store, cache=self.cache, binding=binding,
-                                                    source=source, authorized_owner_id=authorized_owner_id, fence=context.fence,
-                                                    progress=progress)
+            local = RecognitionLocalEvidenceReader(
+                store=self.store, cache=self.cache, binding=binding, source=source,
+                authorized_owner_id=authorized_owner_id, fence=context.fence, progress=progress,
+                rebuild_invalid=retry_key not in (None, TRUNCATED_READ_RETRY) and not recover_retry_truncation,
+            )
             calls = _GuardedCalls(context, fresh_failed_retry=fresh_failed_retry,
                                   completed_page_reads=completed_page_reads, retry_receipts=retry_receipts)
             results = RecognitionResultService(store=self.store, binding=binding, authorized_owner_id=authorized_owner_id,

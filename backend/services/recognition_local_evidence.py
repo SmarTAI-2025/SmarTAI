@@ -56,7 +56,7 @@ class RecognitionLocalEvidenceReader:
     def __init__(self, *, store: RecognitionArtifactStore, cache: RecognitionByteCache,
                  source: RecognitionSourceRefV1, binding: RecognitionArtifactBindingV1,
                  authorized_owner_id: str, fence: RecognitionArtifactFenceV1 | None = None,
-                 progress: ProgressReporter | None = None):
+                 progress: ProgressReporter | None = None, rebuild_invalid: bool = False):
         try:
             self._source = RecognitionSourceRefV1.model_validate(source.model_dump(warnings=False))
             self._binding = RecognitionArtifactBindingV1.model_validate(binding.model_dump(warnings=False))
@@ -66,6 +66,7 @@ class RecognitionLocalEvidenceReader:
         except (ValidationError, ValueError, TypeError, AttributeError):
             raise RecognitionError("recognition_request_invalid") from None
         self.store, self.cache, self.owner, self.progress = store, cache, authorized_owner_id, progress
+        self.rebuild_invalid = rebuild_invalid
 
     def assert_context(self, source: RecognitionSourceRefV1, *, authorized_owner_id: str) -> None:
         try:
@@ -117,7 +118,10 @@ class RecognitionLocalEvidenceReader:
                         evidence = await run_in_threadpool(lambda: _decode(lookup.envelope.payload.model_dump(warnings=False), command, self._source))
                         await self._require_active(identity)
                         return LocalEvidenceRead(evidence, "durable", lookup.artifact_id)
-                    if lookup.status != "miss":
+                    # An explicit retry can regenerate a bad local derivative
+                    # from the verified original. This grants no dispatch rights.
+                    rebuild = self.rebuild_invalid and lookup.status in {"corrupt", "not_success"}
+                    if lookup.status != "miss" and not rebuild:
                         code = ("recognition_artifact_unavailable" if lookup.status == "unavailable" else
                                 "recognition_source_unavailable" if lookup.status == "source_unavailable" else "recognition_artifact_invalid")
                         raise RecognitionError(code)

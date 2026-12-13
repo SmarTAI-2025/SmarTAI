@@ -76,6 +76,30 @@ async def test_invalid_page_checkpoint_does_not_stop_unsent_siblings_or_grant_ex
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("incremental", [True, False])
+async def test_fresh_retry_rebuilds_invalid_local_evidence_from_the_verified_pdf(tmp_path, incremental):
+    from backend.db import file_repository
+    from backend.tests.test_recognition_response_deadlines import new_runner
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, initial=["[unclear] + 1 = 3"])
+    page = req.model_copy(update={"scope": "pages", "pages": [1]})
+    owner = req.source.owner_id
+    await service.inspect_page_window(page, data, engine=engine, authorized_owner_id=owner)
+    index = file_repository.find_latest_assignment_file(owner_id=owner, assignment_id=req.source.business_id,
+        kind="recognition_artifact_v1", original_name_prefix="ocr-v2-native-")
+    service.store.storage.save(index.storage_key, b"corrupt")
+    options = dict(service=service, request=req, content=data, engine=engine, total_pages=1,
+                   reporter=ProgressReporter("rebuild-index"), on_pages=AsyncMock() if incremental else None)
+    with pytest.raises(RecognitionError, match="recognition_artifact_invalid"):
+        await read_question_pdf_batches(**options)
+    assert not engine.sends
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**options, retry_key="new-attempt", fresh_failed_retry=True)
+        assert summary["coverage"]["processed_pages"] == [1]
+        assert engine.sends == [("recognize", 1), ("repair", 1)]
+
+
+@pytest.mark.asyncio
 async def test_full_teacher_window_retry_actually_dispatches_all_gaps_once(tmp_path):
     from backend.tests.test_recognition_response_deadlines import new_runner
 

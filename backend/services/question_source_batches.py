@@ -338,7 +338,7 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     async def inspect_window(window):
         try:
             native, panels = await service.inspect_page_window(scoped_request(window), content, engine=engine,
-                authorized_owner_id=request.source.owner_id, binding=binding)
+                authorized_owner_id=request.source.owner_id, binding=binding, rebuild_invalid=retry_key is not None)
             panel_pages.update(panels)
             return native, window
         except (PdfEvidenceError, RecognitionError) as exc:
