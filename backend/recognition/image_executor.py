@@ -16,7 +16,7 @@ from backend.recognition.executor import (
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import NormalizedRegionV1, RecognitionSourceRefV1
 from backend.recognition.planner import RecognitionPlanV1
-from backend.recognition.runtime import RecognitionCapacity, region_budget_key, run_initial_read
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, region_budget_key, run_initial_read
 from backend.tools.pdf_evidence import (
     ImagePreparedMetadata, ImagePrepareRequest, decode_image_payload, read_image_evidence,
 )
@@ -105,11 +105,16 @@ async def read_image_plan(
                         continue
                 if progress:
                     await progress.set_current_step("recognition_read", message="Reading source evidence")
-                outcome = await run_initial_read(
-                    engine, request, source=source, policy=plan.policy, capabilities=plan.engine_capabilities,
-                    region_keys=(region_budget_key(1, region),), budget=budget, capacity=capacity, progress=progress,
-                    call_session=call_session,
-                )
+                try:
+                    outcome = await run_initial_read(
+                        engine, request, source=source, policy=plan.policy, capabilities=plan.engine_capabilities,
+                        region_keys=(region_budget_key(1, region),), budget=budget, capacity=capacity, progress=progress,
+                        call_session=call_session,
+                    )
+                except LocalAdmissionError as exc:
+                    failed.add(1)
+                    stops.append(exc.code)
+                    continue
                 candidate = outcome.candidate
                 if math_read == "index" and math_regions.successful(candidate) and not outcome.submission_may_exist:
                     rows = math_regions.source_rows(payload, candidate.text)

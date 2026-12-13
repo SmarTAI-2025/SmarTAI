@@ -73,18 +73,23 @@ class RecognitionCallResultV1(EvidenceModel):
     submission_may_exist: bool = False
 
 
+class LocalAdmissionError(RecognitionError):
+    """This input failed before authorization. Other inputs may still fit."""
+
+    codes = frozenset({"shared_pool_request_too_large", "provider_capacity_unavailable", "provider_image_payload_invalid"})
+
+
 def local_read_failure(candidate) -> bool:
     """Only for settled calls. Never use this to replay an attempted unit."""
     from backend.llm.provider_errors import CONTENT_FAILURES
 
-    return (candidate.safe_error_code in CONTENT_FAILURES or candidate.finish_reason == "refused"
+    return (candidate.safe_error_code in CONTENT_FAILURES | LocalAdmissionError.codes or candidate.finish_reason == "refused"
             or "provider_refused" in candidate.warning_codes or candidate.safe_error_code in {
                 "provider_response_invalid", "recognition_response_invalid", "provider_request_rejected",
-                "provider_image_payload_invalid", "provider_result_too_large", "provider_result_unavailable",
-                "shared_pool_request_too_large", "provider_endpoint_response_too_large",
+                "provider_result_too_large", "provider_result_unavailable", "provider_endpoint_response_too_large",
                 "ocr_file_too_large", "ocr_input_invalid", "provider_task_failed", "provider_request_failed",
                 "provider_overloaded", "provider_unreachable", "provider_unavailable", "provider_timeout",
-                "provider_upstream_unavailable", "provider_capacity_unavailable", "provider_rate_limited",
+                "provider_upstream_unavailable", "provider_rate_limited",
             })
 
 
@@ -313,13 +318,15 @@ async def _dispatch_response_only(
     ticket = None
     state = None
     authorization_error = None
+    authorization_started = False
     failure_pages = (
         sorted(number for image in request.images for number in image.page_numbers)
         if isinstance(request, EngineLocateInputV1) else request.document_pages or [request.page_number]
     ) if source.content_type == "application/pdf" else []
 
     async def authorize():
-        nonlocal authorization_error
+        nonlocal authorization_error, authorization_started
+        authorization_started = True
         try:
             budget.assert_context(source, policy, engine.capabilities)
             budget.preflight(kind, request.max_output_tokens, region_keys=region_keys)
@@ -379,6 +386,9 @@ async def _dispatch_response_only(
             raise authorization_error
         upstream_status = exc.upstream_status_code if isinstance(exc, RecognitionError) else exc.status_code
         if ticket is None:
+            if (not authorization_started and exc.code in LocalAdmissionError.codes
+                    and not getattr(exc, "submission_may_exist", False)):
+                raise LocalAdmissionError(exc.code, upstream_status_code=upstream_status) from None
             raise RecognitionError(exc.code, submission_may_exist=False,
                                    upstream_status_code=upstream_status) from None
         # Only proved rejection/no connection can override the adapter's

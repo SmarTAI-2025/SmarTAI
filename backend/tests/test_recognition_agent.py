@@ -482,6 +482,27 @@ async def test_contact_sheet_failure_excludes_only_its_own_pages(monkeypatch, im
 
 
 @pytest.mark.asyncio
+async def test_unadmitted_sheet_leaves_later_locator_and_read_available():
+    from backend.llm.request_timeouts import current_response_scope
+
+    data, engine = pdf([None] * 10), Engine({"Q7": [9]})
+    locate, recognize = engine.locate, engine.recognize
+
+    async def admit_sheet(unit):
+        if 1 in unit.images[0].page_numbers:
+            raise RecognitionError("shared_pool_request_too_large")
+        return await current_response_scope().run_response(lambda: locate(unit))
+
+    engine.locate = admit_sheet
+    engine.recognize = lambda unit: current_response_scope().run_response(lambda: recognize(unit))
+    result = await read(data, engine, scope="targets", targets=["Q7"],
+                        policy=RecognitionPolicyV1(timeout_mode="response_only"))
+    assert result.budget.total_calls == 2 and not result.budget.pending_calls
+    assert [call.result.inspected_pages for call in result.locator_calls] == [[9, 10]]
+    assert [u.page_number for u in engine.reads] == [9]
+
+
+@pytest.mark.asyncio
 async def test_failed_locator_halt_cannot_be_removed_from_serialized_evidence():
     data, engine = pdf([None]), Engine()
     engine.locations = lambda _unit: engine.candidate("not JSON")

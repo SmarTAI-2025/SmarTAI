@@ -24,7 +24,7 @@ from backend.recognition.locator import (
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import Code, EvidenceModel, Purpose, RecognitionPolicyV1, RecognitionSourceRefV1
 from backend.recognition.planner import EngineCapabilitiesV1, PageObservationV1, RecognitionPlanRequestV1, plan_recognition
-from backend.recognition.runtime import RecognitionCapacity, local_read_failure, run_locator_call
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, local_read_failure, run_locator_call
 from backend.recognition.scan_locator import ScanLocatorResultV1, parse_scan_locations
 from backend.tools.pdf_evidence import (
     PdfContactSheetMetadata, PdfContactSheetRequest, PdfContactSheetResult, PdfDetailPage,
@@ -494,9 +494,13 @@ class RecognitionAgent:
                         available = budget.output_limit(_RETRY_LOCATOR_OUTPUT_TOKENS + read_allowance)
                         token_limit = max(token_limit, available - read_allowance)
                         locate_input = locate_input.model_copy(update={"max_output_tokens": token_limit})
-                outcome = await run_locator_call(self.engine, locate_input,
-                    source=request.source, policy=policy, capabilities=capabilities, budget=budget, capacity=self.capacity, progress=self.progress,
-                    call_session=call_session)
+                try:
+                    outcome = await run_locator_call(self.engine, locate_input,
+                        source=request.source, policy=policy, capabilities=capabilities, budget=budget, capacity=self.capacity, progress=self.progress,
+                        call_session=call_session)
+                except LocalAdmissionError as exc:
+                    stops.append(exc.code)
+                    continue
                 result = parse_scan_locations(outcome.candidate, requested_targets=remaining, inspected_pages=sorted(numbers))
                 calls.append(LocatorCallEvidenceV1(sheets=evidence, result=result, requested_output_tokens=token_limit,
                                                   submission_may_exist=outcome.submission_may_exist))

@@ -20,7 +20,7 @@ from backend.recognition.repair_records import (
 )
 from backend.recognition.repair_response import REPAIR_PROMPT_VERSION, parse_repair_response
 from backend.recognition.repair_selection import select_repair_targets
-from backend.recognition.runtime import RecognitionCapacity, local_read_failure, region_budget_key, run_repair_call
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, local_read_failure, region_budget_key, run_repair_call
 from backend.tools.pdf_evidence import (
     ImagePrepareRequest, ImagePreparedMetadata, ImagePreparedResult,
     PdfRenderResult, decode_pdf_payload, read_image_evidence, read_pdf_evidence,
@@ -180,7 +180,7 @@ def _validate_execution(initial, execution):
             continue
         if call.result is None:
             local = LOCAL_PDF_FAILURES if raw.request.source.content_type == "application/pdf" else LOCAL_IMAGE_FAILURES
-            independent = call.safe_error_code in local or call.safe_error_code == "repair_" + target.kind + "_limit"
+            independent = call.safe_error_code in local | LocalAdmissionError.codes or call.safe_error_code == "repair_" + target.kind + "_limit"
             if call.safe_error_code not in execution.stop_codes or (index != len(execution.calls) - 1 and not independent):
                 raise ValueError("only recorded local failures permit another independent recheck")
             continue
@@ -697,6 +697,8 @@ async def recheck_recognition(
             except (RecognitionError, PdfEvidenceError) as exc:
                 calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=exc.code))
                 stops.append(exc.code)
+                if isinstance(exc, LocalAdmissionError):
+                    continue
                 break
     extra = {} if call_session is None else dict(logical_budget=budget.logical_snapshot(),
                                                 provenance=call_session.records("empty_recovery") + call_session.records("patch"))

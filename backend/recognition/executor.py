@@ -24,7 +24,7 @@ from backend.recognition.models import (
     RecognitionSourceRefV1, RecognitionUsageV1,
 )
 from backend.recognition.planner import PageObservationV1, RecognitionPlanV1
-from backend.recognition.runtime import RecognitionCapacity, region_budget_key, run_initial_read
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, region_budget_key, run_initial_read
 from backend.tools.pdf_evidence import (
     ImagePreparedMetadata,
     PdfDetailPage, PdfDetailResult, PdfExportResult, PdfPagesRequest,
@@ -196,7 +196,7 @@ class RecognitionReadBatchV1(EvidenceModel):
         if self.local_page_errors and (
             self.plan.source_kind != "pdf"
             or not self.local_page_errors.keys() <= set(self.failed_pages) & set(numbers) & {p for p, _, _ in pending}
-            or not set(self.local_page_errors.values()) <= LOCAL_PDF_FAILURES.intersection(self.stop_codes)
+            or not set(self.local_page_errors.values()) <= (LOCAL_PDF_FAILURES | LocalAdmissionError.codes).intersection(self.stop_codes)
         ):
             raise ValueError("local failures require an unsent PDF region and its recorded cause")
         return self
@@ -301,6 +301,12 @@ checks here do not replace the caller's storage ACL and operation lease.
     local_errors = {}
     stops: list[str] = []
 
+    def unsent(numbers, code):
+        failed.update(numbers)
+        for number in numbers:
+            local_errors.setdefault(number, code)
+        stops.append(code)
+
     async def pdf_read(request):
         if local_reader is not None:
             return (await local_reader.read(
@@ -383,10 +389,7 @@ checks here do not replace the caller's storage ACL and operation lease.
                     raise
                 # No engine request exists for this region. The next planned
                 # group still has its own render and all normal budget checks.
-                failed.update(numbers)
-                for number in numbers:
-                    local_errors.setdefault(number, exc.code)
-                stops.append(exc.code)
+                unsent(numbers, exc.code)
                 continue
             request = EngineReadInputV1(
                 math_read="crop" if math_read == "crop" else None, purpose=plan.purpose, input_mode=mode, page_number=numbers[0], region=region,
@@ -404,12 +407,17 @@ checks here do not replace the caller's storage ACL and operation lease.
                     continue
             if progress:
                 await progress.set_current_step("recognition_read", message="Reading source evidence")
-            outcome = await run_initial_read(
-                engine, request, source=source, policy=plan.policy, capabilities=plan.engine_capabilities,
-                region_keys=tuple(region_budget_key(number, region) for number in numbers),
-                budget=budget, capacity=capacity, progress=progress,
-                call_session=call_session,
-            )
+            try:
+                outcome = await run_initial_read(
+                    engine, request, source=source, policy=plan.policy, capabilities=plan.engine_capabilities,
+                    region_keys=tuple(region_budget_key(number, region) for number in numbers),
+                    budget=budget, capacity=capacity, progress=progress,
+                    call_session=call_session,
+                )
+            except LocalAdmissionError as exc:
+                unsent(numbers, exc.code)
+                del request, payload
+                continue
             candidate = outcome.candidate
             if math_read == "index" and math_regions.successful(candidate) and not outcome.submission_may_exist:
                 rows = math_regions.source_rows(payload, candidate.text, by_number[numbers[0]].native_text)
