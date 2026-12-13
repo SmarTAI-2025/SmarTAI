@@ -1167,7 +1167,9 @@ async def parse_student_answer_sources(
                 response = (await ainvoke_with_rate_retry(provider, messages) if single_attempt
                             else await ainvoke_with_retry(provider, messages))
             except Exception as exc:
-                code = classify_background_error(exc, "submission_parse_failed")
+                # A later rejection cannot settle an earlier dispatch of this request.
+                code = ("provider_submit_uncertain" if getattr(exc, "submission_may_exist", False)
+                        else classify_background_error(exc, "submission_parse_failed"))
                 logger.warning(
                     "Submission recognition provider call failed; code=%s exception_type=%s",
                     code,
@@ -1212,7 +1214,8 @@ async def parse_student_answer_sources(
             except Exception as exc:
                 # The format repair is itself a provider call. A rejection
                 # there must not inherit the first reply's parse error.
-                code = ("submission_parse_invalid" if isinstance(exc, StructuredOutputInvalidError)
+                code = ("provider_submit_uncertain" if getattr(exc, "submission_may_exist", False)
+                        else "submission_parse_invalid" if isinstance(exc, StructuredOutputInvalidError)
                         else classify_background_error(exc, "submission_parse_invalid"))
                 logger.warning(
                     "Submission format repair failed; code=%s exception_type=%s", code, type(exc).__name__,
