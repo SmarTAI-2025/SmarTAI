@@ -167,6 +167,15 @@ async def extract_problems_from_ocr_markdown(
 
 # ─── Prompt: problem extraction ──────────────────────────────────────────────
 
+MULTIPART_QUESTION_SCOPE = (
+    "Identify the outer exam questions first, using their peer headings, score annotations and instructions. "
+    "A directive governing a list of tasks, with points for each item and an explicit combined total, "
+    "defines ONE scored question. Its children are subparts, even when independently solvable, numbered "
+    "with dots or interleaved with solutions. Use the parent identifier once and retain each child in order. "
+    "Do not qualify the children as section exercises. Keep independent textbook exercises, standalone "
+    "dotted identifiers and mere chapter or section subtotals separate."
+)
+
 PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with graduate-level expertise in relevant fields, specializing in analyzing assignment content in plain text format. Your task is:
 
 1. **Major-question Segmentation**: Split the identified content into scored major questions based on top-level question numbers (e.g., "1.1", "Question 2", "III.", etc.). One output object always represents one complete scored major question.
@@ -175,7 +184,7 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
     - `q_id`: Unique question identifier as a STRING, starting from "q1" and incrementing as "q2", "q3", etc. **Must be a string with the `q` prefix — not a bare integer.**
     - `number`: The question number as a STRING (e.g. "1", "2.3", "III.").
     - `stem`: The complete question stem content, including all text, formulas, and code blocks. Keep any printed point value beside the major question number verbatim at the start of the stem.
-    - `printed_max_score`: Read the question in context. Return only the total explicitly printed for this major question as a number (e.g. 8 for "(8 points)", "[8 pts]" or "（8分）"). Match it to the question itself, even when labels repeat or the text spans lines or pages. Return null for absent or ambiguous totals, per-item rates, subpart awards, step scores, section totals, or quantities in the question itself (e.g. "3 points determine a plane" or "3分线"). Never infer or add up points.
+    - `printed_max_score`: Read the question in context. Return only the total explicitly printed for this major question as a number (e.g. 8 for "(8 points)", "[8 pts]" or "（8分）"). Match it to the question itself, even when labels repeat or the text spans lines or pages. For a multipart question use its printed combined total, even when individual rates are also shown. Return null for absent or ambiguous totals, per-item rates alone, subpart awards, step scores, section totals, or quantities in the question itself (e.g. "3 points determine a plane" or "3分线"). Never infer or add up points.
 
 3. **Problem Classification**: Classify what the student primarily has to demonstrate. **Use the specific Chinese terms below for the `type` field**:
     - **推理题**: Prove, derive, or justify a conclusion from assumptions, evidence, or cases. Includes proofs about definitions, logic puzzles (e.g. four statements with exactly one false), analyzing an algorithm's time complexity, and tracing the output of given code for a given input.
@@ -467,6 +476,15 @@ async def _extract_problems_call(
                      "heading (e.g. 1. 10 \u2460 means 1.10) from a list item (1. 2 numbers means question 1, "
                      "whose stem starts with 2). Do not move a stem's leading number into its question number.\n"
                      + json.dumps(dotted_headers[:200], ensure_ascii=False))
+    user_content += (
+        "\n[Question boundaries] " + MULTIPART_QUESTION_SCOPE
+        + " For each such parent return a single problems entry with the combined printed_max_score, "
+        "the complete shared wording and all local items in stem. Start each subpart on a new line "
+        "with its original identifier in parentheses. In particular convert local '1.' or 'a.' item markers "
+        "inside a multipart stem to '(1)' or '(a)'. Keep standalone question numbers unchanged. "
+        "Check that no shared question heading or combined "
+        "total has been repeated across output entries. Never compute an unstated total."
+    )
     messages = [
         SystemMessage(content=PROB_SYSTEM_PROMPT + recovery_guidance),
         HumanMessage(content=user_content),

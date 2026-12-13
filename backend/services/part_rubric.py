@@ -34,7 +34,9 @@ class Amount(Frozen):
 
     @model_validator(mode="before")
     @classmethod
-    def zero_has_one_value(cls, value):
+    def normalize_unambiguous_amount(cls, value):
+        if isinstance(value, dict) and value.get("fraction") in ("0", "1"):
+            return {**value, "fraction": value["fraction"] + "/1"}
         if type(value) in (int, float, str) and value in (0, "0"):
             return {"points": 0}
         return value

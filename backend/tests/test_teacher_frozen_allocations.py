@@ -460,3 +460,59 @@ def test_zero_alternative_bound_has_the_same_value_in_either_unit(zero):
     assert Amount.model_validate(zero).resolve(7) == 0
     with pytest.raises(ValidationError):
         Amount.model_validate(0.5)
+
+
+def test_explicit_fraction_endpoints_do_not_infer_a_unit_or_override_points():
+    from backend.services.part_rubric import Amount
+    from pydantic import ValidationError
+    for value in ("0", "1"):
+        amount = Amount.model_validate({"fraction": value})
+        assert amount.fraction == f"{value}/1" and amount.resolve(7) == int(value) * 7
+    for invalid in (1, {"fraction": "2"}, {"fraction": "1", "points": 1}):
+        with pytest.raises(ValidationError):
+            Amount.model_validate(invalid)
+
+
+@pytest.mark.parametrize("stem,heading", [
+    ("（10 分）设未知数满足条件。", "一.（10 分）设未知数满足条件。"),
+    ("(10分)设函数 f。", "一．（10分）设函数 f。"),
+])
+def test_repeated_question_heading_is_not_an_extra_step(stem, heading):
+    row = {**make_row(heading + "\n列式3分，计算结果7分"), "stem": stem}
+    def definition(points):
+        return RubricDefinition(part_rubric={**proposed(points=points), "stem": stem})
+    _, draft = generated_rubric(row, definition((3, 7)))
+    assert draft.plan.part_rubric.teacher_rubric == row["criterion"]
+    assert [s.total_pts for s in draft.plan.part_rubric.parts[0].steps] == [3, 7]
+    assert saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")}) is not None
+    with pytest.raises(RubricAllocationError):
+        generated_rubric(row, definition((7, 3)))
+
+
+@pytest.mark.parametrize("first", ["一.（8分）设未知数。", "二.（10分）设未知数。", "一.（10分）列式正确。"])
+def test_other_or_conflicting_awards_cannot_be_silenced_as_question_headings(first):
+    row = {**make_row(first + "\n列式3分，计算结果7分"), "stem": "（10分）设未知数。"}
+    with pytest.raises(RubricAllocationError):
+        generated_rubric(row, RubricDefinition(part_rubric={**proposed(), "stem": row["stem"]}))
+
+
+@pytest.mark.parametrize("heading,count,value", [
+    ("分别描述这些现象（每小题5分，共10分）", 2, 5),
+    ("判断下列命题（合计12分，每小问4分）", 3, 4),
+    ("Discuss the sources (2 marks each, 8 marks total)", 4, 2),
+])
+def test_shared_score_heading_does_not_spend_the_budget_twice(heading, count, value):
+    from backend.services.question_structure import build_major_question_structure
+    labels = [f"({i + 1})" for i in range(count)]
+    awards = [f"{label} 说明依据{value}分" for label in labels]
+    row = make_row("\n".join([heading, *awards]))
+    row.update(stem="\n".join([heading, *(f"{label} example" for label in labels)]), max_score=count * value)
+    row["question_structure"] = build_major_question_structure(row, major_order=0).model_dump()
+    parts = [{"id": f"p{i}", "label": label, "stem": "example", "total_pts": value,
+              "steps": [{"id": "s", "criterion": "说明依据", "total_pts": value, "source_quote": quote}],
+              "alternative": {"deduct_per_error": 1}} for i, (label, quote) in enumerate(zip(labels, awards), 1)]
+    definition = RubricDefinition(part_rubric={"id": "q1", "label": "1", "stem": row["stem"],
+                                                "total_pts": row["max_score"], "parts": parts})
+    _, draft = generated_rubric(row, definition)
+    assert [part.total_pts for part in draft.plan.part_rubric.parts] == [value] * count
+    assert saved_draft({**row, "rubric_draft": draft.model_dump(mode="json")})
