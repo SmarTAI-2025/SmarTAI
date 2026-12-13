@@ -826,7 +826,7 @@ function SubmissionRecognitionReview({ task, locale, busy, blocked, canStart, on
                 <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{student.stu_id} · {student.source_filename || tx(locale, "作答文件", "Submission file")}</p>
               </div>
               <span className={cn("shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold", student.identity_status === "needs_review" ? "bg-warning/10 text-warning" : "bg-accent/10 text-accent")}>
-                {student.identity_status === "needs_review" ? tx(locale, "身份待核对", "Identity check") : tx(locale, `${student.stu_ans.length} 题已识别`, `${student.stu_ans.length} answers`)}
+                {submissionStatus(student, locale)}
               </span>
             </div>
             <div className="mt-3 grid gap-2 border-t pt-3">
@@ -855,16 +855,22 @@ function SubmissionRecognitionReview({ task, locale, busy, blocked, canStart, on
   );
 }
 
+function submissionStatus(student: Task["student_data"][string], locale: Locale) {
+  if (student.identity_status === "needs_review") return tx(locale, "身份待核对", "Identity check");
+  const answered = student.stu_ans.filter(answer => answer.content?.trim()).length;
+  return tx(locale, `${answered} 条作答有内容`, `${answered} non-empty ${answered === 1 ? "response" : "responses"}`);
+}
+
 function DemoResultInsights({ result, taskId, locale }: { result: TaskResultResponse; taskId: string; locale: Locale }) {
   const model = buildResultsModel(undefined, result);
   const validPercents = model.students.map((student) => student.percent).filter((value): value is number => value !== null && Number.isFinite(value));
   const passCount = validPercents.filter((value) => value >= 60).length;
-  const passRate = validPercents.length ? Math.round((passCount / validPercents.length) * 100) : 0;
+  const passRate = validPercents.length ? (passCount / validPercents.length) * 100 : null;
   const metricCards = [
     { value: String(model.students.length), label: tx(locale, "学生", "Students") },
     { value: formatPercent(model.classAveragePercent), label: tx(locale, "班级平均得分率", "Class average") },
     { value: String(model.reviewCount), label: tx(locale, "需教师关注题次", "Review signals") },
-    { value: `${passRate}%`, label: tx(locale, "及格率", "Pass rate") },
+    { value: formatPercent(passRate), label: tx(locale, "及格率", "Pass rate") },
   ];
   return (
     <section className="frontier-live-results" aria-labelledby="demo-result-insights-title">
@@ -987,11 +993,11 @@ function LiveResultCarousel({ model, locale }: { model: ReturnType<typeof buildR
 }
 
 function StudentPathChart({ model, locale }: { model: ReturnType<typeof buildResultsModel>; locale: Locale }) {
-  const points = model.students.map((student, index) => ({
+  const points = model.students.flatMap((student, index) => student.percent === null ? [] : [{
     student,
     x: model.students.length <= 1 ? 360 : 68 + index * (584 / (model.students.length - 1)),
-    y: 226 - ((student.percent ?? 0) * 1.75),
-  }));
+    y: 226 - student.percent * 1.75,
+  }]);
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(210px,0.6fr)] lg:items-center">
       <div className="rounded-[10px] border bg-card p-3">
@@ -1016,12 +1022,12 @@ function StudentPathChart({ model, locale }: { model: ReturnType<typeof buildRes
 
 function ScoreDistributionChart({ model, locale }: { model: ReturnType<typeof buildResultsModel>; locale: Locale }) {
   const buckets = [
-    { label: "<60", min: 0, max: 59, color: "#FF9F8D" },
-    { label: "60–69", min: 60, max: 69, color: "#F6D978" },
-    { label: "70–79", min: 70, max: 79, color: "#78D8D1" },
-    { label: "80–89", min: 80, max: 89, color: "#7D98F5" },
-    { label: "90–100", min: 90, max: 100, color: "#B8A5FF" },
-  ].map((bucket) => ({ ...bucket, count: model.students.filter((student) => (student.percent ?? -1) >= bucket.min && (student.percent ?? -1) <= bucket.max).length }));
+    { label: "<60", min: 0, max: 60, color: "#FF9F8D" },
+    { label: "60–69", min: 60, max: 70, color: "#F6D978" },
+    { label: "70–79", min: 70, max: 80, color: "#78D8D1" },
+    { label: "80–89", min: 80, max: 90, color: "#7D98F5" },
+    { label: "90–100", min: 90, max: Infinity, color: "#B8A5FF" },
+  ].map((bucket) => ({ ...bucket, count: model.students.filter(({ percent }) => percent !== null && percent >= bucket.min && percent < bucket.max).length }));
   const maxCount = Math.max(1, ...buckets.map((bucket) => bucket.count));
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(210px,0.6fr)] lg:items-center">
@@ -1038,7 +1044,11 @@ function ScoreDistributionChart({ model, locale }: { model: ReturnType<typeof bu
 }
 
 function QuestionScatterChart({ model, locale }: { model: ReturnType<typeof buildResultsModel>; locale: Locale }) {
-  const points = model.questions.map((question, index) => ({ question, x: 92 + index * (model.questions.length <= 1 ? 0 : 520 / (model.questions.length - 1)), y: 226 - ((question.avgPercent ?? 0) * 1.75) }));
+  const points = model.questions.flatMap((question, index) => question.avgPercent === null ? [] : [{
+    question,
+    x: 92 + index * (model.questions.length <= 1 ? 0 : 520 / (model.questions.length - 1)),
+    y: 226 - question.avgPercent * 1.75,
+  }]);
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(210px,0.6fr)] lg:items-center">
       <div className="rounded-[10px] border bg-card p-3">

@@ -348,6 +348,40 @@ describe("FrontierLiveDemoPage", () => {
     }
   });
 
+  it.each(["zh-CN", "en-US"])("counts responses with content separately from empty slots (%s)", async locale => {
+    window.localStorage.setItem("smartai_locale", locale);
+    const students = recognizedStudents();
+    students["demo-1"].stu_ans[0].content = " ";
+    vi.mocked(getTaskState).mockResolvedValue(taskState("submissions_ready"));
+    vi.mocked(getTask).mockResolvedValue({ ...taskWithQuestions("submissions_ready"), student_data: students });
+    renderLive("asg_demo123");
+    expect(await screen.findByText(locale === "zh-CN" ? "3 条作答有内容" : "3 non-empty responses")).toBeVisible();
+  });
+
+  it("omits unscored entries from charts and counts each valid percentage once", async () => {
+    const task = { ...taskWithQuestions("graded"), student_data: recognizedStudents() };
+    const result = gradedResult(task);
+    for (const [index, student] of (result.results ?? []).entries()) {
+      for (const [column, item] of student.corrections.entries()) {
+        if (!index || !column) item.review_reasons = ["missing_correction"];
+        else item.teacher_score = index === 1 ? 0 : item.max_score * 0.695;
+      }
+    }
+    vi.mocked(getTaskState).mockResolvedValue(taskState("graded"));
+    vi.mocked(getTask).mockResolvedValue(task);
+    vi.mocked(getTaskResult).mockResolvedValue(result);
+    const user = userEvent.setup();
+    renderLive("asg_demo123");
+    await user.click(await screen.findByRole("tab", { name: "Learning analysis" }));
+    const charts = within(screen.getByRole("tablist", { name: "Choose analysis chart" }));
+    expect(screen.getByRole("img", { name: "Student total score line chart" }).querySelectorAll("circle")).toHaveLength(3);
+    await user.click(charts.getByRole("tab", { name: "02" }));
+    expect(screen.getByText("<60%").parentElement).toHaveTextContent(/^1</);
+    expect(screen.getByText("60–69%").parentElement).toHaveTextContent(/^2/);
+    await user.click(charts.getByRole("tab", { name: "03" }));
+    expect(screen.getByRole("img", { name: "Question average scatter plot" }).querySelectorAll("circle")).toHaveLength(3);
+  });
+
   it.each(["zh-CN", "en-US"])("hides ordinary confidence flags in the simple Demo (%s)", async (locale) => {
     window.localStorage.setItem("smartai_locale", locale);
     const students = recognizedStudents();
