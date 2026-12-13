@@ -66,8 +66,6 @@ export function questionSaveErrorCode(code: string | null | undefined, locale: s
       return tx(locale, "请先在「测试配分」填写分值。填 0 表示测试不单独计分。", "Fill in Test points first. Enter 0 for no separate test award.");
     case "invalid_programming_test_award":
       return tx(locale, "请在「测试配分」填写测试分，并在代码评分规则中分配其余分数。", "Enter Test points separately and allocate the remaining points in the code rubric.");
-    case "rubric_placeholder":
-      return tx(locale, "请填写实际给分条件和分值，再保存评分标准。", "Enter the scoring criteria and points, then save the rubric.");
     case "invalid_structured_rubric":
       return tx(locale, "模型未能整理出可用的评分规则。可核对分值和给分条件后再试，也可直接重试保存。", "The model could not turn this into usable scoring rules. Check the points and scoring criteria, or try saving again.");
     case "rubric_subpart_points_mismatch":

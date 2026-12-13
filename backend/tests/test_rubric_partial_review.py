@@ -150,7 +150,7 @@ async def test_retry_of_teacher_rubric_recompiles_and_clears_old_review_issue(mo
     assert not any(i["severity"] == "blocking" and i["status"] == "open" for i in view["preparation_issues"])
 
 
-@pytest.mark.parametrize("edited_field", ["criterion", "stem", "max_score"])
+@pytest.mark.parametrize("edited_field", ["criterion", "stem"])
 def test_first_manual_rubric_save_compiles_before_next_stage(monkeypatch, edited_field):
     from backend.tests.test_frozen_part_rubric import _persist_method_question
     from backend.db import assignment_repository
@@ -164,9 +164,8 @@ def test_first_manual_rubric_save_compiles_before_next_stage(monkeypatch, edited
     presentation = dict(before.source["presentation"])
     presentation.pop("rubric_draft")
     presentation["review_status"] = "needs_review"
-    incomplete = {"criterion": "", "stem": "", "max_score": before.max_score + 2}
     assignment_repository.update_question(args["task_id"], teacher_id=args["owner_id"], q_id="q1",
-        expected_version=before.version, source={"presentation": presentation}, **{edited_field: incomplete[edited_field]})
+        expected_version=before.version, source={"presentation": presentation}, **{edited_field: ""})
     patch = {edited_field: getattr(before, edited_field)}
     def unavailable(*_):
         raise ValidationError("Model unavailable", code="provider_auth_failed")
@@ -177,7 +176,7 @@ def test_first_manual_rubric_save_compiles_before_next_stage(monkeypatch, edited
         task_facade.update_problem(**args, patch=patch)
     assert failure.value.code == "provider_auth_failed"
     assert record().version == draft.version
-    assert getattr(record(), edited_field) == incomplete[edited_field]
+    assert getattr(record(), edited_field) == ""
     assert record().source == draft.source
     calls = []
     def compile_current(_owner, edit, _run):
@@ -207,25 +206,28 @@ def test_placeholder_generates_new_rubric_without_old_scoring_input(monkeypatch,
     args = _persist_method_question()
     task_id, owner_id = args["task_id"], args["owner_id"]
     before, = assignment_repository.list_questions(task_id, teacher_id=owner_id)
-    presentation = dict(before.source["presentation"])
+    assert saved_draft(problem_from_question(before)) is not None
     if legacy:
+        presentation = dict(before.source["presentation"])
         presentation.pop("rubric_draft")
-    assignment_repository.update_question(task_id, teacher_id=owner_id, q_id="q1",
-        expected_version=before.version, stem="求未知数。", reference_answer="先列式，再计算。",
-        criterion="TODO" if legacy else before.criterion, source={"presentation": presentation})
-    provider = _edit_provider(monkeypatch, [json.dumps({"part_rubric": proposed()})])
+        assignment_repository.update_question(task_id, teacher_id=owner_id, q_id="q1",
+            expected_version=before.version, criterion="TODO", source={"presentation": presentation})
+    rules = proposed(names=("完成配方", "计算方程的两个根"))
+    rules["stem"] = before.stem
+    provider = _edit_provider(monkeypatch, [json.dumps({"part_rubric": rules})])
     patch = {"review_status": "confirmed"} if legacy else {"criterion": "TODO"}
     result = task_facade.update_problem(**args, patch=patch)
 
     request = json.loads(provider.calls[0][-1].content)
     assert "Generate a complete new rubric" in provider.calls[0][0].content
     assert request["criterion"] == "" and request["criterion_source"] == "ai"
-    assert request["reference_answer"] == "先列式，再计算。"
+    assert request["reference_answer"] == before.reference_answer
     assert "previous_scoring_rules" not in request and "TODO" not in json.dumps(request)
+    assert before.criterion not in json.dumps(request, ensure_ascii=False)
     saved, = assignment_repository.list_questions(task_id, teacher_id=owner_id)
     draft = saved_draft(problem_from_question(saved))
     assert draft is not None and draft.plan.original_criterion == saved.criterion
-    assert "列式" in saved.criterion and "TODO" not in saved.criterion
+    assert "完成配方" in saved.criterion and "TODO" not in saved.criterion
     assert result["problem"]["ai_completion_provenance"]["criterion"]["source_kind"] == "ai_generated"
     assert result["problem"]["rubric_confirmation_required"] is False
     assert task_facade._question_review_blockers([saved]) == []

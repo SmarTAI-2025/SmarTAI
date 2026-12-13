@@ -6392,7 +6392,6 @@ class _PendingRubricEdit:
 
 def _compile_review_edit(owner_id, edit, run_async):
     from functools import partial
-    from backend.progress.tracker import ProgressReporter
     from backend.services.rubric_drafts import compile_parts_draft
 
     registry = _registry_for_owner(owner_id)
@@ -6414,7 +6413,6 @@ def _compile_review_edit(owner_id, edit, run_async):
             "ai_completion_provenance": {"criterion": {"source_kind": "ai_generated"}},
         }}
     compile_edit = partial(compile_parts_draft, problem, provider,
-                           reporter=ProgressReporter(f"rubric-save-{uuid.uuid4().hex}", total_questions=1),
                            grading_setup={"feedback_language": edit.language}, previous=edit.prior,
                            alternative_ids=edit.alternative_ids)
     try:
@@ -6596,16 +6594,14 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             patch.get("review_status") == "confirmed" and not pending_rule_review
             and uses_math_grading(patch.get("type", question.type))
         )
+        rubric_changed = ("criterion" in teacher_patch
+                          and scoring_stem(teacher_patch["criterion"] or "") != scoring_stem(question.criterion or ""))
+        fills_rubric = not str(question.criterion or "").strip() or _rubric_is_placeholder(question.criterion)
+        fills_stem = not str(question.stem or "").strip() and bool(str(teacher_patch.get("stem") or "").strip())
         changed_rule = changed_rule or (uses_math_grading(patch.get("type", question.type)) and (
-            ("criterion" in teacher_patch and
-             scoring_stem(teacher_patch["criterion"] or "") != scoring_stem(question.criterion or ""))
-            or teacher_patch.get("max_score", question.max_score) != question.max_score
-            or (not str(question.stem or "").strip() and bool(str(teacher_patch.get("stem") or "").strip()))
+            fills_stem or (rubric_changed and (fills_rubric or patch.get("reference_answer", question.reference_answer)
+                                              or _rubric_is_placeholder(teacher_patch["criterion"])))
         ))
-        if ("criterion" in teacher_patch and teacher_patch["criterion"] != question.criterion
-                and _rubric_is_placeholder(teacher_patch["criterion"])
-                and not uses_math_grading(patch.get("type", question.type))):
-            raise ValidationError("Replace the placeholder with scoring rules.", code="rubric_placeholder")
         prior_problem = problem_from_question(question) if changed_rule else None
         source = dict(question.source or {})
         presentation = dict(source.get("presentation") or {})
@@ -6915,7 +6911,9 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                     prior = saved_draft(original, allow_incomplete_alternative=True)
                     if prior:
                         prior_problem = original
-            generate_fresh = _rubric_is_placeholder(question.criterion)
+            generate_fresh = _rubric_is_placeholder(question.criterion) and (
+                prior is None or ("criterion" in teacher_patch and teacher_patch["criterion"] != original_problem["criterion"])
+            )
             draft = compiled or saved_draft(candidate)
             if draft is None and not generate_fresh:
                 draft = rebind_review_edit(prior, prior_problem, candidate,
