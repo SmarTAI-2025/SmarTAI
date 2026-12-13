@@ -9,6 +9,15 @@ import {
 } from "./taskActionGuards";
 
 describe("task contract compatibility", () => {
+  it("explains a skipped vision call with or without page details", () => {
+    const code = "material_ocr_confirmation_required";
+    expect(classifyRecoverableError(code).description).toContain("这份资料需要图片识别");
+    const error = new APIError(422, code, { detail: { code, failed_pages: [2, 2, 4, -1] } });
+    const info = classifyRecoverableError(error, { locale: "en-US", taskId: "a" });
+    expect(info.description).toContain("did not receive PDF pages 2, 4");
+    expect(info.actionHref).toBe("/tasks/a/upload/problems");
+  });
+
   it.each(["zh-CN", "en-US"] as const)("requests an upload when the original cannot be restored (%s)", locale => {
     const info = classifyRecoverableError("submission_retry_source_unavailable", { locale });
     expect(info).toMatchObject({ actionKind: "reupload", retryUnavailable: true });

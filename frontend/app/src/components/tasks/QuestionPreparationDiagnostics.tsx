@@ -19,7 +19,12 @@ export function QuestionPreparationDiagnostics({ progress, locale }: { progress:
     <ul className="mt-3 grid max-h-48 gap-3 overflow-y-auto">{rows.map(row => {
       const notes = new Map<string, string>();
       for (const issue of row.issues) {
-        const label = recognitionIssueLabel(issue, locale) ?? questionIssueCodeLabel(issue.code, locale);
+        const unread = progress.error_detail === "material_ocr_confirmation_required"
+          && issue.code === "generation_failed" && !issue.details?.provider_error_code
+          && !issue.details?.invalid_fields && !issue.details?.reason && !issue.details?.rubric_review_draft;
+        const missing = unread && issue.field === "rubric" ? (zh ? "评分标准待补全。" : "Complete the rubric.")
+          : unread && issue.field === "programming_tests" ? (zh ? "测试样例待补全。" : "Complete the test cases.") : null;
+        const label = missing ?? recognitionIssueLabel(issue, locale) ?? questionIssueCodeLabel(issue.code, locale);
         if (!notes.has(label) || issue.severity === "blocking") notes.set(label, issue.severity);
       }
       return <li key={row.q_id}><strong>{zh ? `第 ${row.number || "未编号"} 题` : `Question ${row.number || "unnumbered"}`}</strong>
