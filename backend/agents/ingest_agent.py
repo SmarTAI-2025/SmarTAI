@@ -253,6 +253,30 @@ For nonblank answers, keep the source's question and subquestion labels in conte
 
 # ─── Problem extraction ──────────────────────────────────────────────────────
 
+def _local_preparation_rejection(provider, code: str) -> bool:
+    """A rejected input need not invalidate other chunks or material fields."""
+    if code in CONTENT_FAILURES | {
+        "provider_request_rejected", "shared_pool_request_too_large", "provider_endpoint_response_too_large",
+    }:
+        return True
+    if code not in CONFIGURATION_FAILURES:
+        return False
+    from backend.services.execution_control import current_execution, provider_key
+    control = current_execution()
+    key = provider_key(provider)
+    return control is not None and key in control.configuration_failures and key not in control.blocked
+
+
+def _local_recheck_error(provider, exc: Exception) -> bool:
+    """Keep validated siblings only for settled, item-local review failures."""
+    from backend.agents.question_preparation_agent import provider_submission_is_uncertain
+    if provider_submission_is_uncertain(exc):
+        return False
+    if isinstance(exc, PermanentLLMError):
+        return _local_preparation_rejection(provider, classify_background_error(exc, "provider_request_failed"))
+    return True  # Local validation or execution failure caught by the caller.
+
+
 async def extract_problems(
     text: str,
     provider: BaseProvider,
@@ -319,18 +343,8 @@ async def extract_problems(
                 )
             except (ValueError, TransientLLMError, PermanentLLMError) as exc:
                 code = classify_background_error(exc, "problem_extraction_failed")
-                if isinstance(exc, PermanentLLMError) and code not in CONTENT_FAILURES | {
-                    "provider_request_rejected", "shared_pool_request_too_large", "provider_endpoint_response_too_large",
-                }:
-                    # A rejected request is final for this chunk. The provider
-                    # boundary decides when to stop the rest of this run.
-                    from backend.services.execution_control import current_execution, provider_key
-                    control = current_execution()
-                    if code not in CONFIGURATION_FAILURES or control is None:
-                        raise
-                    key = provider_key(provider)
-                    if key not in control.configuration_failures or key in control.blocked:
-                        raise
+                if isinstance(exc, PermanentLLMError) and not _local_preparation_rejection(provider, code):
+                    raise
                 failures.setdefault(code, exc)
                 continue
             for q in sorted(chunk_problems.values(), key=lambda item: str(item.get("q_id", ""))):
@@ -630,8 +644,10 @@ async def _extract_problems_call(
                     fresh = extract_and_parse_json(response.content, CodeOutputSource)
                     if fresh.form == form:
                         bound = bind_recognized_code_output(fresh.model_dump(), stem=stem, document=text, number=q.number)
-                except StructuredOutputInvalidError:
-                    pass  # The unavailable descriptor retains the existing manual-review path.
+                except (StructuredOutputInvalidError, StructuredOutputBoundsError, PermanentLLMError) as exc:
+                    # Keep this descriptor unavailable for manual review.
+                    if not _local_recheck_error(provider, exc):
+                        raise
             if bound.source:
                 prob_dict[q.q_id]["stem"] = stem
             elif stem != q.stem:
@@ -3304,8 +3320,8 @@ async def generate_missing_question_materials(
                     {**problems_data[candidate.q_id], "q_id": candidate.q_id},
                     candidate.rubric_definition.model_dump(mode="json"), pending[1])
                 verified_policy_checks[candidate.target_id] = checks
-            except (ValueError, DomainValidationError) as exc:
-                if not allow_partial:
+            except (ValueError, DomainValidationError, PermanentLLMError) as exc:
+                if not allow_partial or not _local_recheck_error(provider, exc):
                     raise
                 parsed.candidates.remove(candidate)
                 retain_review(candidate)
@@ -3404,12 +3420,13 @@ async def generate_missing_question_materials(
             candidate.test_cases = await resolve_generated_outputs(source, candidate.test_cases,
                 provider=provider, reporter=reporter, review_evidence=review_evidence)
             candidate.input_review_fingerprint = review_evidence.get("input_review_fingerprint")
-        except (ValueError, HostCodeExecutionDisabled, IsolatedRunnerUnavailable, TimeoutError) as exc:
-            if not allow_partial:
+        except (ValueError, HostCodeExecutionDisabled, IsolatedRunnerUnavailable, TimeoutError, PermanentLLMError) as exc:
+            if not allow_partial or not _local_recheck_error(provider, exc):
                 raise
             parsed.candidates.remove(candidate)
             if repair_feedback is not None:
                 repair_feedback[candidate.target_id] = (str(exc) if isinstance(exc, ValueError)
+                    else "Test inputs could not be verified." if isinstance(exc, PermanentLLMError)
                     else "Reference execution is unavailable; do not invent expected outputs.")
             if isinstance(exc, ReferenceExecutionError):
                 for sibling in list(parsed.candidates):

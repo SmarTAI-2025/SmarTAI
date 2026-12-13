@@ -46,6 +46,36 @@ async def test_one_format_repair_keeps_the_original_question_scope(broken):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("audit", ["teacher_policy", "test_inputs"])
+async def test_rejected_material_audit_keeps_independent_candidates(audit):
+    from backend.llm.providers import ProviderRequestError
+    from backend.tests.test_follow_through_policy_coverage import example
+    from backend.tests.test_programming_domain_review import candidates, demo
+
+    if audit == "teacher_policy":
+        problem, rules = example(award=4)
+        requested = ["criterion", "reference_answer"]
+        reply = json.dumps({"candidates": [
+            {"target_id": "q1:criterion", "rubric_definition": {"part_rubric": rules}},
+            {"target_id": "q1:reference_answer", "text_value": "x = 2, y = 4"},
+        ]})
+        independent = {"reference_answer"}
+    else:
+        problem = {**demo(), "solution_code": ""}
+        requested = ["solution_code", "test_cases", "reference_answer", "criterion"]
+        reply = candidates(include_saved=True)
+        independent = {"reference_answer", "criterion"}
+    provider = Provider([reply, ProviderRequestError("provider_content_blocked", status_code=422)])
+    targets = [{"q_id": "q1", "target": t, "target_id": f"q1:{t}"} for t in requested]
+    feedback = {}
+    result = await generate_missing_question_materials(
+        {"q1": problem}, targets, 10, provider, allow_partial=True, repair_feedback=feedback)
+    assert len(provider.calls) == 2
+    assert {item.target for item in result} == independent
+    assert set(feedback) == {f"q1:{t}" for t in set(requested) - independent}
+
+
+@pytest.mark.asyncio
 async def test_deterministically_repairable_json_uses_no_extra_model_call():
     provider = Provider(["```json\n" + valid() + "}\n```"])
     assert (await generate(provider))[0].q_id == "q1"

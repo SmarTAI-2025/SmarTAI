@@ -960,6 +960,40 @@ async def test_source_conflict_gets_a_real_scoped_transcription_before_review(mo
         assert rows["q1"]["code_output"]["source"]["stdin"] == "3"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejection", ["provider_content_blocked", "provider_daily_quota_exceeded"])
+async def test_question_recheck_respects_rejection_scope(rejection):
+    from backend.agents.question_preparation_agent import _SubmissionSafeProvider
+    from backend.llm.providers import ProviderRequestError
+    from backend.tools.structured_llm import DailyQuotaError, llm_attempt_budget
+
+    stem, gold = source_question("choice")
+    questions = [
+        {"number": str(n), "type": "推理题", "stem": f"Question {n}. {stem}",
+         "code_output_candidate": {**gold, "stdin": "different"}}
+        for n in (1, 2)
+    ]
+    original = "\n\n".join(q["stem"] for q in questions)
+    invoke = AsyncMock(side_effect=[
+        SimpleNamespace(content=json.dumps({"problems": questions})),
+        ProviderRequestError(rejection, status_code=422 if rejection == "provider_content_blocked" else 429),
+        SimpleNamespace(content=json.dumps(gold)),
+    ])
+    provider = _SubmissionSafeProvider(SimpleNamespace(provider_id="fixture", ainvoke=invoke))
+    with llm_attempt_budget():
+        if rejection == "provider_daily_quota_exceeded":
+            with pytest.raises(DailyQuotaError):
+                await ingest_agent._extract_problems_call(original, provider, partial_source=True)
+            assert invoke.await_count == 2
+            return
+        rows = await ingest_agent._extract_problems_call(original, provider, partial_source=True)
+    assert invoke.await_count == 3
+    assert questions[1]["stem"] in invoke.await_args.args[0][-1].content
+    assert [q["stem"] for q in questions] == [q["stem"] for q in rows.values()]
+    assert rows["q1"]["code_output"]["source"] is None
+    assert rows["q2"]["code_output"]["source"] == gold
+
+
 @pytest.mark.parametrize("answer,actual,line", [
     ("Question 3  \nIt prints -2. I subtract the odd values and add the even values.  \nThe totals are -5, -1, -4, and -2.", "-2", 2),
     ("Question 3\nOutput: $-2$\nSubtract odd numbers and add even numbers.\nRunning totals: $-5$, $-1$, $-4$, $-2$.", "-2", 2),
