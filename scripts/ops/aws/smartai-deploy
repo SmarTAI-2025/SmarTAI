@@ -69,6 +69,39 @@ archive_main() {
 }
 
 
+# smartai-admin-on-demand-v1
+# Snapshot once under the deploy lock. Reuse this list during recovery, even
+# after migration has stopped the services or a candidate has failed.
+capture_release_services() {
+    local load_state
+    load_state="$(systemctl show "$ADMIN_SERVICE" -p LoadState --value)" ||
+        die "Cannot inspect $ADMIN_SERVICE"
+    [[ "$load_state" == loaded ]] || die "$ADMIN_SERVICE unit is $load_state"
+    ADMIN_STATE="$(systemctl show "$ADMIN_SERVICE" -p ActiveState --value)" ||
+        die "Cannot inspect $ADMIN_SERVICE state"
+    RELEASE_SERVICES=("$SERVICE")
+    case "$ADMIN_STATE" in
+        active) RELEASE_SERVICES+=("$ADMIN_SERVICE") ;;
+        inactive) ;;
+        *) die "Unexpected $ADMIN_SERVICE state: $ADMIN_STATE" ;;
+    esac
+}
+
+
+admin_ready_if_active() {
+    [[ "$ADMIN_STATE" == inactive ]] ||
+        curl -fsS --max-time 5 http://127.0.0.1:8001/ready >/dev/null
+}
+
+
+current_release_ready() {
+    [[ -s "$RELEASE/frontend/app/dist-admin/admin.html" ]] &&
+        systemctl is-active --quiet "$SERVICE" &&
+        curl -fsS --max-time 5 http://127.0.0.1:8000/ready >/dev/null 2>&1 &&
+        admin_ready_if_active 2>/dev/null
+}
+
+
 self_check() {
     echo "=== SmarTAI deploy self-check ==="
 
@@ -116,8 +149,7 @@ self_check() {
     systemctl is-active --quiet "$SERVICE" \
         || die "$SERVICE is not active"
 
-    systemctl is-active --quiet "$ADMIN_SERVICE" \
-        || die "$ADMIN_SERVICE is not active"
+    capture_release_services
 
     local environment_files
     environment_files="$(systemctl show "$SERVICE" -p EnvironmentFiles --value)"
@@ -128,14 +160,12 @@ self_check() {
         http://127.0.0.1:8000/ready >/dev/null \
         || die "Public /ready check failed"
 
-    curl -fsS --max-time 5 \
-        http://127.0.0.1:8001/ready >/dev/null \
-        || die "Administrator /ready check failed"
+    admin_ready_if_active || die "Administrator /ready check failed"
 
     echo "current_release=$CURRENT_RELEASE"
     echo "current_env=$CURRENT_ENV"
     echo "service=active"
-    echo "admin_service=active"
+    echo "admin_service=$ADMIN_STATE"
     echo "ready=OK"
     echo "SELF-CHECK PASS"
 }
@@ -354,7 +384,7 @@ wait_for_release() {
     local image="$1" attempt
     for ((attempt=0; attempt<60; attempt++)); do
         if curl -fsS --max-time 5 http://127.0.0.1:8000/ready >/dev/null 2>&1 &&
-           curl -fsS --max-time 5 http://127.0.0.1:8001/ready >/dev/null 2>&1 &&
+           admin_ready_if_active 2>/dev/null &&
            live_runner_image "$image"
         then
             return 0
@@ -386,7 +416,7 @@ activate_release() {
     log "Switching current release and runner to $SHA ($RUNNER_IMAGE)"
     point_current_at "$RELEASE" || return 1
 
-    systemctl "$action" "$SERVICE" "$ADMIN_SERVICE" &&
+    systemctl "$action" "${RELEASE_SERVICES[@]}" &&
         wait_for_release "$RUNNER_IMAGE"
 }
 
@@ -396,7 +426,7 @@ migrate_database() {
     log "Stopping application services before backup/migration"
 
     MIGRATION_PHASE=backup
-    systemctl stop "$SERVICE" "$ADMIN_SERVICE"
+    systemctl stop "${RELEASE_SERVICES[@]}"
 
     BACKUP_FILE="$BACKUPS/predeploy-${SHA}-$(date -u '+%Y%m%dT%H%M%SZ').dump"
 
@@ -435,7 +465,7 @@ recover_release() {
             rm -f -- "$BACKUP_FILE.partial"
         fi
         log "Migration has not started; starting the current services"
-        systemctl start "$SERVICE" "$ADMIN_SERVICE" && wait_for_release "$OLD_RUNNER_IMAGE"
+        systemctl start "${RELEASE_SERVICES[@]}" && wait_for_release "$OLD_RUNNER_IMAGE"
         return
     fi
     if [[ "$MIGRATION_PHASE" == migrating ]]; then
@@ -446,7 +476,7 @@ recover_release() {
 
     log "Restoring previous release and image from $OLD_RELEASE"
     point_current_at "$OLD_RELEASE" &&
-        systemctl restart "$SERVICE" "$ADMIN_SERVICE" &&
+        systemctl restart "${RELEASE_SERVICES[@]}" &&
         wait_for_release "$OLD_RUNNER_IMAGE"
 }
 
@@ -511,9 +541,11 @@ fi
 SHA="$1"
 
 exec 9>"$LOCK_FILE"
-flock -n 9 || die "Another deployment is already running"
+# A Mac console switch holds this same lock for a few seconds.
+flock -w 120 9 || die "Another deployment or maintenance operation is still running"
 
 self_check >/dev/null
+log "Administrator state at deploy start: $ADMIN_STATE"
 
 REMOTE_MAIN="$(
     source_git ls-remote --exit-code "$REPO_URL" refs/heads/main |
@@ -539,15 +571,8 @@ if [[ -f "$OLD_RELEASE/$RUNNER_ENV" ]]; then
         || die "Current process is not using its release runner"
 fi
 
-if [[ "$OLD_RELEASE" == "$RELEASE" ]] &&
-   systemctl is-active --quiet "$SERVICE" &&
-   systemctl is-active --quiet "$ADMIN_SERVICE" &&
-   [[ -f "$RELEASE/frontend/app/dist-admin/admin.html" ]] &&
-   curl -fsS --max-time 5 \
-       http://127.0.0.1:8000/ready >/dev/null 2>&1 &&
-   curl -fsS --max-time 5 \
-       http://127.0.0.1:8001/ready >/dev/null 2>&1
-then
+if [[ "$OLD_RELEASE" == "$RELEASE" ]]; then
+    current_release_ready || die "Current release is incomplete or unhealthy; refusing an in-place rebuild"
     log "SHA $SHA is already deployed and ready"
     exit 0
 fi
@@ -707,7 +732,7 @@ set -Eeuo pipefail
 cd "$1"
 npm ci --no-audit --no-fund
 VITE_SMARTAI_BACKEND_URL=/api npm run build:admin
-test -f dist-admin/admin.html
+test -s dist-admin/admin.html
 ' _ "$ADMIN_BUILD_DIR"
 
 rm -rf -- "$RELEASE/frontend/app/dist-admin"
