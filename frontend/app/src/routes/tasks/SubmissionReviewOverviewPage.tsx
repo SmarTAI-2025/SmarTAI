@@ -1,4 +1,3 @@
-import { compareStudentIds } from "@/lib/sortValues";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
 import { ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions, reviewActionClass } from "@/components/tasks/ReviewConfirmation";
 import { submissionReviewBlockers, submissionRecognitionIncomplete, answerReviewBlocked, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
@@ -88,7 +87,7 @@ export function SubmissionReviewOverviewPage() {
   const sort = normalizeSort(searchParams.get("sort"));
 
   const students = useMemo(
-    () => Object.values(taskQuery.data?.student_data ?? {}).sort((a, b) => compareStudentIds(a.stu_id, b.stu_id)),
+    () => Object.values(taskQuery.data?.student_data ?? {}),
     [taskQuery.data?.student_data],
   );
   const questions = useMemo(

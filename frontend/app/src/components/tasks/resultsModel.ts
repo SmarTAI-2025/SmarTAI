@@ -94,7 +94,11 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse, stud
     buildStudentSummary(studentResult, submissionById.get(studentResult.student_id), problemOrder),
   );
 
-  students.sort((a, b) => (studentOrder === "name" ? compareStudentNames(a.name, b.name) : 0) || compareStudentIds(a.id, b.id));
+  if (studentOrder === "id") {
+    students.sort((a, b) => compareStudentIds(a.id, b.id));
+  } else {
+    students.sort((a, b) => compareStudentNames(a.name, b.name) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+  }
 
   const qIds = new Set(problems.map((problem) => problem.q_id));
   for (const student of students) {

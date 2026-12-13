@@ -589,7 +589,10 @@ export function selectResultQuestions(questions: QuestionSummary[], intent: Filt
   if (!intent || !supportsFilterIntent(intent, "question_analysis")) return questions;
   const plan = intentToQuestionPlan(intent, locale);
   const rows = questions.map(question => buildQuestionRow(question, locale)).filter(row => matchesSemanticPlan(row, plan));
-  if (order === "selection" && plan.sort) rows.sort((a, b) => compareRows(a, b, plan.sort!));
+  if (order === "selection") {
+    const sort = plan.sort ?? "question";
+    rows.sort((a, b) => compareRows(a, b, sort));
+  }
   return rows.map(row => row.question);
 }
 
