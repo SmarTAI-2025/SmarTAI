@@ -52,7 +52,7 @@ export function TaskExecutionControls({ taskId, state, progress, onChanged, show
           <p className="font-semibold">{zh ? "服务商限流，等待重试" : "Provider rate limit — retry pending"}</p>
           <p>{wait.model} · {seconds > 0
             ? (zh ? `已尝试 ${wait.attempt - 1}/${wait.max_attempts} 次，${seconds} 秒后重试。` : `${wait.attempt - 1}/${wait.max_attempts} attempts used. Retrying in ${seconds}s.`)
-            : (zh ? `正在进行第 ${wait.attempt}/${wait.max_attempts} 次尝试。` : `Attempt ${wait.attempt}/${wait.max_attempts} is running.`)}</p>
+            : (zh ? `已尝试 ${wait.attempt - 1}/${wait.max_attempts} 次，等待下一次状态更新。` : `${wait.attempt - 1}/${wait.max_attempts} attempts used. Waiting for the next status update.`)}</p>
           <p>{zh ? "达到上限后自动停止；你也可以现在停止。" : "Stops at the attempt limit. You can also stop now."}</p>
         </div>;
       }) : <p className="text-sm text-muted-foreground">{zh ? "任务正在后台处理" : "Task running in the background"}</p>}

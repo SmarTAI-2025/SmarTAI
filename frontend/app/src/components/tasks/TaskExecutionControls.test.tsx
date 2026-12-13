@@ -24,7 +24,7 @@ describe("Task execution controls", () => {
     render(<TaskExecutionControls taskId="task" state={{ ...state, active_operation_status: "running" }} progress={progress} onChanged={refresh} />);
     expect(screen.getByRole("status")).toHaveTextContent("已尝试 1/3 次，65 秒后重试");
     act(() => vi.advanceTimersByTime(65000));
-    expect(screen.getByRole("status")).toHaveTextContent("正在进行第 2/3 次尝试");
+    expect(screen.getByRole("status")).toHaveTextContent("已尝试 1/3 次，等待下一次状态更新");
   });
   it("shows both models together and keeps the second countdown when the first resumes", () => {
     vi.useFakeTimers(); vi.setSystemTime(100000);
