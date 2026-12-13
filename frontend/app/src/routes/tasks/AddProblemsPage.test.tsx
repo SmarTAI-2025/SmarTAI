@@ -268,7 +268,7 @@ describe("AddProblemsPage score configuration", () => {
     }));
   });
 
-  it("sends an explicitly edited uniform maximum score", async () => {
+  it.each([5, 10])("sends an explicitly edited uniform maximum score of %i", async points => {
     const user = userEvent.setup();
     renderPage();
     await uploadProblemFile(user);
@@ -276,12 +276,13 @@ describe("AddProblemsPage score configuration", () => {
     await user.click(screen.getByRole("button", { name: /2\. 评分标准/ }));
     const scoreInput = screen.getByRole("spinbutton", { name: "每题满分" });
     expect(scoreInput).toHaveValue(10);
+    expect(screen.getByText(/默认采用题号旁标注的分值/)).toBeVisible();
     await user.clear(scoreInput);
-    await user.type(scoreInput, "5");
+    await user.type(scoreInput, String(points));
     await user.click(screen.getByRole("button", { name: /^(直接)?开始准备题目$/ }));
 
     await waitFor(() => expect(startMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
-      scorePolicy: { mode: "uniform", uniformMaxScore: 5, followThroughStrictness: 50 },
+      scorePolicy: { mode: "uniform", uniformMaxScore: points, followThroughStrictness: 50 },
     })));
     expect(await screen.findByText("Preparation started")).toBeInTheDocument();
   });

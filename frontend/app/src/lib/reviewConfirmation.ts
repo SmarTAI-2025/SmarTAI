@@ -55,6 +55,14 @@ function onlyUnverifiedTargets(issue: PreparationIssue): boolean {
 }
 
 export function recognitionIssueLabel(issue: PreparationIssue, locale: string, view: "overview" | "detail" = "overview"): string | null {
+  if (issue.code === "max_score_conflict") {
+    const { stem_max_score: printed, teacher_max_score: chosen } = issue.details ?? {};
+    if (typeof printed === "number" && typeof chosen === "number") return locale === "zh-CN"
+      ? `题干标注 ${printed} 分，已按您设置的 ${chosen} 分计分。请核对。`
+      : `The question shows ${printed} points. Your setting of ${chosen} points applies. Please check.`;
+    return locale === "zh-CN" ? "题干分值与您的设置不同，已按您的设置计分。请核对。"
+      : "The printed score differs from your setting. Your setting applies. Please check.";
+  }
   if (issue.details?.reason === "tests_need_review_after_stem_edit") return locale === "zh-CN"
     ? "题干已修改，请核对现有测试样例。"
     : "The question changed. Review the existing test cases.";

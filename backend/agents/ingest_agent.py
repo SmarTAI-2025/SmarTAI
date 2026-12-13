@@ -157,7 +157,7 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
 2. **Content Extraction**: Extract these key pieces of information for each problem:
     - `q_id`: Unique question identifier as a STRING, starting from "q1" and incrementing as "q2", "q3", etc. **Must be a string with the `q` prefix — not a bare integer.**
     - `number`: The question number as a STRING (e.g. "1", "2.3", "III.").
-    - `stem`: The complete question stem content, including all text, formulas, and code blocks.
+    - `stem`: The complete question stem content, including all text, formulas, and code blocks. Keep any printed point value beside the major question number verbatim at the start of the stem.
 
 3. **Problem Classification**: Classify what the student primarily has to demonstrate. **Use the specific Chinese terms below for the `type` field**:
     - **推理题**: Prove, derive, or justify a conclusion from assumptions, evidence, or cases. Includes proofs about definitions, logic puzzles (e.g. four statements with exactly one false), analyzing an algorithm's time complexity, and tracing the output of given code for a given input.

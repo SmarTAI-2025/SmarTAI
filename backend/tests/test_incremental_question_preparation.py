@@ -689,6 +689,71 @@ def test_stem_repair_keeps_ambiguous_source_and_respects_repeated_labels(source,
     assert text == source and "1" in reason and verified == excluded
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_default", [True, False])
+async def test_printed_points_reach_generation_and_saved_review(monkeypatch, use_default):
+    from backend.models import QuestionScorePolicy
+    from backend.tests.part_rubric_fixtures import freeze_reply
+
+    stem = "(8 points) Explain item one."
+    owner, task, operation, pipeline = await setup(monkeypatch, text="1. " + stem)
+    if use_default:
+        pipeline.policy = QuestionScorePolicy()
+    monkeypatch.setattr(inc, "_extract_problems_call", AsyncMock(return_value=inc._rows([row(1, stem=stem)])))
+    expected = 8 if use_default else 10
+
+    def candidates(data, targets, *_args, **_kwargs):
+        assert data["q1"]["max_score"] == expected
+        return freeze_reply(data["q1"], [generated(t["target"], "Verified material.") for t in targets])
+
+    generate = AsyncMock(side_effect=candidates)
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    if use_default:
+        await pipeline.run()
+    else:
+        await api.run_durable_question_preparation(operation)
+    generate.assert_awaited_once()
+    finished, rows = persisted(owner, operation)
+    assert rows["q1"]["max_score"] == expected
+    assert rows["q1"]["max_score_source"] == ("question_stem" if use_default else "uniform")
+    assert rows["q1"]["rubric_draft"]
+    issues = [i for i in rows["q1"]["preparation_issues"] if i["field"] == "max_score"]
+    if use_default:
+        assert not issues
+    else:
+        assert finished.status == "done", finished.error_code
+        saved = task_facade.get_task(task_id=task, owner_id=owner, full=True)["problem_data"]["q1"]
+        assert [i for i in saved["preparation_issues"] if i["field"] == "max_score"] == issues
+        assert [i["code"] for i in issues] == ["max_score_conflict"]
+        assert issues[0]["details"] == {"stem_max_score": 8, "teacher_max_score": 10}
+        confirmed = task_facade.update_problem(task_id=task, owner_id=owner, q_id="q1",
+                                               patch={"review_status": "confirmed"})["problem"]
+        assert confirmed["max_score"] == 10 and confirmed["max_score_review_status"] == "confirmed"
+        assert not any(i["field"] == "max_score" and i["status"] == "open" for i in confirmed["preparation_issues"])
+
+
+@pytest.mark.asyncio
+async def test_saved_per_question_plan_keeps_conflicts_bound_to_each_number(monkeypatch):
+    from backend.models import QuestionScorePolicy
+    from backend.services.teacher_score_constraints import explicit_teacher_scores
+    _, _, _, pipeline = await setup(monkeypatch)
+    note = "第2题8分，其余题目均为12分"
+    pipeline.policy = QuestionScorePolicy(mode="per_question", per_question_text=note)
+    pipeline.outline = explicit_teacher_scores(note)
+    key = "extract:" + pipeline.sources[0][0].source_token + ":0"
+    pipeline.units[key] = inc._rows([row(1, stem="(7分) 求解。"), row(2, stem="(12分) 证明。")])
+    base = list(pipeline.project(generated=False).values())
+    assert not base[0].get("max_score_source") and base[1]["max_score"] == 8
+    pipeline.units[pipeline._score_plan_key(base)] = inc._rows([
+        dict(max_score=points, max_score_source="per_question_text", max_score_review_status="needs_review")
+        for points in (12, 8)])
+    for q_id, row_data in pipeline.project().items():
+        issue, = [i for i in row_data["preparation_issues"] if i["field"] == "max_score"]
+        assert issue["q_id"] == q_id and issue["code"] == "max_score_conflict"
+        assert issue["details"] == ({"stem_max_score": 7, "teacher_max_score": 12} if q_id == "q1"
+                                    else {"stem_max_score": 12, "teacher_max_score": 8})
+
+
 @pytest.mark.parametrize("mode", ["default_10", "uniform", "per_question"])
 def test_only_unmatched_scores_require_review_in_incremental_projection(mode):
     from backend.models import QuestionScorePolicy

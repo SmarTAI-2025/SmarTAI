@@ -24,7 +24,7 @@ from backend.agents.ingest_agent import (
     generate_missing_question_materials, material_generation_batches, _saved_test_case_supported, PartialQuestionExtractionError,
 )
 from backend.agents.question_preparation_agent import (
-    _SubmissionSafeProvider, _is_overall_rubric, _issue, _issue_field,
+    _SubmissionSafeProvider, _apply_score, _is_overall_rubric, _issue, _issue_field,
     _major_question_generation_concurrency, _validate_major_question_candidates,
     provider_submission_is_uncertain, requested_major_question_materials,
     QUESTION_PREPARATION_STAGE_SEQUENCE,
@@ -46,7 +46,7 @@ from backend.services.rubric_drafts import saved_draft
 from backend.services.question_preparation_identity import validate_preparation_source_roles
 from backend.services.question_structure import annotate_major_question_structures
 from backend.services.teacher_score_constraints import explicit_teacher_scores, normalize_question_number
-from backend.skills.question_score import resolve_question_score_policy
+from backend.skills.question_score import resolve_known_score, resolve_question_score_policy
 from backend.tools.problem_dedup import dedupe_extracted_problems
 from backend.tools.structured_llm import StructuredOutputInvalidError, llm_attempt_budget, structured_llm_call
 from backend.services.question_preparation_diagnostics import bounded_preparation_review, formula_conflict_map, formula_conflict_rows, normalize_formula_issue, preparation_review
@@ -840,14 +840,6 @@ class IncrementalQuestionPreparation:
                     and len(scoring_modes) == 1 and "mixed" not in scoring_modes
                     and not is_programming_question_type(row.get("type")) and not row.get("code_output")):
                 row["rubric_generation_preferences"] = {"primary_scoring_mode": next(iter(scoring_modes))}
-            if self.policy.mode == "uniform":
-                row.update(max_score=self.policy.uniform_max_score, max_score_source="uniform", max_score_review_status="confirmed")
-            elif self.policy.mode == "default_10":
-                row.update(max_score=10, max_score_source="default_10", max_score_review_status="confirmed")
-            else:
-                allocation = self.outline.get(number)
-                if allocation and allocation.maximum is not None:
-                    row.update(max_score=float(allocation.maximum), max_score_source="per_question_text", max_score_review_status="needs_review")
             row["review_status"] = "needs_review"
         # A retry may still be reading sources. Keep an already saved plan for
         # this exact question set visible; only scheduling a new plan must wait.
@@ -861,14 +853,22 @@ class IncrementalQuestionPreparation:
                     saved = plan[f"q{index}"]
                     row.update({name: saved[name] for name in ("max_score", "max_score_source", "max_score_review_status")})
         result = _rows(items) if items else {}
+        for q_id, row in result.items():
+            maximum = None
+            if self.policy.mode == "per_question":
+                allocation = self.outline.get(normalize_question_number(row.get("number")))
+                if allocation and allocation.maximum is not None:
+                    maximum = float(allocation.maximum)
+                elif row.get("max_score_source") == "per_question_text":
+                    maximum = row["max_score"]
+                elif not row.get("max_score_source"):
+                    continue  # Wait for the complete question set before interpreting the note.
+            resolved = resolve_known_score(row, self.policy, maximum)
+            _apply_score(q_id, row, row["preparation_issues"], resolved)
+            if self.policy.mode == "default_10" and resolved.source == "default_10":
+                row["max_score"] = 10  # Preserve the integer in existing generation cache keys.
         if staged:
             result = _rows([*result.values(), *staged])
-        if self.policy.mode == "per_question":
-            for q_id, row in result.items():
-                if row.get("max_score_source") == "default_10" and row.get("max_score_review_status") == "needs_review":
-                    issues = row.setdefault("preparation_issues", [])
-                    if not any(issue.get("field") == "max_score" and issue.get("code") == "max_score_not_found" for issue in issues):
-                        issues.append(_issue(q_id, "max_score", "max_score_not_found", "warning", []))
         return result
 
     def _ready_source_plans(self):

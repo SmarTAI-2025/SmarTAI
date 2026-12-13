@@ -162,6 +162,62 @@ async def test_default_and_uniform_score_policies_do_not_call_provider():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("number, stem, expected", [
+    ("1", "（８．５分）求极限。(1) 计算（3分）", 8.5),
+    ("2", "## **第二题**【本题满分：12分】证明结论。", 12),
+    ("1.2", "Problem 1.2: [7.25 pts] Find x.", 7.25),
+    ("3", "3. (5 points) Explain.", 5),
+    ("4", "4、共15分 求解。", 15),
+    ("4", "第4题15分 求解。", 15),
+    ("1", "3 points A, B and C form a triangle.", None),
+    ("1", "(8分] 括号不完整。", None),
+    ("1", "第2题（20分）解答。", None),
+    ("1", "(1) (3分) 第一问 (2) (4分) 第二问", None),
+    ("1", "求解。\\n(a) 证明（3分） (b) 验算（4分）", None),
+    ("1", "15分钟后还有多少水？", None),
+    ("1", "（0分）无效", None),
+    ("1", "(-2 points) Deduction", None),
+    ("1", "[10001 points] Invalid", None),
+    ("1", "（3.125分）精度超限", None),
+])
+async def test_only_explicit_major_heading_points_replace_the_default(number, stem, expected):
+    rows = {"q1": dict(number=number, stem=stem, max_score=99, criterion="满分20分"), "q2": _problems()["q2"]}
+    scores = await resolve_question_score_policy(rows, QuestionScorePolicy(), None)
+    assert scores["q1"].max_score == (expected or 10)
+    assert scores["q1"].source == ("question_stem" if expected else "default_10")
+    assert scores["q1"].review_status == "confirmed" and not scores["q1"].issue_code
+    assert scores["q2"].max_score == 10 and scores["q2"].source == "default_10"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy, expected, conflict", [
+    (QuestionScorePolicy(), 8, False),
+    (QuestionScorePolicy(mode="uniform", uniform_max_score=8), 8, False),
+    (QuestionScorePolicy(mode="uniform", uniform_max_score=10), 10, True),
+    (QuestionScorePolicy(mode="per_question", per_question_text="第1题12分，第2题5分"), 12, True),
+])
+async def test_ocr_score_precedence_and_public_review(policy, expected, conflict):
+    from backend.agents.question_preparation_agent import prepare_ocr_question_packages
+    from backend.progress.tracker import ProgressReporter
+    from backend.services.question_preparation_diagnostics import preparation_review, public_preparation_review
+
+    source = SimpleNamespace(role="problem", filename="paper.md")
+    rows = await prepare_ocr_question_packages(
+        [(source, "1. （8分）解方程。\n2. 证明结论。")],
+        provider_id="ocr", reporter=ProgressReporter("ocr-scores"), score_policy=policy,
+    )
+    assert rows["q1"]["max_score"] == expected
+    assert rows["q2"]["max_score"] == (policy.uniform_max_score or (5 if policy.mode == "per_question" else 10))
+    assert rows["q1"]["rubric_point_summary"]["major_max_score"] == str(expected)
+    review = public_preparation_review(preparation_review(rows))
+    warnings = [i for r in review for i in r["issues"] if i["field"] == "max_score"]
+    assert len(warnings) == int(conflict)
+    if conflict:
+        assert warnings[0]["code"] == "max_score_conflict" and warnings[0]["severity"] == "warning"
+        assert warnings[0]["details"] == {"stem_max_score": 8, "teacher_max_score": expected}
+
+
+@pytest.mark.asyncio
 async def test_per_question_policy_keeps_matches_and_flags_unmatched(monkeypatch):
     async def structured_call(*_args, **_kwargs):
         return (

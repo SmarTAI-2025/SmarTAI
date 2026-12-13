@@ -7,6 +7,8 @@ before it can become part of a normalized question record.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from collections import defaultdict
 from typing import Any, Dict, Literal, Optional, TYPE_CHECKING
 
@@ -35,9 +37,67 @@ class InterpretedQuestionScorePlan(BaseModel):
 
 class ResolvedQuestionScore(BaseModel):
     max_score: float = Field(gt=0, le=10_000, allow_inf_nan=False)
-    source: Literal["default_10", "uniform", "per_question_text"]
+    source: Literal["default_10", "question_stem", "uniform", "per_question_text"]
     review_status: Literal["needs_review", "confirmed"]
-    issue_code: Optional[Literal["max_score_not_found"]] = None
+    issue_code: Optional[Literal["max_score_not_found", "max_score_conflict"]] = None
+    stem_max_score: float | None = None
+
+
+# The extractor may keep the heading or split the number from the stem.
+# Never search the body for awards, subpart scores or examples.
+_HEADING = re.compile(
+    r"(?:(?:question|problem|q|题目?|第)\s*)?"
+    r"(?P<number>\d+(?:\.\d+)*|[IVXLCDM]+|[〇零一二三四五六七八九十百两]+)"
+    r"(?:\s*大?题\s*[.、:]?|[.、:)]|\s|(?=[(【\[]))\s*", re.I,
+)
+_POINTS = re.compile(
+    r"(?P<bracket>[(【\[])?\s*(?:本题\s*)?(?:(?:共|满分|总分|worth|total)\s*[:=]?\s*)?"
+    r"(?P<points>[0-9]{1,5}(?:\.[0-9]{1,2})?)\s*(?P<unit>分|points?|pts?\.?|marks?)"
+    r"(?(bracket)\s*(?P<close>[)】\]])|(?=$|[\s,.:。、;]))", re.I,
+)
+
+
+def _stem_max_score(problem: dict[str, Any]) -> float | None:
+    text = unicodedata.normalize("NFKC", str(problem.get("stem") or "")[:256])
+    text = text.lstrip(" \t\r\n#").replace("**", "")
+    match = _POINTS.match(text)
+    if not match:
+        heading = _HEADING.match(text)
+        if not heading or normalize_question_number(heading["number"]) != normalize_question_number(problem.get("number")):
+            return None
+        match = _POINTS.match(text, heading.end())
+    if not match:
+        return None
+    if match["bracket"] and match["close"] != {"(": ")", "[": "]", "【": "】"}[match["bracket"]]:
+        return None
+    # "3 points A, B and C ..." can be the start of a geometry question.
+    if (match["unit"].lower() in {"point", "points"} and match.start() == match.start("points")
+            and re.match(r"[ \t]+\w", text[match.end():])):
+        return None
+    points = float(match["points"])
+    return points if 0 < points <= 10_000 else None
+
+
+def resolve_known_score(problem: dict[str, Any], policy: QuestionScorePolicy,
+                        per_question_max: float | None = None) -> ResolvedQuestionScore:
+    """Apply the same precedence to extracted, OCR-only and restored questions."""
+    if policy.mode == "per_question" and per_question_max is None:
+        return ResolvedQuestionScore(max_score=DEFAULT_MAX_SCORE, source="default_10",
+                                     review_status="needs_review", issue_code="max_score_not_found")
+    printed = _stem_max_score(problem)
+    if policy.mode == "default_10":
+        return ResolvedQuestionScore(max_score=printed or DEFAULT_MAX_SCORE,
+                                     source="question_stem" if printed else "default_10",
+                                     review_status="confirmed")
+    maximum = policy.uniform_max_score if policy.mode == "uniform" else per_question_max
+    assert maximum is not None
+    conflict = printed is not None and printed != maximum
+    return ResolvedQuestionScore(
+        max_score=maximum, source="uniform" if policy.mode == "uniform" else "per_question_text",
+        review_status="needs_review" if conflict or policy.mode == "per_question" else "confirmed",
+        issue_code="max_score_conflict" if conflict else None,
+        stem_max_score=printed if conflict else None,
+    )
 
 
 _SCORE_POLICY_SYSTEM_PROMPT = """You map an authenticated teacher's score-allocation note to known scored major questions.
@@ -59,6 +119,7 @@ Rules:
 - max_score must be a finite number greater than 0 and no greater than 10000.
 - Emit at most one row per q_id.
 - Omit a question rather than guess when the note does not determine its maximum score.
+- Use only the teacher note for scores. Printed points in a stem alone do not determine a match.
 - Do not invent a default. The caller handles unmatched questions explicitly.
 - Output JSON only, with no markdown or commentary.
 """
@@ -73,26 +134,8 @@ async def resolve_question_score_policy(
 ) -> Dict[str, ResolvedQuestionScore]:
     """Freeze one validated score scale for every extracted major question."""
 
-    if policy.mode == "default_10":
-        return {
-            q_id: ResolvedQuestionScore(
-                max_score=DEFAULT_MAX_SCORE,
-                source="default_10",
-                review_status="confirmed",
-            )
-            for q_id in problems_data
-        }
-
-    if policy.mode == "uniform":
-        assert policy.uniform_max_score is not None
-        return {
-            q_id: ResolvedQuestionScore(
-                max_score=policy.uniform_max_score,
-                source="uniform",
-                review_status="confirmed",
-            )
-            for q_id in problems_data
-        }
+    if policy.mode != "per_question":
+        return {q_id: resolve_known_score(problem, policy) for q_id, problem in problems_data.items()}
 
     if reporter:
         await reporter._emit_message(
@@ -136,20 +179,10 @@ async def resolve_question_score_policy(
             if teacher is not None and teacher.maximum is not None
             else set(candidates.get(q_id, []))
         )
-        if len(distinct) == 1:
-            resolved[q_id] = ResolvedQuestionScore(
-                max_score=distinct.pop(),
-                source="per_question_text",
-                review_status="needs_review",
-            )
+        maximum = distinct.pop() if len(distinct) == 1 else None
+        resolved[q_id] = resolve_known_score(problems_data[q_id], policy, maximum)
+        if maximum is not None:
             matched += 1
-        else:
-            resolved[q_id] = ResolvedQuestionScore(
-                max_score=DEFAULT_MAX_SCORE,
-                source="default_10",
-                review_status="needs_review",
-                issue_code="max_score_not_found",
-            )
     if reporter:
         await reporter._emit_message(
             f"Matched explicit maximum scores for {matched}/{len(problems_data)} questions."

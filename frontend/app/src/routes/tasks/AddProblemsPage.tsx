@@ -656,7 +656,7 @@ function ScorePolicyEditor({ value, disabled, maximumMaxScore, maxTextLength, lo
           <div className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-[7px] bg-slate-50 px-3 py-2 dark:bg-slate-950/20">
             <p className="text-[11px] leading-4 text-muted-foreground">
               {value.mode === "default_10"
-                ? tx(locale, "当前未主动设置：系统先按每题 10 分，题目审核时会提醒确认。", "Not explicitly set: questions default to 10 and the review step will ask for confirmation.")
+                ? tx(locale, "默认采用题号旁标注的分值，未标注的题目按 10 分计。", "By default, each question uses the points shown beside its number, or 10 if none are shown.")
                 : tx(locale, "当前数值会应用到全部识别出的题目。", "This value will be applied to every recognized question.")}
             </p>
             {value.mode !== "default_10" ? (

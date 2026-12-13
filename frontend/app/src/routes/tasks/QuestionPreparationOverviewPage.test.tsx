@@ -193,6 +193,29 @@ describe("QuestionPreparationOverviewPage smart search", () => {
     expect(screen.queryByRole("row", { name: /\(b\)/ })).not.toBeInTheDocument();
   });
 
+  it("shows the printed score in the total and links only a conflicting teacher score for review", async () => {
+    const prepared = { type: "概念题", stem: "（8分）题干", criterion: "按推导评分",
+      reference_answer: "完整推导", review_status: "needs_review" };
+    manualTask.problem_data = {
+      q1: { ...prepared, q_id: "q1", number: "1", max_score: 8, max_score_source: "question_stem",
+        max_score_review_status: "confirmed", preparation_issues: [] },
+      q2: { ...prepared, q_id: "q2", number: "2", max_score: 10, max_score_source: "uniform",
+        max_score_review_status: "needs_review", preparation_issues: [
+          { issue_id: "conflict", field: "max_score", code: "max_score_conflict", severity: "warning", status: "open",
+            details: { stem_max_score: 8, teacher_max_score: 10 } },
+        ] },
+    };
+    renderPage("/tasks/task-1/questions");
+    expect(screen.getByText(/作业总分 18/)).toBeVisible();
+    expect(screen.getByTitle("题干标注分值")).toHaveTextContent("8 分");
+    const queue = within(screen.getByRole("region", { name: "待复核队列" }));
+    expect(queue.getByRole("tab", { name: "建议处理 (1)" })).toBeVisible();
+    expect(queue.getByText("题干标注 8 分，已按您设置的 10 分计分。请核对。")).toHaveClass("text-amber-700");
+    expect(queue.getByRole("link")).toHaveAttribute("href", "/tasks/task-1/questions/q2/content#question-q2");
+    await userEvent.click(screen.getByRole("button", { name: "进入上传作答" }));
+    expect(screen.getByText("Upload submissions")).toBeVisible();
+  });
+
   it("only queues an unmatched teacher score when another question uses the default score", async () => {
     const prepared = { type: "概念题", stem: "题干", max_score: 10, max_score_source: "default_10",
       criterion: "按推导评分", reference_answer: "完整推导", review_status: "needs_review" };
