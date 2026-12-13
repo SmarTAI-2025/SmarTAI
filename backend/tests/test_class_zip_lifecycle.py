@@ -130,6 +130,63 @@ def watch_reads(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_single_structure_write_failure_keeps_queued_files_and_paid_answers(monkeypatch):
+    case = teacher(monkeypatch)
+    case.registry.provider.effective_concurrency = 1
+    job = (await submit(case, archive(5)[0]))["job_id"]
+    storage = get_storage()
+    save = storage.save
+    refused = []
+
+    def fail_one(key, content):
+        if key.endswith("-result.json") and not refused:
+            refused.append(json.loads(content)[0]["filename"])
+            raise OSError("one structure write failed")
+        return save(key, content)
+
+    monkeypatch.setattr(storage, "save", fail_one)
+    await run(case, job)
+    assert len(refused) == 1
+    assert case.calls == Counter(range(1, 6))
+    sources = state(case)["submission_sources"]
+    assert len(sources) == 5
+    assert [(s["file_name"], s["reason_code"], s["failure_phase"]) for s in sources if s["status"] != "parsed"] == [
+        (refused[0], "submission_persistence_failed", "result_persistence")]
+    await run(case, await retry(case, job))
+    assert state(case)["status"] == "submissions_ready"
+    assert len(state(case)["student_data"]) == 5
+    assert case.calls == Counter(range(1, 6))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "missing_failed_unit"])
+async def test_unavailable_previous_aggregate_falls_back_to_units_on_failed_only_retry(monkeypatch, damage):
+    case = teacher(monkeypatch, fail=2)
+    job = (await submit(case, archive(3)[0]))["job_id"]
+    await run(case, job)
+    assert state(case)["submission_source_summary"]["failed"] == 1
+    storage = get_storage()
+    read = storage.open
+    failed_unit = next(f.storage_key for f in file_repository.list_files(owner_id=case.user.id, assignment_id=case.task)
+                       if f.kind == "submission_source_parse_v1" and task_facade._load_submission_results(f)[0].status == "parse_failed")
+
+    def without_aggregate(key, *args, **kwargs):
+        if key.endswith(f"{job}-attempt-1-parsed.json"):
+            if damage == "corrupt":
+                return io.BytesIO(b"[]")
+            raise FileNotFoundError("unavailable aggregate")
+        if damage == "missing_failed_unit" and key == failed_unit:
+            raise FileNotFoundError("unavailable unit")
+        return read(key, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "open", without_aggregate)
+    await run(case, await retry(case, job))
+    assert case.calls == Counter([1, 2, 3, 2])
+    assert state(case)["status"] == "submissions_ready"
+    assert len(state(case)["student_data"]) == 3
+
+
+@pytest.mark.asyncio
 async def test_only_eighth_retried_after_delete_then_preview_grade_and_release(monkeypatch):
     case = teacher(monkeypatch, fail=8)
     data, total = archive(12)
@@ -257,6 +314,206 @@ async def test_two_tasks_share_atomic_reservation_and_rollback_on_activation_los
 
 
 @pytest.mark.asyncio
+async def test_missing_seventh_answer_is_not_counted_as_a_match(monkeypatch):
+    case = teacher(monkeypatch)
+    for i in range(2, 8):
+        add_reviewed_question(case.task, teacher_id=case.user.id, q_id=f"q{i}", order_index=i - 1,
+                              number=str(i), type="concept", stem=f"Question {i}", max_score=10,
+                              criterion="Award up to 10 points for the method and result.")
+    sends = []
+
+    async def answer(messages):
+        sends.append(messages)
+        return SimpleNamespace(content=json.dumps(dict(stu_id="S1", stu_name="Student1",
+            stu_ans=[dict(q_id=f"q{i}", number=str(i), type="concept", content=f"Answer {i}", flag=[])
+                     for i in range(1, 7)])))
+
+    case.registry = _registry(monkeypatch, answer)
+    job = (await submit(case, archive(1)[0]))["job_id"]
+    await run(case, job)
+    row, = state(case)["submission_sources"]
+    assert len(sends) == 3
+    assert row["reason_code"] == "submission_parse_invalid"
+    assert row["matched_answer_count"] == operation(case, job).progress["stage_metrics"]["answers_split"] == 6
+    assert row["answer_required_diagnostic_count"] == 1
+
+    # Legacy workers counted the server-created empty slot as a match. Correct
+    # the public count from this attempt's evidence without changing its audit.
+    from backend.db.source_outcome_repository import WorkflowSourceOutcomeRecord
+    with session_scope() as session:
+        session.get(WorkflowSourceOutcomeRecord, row["source_id"]).matched_answer_count = 7
+        saved = session.get(workflows.WorkflowOperationRecord, job)
+        saved.progress = {**saved.progress, "stage_metrics": {**saved.progress["stage_metrics"], "answers_split": 7}}
+    current = task_facade.task_state(task_id=case.task, owner_id=case.user.id)
+    assert current["submission_sources"][0]["matched_answer_count"] == 6
+    assert current["progress"]["stage_metrics"]["answers_split"] == 6
+    assert operation(case, job).progress["stage_metrics"]["answers_split"] == 7
+    with session_scope() as session:
+        assert session.get(WorkflowSourceOutcomeRecord, row["source_id"]).matched_answer_count == 7
+        saved = session.get(workflows.WorkflowOperationRecord, job)
+        saved.payload = {**saved.payload, "question_snapshot": []}
+    assert state(case)["submission_sources"][0]["matched_answer_count"] == 7
+    assert len(sends) == 3
+
+
+@pytest.mark.asyncio
+async def test_mixed_member_failures_are_order_independent_and_retry_each_file(monkeypatch):
+    from backend.domain.errors import ValidationError
+
+    case = teacher(monkeypatch)
+    job = (await submit(case, archive(6)[0]))["job_id"]
+    reads = []
+    faults = {1: "submission_parse_invalid", 2: "submission_archive_processing_unavailable",
+              3: "pdf_extraction_failed"}
+    read = task_facade.read_question_source
+
+    async def read_member(**kwargs):
+        i = int(re.match(r"S(\d+)_", kwargs["filename"]).group(1))
+        reads.append(i)
+        if i in faults:
+            raise ValidationError("synthetic", code=faults[i])
+        return await read(**kwargs)
+
+    monkeypatch.setattr(task_facade, "read_question_source", read_member)
+    for order in (faults.copy(), {1: faults[3], 2: faults[1], 3: faults[2]}, {}):
+        faults = order
+        await run(case, job)
+        snapshot = state(case)
+        rows = snapshot["submission_sources"]
+        assert {i: row["reason_code"] for i, row in enumerate(rows, 1) if row["status"] == "failed"} == order
+        if order:
+            assert snapshot["error"] == operation(case, job).progress["error_detail"] == "submission_batch_incomplete"
+            # A legacy progress snapshot can still hold the first member's code.
+            with session_scope() as session:
+                saved = session.get(workflows.WorkflowOperationRecord, job)
+                saved.error_code = order[1]
+                saved.progress = {**saved.progress, "error_detail": order[1]}
+                session.get(workflows.AssignmentWorkflowRecord, case.task).error_code = order[1]
+            current = task_facade.task_state(task_id=case.task, owner_id=case.user.id)
+            assert current["error"] == current["progress"]["error_detail"] == "submission_batch_incomplete"
+            assert operation(case, job).error_code == order[1]
+            job = await retry(case, job)
+    assert snapshot["submission_source_summary"]["parsed"] == 6
+    assert Counter(reads) == Counter({1: 3, 2: 3, 3: 3, 4: 1, 5: 1, 6: 1})
+    assert case.calls == Counter(range(1, 7))
+
+
+@pytest.mark.asyncio
+async def test_manual_review_does_not_copy_uncertainty_from_another_member(monkeypatch):
+    from backend.domain.errors import RecognitionError
+    from backend.services.submission_manual_review import continue_manually
+
+    case = teacher(monkeypatch)
+    job = (await submit(case, archive(3)[0]))["job_id"]
+    read = task_facade.read_question_source
+
+    async def read_member(**kwargs):
+        if kwargs["filename"].startswith("S1_"):
+            raise RecognitionError("provider_submit_uncertain")
+        if kwargs["filename"].startswith("S2_"):
+            raise RecognitionError("provider_response_invalid")
+        return await read(**kwargs)
+
+    monkeypatch.setattr(task_facade, "read_question_source", read_member)
+    await run(case, job)
+    before = state(case)
+    assert before["error"] == "provider_submit_uncertain"
+    await continue_manually(task_id=case.task, owner_id=case.user.id, job_id=job,
+                            expected_revision=before["workflow_revision"])
+    after = state(case)
+    assert [r["recognition_reason_code"] for r in after["submission_sources"]] == [
+        "provider_submit_uncertain", "provider_response_invalid", None]
+    assert case.calls == Counter([3])
+    assert any(s["stu_ans"][0]["content"] == "Answer 3" for s in after["student_data"].values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("temporary", [False, True])
+async def test_lost_retry_member_cannot_prevent_a_second_members_real_retry(monkeypatch, temporary):
+    from backend.domain.errors import ValidationError
+    from backend.services import class_zip_sources
+
+    case = teacher(monkeypatch)
+    job = (await submit(case, archive(3)[0]))["job_id"]
+    read = task_facade.read_question_source
+
+    async def first_pass(**kwargs):
+        if kwargs["filename"].startswith(("S1_", "S2_")):
+            raise ValidationError("synthetic", code="submission_parse_invalid")
+        return await read(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(task_facade, "read_question_source", first_pass)
+        manifest = await run(case, job)
+    await retire()
+    if temporary:
+        read_member = class_zip_sources.read_member
+
+        def timeout(file, *args):
+            if file.original_name.startswith("S1_"):
+                raise TimeoutError("storage")
+            return read_member(file, *args)
+
+        monkeypatch.setattr(class_zip_sources, "read_member", timeout)
+    else:
+        get_storage().delete(manifest["members"]["0"]["key"])
+    await run(case, await retry(case, job))
+    rows = state(case)["submission_sources"]
+    assert rows[0]["reason_code"] == ("submission_archive_processing_unavailable" if temporary
+                                      else "submission_retry_source_unavailable")
+    assert rows[0]["requires_reupload"] is not temporary
+    assert [r["status"] for r in rows] == ["failed", "parsed", "parsed"]
+    assert case.calls == Counter([2, 3])
+    if temporary:
+        monkeypatch.setattr(class_zip_sources, "read_member", read_member)
+        await run(case, await retry(case, state(case)["parse_job_id"]))
+        assert state(case)["submission_source_summary"]["parsed"] == 3
+        assert case.calls == Counter([1, 2, 3])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["temporary", "unknown", "corrupt"])
+async def test_retry_distinguishes_host_io_from_invalid_members(monkeypatch, failure):
+    import errno
+    import fitz
+    from backend.tools import file_processing as files
+
+    case = teacher(monkeypatch)
+    monkeypatch.setattr(files, "SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES", 100)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as pack:
+        for i in (1, 2):
+            with fitz.open() as pdf:
+                pdf.new_page().insert_text((72, 72), f"StudentCode{i}. 1. Answer for this class.")
+                pack.writestr(f"S{i}_Student{i}.pdf", pdf.tobytes())
+    job = (await submit(case, data.getvalue()))["job_id"]
+    opened = zipfile.ZipFile.open
+
+    def interrupted(reader, info, *args, **kwargs):
+        if isinstance(info, zipfile.ZipInfo) and info.filename.startswith("S1_"):
+            if failure == "corrupt":
+                raise zipfile.BadZipFile("failed to read member")
+            if failure == "unknown":
+                raise RuntimeError("reader interrupted")
+            raise OSError(errno.EIO, "temporary read failure")
+        return opened(reader, info, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(zipfile.ZipFile, "open", interrupted)
+        first = await run(case, job)
+    assert case.calls == Counter([2])
+    row = state(case)["submission_sources"][0]
+    if failure == "corrupt":
+        assert first["rejections"]["0"]["error"] == "submission_archive_member_unreadable"
+        assert row["requires_reupload"]
+        return
+    assert not first.get("rejections") and not row["requires_reupload"]
+    assert row["reason_code"] == "submission_archive_processing_unavailable"
+    assert (await run(case, await retry(case, job)))["complete"]
+    assert case.calls == Counter([1, 2])
+
+
+@pytest.mark.asyncio
 async def test_failed_member_put_leaves_pointer_and_retains_zip_until_recovery(monkeypatch):
     case = teacher(monkeypatch)
     data, total = archive(12)
@@ -274,6 +531,9 @@ async def test_failed_member_put_leaves_pointer_and_retains_zip_until_recovery(m
     assert not partial.get("complete") and len(partial["members"]) == 11
     files = originals(case)
     assert files[partial["pointers"][0]].kind == "submission_archive_member_reference"
+    failed, = [row for row in state(case)["submission_sources"] if row["status"] == "failed"]
+    assert failed["size_bytes"] == partial["sizes"][7]
+    assert failed["size_bytes"] != files[partial["pointers"][0]].size_bytes
     assert files[partial["id"]].availability_status == "available"
     assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
     reads, unpacked = watch_reads(monkeypatch)

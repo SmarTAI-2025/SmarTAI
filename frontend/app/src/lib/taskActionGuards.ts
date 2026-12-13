@@ -1,6 +1,6 @@
 import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy, truncatedTeacherPageCopy } from "@/lib/submissionSourceOutcomes";
 import { isTaskAwaitingGrading } from "@/lib/taskFlow";
-import { imagePreparationLimitCopy, pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
+import { imagePreparationLimitCopy, pdfLocalLimitCopy, submissionFailureSummary } from "@/lib/submissionSourceOutcomes";
 import { getAPIErrorCode, getAPIErrorDetail, normalizeAPIError } from "@/api/client";
 import type { Locale } from "@/i18n/messages";
 import {
@@ -353,6 +353,37 @@ export function classifyRecoverableError(
     ? `/tasks/${encodeURIComponent(taskId)}${suffix}`
     : undefined;
 
+  const sources = context.submissionSources?.filter(source => !context.jobId || source.job_id === context.jobId) ?? [];
+  const failedSources = sources.filter(source => source.status === "failed");
+  // Job-level provider diagnostics have no file or call ID. A last event
+  // from another request is not evidence about the failing file.
+  const observed = sources.length <= 1 && Array.isArray(context.providerFailures) && context.providerFailures.length === 1
+    ? context.providerFailures[0] : undefined;
+  const causes = new Set(failedSources.map(source => source.reason_code));
+  // Older jobs promoted the first file's reason. Keep independent workflow
+  // errors such as a deadline or an interrupted commit separate.
+  if (code === "submission_batch_incomplete" || (causes.size > 1 && causes.has(code))) {
+    const summary = submissionFailureSummary(failedSources, locale);
+    const billing = causes.has("provider_submit_uncertain")
+      ? tx(locale, "未收到结果的请求再次发送可能重复计费。", "Resending requests with unknown results may incur another charge. ") : "";
+    return {
+      title: failedSources.length
+        ? tx(locale, `${failedSources.length} 份文件未完成识别`, `${failedSources.length} ${failedSources.length === 1 ? "file needs" : "files need"} further processing`)
+        : tx(locale, "作答识别未完成", "Submission recognition is incomplete"),
+      description: [summary && !/[.。]$/.test(summary) ? summary + tx(locale, "。", ".") : summary,
+        billing + tx(locale, "请查看每份文件的详情。", "See each file’s details.")].filter(Boolean).join(" "),
+      actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
+    };
+  }
+
+  if (code === "question_preparation_incomplete") {
+    return {
+      title: tx(locale, "多项题目资料处理未完成", "Several question materials need attention"),
+      description: tx(locale, "请逐项查看处理结果，重试未完成的部分。", "Check the individual results and retry the unfinished items."),
+      actionLabel: tx(locale, "重试失败项", "Retry failed items"), actionKind: "retry", tone: "warning", technicalDetails,
+    };
+  }
+
   if (code === "material_ocr_confirmation_required") {
     const pages = safeFailurePages(detail?.failed_pages);
     const source = pages.length
@@ -434,7 +465,7 @@ export function classifyRecoverableError(
   }
 
   if (code === "provider_submit_uncertain") {
-    const observed = Array.isArray(context.providerFailures) ? context.providerFailures.at(-1) : undefined;
+
     const cause = observed ? uncertainProviderCauseCopy(observed, locale) : null;
     if (cause && observed) {
       technicalDetails.push({ label: tx(locale, "最近模型故障", "Latest model failure"), value: observed.code });
@@ -844,27 +875,6 @@ export function classifyRecoverableError(
     };
   }
 
-  if (["provider_vision_not_supported", "recognition_timeout", "recognition_result_save_timeout", "recognition_result_save_unavailable"].includes(code ?? "")) {
-    const failed = context.submissionSources?.filter(source => source.status === "failed" && (!context.jobId || source.job_id === context.jobId)) ?? [];
-    const vision = failed.filter(source => source.reason_code === "provider_vision_not_supported").length;
-    const timeouts = failed.filter(source => source.reason_code === "recognition_timeout").length;
-    if (vision && timeouts && vision + timeouts === failed.length) {
-      return {
-        title: tx(locale, "部分作答识别未完成", "Some submissions need further processing"),
-        description: tx(locale, `${vision} 份在图片读取步骤中止，${timeouts} 份识别处理超时。原文件和已完成的识别结果已保留，可查看每份文件的详情。`,
-          `Image reading stopped for ${vision} files and recognition processing timed out for ${timeouts}. Originals and completed results are retained. See each file for details.`),
-        actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
-      };
-    }
-    if (new Set(failed.map(source => source.reason_code)).size > 1) {
-      return {
-        title: tx(locale, "部分作答未完成", "Some submissions are incomplete"),
-        description: tx(locale, "请查看每份文件的详情。", "See each file’s details."),
-        actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
-      };
-    }
-  }
-
   if (code === "recognition_timeout" && (context.submissionSources?.length || context.phase === "submission_recognition")) {
     return {
       title: tx(locale, "部分作答识别处理超时", "Submission recognition timed out"),
@@ -899,7 +909,7 @@ export function classifyRecoverableError(
   }
 
   if (code === "provider_recitation_blocked" || code === "provider_content_blocked") {
-    const observed = Array.isArray(context.providerFailures) ? context.providerFailures.at(-1) : undefined;
+
     const pages = safeFailurePages(observed?.code === code ? observed.pages : undefined);
     if (!pages.length) pages.push(...safeFailurePages(detail?.failed_pages));
     const pageHint = pages.length ? tx(locale, `失败位置：PDF 第 ${pages.join("、")} 页。`, `Affected PDF pages: ${pages.join(", ")}. `) : "";
@@ -1040,7 +1050,7 @@ export function classifyRecoverableError(
   }
 
   if (code === "recognition_response_invalid") {
-    const observed = Array.isArray(context.providerFailures) ? context.providerFailures.at(-1) : undefined;
+
     const pages = safeFailurePages(observed?.code === code ? observed.pages : undefined);
     if (!pages.length) pages.push(...safeFailurePages(detail?.failed_pages));
     const cause = uncertainProviderCauseCopy({
@@ -1251,9 +1261,7 @@ export function classifyRecoverableError(
   }
 
   if (code === "submission_parse_invalid" || code === "submission_parse_failed") {
-    const failed = context.submissionSources?.filter(source => source.status === "failed"
-      && (!context.jobId || source.job_id === context.jobId));
-    const source = failed?.length === 1 && failed[0].reason_code === code ? failed[0] : undefined;
+    const source = failedSources.length === 1 && failedSources[0].reason_code === code ? failedSources[0] : undefined;
     const { title, description } = code === "submission_parse_invalid" ? invalidSubmissionCopy(locale, source) : failedSubmissionCopy(locale, source);
     return {
       title, description,
@@ -1387,13 +1395,7 @@ export function classifyRecoverableError(
       dailyQuotaExhausted: true, showUsageLinks: true, technicalDetails,
     };
   }
-  if (
-    apiError.status === 429
-    || code === "provider_rate_limited"
-    || normalized.includes("rate limit")
-    || normalized.includes("quota")
-    || normalized.includes("too many requests")
-  ) {
+  if (code === "provider_rate_limited") {
     const wait = retryAfterSeconds === undefined
       ? ""
       : tx(locale, ` 建议 ${formatWait(retryAfterSeconds, locale)}后重试。`, ` Retry in ${formatWait(retryAfterSeconds, locale)}.`);
@@ -1532,6 +1534,16 @@ export function classifyRecoverableError(
       actionKind: "refresh",
       tone: "warning",
       technicalDetails,
+    };
+  }
+
+  // Upload readers and analytics can also return 429 before any model call.
+  if (apiError.status === 429 || (!code && /rate limit|too many requests/.test(normalized))) {
+    return {
+      title: tx(locale, "本次请求暂时受限", "Request temporarily limited"),
+      description: tx(locale, "请稍后重试。", "Try again shortly."),
+      actionLabel: tx(locale, "重新尝试", "Try again"),
+      actionKind: "retry", tone: "warning", retryAfterSeconds, technicalDetails,
     };
   }
 

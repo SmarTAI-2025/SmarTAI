@@ -867,6 +867,53 @@ def test_retired_environment_and_old_requests_never_create_models(admin, keys, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_choices", [[], [None]])
+async def test_settled_malformed_response_is_not_an_unknown_charge(admin, scheduler, monkeypatch, invalid_choices):
+    from sqlalchemy import select
+    from backend.db.shared_key_models import SharedKey
+    from backend.llm.request_timeouts import response_timeout_scope
+    from backend.services.background_errors import classify_background_error
+    from backend.skills.base import classify_skill_error
+    from backend.tools.structured_llm import PermanentLLMError, ainvoke_with_retry
+
+    conn, (key, spare) = add(admin, count=2)
+    identity = publish(admin, conn, key)
+    publish(admin, conn, spare)
+    sent = []
+
+    async def upstream(request):
+        if request.url.path.endswith("/input_tokens"):
+            return httpx.Response(200, json={"input_tokens": 2})
+        sent.append(request.url.path)
+        choices = invalid_choices if len(sent) == 1 else [{"message": {"content": "OK"}}]
+        return httpx.Response(200, json={"model": "gpt-5.2", "choices": choices,
+            "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4,
+                      "prompt_tokens_details": {"cached_tokens": 0}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        async def transport(self):
+            return http
+        monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
+        provider = registry().get(identity)
+        with response_timeout_scope(30, response_only=True) as scope:
+            with pytest.raises(PermanentLLMError) as caught:
+                await ainvoke_with_retry(provider, [HumanMessage(content="first")])
+            assert scope.attempt_count == 1 and not scope.submission_may_exist
+            assert not scope.last_attempt_rejected
+        assert len(sent) == 1
+        assert classify_background_error(caught.value, "workflow_failed") == "provider_response_invalid"
+        assert classify_skill_error(caught.value)[0] == "parse_failed"
+        assert (await ainvoke_with_retry(provider, [HumanMessage(content="second")])).content == "OK"
+        assert len(sent) == 2
+    with session_scope() as session:
+        rows = list(session.scalars(select(SharedModelChargeRecord)))
+        assert sorted((row.state, row.cost_nano_usd) for row in rows if row.state != "released") == [
+            ("settled", 1200), ("settled", 1200)]
+        assert all(not row.cost_nano_usd for row in rows if row.state == "released")
+        assert sum(session.get(SharedKey, k).spent_nano_usd for k in (key, spare)) == 2400
+
+
+@pytest.mark.asyncio
 async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, caplog):
     from sqlalchemy import select
     caplog.set_level("INFO", logger="backend.llm.shared_request_timing")
@@ -879,7 +926,7 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, ca
         if request.url.path.endswith("/input_tokens"):
             return httpx.Response(200, json={"input_tokens": 2})
         sent.append(request.url.path)
-        return httpx.Response(200,json={"model":"gpt-5.2","choices":[{"message":{"content":"OK"}}]})
+        return httpx.Response(200,json={"id":"pending-receipt","model":"gpt-5.2","choices":[{"message":{"content":"OK"}}]})
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
         async def transport(self):
             return http
@@ -891,6 +938,7 @@ async def test_uncertain_payment_never_resends(admin, scheduler, monkeypatch, ca
     with session_scope() as s:
         charge = s.scalars(select(SharedModelChargeRecord)).one()
         assert charge.state == "unknown" and charge.cost_nano_usd is None and charge.reserved_nano_usd > 0
+        assert charge.response_id == "pending-receipt"
         timing = [r.getMessage() for r in caplog.records if r.name == "backend.llm.shared_request_timing"]
         assert all(f"charge_id={charge.id} " in line for line in timing)
         assert "phase=response_received " in timing[-2] and "http_status=200" in timing[-2]
@@ -1396,19 +1444,21 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
     assert save(client, {"shared_pool_weekly_limit_cents": 1}).status_code == 200
     wrapper = registry().get(model_id)
     paths = []
+    counted_input = 1_100_000
 
     async def upstream(request):
         paths.append(request.url.path)
         if request.url.path.endswith("/input_tokens"):
             assert count_status is not None
-            return httpx.Response(count_status, json={"input_tokens": 1_100_000})
+            return httpx.Response(count_status, json={"input_tokens": counted_input})
         payload = json.loads(request.content)
         assert payload["model"] == "gpt-5.2"
         if count_status != 200:
             assert (payload.get("max_completion_tokens") or payload.get("max_tokens")) == 256
+        used = min(counted_input, 200_000)
         return httpx.Response(200, json={"model":"gpt-5.2",
             "choices":[{"message":{"content":"OK"}, "finish_reason":"stop"}],
-            "usage":{"prompt_tokens":200_000,"completion_tokens":5,"total_tokens":200_005,
+            "usage":{"prompt_tokens":used,"completion_tokens":5,"total_tokens":used + 5,
                      "prompt_tokens_details":{"cached_tokens":0}}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
@@ -1416,11 +1466,16 @@ async def test_positive_balance_and_truthful_overdraft(admin, client, monkeypatc
             return http
         monkeypatch.setattr(ManagedSharedProvider, "_relay_client", transport)
         if count_status == 200:
-            with pytest.raises(SharedPoolLimitError, match="weekly_limit_reached"):
+            with pytest.raises(SharedPoolLimitError, match="shared_pool_request_too_large"):
                 await wrapper.ainvoke([HumanMessage(content="Q")])
             assert paths == ["/v1/responses/input_tokens"]
+            # A smaller independent input can still be sent on this allowance.
+            counted_input = 10
+            assert (await wrapper.ainvoke([HumanMessage(content="short")])).content == "OK"
+            assert paths[1:] == ["/v1/responses/input_tokens", "/v1/chat/completions"]
             # The same count above main's historic 922,000 threshold passes
             # as soon as both monetary balances can afford it.
+            counted_input = 1_100_000
             assert save(client, {"shared_pool_weekly_limit_cents":100}).status_code == 200
             write("edit", id=key, label="fixture", limit_cents=100)
             assert (await wrapper.ainvoke([HumanMessage(content="Q")])).content == "OK"

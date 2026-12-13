@@ -110,6 +110,7 @@ def build_artifact_manifest(
     file_metadata = [artifact.metadata() for artifact in files]
     return {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "response_count_basis": "nonblank_answers",
         "task_id": task_id,
         "task_name": task_name,
         "result_version": int(snapshot.get("version") or 0),
@@ -130,11 +131,12 @@ def build_artifact_files(
     task_name: str,
     snapshot: Mapping[str, Any],
     generated_at: float,
+    legacy_response_count: bool = False,
 ) -> List[ResultArtifactFile]:
     version = int(snapshot.get("version") or 0)
     payload = _mapping(snapshot.get("payload"))
     naming = {"task_name": task_name, "generated_at": generated_at, "result_version": version}
-    report = _learning_report(task_name, version, snapshot, payload, generated_at)
+    report = _learning_report(task_name, version, snapshot, payload, generated_at, legacy_response_count)
     answers = _published_answers(task_name, version, payload)
     latex = _published_answers_latex(task_name, version, payload)
     files = [
@@ -241,6 +243,7 @@ def _learning_report(
     snapshot: Mapping[str, Any],
     payload: Mapping[str, Any],
     generated_at: float,
+    legacy_response_count: bool,
 ) -> str:
     students = _results(payload)
     problems = _problems(payload)
@@ -285,7 +288,12 @@ def _learning_report(
         entries = [item for student in students for item in _corrections(student) if _string(item.get("q_id")) == q_id]
         rates = [(_effective_score(item) / _number(item.get("max_score")) * 100) for item in entries if _number(item.get("max_score")) > 0]
         review_count = sum(_needs_review(item) for item in entries)
-        lines.append(f"| {_problem_label(problem)} | {_string(problem.get('type')) or '—'} | {len(entries)} | {_percent_text(sum(rates) / len(rates) if rates else None)} | {review_count} |")
+        responses = len(entries) if legacy_response_count else sum(
+            any(_string(answer.get("q_id")) == q_id and _string(answer.get("content"))
+                for answer in student.get("student_answers") or [])
+            for student in students
+        )
+        lines.append(f"| {_problem_label(problem)} | {_string(problem.get('type')) or '—'} | {responses} | {_percent_text(sum(rates) / len(rates) if rates else None)} | {review_count} |")
     lines.extend(["", "## 学生成绩 / Student Scores", "", "| 学号 | 姓名 | 得分 | 得分率 |", "|---|---|---:|---:|"])
     for student, score, maximum, rate in student_rows:
         lines.append(f"| {_string(student.get('student_id'))} | {_escape_markdown(_string(student.get('student_name')))} | {_format_number(score)} / {_format_number(maximum)} | {_percent_text(rate)} |")

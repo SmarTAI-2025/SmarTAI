@@ -12,9 +12,9 @@ from fastapi import APIRouter, Depends
 
 from backend.api.errors import domain_error_response
 from backend.auth import get_current_user, require_teacher
-from backend.db import assignment_repository, grading_repository, workflow_repository
+from backend.db import assignment_repository, grading_repository
 from backend.domain import education
-from backend.domain.errors import DomainError, NotFound
+from backend.domain.errors import DomainError
 from backend.models import User
 
 router = APIRouter(prefix="/results", tags=["results"])
@@ -187,56 +187,10 @@ def _all_results_for_assignment(
     assignment_id: str, teacher_id: str, *, released_only: bool = False
 ) -> list:
     """Results from the run selected by the current workflow generation."""
-    try:
-        workflow = workflow_repository.get_live_workflow(
-            assignment_id, owner_id=teacher_id
-        )
-    except NotFound:
-        # Normalized lifecycle callers created before the task façade do not
-        # own a presentation workflow row. Preserve that compatibility path;
-        # façade-backed tasks always use the explicit current-run pointer.
-        runs = grading_repository.list_runs_for_assignment(
-            assignment_id=assignment_id, actor_id=teacher_id
-        )
-        if not runs:
-            return []
-        released = [run for run in runs if run.released_at is not None]
-        if released_only and not released:
-            return []
-        run = (
-            max(released, key=lambda item: item.released_at or 0)
-            if released
-            else runs[-1]
-        )
-        return grading_repository.list_results_for_run(run_id=run.id)
-    if workflow.grading_job_id:
-        run = grading_repository.get_run(
-            workflow.grading_job_id, actor_id=teacher_id
-        )
-    elif workflow.presentation_status in {
-        "draft", "grading", "graded", "finalized",
-        # Historical rows are read through actual results, never exposed as stages.
-        "review_confirmed", "generating_analysis",
-    }:
-        # Compatibility for early façade rows that predate grading_job_id.
-        # Rewound generations use problems_ready/submissions_ready and never
-        # take this fallback, so their historical results stay hidden.
-        runs = grading_repository.list_runs_for_assignment(
-            assignment_id=assignment_id, actor_id=teacher_id
-        )
-        if not runs:
-            return []
-        released = [item for item in runs if item.released_at is not None]
-        run = (
-            max(released, key=lambda item: item.released_at or 0)
-            if released
-            else runs[-1]
-        )
-    else:
-        return []
-    if released_only and run.released_at is None:
-        return []
-    return grading_repository.list_results_for_run(run_id=run.id)
+    run_id = grading_repository.assignment_result_run_id(
+        assignment_id, teacher_id=teacher_id, released_only=released_only
+    )
+    return grading_repository.list_results_for_run(run_id=run_id) if run_id else []
 
 
 def _summary(assignment_id: str, teacher_id: str) -> dict:

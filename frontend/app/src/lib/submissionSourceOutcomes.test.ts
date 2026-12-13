@@ -439,6 +439,7 @@ it.each(["zh-CN", "en-US"] as const)("zero quota source reports no allowance rat
 it.each(["zh-CN", "en-US"] as const)("explains retained archives on infrastructure failures (%s)", locale => {
   const copy = getSubmissionSourceReasonCopy(source({ reason_code: "submission_archive_processing_unavailable", failure_phase: "archive", retryable: true }), locale);
   expect(copy.description).toContain(locale === "zh-CN" ? "原文件已保留" : "original is preserved");
+  expect(copy.description).toContain(locale === "zh-CN" ? "本轮尚未进入作答识别" : "Recognition did not start");
   expect(copy.nextStep).toContain(locale === "zh-CN" ? "稍后重试" : "Retry later");
 });
 

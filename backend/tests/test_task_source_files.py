@@ -1044,6 +1044,39 @@ def test_storage_read_failure_is_safe_retryable_503(
     assert "secret-bucket" not in caplog.text
 
 
+def test_preview_storage_error_does_not_hide_other_originals_or_survive_retry(tmp_path, monkeypatch):
+    owner, task = "preview-owner", "preview-task"
+    _seed_task(owner, task)
+    storage = LocalStorage(tmp_path / "storage")
+    current = _create_submission_selection(owner_id=owner, task_id=task, storage=storage,
+        files=[("one.pdf", PDF, "submission_source"), ("two.pdf", PDF_TWO, "submission_source")])
+    first, second = current.stored_files
+    original_open = storage.open
+    reads = []
+
+    def open_one_unavailable(key):
+        reads.append(key)
+        if key == first.storage_key:
+            raise StorageUnavailable("private storage detail")
+        return original_open(key)
+
+    monkeypatch.setattr(storage, "open", open_one_unavailable)
+    client = _client(monkeypatch, owner_id=owner, storage=storage)
+    url = f"/tasks/{task}/source-files"
+    catalog = client.get(url)
+    assert catalog.status_code == 200 and "private storage detail" not in catalog.text
+    descriptors = catalog.json()["submission_sources"]
+    assert descriptors[current.sources[0].id]["unavailable_reason"] == "storage_unavailable"
+    assert descriptors[current.sources[1].id]["status"] == "available"
+    assert reads == [first.storage_key, second.storage_key]
+    assert client.get(f"{url}/{first.id}/content").status_code == 503
+    reads.clear()
+    assert client.get(f"{url}/{second.id}/content").content == PDF_TWO
+    assert set(reads) == {second.storage_key}
+    monkeypatch.setattr(storage, "open", original_open)
+    assert client.get(f"{url}/{first.id}/content").content == PDF
+
+
 @pytest.mark.parametrize("operation_type", ["submission_recognition", "submission_manual_review"])
 def test_submission_single_zip_members_partial_failure_and_duplicate_identity_stay_independent(
     tmp_path, monkeypatch, operation_type,
@@ -1422,5 +1455,18 @@ def test_current_teacher_file_catalog_and_content_cover_all_material_roles(tmp_p
         if item["display_name"].endswith(".tif"):
             assert item["preview_kind"] == "attachment"
             assert response.headers["content-disposition"].startswith("attachment;")
+    # Revoking a library source must not hide the other current originals.
+    revoked = {**original.ref, "source_kind": "library", "library_material_id": "removed"}
+    workflow_repository.update_operation(original.job.id, owner_id=owner, expected_attempt=1,
+                                         payload={"source_refs": [revoked, *refs[1:]]})
+    response = client.get(f"/tasks/{task}/source-files")
+    assert response.status_code == 200
+    catalog = response.json()
+    assert catalog["problem_source"]["unavailable_reason"] == "missing"
+    assert not catalog["problem_source"]["file_id"]
+    assert [item["file_id"] for item in catalog["material_sources"][1:]] == [
+        ref["stored_file_id"] for ref in refs[1:-1]]
+    assert client.get(f"/tasks/{task}/source-files/{original.stored.id}/content").status_code == 404
+    assert client.get(f"/tasks/{task}/source-files/{refs[1]['stored_file_id']}/content").content == bodies[1]
     workflow_repository.update_operation(original.job.id, owner_id=owner, expected_attempt=1, payload={"source_refs": [original.ref]})
     assert client.get(f"/tasks/{task}/source-files/{refs[1]['stored_file_id']}/content").status_code == 404

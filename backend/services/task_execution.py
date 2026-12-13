@@ -22,6 +22,7 @@ def continue_manual_grading(*, task_id: str, owner_id: str, job_id: str, expecte
         if run is None or workflow is None:
             raise NotFound("task_run")
         if (workflow.active_job_id or workflow.workflow_revision != expected_revision
+                or workflow.last_failed_job_id not in {None, job_id}
                 or workflow.grading_job_id != job_id or run.status not in {"cancelled", "failed", "partial_failed"}):
             raise VersionConflict("The stopped run changed.", code="workflow_revision_conflict")
         # Older stopped runs have no stop-time matrix. Build only from their

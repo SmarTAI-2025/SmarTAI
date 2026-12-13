@@ -337,7 +337,8 @@ def set_question_order(assignment_id: str, *, teacher_id: str,
                 .values(order_index=index, updated_at=now)
             )
         sync_normalized_edit(session, assignment_id, peers, ordered_q_ids)
-        return list_questions(assignment_id=assignment_id, teacher_id=teacher_id)
+        # Read our own update before releasing the assignment lock.
+        return _list_questions(session, assignment_id, teacher_id)
 
 
 def add_question(assignment_id: str, *, teacher_id: str, q_id: str, order_index: int,
@@ -394,19 +395,23 @@ def add_question(assignment_id: str, *, teacher_id: str, q_id: str, order_index:
 
 def list_questions(assignment_id: str, *, teacher_id: str) -> list[education.QuestionDTO]:
     with session_scope() as session:
-        # Owner-scoped through the assignment; a non-owner reads nothing.
-        records = session.scalars(
-            select(AssignmentQuestionRecord)
-            .join(AssignmentRecord, AssignmentRecord.id == AssignmentQuestionRecord.assignment_id)
-            .where(
-                active_question_clause(),
-                AssignmentQuestionRecord.assignment_id == assignment_id,
-                AssignmentRecord.teacher_id == teacher_id,
-                AssignmentRecord.deletion_requested_at.is_(None),
-            )
-            .order_by(AssignmentQuestionRecord.order_index, AssignmentQuestionRecord.created_at)
-        ).all()
-        return [_question_to_dto(r) for r in records]
+        return _list_questions(session, assignment_id, teacher_id)
+
+
+def _list_questions(session, assignment_id: str, teacher_id: str) -> list[education.QuestionDTO]:
+    # Owner-scoped through the assignment; a non-owner reads nothing.
+    records = session.scalars(
+        select(AssignmentQuestionRecord)
+        .join(AssignmentRecord, AssignmentRecord.id == AssignmentQuestionRecord.assignment_id)
+        .where(
+            active_question_clause(),
+            AssignmentQuestionRecord.assignment_id == assignment_id,
+            AssignmentRecord.teacher_id == teacher_id,
+            AssignmentRecord.deletion_requested_at.is_(None),
+        )
+        .order_by(AssignmentQuestionRecord.order_index, AssignmentQuestionRecord.created_at)
+    ).all()
+    return [_question_to_dto(r) for r in records]
 
 
 def get_questions_by_assignment(assignment_id: str) -> list[education.QuestionDTO]:

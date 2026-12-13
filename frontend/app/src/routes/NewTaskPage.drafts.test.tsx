@@ -14,16 +14,17 @@ import { FrontierContext } from "@/lib/frontierContext";
 const state = vi.hoisted(() => ({
   task: { task_id: "t1", name: "Saved task", semester_id: "2026-fall", course_id: "c1", tag_ids: ["tag1"] },
   create: vi.fn(), update: vi.fn(),
+  catalogUnavailable: false,
   locale: "zh-CN",
 }));
 vi.mock("@/api/hooks", () => ({
   useTask: (id?: string) => ({ data: id ? state.task : undefined, isLoading: false, isSuccess: true }),
-  useCourses: () => ({ data: [{ id: "c1", name: "Physics" }], isSuccess: true }),
-  useTags: () => ({ data: [{ id: "tag1", name: "Weekly" }], isSuccess: true }),
+  useCourses: () => state.catalogUnavailable ? { isError: true } : { data: [{ id: "c1", name: "Physics" }], isSuccess: true },
+  useTags: () => state.catalogUnavailable ? { isError: true } : { data: [{ id: "tag1", name: "Weekly" }], isSuccess: true },
   useCourseSearch: () => ({ data: { items: [] } }),
   useTagSearch: () => ({ data: { items: [] } }),
   useCreateCourse: () => ({}), useCreateTag: () => ({}),
-  usePreparedQuestionSources: () => ({ data: [{ task_id: "source", name: "Prepared task" }] }),
+  usePreparedQuestionSources: () => state.catalogUnavailable ? { isError: true } : { data: [{ task_id: "source", name: "Prepared task" }] },
   useCreateTask: () => ({ mutateAsync: state.create }),
   useUpdateTask: () => ({ mutateAsync: state.update }),
   useExperts: () => ({ data: [] }),
@@ -48,6 +49,7 @@ beforeEach(async () => {
   vi.stubGlobal("Blob", Blob); vi.stubGlobal("File", File);
   await clearPageDrafts();
   state.task.name = "Saved task";
+  state.catalogUnavailable = false;
   state.locale = "zh-CN";
   state.create.mockReset().mockResolvedValue({ task_id: "created" });
   state.update.mockReset().mockResolvedValue({});
@@ -102,6 +104,23 @@ it("creates from the selected prepared task and opens question review", async ()
   expect(state.create).toHaveBeenCalledWith(expect.objectContaining({ question_source_task_id: "source" }));
 });
 
+it("keeps a restored question source visible and removable when its catalog fails", async () => {
+  const { router } = mount();
+  fireEvent.change(name(), { target: { value: "Linked task" } });
+  const source = () => screen.getByRole("combobox", { name: "复用历史任务的题目资料" });
+  fireEvent.change(source(), { target: { value: "source" } });
+  await saveDraft();
+  await act(() => router.navigate("/settings/byok"));
+  state.catalogUnavailable = true;
+  await act(() => router.navigate(-1));
+  await waitFor(() => expect(name()).toHaveValue("Linked task"));
+  expect(source()).toHaveValue("source");
+  fireEvent.change(source(), { target: { value: "" } });
+  fireEvent.submit(document.querySelector("form")!);
+  await screen.findByText("Upload problems");
+  expect(state.create.mock.calls[0][0]).not.toHaveProperty("question_source_task_id");
+});
+
 it("keeps formal success and a visible warning when local cleanup fails", async () => {
   mount();
   fireEvent.change(name(), { target: { value: "Already created" } });
@@ -141,15 +160,35 @@ it("reuses the create idempotency key after an uncertain response and navigation
   state.create.mockRejectedValueOnce(new Error("connection lost"));
   const { router } = mount();
   fireEvent.change(name(), { target: { value: "Retry assignment" } });
+  for (const [field, label] of [["newTaskCourseLabel", "Physics"], ["newTaskTagsLabel", "Weekly"]]) {
+    fireEvent.focus(screen.getByLabelText(field));
+    fireEvent.click(screen.getByRole("option", { name: label }));
+  }
   fireEvent.submit(document.querySelector("form")!);
   await screen.findByRole("alert");
   await saveDraft();
   await act(() => router.navigate("/settings/byok"));
+  state.catalogUnavailable = true;
   await act(() => router.navigate(-1));
   await waitFor(() => expect(name()).toHaveValue("Retry assignment"));
+  expect(screen.getByText(/已选课程/)).toBeVisible();
+  expect(screen.getByText(/已选标签/)).toBeVisible();
   fireEvent.submit(document.querySelector("form")!);
   await screen.findByText("Upload problems");
+  expect(state.create.mock.calls[0][0]).toMatchObject({ course_id: "c1", tag_ids: ["tag1"] });
   expect(state.create.mock.calls[1][0]).toEqual(state.create.mock.calls[0][0]);
+});
+
+it("can save an edit and remove a selected tag while catalog labels are unavailable", async () => {
+  state.catalogUnavailable = true;
+  state.locale = "en-US";
+  mount("/tasks/t1/edit");
+  fireEvent.click(await screen.findByRole("button", { name: /newTaskRemoveSelection Selected tag/ }));
+  fireEvent.change(name(), { target: { value: "Revised title" } });
+  fireEvent.submit(document.querySelector("form")!);
+  await waitFor(() => expect(state.update).toHaveBeenCalledWith({
+    taskId: "t1", patch: expect.objectContaining({ course_id: "c1", tag_ids: [], name: "Revised title" }),
+  }));
 });
 
 it("reuses the request key when retried as soon as the saved form becomes visible", async () => {

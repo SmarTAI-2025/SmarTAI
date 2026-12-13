@@ -212,7 +212,12 @@ async def test_large_selected_source_keeps_prior_section_and_marks_missing_scope
             await pipeline.run()
         saved, rows = persisted(owner, operation)
         assert len(rows) == 7 and sum(bool(r['stem']) for r in rows.values()) == 6
-        assert set(saved.checkpoint['incremental_unit_artifacts']) <= set(saved.checkpoint['incremental_incomplete_units'])
+        artifacts = set(saved.checkpoint['incremental_unit_artifacts'])
+        pending = set(saved.checkpoint['incremental_incomplete_units'])
+        assert sum(key.startswith('extract:') for key in pending) == 3
+        assert sum(key.startswith('source:') for key in pending) == 1
+        assert artifacts - pending == {'rubric:' + inc._base_identity(r) for r in rows.values() if r['stem']}
+        assert {r['number'] for r in rows.values() if inc.saved_draft(r)} == set(TARGETS) - {'1.1.20'}
     else:
         result = await pipeline.run()
         assert {r['number'] for r in result.values()} == set(TARGETS)

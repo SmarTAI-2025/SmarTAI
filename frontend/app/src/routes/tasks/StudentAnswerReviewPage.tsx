@@ -232,6 +232,8 @@ function StudentAnswerReviewForm() {
   const identityDirty = identityOpen && (identityId !== (student?.stu_id ?? "") || identityName !== (student?.stu_name ?? ""));
   const isDirty = dirtyQuestionIds.size > 0 || assignmentDirtyIds.size > 0 || identityDirty;
   const pendingAnswers = questions.filter((question) => answerNeedsConfirmation(answers.get(question.id)));
+  const confirmableAnswers = pendingAnswers.filter(question => !answerReviewBlocked(answers.get(question.id)));
+  const hasBlockedAnswers = student?.stu_ans.some(answerReviewBlocked);
   const identityBlocked = Boolean(student && studentIdentityReviewBlocked(student, taskQuery.data?.submission_sources));
   const pendingIdentity = student?.identity_status === "needs_review" || identityBlocked;
   const mutationBusy = savingQuestionId !== null || identityAction !== null || identityMutation.isPending || batchProgress !== null;
@@ -474,7 +476,7 @@ function StudentAnswerReviewForm() {
   }
 
   async function confirmAllAnswers() {
-    const issues = submissionConfirmationBlockers(taskQuery.data, locale, student?.stu_id);
+    const issues = submissionConfirmationBlockers(taskQuery.data, locale, student?.stu_id, "student");
     if (issues.length) { setBlocked(issues); return; }
     if (!taskId || !student || !taskQuery.data || mutationLock.current) return;
     if (identityDirty) {
@@ -488,7 +490,7 @@ function StudentAnswerReviewForm() {
       return;
     }
     mutationLock.current = true;
-    const pendingReviews: Array<SubmissionQuestion | null> = [...(pendingIdentity ? [null] : []), ...pendingAnswers];
+    const pendingReviews: Array<SubmissionQuestion | null> = [...(pendingIdentity ? [null] : []), ...confirmableAnswers];
     setBatchTotal(pendingReviews.length);
     setBatchProgress(0);
     setBatchMessage(null);
@@ -498,6 +500,10 @@ function StudentAnswerReviewForm() {
         : identityMutation.mutateAsync({ taskId, currentStudentId: student.stu_id, studentId: student.stu_id, studentName: student.stu_name, expectedWorkflowRevision: revision }),
       setBatchProgress);
       if (!mounted.current || !identityDraft.isCurrent()) return;
+      if (hasBlockedAnswers && !result.error) {
+        setBlocked(submissionConfirmationBlockers(taskQuery.data, locale, student.stu_id));
+        return;
+      }
       setBatchMessage(result.error
         ? tx(locale, `已确认 ${result.completed} 项，剩余 ${result.remaining} 项未确认。`, `Confirmed ${result.completed}; ${result.remaining} remain. `) + answerErrorMessage(result.error, t)
         : tx(locale, "本学生身份与已有作答均已确认。", "This student's identity and existing responses are confirmed."));
@@ -896,7 +902,7 @@ function StudentAnswerReviewForm() {
 
           {batchStatus && <p id="answer-confirm-progress" role="status" className="mt-3 text-sm">{batchStatus}</p>}
           <ReviewStageActions className="mb-8 mt-6"
-            confirmation={!student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
+            confirmation={!hasBlockedAnswers || confirmableAnswers.length > 0 ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
             back={{ href: backHref, label: t("answerReviewBackOverview") }}
             next={{ label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
               const issues = submissionReviewBlockers(taskQuery.data, locale);

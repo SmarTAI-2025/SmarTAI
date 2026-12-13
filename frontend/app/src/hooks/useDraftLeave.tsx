@@ -13,6 +13,15 @@ export interface DraftController {
 }
 type Getter = () => DraftController;
 type Intent = { run: () => void; cancel: () => void; controllers: DraftController[] };
+// The shell and footer outlive individual editors. Keep only the identities
+// that took part in this operation, never their draft values or callbacks.
+type DraftFailure = { code: string; editors: Map<symbol, string> };
+function draftFailure(code: string, editors: DraftController[]): DraftFailure {
+  return { code, editors: new Map(editors.map(({ id, scope }) => [id, scope])) };
+}
+function currentFailure(failure: DraftFailure | null, editors: DraftController[]) {
+  return failure && editors.some(({ id, scope }) => failure.editors.get(id) === scope) ? failure.code : null;
+}
 const noop = () => {};
 const LeaveContext = createContext({ locale: "zh-CN", register: (_getter: Getter): (() => void) => noop, changed: noop, request: (run: () => void, _ids?: symbol[]) => run(), discardAndLeave: (run: () => void) => run(), controllers: [] as DraftController[], save: async (_ids?: symbol[]) => {}, saving: false, error: null as string | null });
 export function useDraftLeave() { return useContext(LeaveContext); }
@@ -34,7 +43,7 @@ export function DraftLeaveProvider({ children, locale = "zh-CN" }: { children: R
   const savingRef = useRef(false);
   const confirmedLeave = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setError] = useState<DraftFailure | null>(null);
   const changed = useCallback(() => render((value) => value + 1), []);
   const all = useCallback(() => [...registry.current.values()].map((get) => get()).filter((item) => item.active), []);
   const register = useCallback((get: Getter) => {
@@ -51,16 +60,18 @@ export function DraftLeaveProvider({ children, locale = "zh-CN" }: { children: R
   const save = useCallback(async (ids?: symbol[]) => {
     if (savingRef.current) return;
     savingRef.current = true; setSaving(true); setError(null);
+    let controllers: DraftController[] = [];
     try {
-      const controllers = all().filter((item) => !item.secret && (!ids || ids.includes(item.id)) && (Boolean(ids) || item.dirty || item.savedAt !== null));
+      controllers = all().filter((item) => !item.secret && (!ids || ids.includes(item.id)) && (Boolean(ids) || item.dirty || item.savedAt !== null));
       if (controllers.some((item) => item.busy)) throw new Error("busy");
       const prepared = controllers.map((item) => item.prepare());
       await writePageDrafts(prepared.map((item) => item.write));
       prepared.forEach((item) => item.commit());
-    } catch (failure) { setError(draftErrorCode(failure)); throw failure; }
+    } catch (error) { setError(draftFailure(draftErrorCode(error), controllers)); throw error; }
     finally { savingRef.current = false; setSaving(false); }
   }, [all]);
   const controllers = all();
+  const error = currentFailure(failure, intent?.controllers ?? controllers);
   useEffect(() => {
     const original = pending.current;
     if (!original || savingRef.current || error) return;
@@ -89,14 +100,14 @@ export function DraftLeaveProvider({ children, locale = "zh-CN" }: { children: R
   async function saveAndLeave() {
     const original = pending.current; if (!original || savingRef.current) return;
     try {
-      const registeredIds = all().map((item) => item.id);
-      if (original.controllers.some((item) => !registeredIds.includes(item.id))) throw new Error("editorChanged");
+      const editorChanged = () => original.controllers.some(item => !all().some(now => now.id === item.id && now.scope === item.scope));
+      if (editorChanged()) { setError(draftFailure("editorChanged", original.controllers)); return; }
       await save(original.controllers.map((item) => item.id));
       // Set-state commits are asynchronous; defer the check to the next render boundary.
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
       if (pending.current !== original) return;
-      if (original.controllers.some((item) => !all().some((registered) => registered.id === item.id))) { setError("editorChanged"); return; }
-      if (all().filter((item) => original.controllers.some((originalItem) => originalItem.id === item.id)).some((item) => item.dirty || item.busy)) { setError("changedDuringSave"); return; }
+      if (editorChanged()) { setError(draftFailure("editorChanged", original.controllers)); return; }
+      if (all().filter((item) => original.controllers.some((originalItem) => originalItem.id === item.id)).some((item) => item.dirty || item.busy)) { setError(draftFailure("changedDuringSave", original.controllers)); return; }
       pending.current = null; setIntent(null); original.run();
     } catch { /* Preserve the original intent and all input for retry. */ }
   }
@@ -140,15 +151,16 @@ export function DraftActions({ locale: displayLocale }: { locale?: string }) {
   const { controllers, save, saving, error, locale: currentLocale } = useDraftLeave();
   const locale = displayLocale ?? currentLocale;
   const tx = (zh: string, en: string) => locale === "zh-CN" ? zh : en;
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteFailure, setDeleteError] = useState<DraftFailure | null>(null);
   const editable = controllers.filter((item) => !item.secret);
+  const deleteError = currentFailure(deleteFailure, editable);
   if (!editable.length) return null;
   const dirty = editable.some((item) => item.dirty); const busy = saving || editable.some((item) => item.busy || !item.loaded);
   const savedAt = Math.max(...editable.map((item) => item.savedAt ?? 0));
   return <section aria-label={tx("本地草稿", "Local draft")} className="my-5 w-full rounded-[10px] border bg-card px-4 py-3 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p role="status">{dirty ? tx("有未暂存修改", "Unsaved changes") : savedAt ? `${tx("已暂存", "Draft saved")} · ${new Date(savedAt).toLocaleString(locale)}` : tx("尚未暂存", "No saved draft")}</p>
-      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={() => void save().catch(() => {})} className="rounded-md bg-primary px-4 py-2 font-semibold text-primary-foreground disabled:opacity-50">{saving ? tx("正在暂存…", "Saving draft…") : tx("暂存", "Save draft")}</button><button type="button" disabled={busy} onClick={() => { if (window.confirm(tx("删除本页已暂存草稿并重置输入？正式业务结果不受影响。", "Delete this page’s saved draft and reset the input? Saved task results will not change."))) { setDeleteError(null); void Promise.all(editable.map((item) => item.remove())).catch((failure) => setDeleteError(draftErrorCode(failure))); } }} className="rounded-md border px-3 py-2">{tx("删除本页草稿", "Delete page draft")}</button></div>
+      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={() => void save().catch(() => {})} className="rounded-md bg-primary px-4 py-2 font-semibold text-primary-foreground disabled:opacity-50">{saving ? tx("正在暂存…", "Saving draft…") : tx("暂存", "Save draft")}</button><button type="button" disabled={busy} onClick={() => { if (window.confirm(tx("删除本页已暂存草稿并重置输入？正式业务结果不受影响。", "Delete this page’s saved draft and reset the input? Saved task results will not change."))) { setDeleteError(null); for (const item of editable) void item.remove().catch((failure) => setDeleteError(draftFailure(draftErrorCode(failure), [item]))); } }} className="rounded-md border px-3 py-2">{tx("删除本页草稿", "Delete page draft")}</button></div>
     </div>
     <div className="mt-2 flex flex-wrap items-start gap-x-3 gap-y-1 text-xs text-muted-foreground">
       <p>{tx("仅保存在此浏览器，7 天内可恢复。", "Stored only in this browser and recoverable for 7 days.")}</p>

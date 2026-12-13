@@ -78,6 +78,15 @@ describe("explicit IndexedDB draft transactions", () => {
     await writePageDrafts([await prepare()]); await mutateRecord((row) => { row.files = [{ path: ["file"], blob: "not file bytes", name: "ghost.txt" }]; });
     expect((await readPageDraft("a", "form", codec)).notice).toBe("corrupt");
   });
+  it("only discards the unreadable revision when another tab saves during recovery", async () => {
+    await writePageDrafts([await prepare()]);
+    const next = await prepare("newer edit");
+    await mutateRecord(row => { row.data = null; });
+    const [loaded] = await Promise.all([readPageDraft("a", "form", codec), writePageDrafts([next])]);
+    expect(loaded.value?.name).toBe("newer edit");
+    expect(loaded.notice).toBe("restored");
+    expect((await readPageDraft("a", "form", codec)).record?.revision).toBe(next.record.revision);
+  });
   it("detects corrupted file bytes even when filename and size are still valid", async () => {
     const loaded = await readPageDraft("a", "form", codec);
     const file = new File(["actual bytes"], "original.txt", { type: "text/plain" }) as unknown as globalThis.File;
@@ -103,5 +112,11 @@ describe("explicit IndexedDB draft transactions", () => {
     const data = { ...initialProblemDraft(), apiKey: "DO_NOT_STORE", password: "DO_NOT_STORE" };
     const snapshot = preparePageDraft("a", "problem", "1", data, problemDraftCodec, loaded.epoch, null);
     expect(JSON.stringify(snapshot.record)).not.toContain("DO_NOT_STORE");
+  });
+  it("keeps question inputs but drops validation errors on both save and legacy restore", () => {
+    const input = { ...initialProblemDraft(), recognitionProviderId: "chosen" };
+    const legacy = { ...input, formError: "previous validation" };
+    expect(problemDraftCodec.encode(legacy)).toEqual(input);
+    expect(problemDraftCodec.decode(legacy)).toEqual(input);
   });
 });

@@ -13,7 +13,7 @@ from backend.db import source_outcome_repository, workflow_repository
 from backend.db.file_repository import save_file
 from backend.db.models import AssignmentRecord, CourseRecord, UserRecord
 from backend.db.session import session_scope
-from backend.domain.errors import NotFound, ValidationError, VersionConflict
+from backend.domain.errors import LeaseLost, NotFound, ValidationError, VersionConflict
 from backend.storage.local import LocalStorage
 
 
@@ -577,6 +577,34 @@ def test_repository_rejects_unknown_or_incomplete_source_diagnostic(
             retryable=True,
         )
     assert invalid.value.code == "validation_error"
+
+
+def test_late_finalizer_cannot_fail_pending_sources_after_worker_handoff(tmp_path):
+    owner, assignment, operation, stored = _seed_source_context(tmp_path)
+    scope = dict(owner_id=owner, assignment_id=assignment, operation_id=operation.id,
+                 expected_attempt=operation.attempt)
+    source, _ = source_outcome_repository.register_source(**scope, order_index=0, stored_file_id=stored.id)
+    other = _save_assignment_file(tmp_path, owner_id=owner, assignment_id=assignment, index=1)
+    source_outcome_repository.register_source(**scope, order_index=1, stored_file_id=other.id)
+    first = workflow_repository.claim_operation(operation.id, owner_id=owner, worker_id="first", lease_seconds=60)
+    workflow_repository.release_operation(operation.id, owner_id=owner, worker_id="first", lease_token=first.lease_token)
+    next_worker = workflow_repository.claim_operation(operation.id, owner_id=owner, worker_id="next", lease_seconds=60)
+    failure = dict(reason_code="submission_persistence_failed", failure_phase="result_persistence", retryable=True)
+    with pytest.raises(LeaseLost):
+        source_outcome_repository.finalize_pending_sources_as_failed(**scope, **failure)
+    with pytest.raises(LeaseLost):
+        source_outcome_repository.finalize_pending_sources_as_failed(**scope, **failure, expected_lease_token=first.lease_token)
+    assert source_outcome_repository.get_outcome(source.id, owner_id=owner) is None
+    outcome, created = source_outcome_repository.record_outcome(
+        source_id=source.id, owner_id=owner, status="parsed", student_candidate="student", matched_answer_count=1,
+        unknown_question_ids=[], stable_error_code=None, failure_phase=None, retryable=False,
+        expected_attempt=operation.attempt, expected_lease_token=next_worker.lease_token,
+    )
+    assert created and outcome.status == "parsed"
+    assert source_outcome_repository.finalize_pending_sources_as_failed(
+        **scope, **failure, expected_lease_token=next_worker.lease_token,
+    ) == 1
+    assert source_outcome_repository.get_outcome(source.id, owner_id=owner) == outcome
 
 
 def test_finalize_pending_sources_preserves_terminal_results_and_is_idempotent(

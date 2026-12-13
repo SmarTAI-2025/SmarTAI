@@ -6,11 +6,11 @@ import type { ByokConnection, ExpertConfig } from "@/types";
 
 type Props = { connection:ByokConnection; experts:ExpertConfig[]; locale:"zh-CN"|"en-US"; expanded:boolean;
   disabled:boolean; onToggle:()=>void; onEdit:()=>void; onDelete:()=>void; onRefresh:()=>void;
-  children:ReactNode; editPreset?:ExpertConfig; onCloseEdit:()=>void };
+  children:ReactNode; feedback?:ReactNode; editPreset?:ExpertConfig; onCloseEdit:()=>void };
 const smallButton = "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 const inputClass = "h-9 w-full rounded-md border bg-background px-2 text-sm";
 
-export function ApiKeyCard({connection,experts,locale,expanded,disabled,onToggle,onEdit,onDelete,onRefresh,children,editPreset,onCloseEdit}:Props) {
+export function ApiKeyCard({connection,experts,locale,expanded,disabled,onToggle,onEdit,onDelete,onRefresh,children,feedback,editPreset,onCloseEdit}:Props) {
   const zh=locale==="zh-CN";
   const [adding,setAdding]=useState(false);
   const btnEdit=zh?"编辑密钥":"Edit key", btnDel=zh?"删除密钥":"Delete key";
@@ -27,6 +27,7 @@ export function ApiKeyCard({connection,experts,locale,expanded,disabled,onToggle
       <button type="button" title={btnEdit} aria-label={btnEdit} className={smallButton} disabled={disabled} onClick={onEdit}><Pencil size={15}/></button>
       <button type="button" title={btnDel} aria-label={btnDel} className={smallButton+" hover:text-danger"} disabled={disabled} onClick={onDelete}><Trash2 size={15}/></button>
     </div>
+    {feedback}
     {expanded && <div id={"models-"+connection.id} className="min-w-0 border-t bg-muted/15 px-3 py-3 sm:px-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">{connection.catalog_status === "ready" ? (zh ? `${connection.models.length} 个可选模型` : `${connection.models.length} ${connection.models.length === 1 ? "model" : "models"} available`) : byokCatalogLabel(connection.catalog_status,locale)}</span>

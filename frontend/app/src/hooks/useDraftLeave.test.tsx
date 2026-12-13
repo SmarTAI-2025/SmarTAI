@@ -61,6 +61,27 @@ it("storage failure stays, keeps the intended target and input, and retries exac
   await screen.findAllByText(/存储空间不足/); expect(screen.getByLabelText("name")).toHaveValue("keep"); expect(screen.queryByText("destination")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "暂存并离开" })); await screen.findByText("destination"); expect(write).toHaveBeenCalledTimes(2);
 });
+it.each(["save", "delete"])("keeps a draft %s error with the editor that initiated it", async action => {
+  const { router } = setup(); await ready();
+  const failure = new DOMException("full", "QuotaExceededError");
+  if (action === "save") {
+    type("editing");
+    vi.spyOn(store, "writePageDrafts").mockRejectedValueOnce(failure);
+    fireEvent.click(screen.getByRole("button", { name: "暂存" }));
+  } else {
+    vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+    vi.spyOn(store, "removePageDraft").mockRejectedValueOnce(failure);
+    fireEvent.click(screen.getByRole("button", { name: "删除本页草稿" }));
+  }
+  await screen.findByText(/存储空间不足/);
+  type("server");
+  fireEvent.click(screen.getByText("next"));
+  await screen.findByText("destination");
+  await act(async () => { await router.navigate(-1); });
+  await ready();
+  expect(screen.queryByText(/存储空间不足/)).toBeNull();
+  type("fresh"); await save();
+});
 it("edits during saving remain dirty; repeated navigation clicks do not replace the original intent", async () => {
   setup(); await ready(); type("snapshot"); let release!: () => void; const original = store.writePageDrafts;
   vi.spyOn(store, "writePageDrafts").mockImplementationOnce(async writes => { await new Promise<void>(resolve => { release = resolve; }); await original(writes); });

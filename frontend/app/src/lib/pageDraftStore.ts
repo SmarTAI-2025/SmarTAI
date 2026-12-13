@@ -107,8 +107,9 @@ export async function readPageDraft<T>(owner: string, scope: string, codec: Draf
     if (row.files.reduce((total, file) => total + (file.bytes?.byteLength ?? 0), 0) > MAX_DRAFT_BYTES) throw new Error();
     return { value, record: row, epoch, notice: "restored" };
   } catch {
-    await removePageDraft(owner, scope);
-    return { ...await readPageDraft(owner, scope, codec), notice: "corrupt" };
+    await removePageDraft(owner, scope, row.revision ?? null);
+    const latest = await readPageDraft(owner, scope, codec);
+    return latest.value ? latest : { ...latest, notice: "corrupt" };
   }
 }
 export function preparePageDraft<T>(owner: string, scope: string, businessVersion: string, value: T, codec: DraftCodec<T>, epoch: string, expectedRevision: string | null): DraftWrite {

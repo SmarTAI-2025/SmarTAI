@@ -293,7 +293,8 @@ def _classify_exception(e: Exception) -> Exception:
     if quota_code and quota_code != "provider_rate_limited":
         return DailyQuotaError() if quota_code == "provider_daily_quota_exceeded" else PermanentLLMError(quota_code)
     if getattr(e, "retryable", True) is False:
-        return PermanentLLMError(quota_code or "non_retryable_provider_limit")
+        # Retry policy does not change a normalized provider diagnosis.
+        return PermanentLLMError(quota_code or (e.code if isinstance(e, ProviderRequestError) else "non_retryable_provider_limit"))
     if is_preconnection_error(e):
         return ConnectionNotEstablished("provider_unreachable")
     if is_response_timeout(e):

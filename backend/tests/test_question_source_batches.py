@@ -16,6 +16,119 @@ from backend.tools.pdf_evidence import PdfRenderRequest
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("incremental", [True, False])
+async def test_local_index_error_on_page_two_does_not_stop_other_pages(tmp_path, monkeypatch, incremental):
+    from backend.services import recognition_local_evidence, recognition_runs
+    from backend.tests.test_recognition_response_deadlines import AdmittedEngine
+    from backend.tools.pdf_evidence import PdfIndexRequest
+
+    agent, req, data, results = setup(tmp_path, pdf=True, pages=3, initial=["[unclear] + 1 = 3"] * 3)
+    service = recognition_runs.RecognitionRunService(store=results.store, capacity=agent.capacity)
+    read = recognition_local_evidence.read_pdf_evidence
+    indexed = []
+
+    async def fail_second(content, command, **kwargs):
+        if isinstance(command, PdfIndexRequest):
+            indexed.append((command.start_page, command.window_pages))
+            if command.start_page <= 2 < command.start_page + command.window_pages:
+                raise PdfEvidenceError("pdf_evidence_timeout")
+        return await read(content, command, **kwargs)
+
+    monkeypatch.setattr(recognition_local_evidence, "read_pdf_evidence", fail_second)
+    engine = AdmittedEngine(agent.engine)
+    options = dict(service=service, request=req, content=data, engine=engine, total_pages=3,
+                   reporter=ProgressReporter("local-index"), binding=results.binding,
+                   allow_partial=True, on_pages=AsyncMock() if incremental else None)
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**options)
+        assert summary["coverage"]["processed_pages"] == [1, 3]
+        assert summary["coverage"]["failed_pages"] == [2]
+        assert summary["page_diagnostics"]["page_errors"] == [
+            dict(page=2, error_code="pdf_evidence_timeout", status_code=None)]
+        assert sorted(r.page_number for r in agent.engine.reads) == [1, 3]
+        assert sorted(engine.sends) == [("recognize", 1), ("recognize", 3), ("repair", 1), ("repair", 3)]
+    assert (1, 3) in indexed and (2, 1) in indexed
+
+
+@pytest.mark.asyncio
+async def test_invalid_page_checkpoint_does_not_stop_unsent_siblings_or_grant_extra_calls(tmp_path):
+    from backend.db.session import session_scope
+    from backend.db.workflow_repository import WorkflowOperationRecord
+    from backend.tests.test_recognition_response_deadlines import new_runner
+    from backend.skills.recognition_reader import PROMPT_VERSION
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=3, initial=["[unclear] + 1 = 3"] * 4)
+    page = req.model_copy(update={"scope": "pages", "pages": [2]})
+    first = await service.run(page, data, engine=engine, prompt_version=PROMPT_VERSION,
+                              authorized_owner_id=req.source.owner_id)
+    assert engine.sends == [("recognize", 2), ("repair", 2)]
+    with session_scope() as session:
+        row = session.get(WorkflowOperationRecord, first.operation_id)
+        row.checkpoint = {**row.checkpoint, "calls": ["unreadable"]}
+    engine.sends.clear()
+    opts = dict(service=service, request=req, content=data, engine=engine, total_pages=3,
+                reporter=ProgressReporter("bad-checkpoint"), allow_partial=True, on_pages=AsyncMock())
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**opts)
+        assert sorted(engine.sends) == [("recognize", 1), ("recognize", 3)]
+        assert summary["coverage"]["processed_pages"] == [1, 3]
+        assert summary["page_diagnostics"]["page_errors"] == [
+            dict(page=2, error_code="recognition_artifact_invalid", status_code=None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incremental", [True, False])
+async def test_fresh_retry_rebuilds_invalid_local_evidence_from_the_verified_pdf(tmp_path, incremental):
+    from backend.db import file_repository
+    from backend.tests.test_recognition_response_deadlines import new_runner
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, initial=["[unclear] + 1 = 3"])
+    page = req.model_copy(update={"scope": "pages", "pages": [1]})
+    owner = req.source.owner_id
+    await service.inspect_page_window(page, data, engine=engine, authorized_owner_id=owner)
+    index = file_repository.find_latest_assignment_file(owner_id=owner, assignment_id=req.source.business_id,
+        kind="recognition_artifact_v1", original_name_prefix="ocr-v2-native-")
+    service.store.storage.save(index.storage_key, b"corrupt")
+    options = dict(service=service, request=req, content=data, engine=engine, total_pages=1,
+                   reporter=ProgressReporter("rebuild-index"), on_pages=AsyncMock() if incremental else None)
+    with pytest.raises(RecognitionError, match="recognition_artifact_invalid"):
+        await read_question_pdf_batches(**options)
+    assert not engine.sends
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**options, retry_key="new-attempt", fresh_failed_retry=True)
+        assert summary["coverage"]["processed_pages"] == [1]
+        assert engine.sends == [("recognize", 1), ("repair", 1)]
+
+
+@pytest.mark.asyncio
+async def test_full_teacher_window_retry_actually_dispatches_all_gaps_once(tmp_path):
+    from backend.tests.test_recognition_response_deadlines import new_runner
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=12, initial=["[unclear] + 1 = 3"])
+    opts = dict(service=service, request=req, content=data, engine=engine, total_pages=12,
+                reporter=ProgressReporter("full-window-retry"), on_pages=AsyncMock(),
+                retry_key="fresh-window", fresh_failed_retry=True)
+    for _ in range(2):
+        _, summary = await read_question_pdf_batches(**opts)
+        assert summary["coverage"]["processed_pages"] == list(range(1, 13))
+        assert sorted(n for kind, n in engine.sends if kind == "recognize") == list(range(1, 13))
+        repairs = [n for kind, n in engine.sends if kind == "repair"]
+        assert len(set(repairs)) == len(repairs) == req.policy.max_patches
+        assert set(repairs) <= set(range(1, 13))
+
+
+@pytest.mark.asyncio
+async def test_index_ownership_failure_stops_before_any_dispatch():
+    service = SimpleNamespace(run=AsyncMock(),
+        inspect_page_window=AsyncMock(side_effect=RecognitionError("recognition_source_mismatch")))
+    with pytest.raises(RecognitionError, match="recognition_source_mismatch"):
+        await read_question_pdf_batches(service=service, request=request(b"pdf"), content=b"pdf",
+            engine=SimpleNamespace(), total_pages=3, reporter=ProgressReporter("mismatch"), on_pages=AsyncMock())
+    service.run.assert_not_awaited()
+    service.inspect_page_window.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_local_render_failure_records_the_page_before_model_dispatch(tmp_path, monkeypatch):
     from backend.services import recognition_local_evidence, recognition_runs
 
@@ -338,6 +451,28 @@ async def test_three_independent_length_failures_get_one_reread_each_even_when_e
     assert sorted(calls) == [(1, False), (1, True), (2, False), (2, True),
                              (3, False), (3, True), (4, False)]
     assert summary["coverage"]["processed_pages"] == [1, 2, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_running_page_does_not_cancel_sibling_or_replay_the_busy_page():
+    calls = []
+
+    async def run(scoped, *_args, **_kwargs):
+        page, = scoped.pages
+        if page != 1:
+            await asyncio.sleep(0.01)
+        calls.append(page)
+        if page == 1:
+            return SimpleNamespace(status="already_running", safe_error_code=None)
+        return fake_result([page])
+
+    text, summary = await read_question_pdf_batches(
+        service=SimpleNamespace(run=run), request=request(b"pdf"), content=b"pdf", engine=SimpleNamespace(),
+        total_pages=3, reporter=ProgressReporter("running"), allow_partial=True, on_pages=AsyncMock())
+    assert sorted(calls) == [1, 2, 3]
+    assert text == "Question 2\n\nQuestion 3"
+    assert summary["coverage"]["failed_pages"] == [1]
+    assert summary["error_code"] == "recognition_already_running"
 
 
 @pytest.mark.asyncio

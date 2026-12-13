@@ -17,7 +17,7 @@ const COPY = {
   judgeMethod: ["综合评审", "Judge synthesis"],
   judgeDescription: ["主模型综合评语，分数仍按下方权重合成。", "The primary model synthesizes feedback; scores still use the weights below."],
   weightsDefault: ["默认：按置信度加权", "Default: confidence weights"],
-  weightsHint: ["只合成成功专家的分数；无有效置信度时等权平均。最终分数保留一位小数。", "Only successful experts contribute. With no valid confidence, use equal weights. Final scores keep one decimal place."],
+  weightsHint: ["只合成成功专家的分数；无有效置信度时等权平均。AI 分数通常保留一位小数，分小问计分时可保留两位。", "Only successful experts contribute. With no valid confidence, use equal weights. AI scores normally use one decimal place and can use two for questions scored by part."],
   customWeights: ["自定义模型权重", "Custom model weights"],
   customWeightsHint: ["输入正数比例，如 1:2；出错专家不参与，其余权重自动重新归一化。", "Enter positive ratios, such as 1:2. Failed experts are excluded and remaining weights are normalized."],
   modelWeight: ["权重", "Weight"],

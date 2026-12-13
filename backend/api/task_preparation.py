@@ -781,6 +781,16 @@ async def preflight_problem_source(
         )
         if replay is not None and not task_facade._operation_is_retryable(replay):
             if replay.status == "ready" and (replay.payload.get("text") or replay.payload.get("recognition_pending")):
+                # An explicit preflight rechecked the input and matched its full
+                # fingerprint. Never return a token the start endpoint will reject.
+                if replay.expires_at is not None and replay.expires_at <= time.time():
+                    _validated_question_source_ref(
+                        operation=replay, payload=replay.payload, task_id=task_id, owner_id=current.id,
+                    )
+                    replay = workflow_repository.update_operation(
+                        replay.id, owner_id=current.id, expected_attempt=replay.attempt,
+                        expires_at=time.time() + SOURCE_TTL_SECONDS,
+                    )
                 return _problem_source_preflight_response(
                     operation=replay,
                     workflow_revision=workflow.workflow_revision,
@@ -3483,7 +3493,6 @@ def apply_material_import(
     task_id: str, job_id: str, request: ApplyMaterialImportRequest,
     current: User = Depends(require_teacher),
 ):
-    job = None
     try:
         job = workflow_repository.get_operation(job_id, owner_id=current.id)
         if job.assignment_id != task_id or job.operation_type != "material_import":
@@ -3502,6 +3511,8 @@ def apply_material_import(
             raise InvalidTransition("Material import is not ready.", code="workflow_busy")
         if job.expires_at is not None and job.expires_at <= time.time():
             raise InvalidTransition("Material import expired.", code="stale_revision")
+        if payload.get("base_workflow_revision", request.expected_workflow_revision) != request.expected_workflow_revision:
+            raise VersionConflict("The task changed after material matching.", code="stale_revision")
         accepted = set(request.accepted_candidate_ids)
         overwrite = set(request.overwrite_candidate_ids)
         if not overwrite.issubset(accepted):
@@ -3584,12 +3595,7 @@ def apply_material_import(
             "workflow_revision": revised_revision,
         }
     except DomainError as exc:
-        if (job is not None and job.status not in {"applied", "error"}
-                and exc.code != "material_recognition_review_required"):
-            task_facade._fail_operation(
-                task_id, current.id, job.id, job.attempt,
-                task_facade._detail_error(exc, "material_import_failed"),
-            )
+        # A rejected apply request must leave the worker and any ready plan intact.
         return domain_error_response(exc)
 
 

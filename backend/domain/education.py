@@ -53,6 +53,13 @@ ACTIVE_GRADING_RUN_STATUSES = frozenset(
 )
 
 
+# A workflow without a grading pointer may predate that field. Earlier
+# stages after an explicit rewind must never resurface its old results.
+LEGACY_GRADING_RESULT_STATUSES = frozenset({
+    "draft", "grading", "graded", "finalized", "review_confirmed", "generating_analysis",
+})
+
+
 class GradeResultStatus(str, Enum):
     GRADED = "graded"
     FAILED = "failed"

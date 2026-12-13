@@ -18,15 +18,18 @@ from backend.db.models import (KnowledgeChunkRecord, KnowledgeDocumentRecord, Kn
                                StoredFileRecord)
 from backend.db.session import DeadlineLockBusy, deadline_sweep_session, session_scope
 from backend.domain.errors import LeaseLost, NotFound, RecognitionError, InvalidTransition, VersionConflict
+from backend.llm.provider_errors import CONFIGURATION_FAILURE_LIMIT, CONFIGURATION_FAILURES
 from backend.rag.chunker import chunk_spans
 
 TERMINAL_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed", "failed"}
 GOOD_PAGES = {"searchable", "searchable_with_warning", "blank_confirmed"}
 PAUSE_PROVIDER_ERRORS = frozenset({
-    "provider_overloaded", "provider_daily_quota_exceeded", "provider_auth_failed", "provider_permission_denied",
-    "provider_region_unsupported", "provider_quota_exceeded", "provider_zero_quota", "provider_rate_limited",
-    "provider_model_not_found", "provider_model_or_endpoint_not_found", "provider_vision_not_supported",
-    "provider_unreachable", "provider_credentials_unavailable",
+    # Temporary transport or overload on one page does not establish a
+    # document-wide refusal. The provider still enforces shared cooldowns.
+    *CONFIGURATION_FAILURES, "provider_daily_quota_exceeded", "provider_quota_exceeded", "provider_zero_quota",
+    "shared_pool_daily_limit_reached", "shared_pool_sol_daily_limit_reached", "shared_pool_weekly_limit_reached",
+    "provider_vision_not_supported",
+    "provider_credentials_unavailable",
 })
 BATCH_PAGES = 24
 LEASE_SECONDS = 300
@@ -150,7 +153,7 @@ def create_ingestion_in_session(session, doc, configuration):
     """Called under the owner gate during original publication or explicit retry."""
     from backend.services.workflow_deadlines import CHECKPOINT_KEY
     configuration = {key: value for key, value in configuration.items()
-                     if key not in (CHECKPOINT_KEY, "abandoned_claims")}
+                     if key not in (CHECKPOINT_KEY, "abandoned_claims", "provider_stop", "configuration_failures")}
     row = KnowledgeIngestionRecord(id=_id("ki_"), document_id=doc.id, owner_id=doc.owner_id,
         configuration=dict(configuration, source_sha256=doc.sha256), status="queued")
     session.add(row)
@@ -342,6 +345,20 @@ def finish_page(job, page_id, *, text="", state, evidence, active_seconds=None):
             totals["known_" + key] = totals.get("known_" + key, 0) + (usage.get(key) or 0)
         totals["usage_complete"] = totals.get("usage_complete", True) and usage.get("usage_complete", True)
         row.configuration = dict(row.configuration, usage=totals)
+        # A document has one frozen route, but spans multiple worker claims.
+        # Count only this job's model reads. Native and reused pages are neutral.
+        if not row.configuration.get("provider_stop") and not evidence.get("reused_page_id"):
+            code = evidence.get("error_code")
+            if code in CONFIGURATION_FAILURES and usage.get("initial_calls"):
+                previous, count = row.configuration.get("configuration_failures", (None, 0))
+                count = count + 1 if previous == code else 1
+                row.configuration["configuration_failures"] = [code, count]
+                if count >= CONFIGURATION_FAILURE_LIMIT:
+                    row.configuration["provider_stop"] = code
+            elif code in PAUSE_PROVIDER_ERRORS and code not in CONFIGURATION_FAILURES:
+                row.configuration["provider_stop"] = code
+            elif usage.get("initial_calls"):
+                row.configuration.pop("configuration_failures", None)
         row.next_chunk_index += len(spans)
         page.state = state
         calls = (page.operation.get("checkpoint") or {}).get("calls", [])
@@ -352,6 +369,7 @@ def finish_page(job, page_id, *, text="", state, evidence, active_seconds=None):
         row.updated_at = time.time()
         session.flush()
         _publish(session, row)
+        return row.configuration.get("provider_stop")
 
 
 def _publish(session, row):
@@ -359,13 +377,18 @@ def _publish(session, row):
         KnowledgePageRecord.ingestion_id == row.id).group_by(KnowledgePageRecord.state)).all())
     processed = sum(counts.get(key, 0) for key in TERMINAL_PAGES)
     available = sum(counts.get(key, 0) for key in GOOD_PAGES)
-    partial_readable = sum(bool(evidence.get("chunk_count")) for evidence in session.scalars(
-        select(KnowledgePageRecord.evidence).where(KnowledgePageRecord.ingestion_id == row.id,
-                                                  KnowledgePageRecord.state == "failed")))
+    partial_readable = 0
+    deferred = False
+    for evidence in session.scalars(select(KnowledgePageRecord.evidence).where(
+            KnowledgePageRecord.ingestion_id == row.id, KnowledgePageRecord.state == "failed")):
+        partial_readable += bool(evidence.get("chunk_count"))
+        deferred |= bool(evidence.get("model_skipped_reason"))
     done = bool(row.total_pages and processed == row.total_pages)
     complete = done and not counts.get("failed")
-    if done:
+    if done and row.status != "cancelled":
         row.status = ("complete_with_warning" if counts.get("searchable_with_warning") else "complete") if complete else "partial" if available or partial_readable else "failed"
+        if deferred:
+            row.status = "paused"  # Resume remains available for unsent visual reads.
         row.lease_token = row.lease_expires_at = None
     from backend.services.workflow_deadlines import CHECKPOINT_KEY
     clock = dict(row.configuration.get(CHECKPOINT_KEY) or {})
@@ -435,7 +458,7 @@ def _stop_ingestion(session, row, status, error):
 def release(job, *, status=None, error=None, active_seconds=None):
     with session_scope() as session:
         row = _job(session, job.id, job.owner_id)
-        if row.status in {"complete", "complete_with_warning", "partial", "failed"}:
+        if row.status in {"complete", "complete_with_warning", "partial", "failed", "paused"}:
             return
         if row.lease_token != job.lease_token or (row.lease_expires_at or 0) <= time.time():
             raise LeaseLost()
@@ -491,7 +514,8 @@ def resume(document_id, owner_id, *, configuration=None, selected_route=False, e
                 _seed_gap_retry(session, session.get(KnowledgeIngestionRecord, job_id), row)
             return job_id
         from backend.services.workflow_deadlines import CHECKPOINT_KEY
-        configuration = {k: v for k, v in row.configuration.items() if k not in {CHECKPOINT_KEY, "abandoned_claims"}}
+        configuration = {k: v for k, v in row.configuration.items()
+                         if k not in {CHECKPOINT_KEY, "abandoned_claims", "provider_stop", "configuration_failures"}}
         failed_page = session.scalar(select(KnowledgePageRecord.id).where(
             KnowledgePageRecord.ingestion_id == row.id, KnowledgePageRecord.state == "failed").limit(1))
         if row.total_pages and (row.error_code in PAUSE_PROVIDER_ERRORS or failed_page is not None):
@@ -506,10 +530,12 @@ def resume(document_id, owner_id, *, configuration=None, selected_route=False, e
         _publish(session, row)
 
 
-def cancel(document_id, owner_id):
+def cancel(document_id, owner_id, *, expected_ingestion_id=None):
     with session_scope() as session:
         doc = live_document(session, document_id, owner_id, lock=True)
         row = session.get(KnowledgeIngestionRecord, (doc.ingestion_summary or {}).get("id"))
+        if expected_ingestion_id is not None and (row is None or row.id != expected_ingestion_id):
+            raise VersionConflict("The document ingestion changed before cancellation.", code="stale_revision")
         if row and row.status in {"queued", "processing", "paused"}:
             row.status, row.lease_token, row.lease_expires_at = "cancelled", None, None
             _publish(session, row)

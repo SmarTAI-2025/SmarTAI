@@ -96,6 +96,29 @@ async def test_all_submission_failures_preserve_the_typed_provider_cause(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["invalid", "empty"])
+async def test_mixed_submission_failures_do_not_promote_first_cause_or_clear_saved_work(monkeypatch, other):
+    calls = []
+    async def invoke(_provider, messages):
+        calls.append(messages[-1].content)
+        if "one.txt" in calls[-1]:
+            raise RateLimitError("429")
+        return SimpleNamespace(content="invalid")
+
+    monkeypatch.setattr("backend.agents.ingest_agent.ainvoke_with_retry", invoke)
+    saved = {"existing": {"stu_id": "existing"}}
+    with pytest.raises(RuntimeError) as caught:
+        await parse_student_answers(
+            files_data=[{"filename": "one.txt", "content": "first"},
+                        {"filename": "two.txt", "content": "" if other == "empty" else "second"}],
+            problems_data={}, student_store=saved, provider=SimpleNamespace(provider_id="mock"),
+        )
+    assert len(calls) == (1 if other == "empty" else 2)
+    assert caught.value.__cause__ is None
+    assert saved == {"existing": {"stu_id": "existing"}}
+
+
+@pytest.mark.asyncio
 async def test_stage_metric_updates_are_atomic_and_reject_invalid_values():
     reporter = ProgressReporter("s02-metric-contract")
     await reporter.set_stage_metrics(files_total=3, files_processed=0)

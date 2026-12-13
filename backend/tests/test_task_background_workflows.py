@@ -1514,6 +1514,7 @@ async def test_ai_completion_error_retry_reclaims_with_current_internal_revision
     assert retried["workflow_revision"] == 2
     assert retry_operation.attempt == first_operation.attempt + 1
     assert retry_operation.payload["base_workflow_revision"] == 1
+    assert task_facade.task_state(task_id=task_id, owner_id=owner_id)["last_failed_job_id"] is None
     assert retry_background.calls == []
 
 
@@ -1647,6 +1648,26 @@ def test_auxiliary_failure_keeps_questions_usable_and_retry_success_clears_error
     assert final_revision == 3
     assert succeeded.presentation_status == "problems_ready"
     assert succeeded.error_code is None
+
+
+def test_late_auxiliary_failure_does_not_take_over_a_new_job():
+    owner, task = _seed_task(with_question=True)
+    old, _ = workflow_repository.create_operation(
+        assignment_id=task, owner_id=owner, operation_type="material_import", input_hash="a" * 64,
+    )
+    new, _ = workflow_repository.create_operation(
+        assignment_id=task, owner_id=owner, operation_type="ai_completion", input_hash="b" * 64,
+    )
+    task_facade.claim_workflow_operation_atomic(
+        task_id=task, owner_id=owner, operation_id=new.id,
+        expected_operation_attempt=new.attempt, expected_workflow_revision=0,
+        workflow_changes={"active_operation": "ai_completion", "active_job_id": new.id},
+    )
+    task_facade._fail_operation(task, owner, old.id, old.attempt, "material_import_failed")
+    assert workflow_repository.get_operation(old.id, owner_id=owner).error_code == "material_import_failed"
+    current = task_facade.task_state(task_id=task, owner_id=owner)
+    assert current["active_job_id"] == new.id
+    assert current["last_failed_job_id"] is current["error"] is None
 
 
 def test_material_apply_failure_after_plan_ready_keeps_attention_without_blocking_task():

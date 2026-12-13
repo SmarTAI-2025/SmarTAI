@@ -108,7 +108,9 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse, stud
   }
 
   const entriesByQuestion = new Map<string, QuestionEntry[]>();
+  const answersByStudent = new Map(submissions.map(s => [s.stu_id, s.stu_ans ?? []]));
   for (const student of students) {
+    answersByStudent.set(student.id, student.answers);
     for (const correction of student.corrections) {
       const entries = entriesByQuestion.get(correction.q_id) ?? [];
       entries.push({
@@ -120,9 +122,15 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse, stud
     }
   }
 
+  const responseCounts = new Map<string, number>();
+  for (const answers of answersByStudent.values()) {
+    for (const id of new Set(answers.filter(a => a.content?.trim()).map(a => a.q_id))) {
+      responseCounts.set(id, (responseCounts.get(id) ?? 0) + 1);
+    }
+  }
   const questions = Array.from(qIds)
     .sort((a, b) => compareQuestionIds(a, b, problemOrder))
-    .map((qId) => buildQuestionSummary(qId, rawProblems[qId], entriesByQuestion.get(qId) ?? []));
+    .map((qId) => buildQuestionSummary(qId, rawProblems[qId], entriesByQuestion.get(qId) ?? [], responseCounts.get(qId) ?? 0));
 
   const studentsWithResolvedScores = students.filter((student) => student.totalMax > 0);
   const classAverageScore = averageOrNull(studentsWithResolvedScores.map((student) => student.totalScore));
@@ -566,7 +574,7 @@ function buildStudentSummary(
   };
 }
 
-function buildQuestionSummary(qId: string, problem: ProblemInfo | undefined, entries: QuestionEntry[]): QuestionSummary {
+function buildQuestionSummary(qId: string, problem: ProblemInfo | undefined, entries: QuestionEntry[], count: number): QuestionSummary {
   const scores = entries
     .map((entry) => effectiveCorrectionScore(entry.correction))
     .filter((value): value is number => value !== null);
@@ -587,7 +595,7 @@ function buildQuestionSummary(qId: string, problem: ProblemInfo | undefined, ent
     stem: problem?.stem,
     criterion: problem?.criterion,
     entries,
-    count: entries.length,
+    count,
     avgScore: averageOrNull(scores),
     maxScore: maxScores.length ? Math.max(...maxScores) : 0,
     avgPercent: percents.length ? average(percents) : null,

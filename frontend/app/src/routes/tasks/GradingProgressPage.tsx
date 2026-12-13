@@ -68,10 +68,7 @@ export function GradingProgressPage() {
     [completedView, progress, state?.problem_count, state?.student_count, task?.problem_count, task?.student_count],
   );
   const eta = useMemo(() => progressQuery.isError ? copy(locale, "estimating") : estimateRemaining(progress, queue.total, queue.completed, locale, state?.eta_seconds), [locale, progress, progressQuery.isError, state?.eta_seconds, queue.completed, queue.total]);
-  const latestError = progress?.error_detail
-    ?? [...(progress?.messages ?? [])].reverse().find((event) => event.level === "error")?.message
-    ?? state?.error
-    ?? task?.error
+  const latestError = state?.error ?? progress?.error_detail ?? (state ? null : task?.error)
     ?? null;
 
   if (taskId && isTaskAwaitingGrading(status)) {

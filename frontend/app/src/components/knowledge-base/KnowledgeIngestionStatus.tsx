@@ -12,7 +12,7 @@ import { isWorkflowTimeout, workflowTimeoutNote } from "@/lib/workflowTimeouts";
 
 interface Coverage {
   summary: KnowledgeIngestionSummary;
-  pages: { page_number: number; state: string; error_code?: string; warning_codes?: string[] }[];
+  pages: { page_number: number; state: string; error_code?: string; model_skipped_reason?: string; warning_codes?: string[] }[];
   next_offset: number | null;
 }
 
@@ -52,8 +52,11 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   const summary = coverage?.summary ?? ingestion;
   const active = ["queued", "processing"].includes(summary?.status ?? "");
   const paused = ["paused", "cancelled"].includes(summary?.status ?? "");
-  const needsModel = !!summary?.native_only && !routeId && coverage?.pages.some(page =>
-    page.error_code === "visual_capability_unavailable" || page.error_code === "vision_provider_required");
+  const visualGaps = summary?.native_only && !routeId ? coverage?.pages.filter(page =>
+    page.error_code === "visual_capability_unavailable" || page.error_code === "vision_provider_required").length ?? 0 : 0;
+  // The details are paginated. Only block text-only work if every gap is known to require a model.
+  const needsModel = visualGaps > 0 && visualGaps === summary?.failed_pages
+    && summary.total_pages != null && summary.processed_pages === summary.total_pages;
   const canRetry = !active && !reuploadRequired.has(summary?.error_code ?? "")
     && (!!summary?.failed_pages || paused || summary?.status === "failed");
   useEffect(() => {
@@ -110,7 +113,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
         } });
       } else if (action === "resume") {
         await postJSON(path, { expected_ingestion_id: ingestionId, ...(routeId ? { recognition_route_id: routeId } : {}) });
-      } else await postJSON(path, {});
+      } else await postJSON(path, { expected_ingestion_id: ingestionId });
       await load(); onChange?.();
     }
     catch (cause) { if (identity.current === documentId) setCommandError(cause); }
@@ -128,7 +131,12 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
       {summary.partially_searchable_pages ? <p>{zh ? "可检索页中仍有内容缺口" : "Searchable pages with content gaps"}: {summary.partially_searchable_pages}</p> : null}
       {summary.error_code ? <p role="status">{summary.error_code.startsWith("source_docx_") ? userFacingError(summary.error_code, zh ? "zh-CN" : "en-US") : backgroundErrorTitle(summary.error_code, zh ? "zh-CN" : "en-US")}{workflowTimeoutNote(summary.error_code, zh ? "zh-CN" : "en-US", limits)}</p> : null}
       <div className="max-h-60 space-y-2 overflow-y-auto">
-        {coverage?.pages.filter((page) => !["searchable", "searchable_with_warning", "blank_confirmed"].includes(page.state)).map((page) => <p key={page.page_number}>{page.page_number}: {pageStateLabel(page.state, zh)}{page.error_code ? ` · ${backgroundErrorTitle(page.error_code, zh ? "zh-CN" : "en-US")}` : ""}</p>)}
+        {coverage?.pages.filter((page) => !["searchable", "searchable_with_warning", "blank_confirmed"].includes(page.state)).map((page) => {
+          const reason = page.error_code || page.model_skipped_reason;
+          return <p key={page.page_number}>{page.page_number}: {pageStateLabel(page.state, zh)}
+            {page.model_skipped_reason && (zh ? " · 未发送给模型" : " · Not sent to the model")}
+            {reason ? ` · ${backgroundErrorTitle(reason, zh ? "zh-CN" : "en-US")}` : ""}</p>;
+        })}
       </div>
       {error ? <p role="alert">{zh ? "暂时无法更新状态" : "Unable to update status"}</p> : null}
       {commandError != null ? <p role="alert">{userFacingError(commandError, zh ? "zh-CN" : "en-US")}</p> : null}
@@ -137,7 +145,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
           label={zh ? "重试模型" : "Retry model"} placeholder={summary.native_only ? (zh ? "仅读取文字" : "Text only") : (zh ? "当前默认模型" : "Current default model")}
           hint={zh ? "仅处理缺页，保留已成功页面。" : "Only gaps are retried; successful pages are kept."}
           experts={experts} value={routeId} disabled={busy} onChange={setRouteId} onApplyingChange={setApplyingModel} />
-        {needsModel ? <p>{zh ? "上次仅读取文字，未发送给模型。请先选择模型再重试缺页。" : "Text-only processing sent nothing to a model. Select a model to retry missing pages."}</p> : null}
+        {visualGaps > 0 ? <p>{zh ? "上次仅读取文字，未发送给模型。识别图片内容需要选择模型。" : "Text-only processing sent nothing to a model. Select a model to read image content."}</p> : null}
         {modelError ? <span role="alert">{zh ? "模型列表暂不可用，请重新展开。" : "Model list unavailable. Reopen to refresh."}</span> : null}
       </div> : null}
       {canRetry && (summary.error_code === "provider_submit_uncertain"

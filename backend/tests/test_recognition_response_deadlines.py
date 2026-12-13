@@ -241,6 +241,35 @@ async def test_preparation_timeout_persists_no_pending_and_safe_retry_needs_no_a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage,code", [
+    ("recognize", "shared_pool_request_too_large"),
+    ("recognize", "provider_capacity_unavailable"),
+    ("repair", "shared_pool_request_too_large"),
+])
+async def test_local_admission_failure_does_not_charge_or_cancel_other_pages(tmp_path, stage, code):
+    service, request, data, engine = new_runner(tmp_path, pdf=True, pages=2, initial=["[unclear]"])
+    original = getattr(engine, stage)
+
+    async def admit(unit):
+        if unit.page_number == 1:
+            raise ProviderRequestError(code)
+        return await original(unit)
+
+    setattr(engine, stage, admit)
+    first = await run(service, request, data, engine)
+    restored = await run(service, request, None, engine)
+    expected = [("recognize", 1)] if stage == "repair" else []
+    assert engine.sends == [*expected, ("recognize", 2), ("repair", 2)]
+    assert first.operation_usage.total_calls == len(engine.sends)
+    assert restored.current_usage.total_calls == 0 and restored.assembly == first.assembly
+    assert not restored.assembly.raw.budget.pending_calls
+    if stage == "recognize":
+        assert restored.assembly.raw.read_batch.local_page_errors == {1: code}
+    else:
+        assert restored.assembly.repair_execution.calls[0].safe_error_code == code
+
+
+@pytest.mark.asyncio
 async def test_sent_timeout_stops_later_pages_and_pending_never_replays(tmp_path):
     service, request, data, engine = new_runner(tmp_path, pdf=True, pages=2, initial=["literal 1 + 1 = 3"])
     request.policy.per_call_seconds = 0.02

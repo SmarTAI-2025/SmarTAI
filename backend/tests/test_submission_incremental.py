@@ -72,6 +72,19 @@ def test_an_empty_answer_requires_confirmation_only_when_the_source_contradicts_
     assert result["stu_ans"][1]["content"] == "student work" and not result["stu_ans"][1]["flag"]
 
 
+def test_unclear_local_heading_only_questions_its_possible_blank_matches():
+    from backend.agents.ingest_agent import _IndependentStudentSubmission, _independent_submission_payload
+
+    problems = {"q1": {"number": "1.1.5"}, "q2": {"number": "2.1.5"}, "q3": {"number": "1.1.7"}}
+    source = SimpleNamespace(text="Question 5: [unclear]", filename="work.pdf",
+                             recognition={"confidence_reasons": ["low_confidence_content"]})
+    answers = [dict(q_id=key, number=row["number"], type="推理题", content="") for key, row in problems.items()]
+    raw = _IndependentStudentSubmission(stu_id="s", stu_name="Sample", stu_ans=answers)
+    student, _ = _independent_submission_payload(raw, source, problems, set(problems))
+    assert set(student["recognition"]["repair_question_ids"]) == {"q1", "q2"}
+    assert student["stu_ans"][2]["flag"] == []
+
+
 def test_repair_of_a_doubtful_blank_uses_the_recovered_answers_confidence_and_flags():
     from backend.agents.ingest_agent import _IndependentStudentSubmission, _independent_submission_payload, SubmissionSourceParseResult
     from backend.services.submission_incremental import merge_parse_repair
@@ -91,6 +104,25 @@ def test_repair_of_a_doubtful_blank_uses_the_recovered_answers_confidence_and_fl
     answer = merge_parse_repair(old, recovered, set(problems), problems=problems).student["stu_ans"][0]
     assert answer["content"] == source.text and answer["recognition_confidence"] == .62
     assert "question_identifier_conflict" in answer["flag"] and "recognition_incomplete" not in answer["flag"]
+
+
+def test_partial_unit_without_a_match_cannot_invalidate_sibling_outcome_storage():
+    from backend.agents.ingest_agent import SubmissionSourceParseResult
+    from backend.domain.source_outcomes import source_diagnostic_is_valid
+    from backend.services.submission_incremental import merge_source_answer_units
+
+    student = {"stu_id": "S1", "identity_status": "matched",
+               "stu_ans": [{"q_id": "q1", "content": "Verified answer", "flag": []}]}
+    valid = SubmissionSourceParseResult("src", "file", "input.pdf", "parsed", student,
+                                        "S1", 1, (), None, None, False)
+    gap = SubmissionSourceParseResult("src", "file", "input.pdf", "no_matching_answer", None,
+                                      None, 0, (), "no_matching_answer", "question_matching", False)
+    source = SimpleNamespace(source_id="src", stored_file_id="file", filename="input.pdf")
+    for units in ([valid, gap], [gap, valid]):
+        merged = merge_source_answer_units(units, source, {"q1": {}, "q2": {}})
+        assert source_diagnostic_is_valid(merged.status, merged.stable_error_code, merged.failure_phase)
+        assert merged.matched_answer_count == 1 and merged.student["stu_ans"] == student["stu_ans"]
+        assert merged.student["recognition"]["missing_question_ids"] == ["q2"]
 
 
 def _registry(monkeypatch, invoke):

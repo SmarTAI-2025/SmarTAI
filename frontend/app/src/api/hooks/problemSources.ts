@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as problemSourcesApi from "@/api/problemSources";
-import type { ProblemSourceScope, Task, TaskStateSnapshot } from "@/types";
+import type { ProblemSourceScope } from "@/types";
+import { cacheStartedJob } from "./tasks";
 import { personalKnowledgeKeys, problemSourceKeys, taskKeys } from "./keys";
 
 export function useProblemSourceLibrary(
@@ -58,25 +59,7 @@ export function useStartQuestionPreparation() {
   return useMutation({
     mutationFn: problemSourcesApi.startQuestionPreparation,
     onSuccess: (data, variables) => {
-      if (["started", "already_running"].includes(data.status)) {
-        const activePatch = {
-          status: "extracting_problems" as const,
-          extract_job_id: data.job_id ?? null,
-        };
-        queryClient.setQueryData<Task>(taskKeys.detail(variables.taskId), (current) => (
-          current ? { ...current, ...activePatch } : current
-        ));
-        queryClient.setQueryData<TaskStateSnapshot>(taskKeys.state(variables.taskId), (current) => (
-          current
-            ? {
-                ...current,
-                ...activePatch,
-                active_job_id: data.job_id ?? current.active_job_id ?? null,
-                active_operation: "question_preparation",
-              }
-            : current
-        ));
-      }
+      cacheStartedJob(queryClient, variables.taskId, data, "extracting_problems");
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: taskKeys.all }),
         queryClient.invalidateQueries({ queryKey: taskKeys.detail(variables.taskId) }),

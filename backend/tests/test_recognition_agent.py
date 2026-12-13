@@ -215,7 +215,8 @@ async def test_failed_locator_never_repairs_json_or_retries_the_sheet(mode):
             return result
         engine.locations = answer
     result = await read(data, engine, scope="targets", targets=["Q7"])
-    assert len(engine.locates) == 1 and not engine.reads
+    expected = [list(range(1, 9))] if mode == "error" else [list(range(1, 9)), [9, 10]]
+    assert [unit.images[0].page_numbers for unit in engine.locates] == expected and not engine.reads
     assert result.locator_calls[0].result.parse_status == mode
     assert result.budget.pending_calls == (1 if mode == "error" else 0)
     assert result.read_batch is None and result.unlocated_targets == ["Q7"]
@@ -342,7 +343,7 @@ async def test_undetailed_section_candidates_cannot_make_first_exercise_unique()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["invalid", "empty", "truncated", "refused"])
-async def test_failed_scan_halts_paid_reads_even_for_already_located_target(mode):
+async def test_settled_scan_failure_keeps_independently_located_target(mode):
     data, engine = pdf(["Q1. Known source.", None]), Engine()
     def answer(_unit):
         if mode == "empty":
@@ -355,9 +356,54 @@ async def test_failed_scan_halts_paid_reads_even_for_already_located_target(mode
         return candidate
     engine.locations = answer
     result = await read(data, engine, scope="targets", targets=["Q1", "Q2"], policy=RecognitionPolicyV1(force_visual=True))
-    assert len(engine.locates) == 1 and not engine.reads and result.locator_halted
-    assert result.native_details and result.read_batch is None
+    assert len(engine.locates) == 1 and not result.locator_halted
+    assert [r.page_number for r in engine.reads] == [1] and result.unlocated_targets == ["Q2"]
+    assert result.locator_calls[0].result.parse_status == mode
+    assert result.native_details and result.read_batch.units[0].page_numbers == [1]
     assert RecognitionWorkflowReadV1.model_validate_json(result.model_dump_json()) == result
+    raw = result.model_dump()
+    raw["stop_codes"] = []
+    with pytest.raises(ValidationError):
+        RecognitionWorkflowReadV1.model_validate(raw)
+    raw = result.model_dump()
+    raw["unlocated_targets"] = []
+    with pytest.raises(ValidationError):
+        RecognitionWorkflowReadV1.model_validate(raw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["provider_daily_quota_exceeded", "provider_submit_uncertain"])
+async def test_shared_or_pending_locator_stop_preserves_dispatch_fence(code):
+    data = pdf(["Q1. Known source."] + [None] * 9)
+    engine = Engine(error=RecognitionError(code, submission_may_exist=code == "provider_submit_uncertain"))
+    result = await read(data, engine, scope="targets", targets=["Q1", "Q2"], policy=RecognitionPolicyV1(force_visual=True))
+    assert len(engine.locates) == 1 and not engine.reads and result.locator_halted
+    assert code in result.stop_codes and result.read_batch is None
+
+
+@pytest.mark.asyncio
+async def test_only_valid_sheet_can_select_pages_after_invalid_reply():
+    data, engine = pdf([None] * 24), Engine()
+    def answer(unit):
+        page = 24 if len(engine.locates) == 1 else 10
+        return engine.candidate(json.dumps({"locations": [
+            {"target": "Q7", "status": "candidate", "pages": [page], "evidence": "label"}]}))
+    engine.locations = answer
+    result = await read(data, engine, scope="targets", targets=["Q7"], policy=RecognitionPolicyV1(max_locator_calls=2))
+    assert [c.result.parse_status for c in result.locator_calls] == ["invalid", "ok"]
+    assert [u.page_number for u in engine.reads] == [10]
+    assert not result.unlocated_targets and not result.locator_halted
+    assert result.budget.locator_calls == 2 and result.budget.initial_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_overbroad_guess_does_not_drop_known_page():
+    data, engine = pdf(["Q1. Known source."] + [None] * 8), Engine({"Q2": list(range(1, 9))})
+    result = await read(data, engine, scope="targets", targets=["Q1", "Q2"],
+                        policy=RecognitionPolicyV1(force_visual=True, max_detail_pages=3))
+    assert result.selected_pages == [1] and result.unlocated_targets == ["Q2"]
+    assert [u.page_number for u in engine.reads] == [1]
+    assert "target_selection_limit_exceeded" in result.stop_codes
 
 
 @pytest.mark.asyncio
@@ -402,7 +448,7 @@ async def test_ocr_only_engine_never_acquires_hidden_semantic_locator():
 
 
 @pytest.mark.asyncio
-async def test_scan_worker_failure_halts_even_before_any_model_submission(monkeypatch):
+async def test_scan_worker_failure_does_not_block_independent_read(monkeypatch):
     from backend.agents import recognition_agent
     original = recognition_agent.read_pdf_evidence
     async def fail_sheet(data, command, **kwargs):
@@ -412,9 +458,48 @@ async def test_scan_worker_failure_halts_even_before_any_model_submission(monkey
     monkeypatch.setattr(recognition_agent, "read_pdf_evidence", fail_sheet)
     data, engine = pdf(["Q1. Known source.", None]), Engine()
     result = await read(data, engine, scope="targets", targets=["Q1", "Q2"], policy=RecognitionPolicyV1(force_visual=True))
-    assert result.locator_halted and not engine.locates and not engine.reads
-    assert result.native_details and result.read_batch is None
+    assert not result.locator_halted and not engine.locates
+    assert [u.page_number for u in engine.reads] == [1] and result.unlocated_targets == ["Q2"]
+    assert result.native_details and result.read_batch.units[0].page_numbers == [1]
     assert "pdf_evidence_timeout" in result.stop_codes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image_limit", [1, 2])
+async def test_contact_sheet_failure_excludes_only_its_own_pages(monkeypatch, image_limit):
+    from backend.agents import recognition_agent
+    original = recognition_agent.read_pdf_evidence
+    async def fail_sheet(data, command, **kwargs):
+        if command.operation == "contact_sheet" and 1 in command.pages:
+            raise PdfEvidenceError("pdf_render_limit_exceeded")
+        return await original(data, command, **kwargs)
+    monkeypatch.setattr(recognition_agent, "read_pdf_evidence", fail_sheet)
+    data, engine = pdf([None] * 10), Engine({"Q7": [9]}, locator_images=image_limit)
+    result = await read(data, engine, scope="targets", targets=["Q7"])
+    assert [call.result.inspected_pages for call in result.locator_calls] == [[9, 10]]
+    assert [u.page_number for u in engine.reads] == [9]
+    assert not result.unlocated_targets and not result.locator_halted
+
+
+@pytest.mark.asyncio
+async def test_unadmitted_sheet_leaves_later_locator_and_read_available():
+    from backend.llm.request_timeouts import current_response_scope
+
+    data, engine = pdf([None] * 10), Engine({"Q7": [9]})
+    locate, recognize = engine.locate, engine.recognize
+
+    async def admit_sheet(unit):
+        if 1 in unit.images[0].page_numbers:
+            raise RecognitionError("shared_pool_request_too_large")
+        return await current_response_scope().run_response(lambda: locate(unit))
+
+    engine.locate = admit_sheet
+    engine.recognize = lambda unit: current_response_scope().run_response(lambda: recognize(unit))
+    result = await read(data, engine, scope="targets", targets=["Q7"],
+                        policy=RecognitionPolicyV1(timeout_mode="response_only"))
+    assert result.budget.total_calls == 2 and not result.budget.pending_calls
+    assert [call.result.inspected_pages for call in result.locator_calls] == [[9, 10]]
+    assert [u.page_number for u in engine.reads] == [9]
 
 
 @pytest.mark.asyncio

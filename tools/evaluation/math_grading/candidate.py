@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from contextvars import ContextVar
 from copy import deepcopy
 import json
 import time
@@ -47,7 +48,19 @@ async def evaluate_group(cases, provider=None, *, student_names=None):
         raise AssertionError("fixed replay cannot invoke an upstream provider")
     provider = provider or SimpleNamespace(provider_id="fixed:candidate-v1", ainvoke=no_provider)
     calls, plans, prompts, events = [], {}, [], []
-    by_answer = {case["answer"]: case for case in cases}
+    by_id = {case["id"]: case for case in cases}
+    current_case = ContextVar("replay_case")
+    actual_grade = math_grading.MathGradingSkill.grade
+
+    async def grade_case(skill, problem, answer, *, student_id):
+        # Identical answers can have different fixtures. Keep the observation
+        # identity out of the prompt and local to this concurrent grade.
+        token = current_case.set(by_id[student_id])
+        try:
+            return await actual_grade(skill, problem, answer, student_id=student_id)
+        finally:
+            current_case.reset(token)
+
     by_qid = {problem_data(case)["q_id"]: case for case in cases}
     actual_prepare = plan_context.prepare_math_plans
 
@@ -70,7 +83,8 @@ async def evaluate_group(cases, provider=None, *, student_names=None):
         # Parse the actual prompt rather than assuming invocation order.
         input_data = user_prompt.split("\nINPUT DATA:\n", 1)[1].split("\nAPPLY SCOPED EVIDENCE", 1)[0]
         payload = json.loads(input_data)
-        case = by_answer[payload["student_answer"]]
+        case = current_case.get()
+        assert payload["student_answer"] == case["answer"]
         calls.append({"stage": output_model.__name__, "id": case["id"]})
         events.append({"stage": "grade", "id": case["id"],
                        "plan_id": payload["rubric_plan"]["plan_id"]})
@@ -88,6 +102,11 @@ async def evaluate_group(cases, provider=None, *, student_names=None):
             # fixture must be visible as failure, not hidden by oracle credit.
             raise AssertionError("unexpected direct fallback in fixed valid corpus")
         reply = assessment_reply(case)
+        # A compiled single holistic route can have a different ID from the
+        # proposed plan. The fixed response must cite the route it was given.
+        routes = payload["rubric_plan"]["routes"]
+        if "score" in reply and len(routes) == 1 and routes[0]["mode"] == "holistic":
+            reply["route_id"] = routes[0]["id"]
         if "APPLY SCOPED EVIDENCE" in user_prompt:
             evidence = json.loads(user_prompt.split("\nAPPLY SCOPED EVIDENCE (one pass):\n", 1)[1])["evidence"]
             reply = feedback_v2(reply, evidence)
@@ -98,11 +117,11 @@ async def evaluate_group(cases, provider=None, *, student_names=None):
 
     actual_verify = math_verification.verify_math
     async def verification(request, **kwargs):
-        faults = {c["replay"]["tool_fault"] for c in cases}
-        if "unknown" in faults:
+        fault = current_case.get()["replay"]["tool_fault"]
+        if fault == "unknown":
             return math_verification.MathVerificationEvidence(status="unknown", method="injected",
                                                               reason="Synthetic unsupported tool.")
-        if "timeout" in faults:
+        if fault == "timeout":
             raise TimeoutError("synthetic tool timeout")
         return await actual_verify(request, **kwargs)
 
@@ -123,6 +142,7 @@ async def evaluate_group(cases, provider=None, *, student_names=None):
             stack.enter_context(patch("socket.socket.connect", no_network))
             stack.enter_context(patch("socket.create_connection", no_network))
             stack.enter_context(patch.object(rubric, "structured_llm_call", fixed_plan))
+            stack.enter_context(patch.object(math_grading.MathGradingSkill, "grade", grade_case))
             stack.enter_context(patch.object(math_grading, "structured_llm_call", fixed_grade))
             stack.enter_context(patch.object(math_verification, "verify_math", verification))
         batch = await grade_batch(student_store=students, problem_store=problem_store,
@@ -131,7 +151,7 @@ async def evaluate_group(cases, provider=None, *, student_names=None):
     elapsed = (time.perf_counter() - start) * 1000
     rows = []
     for student in batch:
-        case = next(c for c in cases if c["id"] == student["student_id"])
+        case = by_id[student["student_id"]]
         correction = student["corrections"][0]
         public = correction.model_dump(mode="json")
         value = effective_score(public)

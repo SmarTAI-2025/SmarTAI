@@ -152,7 +152,7 @@ async def test_compatibility_question_reader_checks_filename_and_mime_before_vis
     from backend.services import question_sources
     async def forbidden(*args, **kwargs):
         pytest.fail("Inconsistent file hints must be rejected before PDF/model work")
-    monkeypatch.setattr(question_sources, "read_pdf_evidence", forbidden)
+    monkeypatch.setattr(question_sources, "read_question_pdf_batches", forbidden)
     registry = _RecoveryRegistry()
     import fitz
     document = fitz.open()

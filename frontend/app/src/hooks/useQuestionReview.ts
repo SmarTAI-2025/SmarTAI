@@ -29,17 +29,20 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
 
   async function confirm(problems: ProblemInfo[], fields?: PreparationIssue["field"][]) {
     if (inFlight.current || updateProblem.isPending) return false;
-    const blockers = problems.filter(questionReviewBlocked);
-    if (blockers.length) {
-      setBlocked(questionReviewBlockers(blockers, taskId, locale));
-      return false;
-    }
+    const blockers: ProblemInfo[] = [];
     inFlight.current = true;
+    setBlocked([]);
     setFailure(null);
     let completed = 0;
     let expectedWorkflowRevision = latestRevision.current;
     try {
       for (const problem of problems) {
+        // Local validation only affects this question. A failed write still
+        // interrupts the revision chain shared by all subsequent writes.
+        if (questionReviewBlocked(problem)) {
+          blockers.push(problem);
+          continue;
+        }
         setConfirmingProblem(problem);
         try {
           const response = await updateProblem.mutateAsync({
@@ -56,7 +59,8 @@ export function useQuestionReview(taskId: string, workflowRevision: number | und
           return false;
         }
       }
-      return true;
+      if (blockers.length) setBlocked(questionReviewBlockers(blockers, taskId, locale));
+      return blockers.length === 0;
     } finally {
       inFlight.current = false;
       setConfirmingProblem(null);

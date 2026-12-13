@@ -119,7 +119,10 @@ export function ExpertsPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: expertKeys.all }),
   });
   const [confirmConnection, setConfirmConnection] = useState<ByokConnection | null>(null);
-  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [connectionErrors, setConnectionErrors] = useState<Record<string, string | undefined>>({});
+  function setConnectionError(id: string, message?: string) {
+    setConnectionErrors(previous => ({ ...previous, [id]: message }));
+  }
   const updateExpert = useUpdateExpert();
   const selectExpert = useSelectExpert();
   const setDefaultExpert = useSetDefaultExpert();
@@ -187,6 +190,7 @@ export function ExpertsPage() {
             display_name: value.displayName || null,
           },
         });
+        setConnectionError(saved.id);
         setExpandedKeys(keys => [...new Set([...keys, saved.id])]);
         toast.success(zh ? "API 密钥已保存" : "API key saved", {
           description: byokCatalogLabel(saved.catalog_status, locale),
@@ -475,19 +479,23 @@ export function ExpertsPage() {
         {sortByName(connectionsQuery.data ?? [], byokConnectionLabel).map(key => {
           const rows = allExperts.filter(e => !isSharedModel(e) && e.byok_connection_id === key.id);
           const presets = sortByName(rows.filter(e => e.byok_saved_preset !== false), modelDisplayName);
+          const error = connectionErrors[key.id];
           return <ApiKeyCard key={key.id} connection={key} experts={rows} locale={locale}
+            feedback={error && <InlineError message={error} />}
             expanded={expandedKeys.includes(key.id) || Boolean(targetId && rows.some(e => e.provider_id === targetId))}
             disabled={controlsPending} onToggle={() => setExpandedKeys(keys => keys.includes(key.id)
               ? keys.filter(k => k !== key.id) : [...keys, key.id])}
             onEdit={() => setEditor({mode:"connection",connection:key})} onDelete={() => setConfirmConnection(key)}
             editPreset={editPreset?.byok_connection_id === key.id ? editPreset : undefined} onCloseEdit={()=>setEditPreset(undefined)}
-            onRefresh={async () => {setConnectionError(null); try {await refreshConnection.mutateAsync(key.id);}
-              catch (error) {setConnectionError(byokError(error,locale));}}}>
+            onRefresh={async () => {
+              setConnectionError(key.id);
+              try { await refreshConnection.mutateAsync(key.id); }
+              catch (error) { setConnectionError(key.id, byokError(error, locale)); }
+            }}>
             {presets.length > 0 && renderModels(presets)}
           </ApiKeyCard>;
         })}
         {standalonePersonalModels.length > 0 && renderModels(standalonePersonalModels)}
-        {connectionError && <InlineError message={connectionError}/>}
         <details className="group border-t">
           <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
             <ScanText aria-hidden="true" size={20} className="text-primary" />
@@ -506,9 +514,9 @@ export function ExpertsPage() {
         footer={<>
           <Button type="button" variant="secondary" disabled={removeConnection.isPending} onClick={() => setConfirmConnection(null)}>{zh ? "取消" : "Cancel"}</Button>
           <Button type="button" disabled={removeConnection.isPending} onClick={async () => {
-            setConnectionError(null);
+            setConnectionError(confirmConnection.id);
             try { await removeConnection.mutateAsync(confirmConnection.id); }
-            catch (error) { setConnectionError(byokError(error, locale)); }
+            catch (error) { setConnectionError(confirmConnection.id, byokError(error, locale)); }
             setConfirmConnection(null);
           }}>{zh ? "确认删除" : "Delete connection"}</Button>
         </>}
@@ -557,8 +565,9 @@ function BaiduOCRSettings({ locale }: { locale: "zh-CN" | "en-US" }) {
   const [apiKey, setApiKey] = useState("");
   const [secretKey, setSecretKey] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
-  const [deleteArmed, setDeleteArmed] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const metadata = configuration.data;
+  const deleteArmed = !!deleteTarget && deleteTarget === metadata?.credential_id;
   const configured = Boolean(metadata?.credentials_configured && metadata.credential_id);
   const pending = saveCredentials.isPending
     || verifyCredentials.isPending
@@ -567,6 +576,7 @@ function BaiduOCRSettings({ locale }: { locale: "zh-CN" | "en-US" }) {
   const credentialProtection = useDraftProtection({ scope: "credential:baidu", value: { apiKey, secretKey }, baseline: { apiKey: "", secretKey: "" }, secret: true, busy: pending, onRestore: (draft) => { setApiKey(draft.apiKey); setSecretKey(draft.secretKey); } });
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setDeleteTarget(null);
     const request = {
       api_key: apiKey.trim(),
       secret_key: secretKey.trim(),
@@ -593,6 +603,7 @@ function BaiduOCRSettings({ locale }: { locale: "zh-CN" | "en-US" }) {
 
   async function handleVerify() {
     if (!metadata?.credential_id) return;
+    setDeleteTarget(null);
     setFormError(null);
     try {
       await verifyCredentials.mutateAsync(metadata.credential_id);
@@ -612,11 +623,11 @@ function BaiduOCRSettings({ locale }: { locale: "zh-CN" | "en-US" }) {
   async function handleDelete() {
     if (!metadata?.credential_id) return;
     if (!deleteArmed) {
-      setDeleteArmed(true);
+      setDeleteTarget(metadata.credential_id);
       return;
     }
     const credentialId = metadata.credential_id;
-    setDeleteArmed(false);
+    setDeleteTarget(null);
     setFormError(null);
     try {
       await deleteCredentials.mutateAsync(credentialId);
@@ -1638,6 +1649,7 @@ function expertErrorMessage(code: string | null | undefined, locale: "zh-CN" | "
     provider_wire_protocol_not_supported: ["所选 API 协议暂不支持。", "The selected API protocol is not supported."],
     provider_wire_protocol_requires_custom_endpoint: ["跨协议配置必须填写中转站 Base URL。", "A cross-protocol configuration requires a relay base URL."],
     provider_auth_failed: ["API key 无效或没有调用权限。", "The API key is invalid or lacks permission."],
+    provider_credentials_unavailable: ["无法读取这条连接的密钥，请重新保存密钥。", "The saved key for this connection could not be read. Save the key again."],
     provider_model_or_endpoint_not_found: ["模型名称或中转站接口路径不存在。", "The model or relay endpoint was not found."],
     byok_model_not_listed: ["当前连接已无法使用这个模型，请重新选择模型。", "This connection no longer offers this model. Select another model."],
     byok_model_endpoint_unsupported: ["当前官方接口不支持此模型，请选择其他模型。", "This model is unavailable on the official endpoint. Choose another model."],
@@ -1664,6 +1676,7 @@ function imageCapabilityLabel(expert: ExpertConfig, zh: boolean) {
 function verificationReasonSummary(reason: string, zh: boolean) {
   const labels: Record<string, [string, string]> = {
     provider_api_key_invalid: ["密钥格式无效", "Key format error"],
+    provider_credentials_unavailable: ["无法读取密钥", "Key unavailable"],
     expert_verification_encoding_error: ["请求字符编码异常", "Encoding error"],
     provider_model_access_denied: ["本次模型访问被拒", "Model denied"],
     expert_verification_auth_failed: ["密钥或权限异常", "Key/access error"],

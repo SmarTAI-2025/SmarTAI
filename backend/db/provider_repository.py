@@ -187,19 +187,21 @@ def _prepare_default_for_removal(
     preference.updated_at = time.time()
 
 
-def _to_config(record: ProviderConfigRecord, master_key: str, connection: ByokConnectionRecord | None) -> ProviderConfig:
+def _credential(record: ProviderConfigRecord, master_key: str, connection: ByokConnectionRecord | None) -> str:
     if record.byok_connection_id is not None:
         from backend.db.byok_repository import connection_key
 
         if connection is None or connection.owner_id != record.owner_id:
             raise ValueError("BYOK connection is unavailable")
-        api_key = connection_key(connection, master_key)
-    else:
-        api_key = decrypt_secret(
-            EncryptedSecret(record.encrypted_api_key, record.nonce, record.key_version),
-            master_key=master_key,
-            associated_data=_associated_data(record.owner_id, record.id),
-        )
+        return connection_key(connection, master_key)
+    return decrypt_secret(
+        EncryptedSecret(record.encrypted_api_key, record.nonce, record.key_version),
+        master_key=master_key,
+        associated_data=_associated_data(record.owner_id, record.id),
+    )
+
+
+def _to_config(record: ProviderConfigRecord, api_key: str, connection: ByokConnectionRecord | None) -> ProviderConfig:
     return ProviderConfig(
         provider_type=record.provider_type,
         api_key=api_key,
@@ -291,7 +293,16 @@ def _with_connection(owner_id: str):
 def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | None,
             limits: ByokModelLimit | None, master_key: str) -> StoredProviderConfig:
     from backend.db.byok_repository import model_selection_error
-    config = _to_config(record, master_key, connection)
+    try:
+        api_key = _credential(record, master_key, connection)
+    except (ValueError, LookupError):
+        # Keep the saved identity available for replacement. Never build a
+        # provider or persist a failed probe for an unreadable credential.
+        return StoredProviderConfig(
+            id=record.id, config=_to_config(record, "", connection),
+            updated_at=record.updated_at, selection_error="provider_credentials_unavailable",
+        )
+    config = _to_config(record, api_key, connection)
     if limits:
         config.rpm = limits.rpm
         config.concurrency_limit = limits.concurrency_limit
@@ -318,7 +329,10 @@ def _stored(record: ProviderConfigRecord, connection: ByokConnectionRecord | Non
 def list_provider_configs(owner_id: str, *, master_key: str) -> list[StoredProviderConfig]:
     with session_scope() as session:
         rows = session.execute(_with_connection(owner_id).order_by(ProviderConfigRecord.created_at)).all()
-    return [_stored(*row, master_key) for row in rows]
+    configs = [_stored(*row, master_key) for row in rows]
+    if configs and all(item.selection_error == "provider_credentials_unavailable" for item in configs):
+        raise ValueError("Saved provider credentials cannot be loaded.")
+    return configs
 
 
 def has_provider_configs(owner_id: str) -> bool:
@@ -409,12 +423,17 @@ def set_provider_verification(
     checked_at: float,
     error_code: str | None = None,
     expected_updated_at: float | None = None,
+    previous_checked_at: float | None = None,
 ) -> bool:
     # Atomic configuration CAS; verification itself is not a configuration edit.
     with session_scope() as session:
         conditions = [ProviderConfigRecord.id == provider_id, ProviderConfigRecord.owner_id == owner_id]
         if expected_updated_at is not None:
             conditions.append(ProviderConfigRecord.updated_at == expected_updated_at)
+            # Order concurrent probes by request start. A previously observed
+            # timestamp (including a skewed clock) never blocks a new check.
+            last = ProviderConfigRecord.last_checked_at
+            conditions.append((last == previous_checked_at) | (last < checked_at))
         result = session.execute(update(ProviderConfigRecord).where(*conditions).values(
             verification_status=verification_status, last_checked_at=checked_at,
             verification_error_code=error_code, updated_at=ProviderConfigRecord.updated_at,

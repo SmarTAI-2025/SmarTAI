@@ -142,6 +142,7 @@ class WorkflowSourceItem:
     content_type: str | None
     size_bytes: int
     sha256: str
+    is_reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -197,6 +198,7 @@ def _source_dto(
         content_type=stored_file.content_type,
         size_bytes=stored_file.size_bytes,
         sha256=stored_file.sha256,
+        is_reference=stored_file.kind in {"submission_archive_member_reference", "submission_source_reference"},
     )
 
 
@@ -760,6 +762,7 @@ def finalize_pending_sources_as_failed(
     reason_code: str,
     failure_phase: str,
     retryable: bool,
+    expected_lease_token: str | None = None,
 ) -> int:
     """Give every registered source a terminal result without overwriting winners.
 
@@ -819,7 +822,7 @@ def finalize_pending_sources_as_failed(
                 failure_phase=failure_phase,
                 retryable=retryable,
                 expected_attempt=expected_attempt,
-                _allow_terminal_diagnostic=True,
+                expected_lease_token=expected_lease_token,
             )
             created_count += int(created)
         except VersionConflict:
@@ -857,7 +860,6 @@ def _lock_outcome_source_for_write(
     owner_id: str,
     expected_attempt: int | None,
     expected_lease_token: str | None,
-    allow_terminal_diagnostic: bool,
 ) -> WorkflowSourceItemRecord:
     """Fence one immutable outcome through O -> W -> live A."""
 
@@ -875,30 +877,14 @@ def _lock_outcome_source_for_write(
             "A newer workflow operation attempt is active.",
             code="stale_operation_attempt",
         )
-    if allow_terminal_diagnostic:
-        operation = session.scalar(
-            _owned_operation_for_update_statement(
-                operation_id=hint.operation_id,
-                assignment_id=hint.assignment_id,
-                owner_id=owner_id,
-            )
-        )
-        if operation is None:
-            raise NotFound("workflow_source")
-        if operation.attempt != attempt:
-            raise VersionConflict(
-                "A newer workflow operation attempt is active.",
-                code="stale_operation_attempt",
-            )
-    else:
-        _lock_source_write_operation(
-            session,
-            owner_id=owner_id,
-            assignment_id=hint.assignment_id,
-            operation_id=hint.operation_id,
-            expected_attempt=attempt,
-            expected_lease_token=expected_lease_token,
-        )
+    _lock_source_write_operation(
+        session,
+        owner_id=owner_id,
+        assignment_id=hint.assignment_id,
+        operation_id=hint.operation_id,
+        expected_attempt=attempt,
+        expected_lease_token=expected_lease_token,
+    )
     _lock_live_source_task_after_operation(
         session,
         owner_id=owner_id,
@@ -932,7 +918,6 @@ def record_outcome(
     artifact_file_id: str | None = None,
     expected_attempt: int | None = None,
     expected_lease_token: str | None = None,
-    _allow_terminal_diagnostic: bool = False,
 ) -> tuple[WorkflowSourceOutcome, bool]:
     _validate_outcome_evidence(
         status=status,
@@ -951,7 +936,6 @@ def record_outcome(
                 owner_id=owner_id,
                 expected_attempt=expected_attempt,
                 expected_lease_token=expected_lease_token,
-                allow_terminal_diagnostic=_allow_terminal_diagnostic,
             )
 
             if artifact_file_id is not None:
@@ -1002,7 +986,6 @@ def record_outcome(
                 owner_id=owner_id,
                 expected_attempt=expected_attempt,
                 expected_lease_token=expected_lease_token,
-                allow_terminal_diagnostic=_allow_terminal_diagnostic,
             )
             existing = session.scalar(
                 select(WorkflowSourceOutcomeRecord)

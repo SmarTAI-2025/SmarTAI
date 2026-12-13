@@ -1025,7 +1025,10 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
             workflow.active_job_id = workflow.active_operation = None
             workflow.last_failed_job_id = operation_id
             workflow.error_code = code
-            workflow.presentation_status = "error"
+            # Auxiliary operations do not own the already prepared questions.
+            workflow.presentation_status = (
+                "problems_ready" if operation.operation_type in {"material_import", "ai_completion"} else "error"
+            )
             workflow.updated_at = now
         return True
 
@@ -2060,7 +2063,7 @@ def pending_provider_recoveries(operation_types, limit):
                                       op.attempt, wf.workflow_revision, op.payload)
             .join(wf, wf.last_failed_job_id == op.id)
             .join(AssignmentRecord, AssignmentRecord.id == op.assignment_id)
-            .where(op.status == "error", op.error_code.in_({"provider_submit_uncertain"} | SUBMISSION_RESULT_SAVE_ERRORS),
+            .where(op.status == "error", op.error_code.in_({"provider_submit_uncertain", "submission_batch_incomplete"} | SUBMISSION_RESULT_SAVE_ERRORS),
                    op.operation_type.in_(operation_types), op.owner_id == wf.owner_id,
                    wf.assignment_id == op.assignment_id, wf.active_job_id.is_(None),
                    AssignmentRecord.deletion_requested_at.is_(None),

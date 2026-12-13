@@ -76,7 +76,7 @@ def blank_questions_needing_source_review(text, problems, blank_ids, *, low_conf
         body = heading.group("title") + " " + text[heading.end():end]
         if has_unclear and has_unreadable_marker(body):
             matches = question_number_candidates(heading.group("number"), problems)
-            doubtful.update(blank_ids.intersection(matches) if len(matches) == 1 else blank_ids)
+            doubtful.update(blank_ids.intersection(matches) if matches else blank_ids)
         if len(parts) < 3 or parts in known:
             continue
         if re.search(r"\w", re.sub(r"^\s*(?:proof|answer|solution|证明|解答)\s*[:：.]*", "", body, flags=re.I)):

@@ -225,7 +225,8 @@ async def test_saved_reassessment_requires_decision_before_reports_and_release(d
 
 
 @pytest.mark.asyncio
-async def test_refusal_unlocks_only_its_part_and_preserves_another_parts_lock():
+@pytest.mark.parametrize("undetermined", [False, True])
+async def test_refusal_unlocks_only_its_part_and_preserves_another_parts_lock(undetermined):
     from backend.tests.test_math_method_review import multipart_case
     p, a, plan, experts, right, other = multipart_case()
     trace = grading.read_math_trace(experts[1])
@@ -233,12 +234,17 @@ async def test_refusal_unlocks_only_its_part_and_preserves_another_parts_lock():
     experts[1] = expert_for(grading.MathAssessment.model_validate(trace["assessment"]), plan, a.content).model_copy(update={"provider_id": "b"})
     both = choice()
     both["choices"].append({**choice()["choices"][0], "part_id": "p2", "student_source_ids": ["student:3"]})
+    if undetermined:
+        both["choices"][1].update(method="undetermined", reference_quote="")
     main, calls = provider("primary", both, {"revisions": []})
-    first, _ = provider("a", reassessment(right))
+    first, first_calls = provider("a", reassessment(right))
     declined = reassessment(other, index=1, reference_support="uncertain")
     declined["decisions"] = []
-    second, _ = provider("b", declined)
+    second, second_calls = provider("b", declined)
     result = await run(p, a, plan, experts, main, {"a": first, "b": second})
+    assert len(calls) == 2 and len(first_calls) == 1
+    assert json.loads(first_calls[0][-1].content)["requested_part_ids"] == ["p"]
+    assert len(second_calls) == (0 if undetermined else 1)
     final = json.loads(calls[-1][-1].content)
     assert [c["part_id"] for c in final["selected_methods"]] == ["p"]
     assert [e.score for e in result] == [16, 8]

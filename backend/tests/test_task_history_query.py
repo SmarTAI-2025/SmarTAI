@@ -76,6 +76,34 @@ def test_current_task_disabled_model_preserves_unresolved_text_and_reports_fallb
     assert provider.calls == []
 
 
+@pytest.mark.parametrize("code,expected", [
+    ("history_query_daily_limit_reached", "日额度"),
+    ("history_query_cooldown", "冷却"),
+    ("model_quota_owner_unavailable", "无法核实"),
+    ("database", "无法核实"),
+])
+def test_history_admission_failure_does_not_invent_a_quota_or_block_next_query(history_client, monkeypatch, code, expected):
+    from sqlalchemy.exc import SQLAlchemyError
+    from backend.services import model_quota
+
+    def reject(*args):
+        if code == "database":
+            raise SQLAlchemyError("private")
+        raise model_quota.ModelQuotaError(code)
+
+    client, provider = history_client
+    with monkeypatch.context() as patch:
+        patch.setattr(model_quota, "admit_model_call", reject)
+        result = client.post("/tasks/query/interpret", json={"query": "草稿 微积分"}).json()
+    assert provider.calls == []
+    assert result["filters"]["q"] == "微积分" and result["filters"]["statuses"] == ["draft"]
+    assert expected in result["explanation"] and "private" not in result["explanation"]
+    assert ("日额度" in result["explanation"]) == (expected == "日额度")
+    assert ("冷却" in result["explanation"]) == (expected == "冷却")
+    assert client.post("/tasks/query/interpret", json={"query": "草稿 微积分"}).json()["source"] == "hybrid"
+    assert len(provider.calls) == 1
+
+
 def test_current_task_unresolved_language_reaches_existing_agent_with_owner_candidates(history_client):
     client, provider = history_client
     response = client.post("/tasks/query/interpret", json={"query": "先把那些需要我接手的摆到前面"})

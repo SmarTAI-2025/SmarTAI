@@ -1365,6 +1365,44 @@ async def test_preparing_artifact_fence_leaves_late_delete_failure_recoverable(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tracked", [True, False])
+async def test_task_delete_attempts_other_objects_before_retrying_the_failed_one(tmp_path, monkeypatch, tracked):
+    seeded = _prepared_task()
+    task_id, owner = seeded["task_id"], seeded["owner_id"]
+    storage = LocalStorage(tmp_path / "independent-deletes")
+    monkeypatch.setattr(task_deletion, "get_storage", lambda: storage)
+    if tracked:
+        files = [file_repository.save_file(storage=storage, owner_id=owner, kind="problem_source",
+            original_name=f"{i}.pdf", content=b"original", content_type="application/pdf",
+            assignment_id=task_id) for i in range(2)]
+        first, second = [item.storage_key for item in sorted(files, key=lambda item: item.id)]
+    else:
+        first, second = [f"assignments/{task_id}/orphan/{i}" for i in range(2)]
+        for key in (first, second):
+            storage.save(key, b"orphan")
+    attempts = []
+    delete = storage.delete
+
+    def delete_with_one_failure(key):
+        attempts.append(key)
+        if key == first and attempts.count(first) == 1:
+            raise OSError("temporary failure")
+        delete(key)
+
+    monkeypatch.setattr(storage, "delete", delete_with_one_failure)
+    task_facade.delete_task(task_id=task_id, owner_id=owner)
+    worker = _task_delete_worker()
+    assert await worker.poll_once() == 1
+    await _drain(worker)
+    assert attempts == [first, second]
+    assert storage.exists(first) and not storage.exists(second)
+    with session_scope() as session:
+        assert session.get(AssignmentRecord, task_id) is not None
+    await _finish_task_delete(_task_delete_worker(), task_id)
+    assert attempts == [first, second, first]
+
+
+@pytest.mark.asyncio
 async def test_task_delete_retries_storage_failure_without_manual_action(
     tmp_path, monkeypatch,
 ):

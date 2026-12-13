@@ -234,7 +234,7 @@ export interface SubmissionSourceOutcome {
   file_id: string;
   file_name: string;
   content_type: string;
-  size_bytes: number;
+  size_bytes: number | null;
   status: SubmissionSourceStatus;
   internal_status: SubmissionSourceInternalStatus;
   requires_identity_review?: boolean;
@@ -445,6 +445,7 @@ export interface TaskMetadataPatch {
 }
 
 export interface TaskMutationResponse {
+  workflow_revision?: number;
   status: "started" | "already_running" | "already_done" | "success" | "ok" | string;
   task_id?: string;
   job_id?: string;

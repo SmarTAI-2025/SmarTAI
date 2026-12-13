@@ -233,7 +233,7 @@ export function SubmissionReviewOverviewPage() {
       {deletingStudent ? <UnsavedChangesDialog title={locale === "zh-CN" ? "删除此学生行？" : "Delete this student row?"}
         description={locale === "zh-CN" ? `将从当前复核矩阵移除 ${deletingStudent.stu_name || ""}（${deletingStudent.stu_id}）。` : `Remove ${deletingStudent.stu_name || ""} (${deletingStudent.stu_id}) from the current review matrix.`}
         stayLabel={locale === "zh-CN" ? "取消" : "Cancel"} leaveLabel={deleteStudent.isPending ? (locale === "zh-CN" ? "正在删除…" : "Deleting…") : (locale === "zh-CN" ? "删除" : "Delete")}
-        saving={rowBusy} onStay={() => { if (!rowBusy) setDeletingStudent(null); }} onLeave={() => void changeStudentRow(deletingStudent)}>
+        saving={rowBusy} onStay={() => { if (!rowBusy) { setRowError(null); setDeletingStudent(null); } }} onLeave={() => void changeStudentRow(deletingStudent)}>
         {rowError ? <p role="alert" className="text-sm text-danger">{rowError}</p> : null}
       </UnsavedChangesDialog> : null}
       {rowError && !deletingStudent ? <p role="alert" className="mt-3 text-sm text-danger">{rowError}</p> : null}

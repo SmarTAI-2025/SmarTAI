@@ -19,6 +19,29 @@ def question_task():
     return owner, task
 
 
+@pytest.mark.parametrize("kind", ["material_import", "ai_completion"])
+@pytest.mark.parametrize("timeout", [False, True])
+def test_auxiliary_failure_preserves_question_review_and_its_own_receipt(kind, timeout):
+    owner, task = question_task()
+    job, _ = workflow_repository.create_operation(
+        assignment_id=task, owner_id=owner, operation_type=kind, input_hash="c" * 64,
+    )
+    workflow = workflow_repository.update_workflow(task, owner_id=owner, active_operation=kind, active_job_id=job.id)
+    claimed = workflow_repository.claim_operation(job.id, owner_id=owner, worker_id="worker", lease_seconds=60)
+    if timeout:
+        code = "question_preparation_wall_time_limit_reached"
+        assert workflow_repository.fail_timed_out_operation(job.id, owner_id=owner, expected_attempt=job.attempt,
+                                                            expected_lease_token=claimed.lease_token, code=code)
+    else:
+        code = f"{kind}_failed"
+        assert task_facade._fail_operation(task, owner, job.id, job.attempt, code, expected_lease_token=claimed.lease_token)
+    assert task_facade.get_task(task_id=task, owner_id=owner)["status"] == "problems_ready"
+    added = add_question(task_id=task, owner_id=owner, expected_revision=workflow.workflow_revision)
+    delete_question(task_id=task, owner_id=owner, q_id=added["q_id"], expected_revision=added["workflow_revision"])
+    assert [q.q_id for q in assignment_repository.list_questions(task, teacher_id=owner)] == ["q1"]
+    assert workflow_repository.get_operation(job.id, owner_id=owner).error_code == code
+
+
 def test_add_edit_remove_questions_use_existing_editor_and_keep_empty_matrix(review_compiler):
     owner, task = question_task()
     before = task_facade.get_task(task_id=task, owner_id=owner)

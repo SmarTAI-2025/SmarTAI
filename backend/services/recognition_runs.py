@@ -102,16 +102,19 @@ def _zero():
     return RecognitionUsageV1(input_tokens=0, output_tokens=0)
 
 
-def _truncated_locator_key(row):
-    if (row.terminal_summary or {}).get("error_code") != "scan_response_truncated":
+def _truncated_locator_key(row, assembly):
+    if (assembly is None or "scan_response_truncated" not in assembly.raw.stop_codes
+            or assembly.raw.budget.pending_calls):
         return None
-    calls = (row.checkpoint or {}).get("calls") or []
-    if isinstance(calls, list) and calls and isinstance(calls[-1], dict):
-        last = calls[-1]
-        if (last.get("kind") == "locator" and last.get("state") == "stored"
-                and last.get("submission_may_exist") is False
-                and last.get("requested_output_tokens") == LOCATOR_OUTPUT_TOKENS):
-            return last.get("identity_key")
+    # Later sheets and independent page reads can follow a clipped response.
+    # Match the exact stored dispatch instead of inheriting the last call.
+    for record in assembly.raw.locator_provenance:
+        if (record.origin == "dispatch" and record.artifact_id and record.original.result.parse_status == "truncated"
+                and not record.original.submission_may_exist and record.original.requested_output_tokens == LOCATOR_OUTPUT_TOKENS
+                and any(call.get("kind") == "locator" and call.get("state") == "stored"
+                        and call.get("identity_key") == record.identity.key and call.get("artifact_id") == record.artifact_id
+                        for call in row.checkpoint["calls"])):
+            return record.identity.key
     return None
 
 
@@ -152,6 +155,30 @@ def teacher_page_error(unit):
     if candidate.status == "empty":
         return "ocr_empty_result"
     return None
+
+
+def page_read_errors(assembly):
+    """Report only errors tied to a failed page, including failures before dispatch."""
+    failed = set(assembly.document.coverage.failed_pages)
+    batch = getattr(getattr(assembly, "raw", None), "read_batch", None)
+    errors = []
+    for unit in getattr(batch, "units", ()):
+        candidate = unit.candidate
+        refused = (getattr(candidate, "finish_reason", None) == "refused"
+                   or "provider_refused" in getattr(candidate, "warning_codes", ()))
+        if candidate.status == "error" or refused:
+            cause = candidate.safe_error_code or ("provider_content_blocked" if refused else "recognition_response_invalid")
+            errors.extend(dict(page=number, error_code=cause, status_code=candidate.upstream_status_code)
+                          for number in unit.page_numbers if number in failed)
+    local = getattr(batch, "local_page_errors", {})
+    if not local and "pdf_render_limit_exceeded" in getattr(batch, "stop_codes", ()):
+        # Older batches stopped at the first render limit and had no per-page field.
+        remaining = failed - {number for unit in batch.units for number in unit.page_numbers}
+        if len(remaining) == 1:
+            local = {remaining.pop(): "pdf_render_limit_exceeded"}
+    errors.extend(dict(page=number, error_code=cause, status_code=None)
+                  for number, cause in sorted(local.items()) if number in failed)
+    return errors
 
 
 def _larger_visual_read(unit, ceiling=32768):
@@ -498,9 +525,12 @@ class RecognitionRunService:
         automatic = {key: _retry_hash(retries.get(key, key), TRUNCATED_READ_RETRY)
                      for key, req in zip(hashes, requests) if (retry_key is None or fresh_failed_retry)
                      and req.purpose in TEACHER_OCR_PURPOSES and req.policy.enable_repair}
+        # A fresh retry accounts only for this attempt and its bounded
+        # recovery child. Twelve pages fit the existing 24-key lookup.
+        original = [] if fresh_failed_retry and retry_key is not None else hashes
         rows = await run_in_threadpool(self.repository.find_operations_by_hashes,
             assignment_id=assignment_id, owner_id=authorized_owner_id, operation_type=OPERATION_TYPE,
-            input_hashes=hashes + list(retries.values()) + list(automatic.values()))
+            input_hashes=original + list(retries.values()) + list(automatic.values()))
         counts = {"patch": 0, "empty_recovery": 0}
         for request, key in zip(requests, hashes):
             row = rows.get(key)
@@ -516,7 +546,13 @@ class RecognitionRunService:
                     counts["empty_recovery"] += len(_stored_read_limits(recovered.payload or {}))
             if not row.checkpoint:
                 continue
-            checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
+            try:
+                checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
+            except ValidationError:
+                # The owning page will report its own invalid receipt. Other
+                # first reads do not draw from the shared extra-call budget.
+                counts["extras_unverified"] = True
+                continue
             for call in checkpoint.calls:
                 if call.math_crop:
                     counts.setdefault("math_regions", []).extend(call.region_keys)
@@ -524,7 +560,8 @@ class RecognitionRunService:
                     counts[call.kind] += 1
         return counts
 
-    async def inspect_page_window(self, request, source_bytes, *, engine, authorized_owner_id, binding=None):
+    async def inspect_page_window(self, request, source_bytes, *, engine, authorized_owner_id, binding=None,
+                                  rebuild_invalid=False):
         """Keep the native-text fast path batched; inspection itself never invokes a model."""
         from backend.recognition.planner import RecognitionPlanRequestV1, plan_recognition
         from backend.tools.pdf_evidence import PdfIndexRequest
@@ -533,7 +570,7 @@ class RecognitionRunService:
             return False, set()
         binding = binding or RecognitionArtifactBindingV1(link="assignment", business_id=request.source.business_id)
         reader = RecognitionLocalEvidenceReader(store=self.store, cache=self.cache, source=request.source,
-            binding=binding, authorized_owner_id=authorized_owner_id, progress=self.progress)
+            binding=binding, authorized_owner_id=authorized_owner_id, progress=self.progress, rebuild_invalid=rebuild_invalid)
         start = min(request.pages)
         index = (await reader.read(source_bytes, PdfIndexRequest(
             start_page=start, window_pages=min(request.search_window_pages, max(request.pages) - start + 1),
@@ -547,11 +584,13 @@ class RecognitionRunService:
         return all(page.action in {"native", "blank"} for page in plan.decisions), panels
 
     async def _restored(self, row, request, identity, *, status):
+        pending = False
         try:
             checkpoint = RecognitionRunCheckpointV1.model_validate(row.checkpoint)
             if (checkpoint.identity_key != identity.key or checkpoint.operation_id != row.id
                     or checkpoint.attempt != row.attempt):
                 raise ValueError
+            pending = status == "needs_review" and any(call.state == "pending" for call in checkpoint.calls)
             assembly = None
             if checkpoint.final_artifact_id:
                 envelope = await _storage_step(self.store.load(
@@ -564,6 +603,8 @@ class RecognitionRunService:
                     raise ValueError
                 assembly = envelope.payload
             error = (row.terminal_summary or {}).get("error_code")
+            if pending:
+                error = "provider_submit_uncertain"
             return RecognitionRunResultV1(
                 status, row.id, assembly, _zero(), operation_usage(checkpoint, now=row.completed_at or self.clock()),
                 tuple(row.artifact_refs or []), error,
@@ -573,7 +614,8 @@ class RecognitionRunService:
         except (ValidationError, ValueError, TypeError, AttributeError, RecognitionError) as exc:
             return RecognitionRunResultV1("needs_review", row.id, None, _zero(),
                                           RecognitionUsageV1(input_tokens=None, output_tokens=None, usage_complete=False),
-                                          safe_error_code=("recognition_artifact_unavailable" if
+                                          safe_error_code=("provider_submit_uncertain" if pending else
+                                              "recognition_artifact_unavailable" if
                                               request.policy.timeout_mode == "response_only" and isinstance(exc, RecognitionError)
                                               and exc.code == "recognition_artifact_unavailable" else "recognition_artifact_invalid"))
 
@@ -656,16 +698,13 @@ class RecognitionRunService:
                     recorded = None  # An unreadable historical checkpoint cannot seed a manual retry.
                 if (recorded is not None and recorded.operation_id == row.id
                         and recorded.attempt == row.attempt and recorded.identity_key == identity.key):
-                    if request.scope == "pages" and len(request.pages or ()) > 1:
+                    if request.scope == "targets" or (request.scope == "pages" and len(request.pages or ()) > 1):
                         completed_page_reads = tuple(call.artifact_id for call in recorded.calls
                             if call.kind == "initial" and call.state == "stored" and not call.math_crop)
             retry_payload["full_page_read_limit"] = _full_page_read_limit(
                 request, None if fresh_failed_retry else (row.payload or {}), engine=engine)
             retry_payload["page_output_ceiling"] = ceiling
             retry_payload["output_budget"] = _teacher_output_budget(request, first_read)
-            truncated_key = None if fresh_failed_retry else _truncated_locator_key(row)
-            if request.purpose == "problems" and truncated_key:
-                retry_payload["truncated_locator_key"] = truncated_key
             bounded = caps is not None and caps.bounded_output_tokens
             if ((not fresh_failed_retry or recover_retry_truncation)
                     and request.purpose != "knowledge" and row.status == "needs_review"
@@ -674,6 +713,9 @@ class RecognitionRunService:
                 if reuse_retained_source and restored.retained_source_after_optional_read:
                     return restored
                 automatic = retry_key == TRUNCATED_READ_RETRY or recover_retry_truncation
+                if not automatic and request.purpose == "problems" and bounded:
+                    if truncated_key := _truncated_locator_key(row, restored.assembly):
+                        retry_payload["truncated_locator_key"] = truncated_key
                 if automatic:
                     limits = teacher_recovery_limits(restored, request, engine) if bounded else {}
                     if not limits:
@@ -794,9 +836,11 @@ class RecognitionRunService:
             await context.write(checkpoint)
             if progress:
                 await progress.set_current_step("recognition_resume", message="Checking durable recognition progress")
-            local = RecognitionLocalEvidenceReader(store=self.store, cache=self.cache, binding=binding,
-                                                    source=source, authorized_owner_id=authorized_owner_id, fence=context.fence,
-                                                    progress=progress)
+            local = RecognitionLocalEvidenceReader(
+                store=self.store, cache=self.cache, binding=binding, source=source,
+                authorized_owner_id=authorized_owner_id, fence=context.fence, progress=progress,
+                rebuild_invalid=retry_key not in (None, TRUNCATED_READ_RETRY) and not recover_retry_truncation,
+            )
             calls = _GuardedCalls(context, fresh_failed_retry=fresh_failed_retry,
                                   completed_page_reads=completed_page_reads, retry_receipts=retry_receipts)
             results = RecognitionResultService(store=self.store, binding=binding, authorized_owner_id=authorized_owner_id,
@@ -823,6 +867,13 @@ class RecognitionRunService:
                 codes = [*assembly.raw.stop_codes,
                          *(assembly.raw.read_batch.stop_codes if assembly.raw.read_batch else [])]
                 error = "provider_submit_uncertain" if pending else assembly.safe_error_code or (codes[0] if codes else None)
+                if not pending and not assembly.safe_error_code and assembly.document:
+                    causes = {item["error_code"] for item in page_read_errors(assembly)}
+                    if assembly.raw.unlocated_targets:
+                        causes.update(call.result.candidate.safe_error_code or call.result.reason_codes[0]
+                                      for call in assembly.raw.locator_calls if call.result.parse_status != "ok")
+                    if len(causes) > 1:
+                        error = "question_source_incomplete"
                 complete = assembly.document is not None and assembly.document.coverage.complete
                 if codes and not pending and (retained_formula_panel_failures(assembly) or only_optional_formula_regions_pending(assembly)):
                     error = None
@@ -848,6 +899,10 @@ class RecognitionRunService:
             code = "recognition_timeout" if isinstance(exc, TimeoutError) else (
                 exc.code if isinstance(exc, DomainError) and exc.code in RECOGNITION_ERROR_CODES else "recognition_artifact_unavailable")
             if context.checkpoint is not None:
+                # A failed receipt write cannot turn a pending dispatch into
+                # permission to resend it on the next upload.
+                if any(call.state == "pending" for call in context.checkpoint.calls):
+                    code = "provider_submit_uncertain"
                 try:
                     await context.write(context.checkpoint, status="needs_review", error=code)
                 except DomainError:

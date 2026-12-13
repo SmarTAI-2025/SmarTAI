@@ -749,7 +749,13 @@ class ModelScheduler:
         now = self.clock()
         idle_host_busy = False
         for candidate in self.queue:
-            if blocker := self._blocker(candidate, now):
+            try:
+                blocker = self._blocker(candidate, now)
+            except Exception as exc:
+                self.queue.remove(candidate)
+                candidate.future.set_exception(exc)
+                return True
+            if blocker:
                 candidate.blockers.add(blocker)
                 if candidate.avoid_route_wait:
                     self._defer_route(candidate, now)
@@ -799,11 +805,15 @@ class ModelScheduler:
                             return True
                         continue
                 allowed = try_start is None or try_start(candidate.key, budget.rpm, min_interval=budget.interval)
-            except Exception:
+            except Exception as exc:
                 if model_slot is not None:
                     model_slot.release()
                 host.release()
-                raise
+                # Model permits and pacing journals belong to this key.
+                # Fail closed here without rejecting unrelated waiters.
+                self.queue.remove(candidate)
+                candidate.future.set_exception(exc)
+                return True
             if not allowed:
                 candidate.blockers.add("host_pacing")
                 if model_slot is not None:

@@ -195,6 +195,45 @@ describe("FrontierLiveDemoPage", () => {
     expect(startQuestionPreparation).toHaveBeenCalledWith(expect.objectContaining({ generationLanguage: language }));
   });
 
+  it("replays an uncertain creation without retrying the previous task", async () => {
+    const previous = { ...taskState("error"), grading_job_id: "old-grade", last_failed_job_id: "old-grade", error: "provider_timeout" };
+    vi.mocked(getTaskState).mockResolvedValue(previous);
+    vi.mocked(createTask).mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValueOnce({ ...taskState("draft"), task_id: "asg_new" });
+    vi.mocked(getGradingSetup).mockRejectedValueOnce(new Error("setup unavailable"));
+    const user = userEvent.setup();
+    renderLive(previous.task_id);
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Start over" }));
+    await user.click(screen.getByRole("button", { name: "Change language" }));
+    await user.click(await screen.findByRole("button", { name: "重试失败项" }));
+    expect(startGrading).not.toHaveBeenCalled();
+    expect(getTaskState).toHaveBeenCalledTimes(1);
+    expect(createTask).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(createTask).mock.calls[1]).toEqual(vi.mocked(createTask).mock.calls[0]);
+    expect(initializeContentLanguage).toHaveBeenCalledExactlyOnceWith("asg_new", "en");
+    expect(getGradingSetup).toHaveBeenCalledExactlyOnceWith("asg_new");
+  });
+
+  it("keeps the full workflow after a language save failure without recreating or starting recognition", async () => {
+    vi.mocked(getTaskState).mockResolvedValue(taskState("draft"));
+    vi.mocked(createTask).mockResolvedValue(taskState("draft"));
+    vi.mocked(initializeContentLanguage).mockRejectedValueOnce(new Error("lost response"));
+    const user = userEvent.setup();
+    render(<StrictMode><I18nProvider><MemoryRouter initialEntries={["/frontier/live?workflow=full"]}>
+      <Routes>
+        <Route path="/frontier/live" element={<FrontierLiveDemoPage />} />
+        <Route path="/tasks/:taskId/edit" element={<p>Task editor</p>} />
+      </Routes>
+    </MemoryRouter></I18nProvider></StrictMode>);
+    await user.click(await screen.findByRole("button", { name: "Retry failed items" }));
+    expect(await screen.findByText("Task editor")).toBeVisible();
+    expect(createTask).toHaveBeenCalledTimes(1);
+    expect(initializeContentLanguage).toHaveBeenCalledTimes(2);
+    expect(getGradingSetup).not.toHaveBeenCalled();
+    expect(preflightProblemSource).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("ignores late creation during confirmed exit (cleanup complete: %s)", async (cleanupComplete) => {
     const creation = deferred<TaskStateSnapshot>();
     const ending = deferred<{ status: string }>();
@@ -307,6 +346,40 @@ describe("FrontierLiveDemoPage", () => {
       await waitFor(() => expect(code?.querySelector("span")).toBeVisible());
       expect(code?.textContent).toBe(content);
     }
+  });
+
+  it.each(["zh-CN", "en-US"])("counts responses with content separately from empty slots (%s)", async locale => {
+    window.localStorage.setItem("smartai_locale", locale);
+    const students = recognizedStudents();
+    students["demo-1"].stu_ans[0].content = " ";
+    vi.mocked(getTaskState).mockResolvedValue(taskState("submissions_ready"));
+    vi.mocked(getTask).mockResolvedValue({ ...taskWithQuestions("submissions_ready"), student_data: students });
+    renderLive("asg_demo123");
+    expect(await screen.findByText(locale === "zh-CN" ? "3 条作答有内容" : "3 non-empty responses")).toBeVisible();
+  });
+
+  it("omits unscored entries from charts and counts each valid percentage once", async () => {
+    const task = { ...taskWithQuestions("graded"), student_data: recognizedStudents() };
+    const result = gradedResult(task);
+    for (const [index, student] of (result.results ?? []).entries()) {
+      for (const [column, item] of student.corrections.entries()) {
+        if (!index || !column) item.review_reasons = ["missing_correction"];
+        else item.teacher_score = index === 1 ? 0 : item.max_score * 0.695;
+      }
+    }
+    vi.mocked(getTaskState).mockResolvedValue(taskState("graded"));
+    vi.mocked(getTask).mockResolvedValue(task);
+    vi.mocked(getTaskResult).mockResolvedValue(result);
+    const user = userEvent.setup();
+    renderLive("asg_demo123");
+    await user.click(await screen.findByRole("tab", { name: "Learning analysis" }));
+    const charts = within(screen.getByRole("tablist", { name: "Choose analysis chart" }));
+    expect(screen.getByRole("img", { name: "Student total score line chart" }).querySelectorAll("circle")).toHaveLength(3);
+    await user.click(charts.getByRole("tab", { name: "02" }));
+    expect(screen.getByText("<60%").parentElement).toHaveTextContent(/^1</);
+    expect(screen.getByText("60–69%").parentElement).toHaveTextContent(/^2/);
+    await user.click(charts.getByRole("tab", { name: "03" }));
+    expect(screen.getByRole("img", { name: "Question average scatter plot" }).querySelectorAll("circle")).toHaveLength(3);
   });
 
   it.each(["zh-CN", "en-US"])("hides ordinary confidence flags in the simple Demo (%s)", async (locale) => {
@@ -796,6 +869,19 @@ describe("FrontierLiveDemoPage", () => {
     expect(startGrading).not.toHaveBeenCalled();
   });
 
+  it("reports a failed retry request separately from the saved job error", async () => {
+    vi.mocked(getTaskState).mockResolvedValue({ ...taskState("error"), error: "provider_rate_limited",
+      extract_job_id: "failed", last_failed_job_id: "failed" });
+    vi.mocked(getGradingSetup).mockResolvedValue(gradingSetup());
+    vi.mocked(retryQuestionPreparation).mockRejectedValueOnce(new client.APIError(0, "Network Error"));
+    const user = userEvent.setup();
+    renderLive("asg_demo123");
+    await user.click(await screen.findByRole("button", { name: "Retry failed items" }));
+    expect(retryQuestionPreparation).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot connect to the service");
+    expect(screen.getByRole("button", { name: "Retry failed items" })).toBeEnabled();
+  });
+
   it("explains a recorded Gemini 503 in the quick Demo instead of showing an unknown cause", async () => {
     localStorage.setItem("smartai_locale", "zh-CN");
     vi.mocked(getTaskState).mockResolvedValue({
@@ -1091,6 +1177,15 @@ describe("FrontierLiveDemoPage", () => {
   it("offers an explicit real-run action", () => {
     render(<I18nProvider><MemoryRouter><FrontierLiveDemoPage /></MemoryRouter></I18nProvider>);
     expect(screen.getByRole("button", { name: /start real OCR \+ grading/i })).toBeEnabled();
+  });
+
+  it.each(["en-US", "zh-CN"])("distinguishes one oversized Demo request from daily exhaustion in %s", async locale => {
+    window.localStorage.setItem("smartai_locale", locale);
+    vi.mocked(getTaskState).mockResolvedValue({ ...taskState("error"), error: "shared_pool_request_too_large" });
+    renderLive("asg_demo123");
+    expect(await screen.findByText(locale === "zh-CN" ? /输入超出共享模型单次限制/ : /Input exceeds the shared request limit/)).toBeVisible();
+    expect(screen.queryByText(/日额度已用完|daily quota is exhausted/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: locale === "zh-CN" ? "重试失败项" : "Retry failed items" })).toBeEnabled();
   });
 
   it("explains when the daily demo allowance is exhausted", async () => {

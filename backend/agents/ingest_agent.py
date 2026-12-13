@@ -37,6 +37,7 @@ from backend.models import (
     is_programming_question_type,
 )
 from backend.llm.providers import BaseProvider
+from backend.llm.provider_errors import CONFIGURATION_FAILURES, CONTENT_FAILURES
 from backend.services.background_errors import (
     classify_background_error,
     is_retryable_background_error,
@@ -53,8 +54,10 @@ from backend.services.submission_source_pipeline import has_partial_page_failure
 from backend.tools.problem_dedup import dedupe_extracted_problems
 from backend.tools.structured_llm import (
     KATEX_GENERATION_GUIDANCE,
+    PermanentLLMError,
     StructuredOutputBoundsError,
     StructuredOutputInvalidError,
+    TransientLLMError,
     ainvoke_with_retry,
     extract_and_parse_json,
     llm_attempt_budget,
@@ -250,6 +253,30 @@ For nonblank answers, keep the source's question and subquestion labels in conte
 
 # ─── Problem extraction ──────────────────────────────────────────────────────
 
+def _local_preparation_rejection(provider, code: str) -> bool:
+    """A rejected input need not invalidate other chunks or material fields."""
+    if code in CONTENT_FAILURES | {
+        "provider_request_rejected", "shared_pool_request_too_large", "provider_endpoint_response_too_large",
+    }:
+        return True
+    if code not in CONFIGURATION_FAILURES:
+        return False
+    from backend.services.execution_control import current_execution, provider_key
+    control = current_execution()
+    key = provider_key(provider)
+    return control is not None and key in control.configuration_failures and key not in control.blocked
+
+
+def _local_recheck_error(provider, exc: Exception) -> bool:
+    """Keep validated siblings only for settled, item-local review failures."""
+    from backend.agents.question_preparation_agent import provider_submission_is_uncertain
+    if provider_submission_is_uncertain(exc):
+        return False
+    if isinstance(exc, PermanentLLMError):
+        return _local_preparation_rejection(provider, classify_background_error(exc, "provider_request_failed"))
+    return True  # Local validation or execution failure caught by the caller.
+
+
 async def extract_problems(
     text: str,
     provider: BaseProvider,
@@ -296,27 +323,42 @@ async def extract_problems(
                 f"{len(chunk_texts)} extraction chunks..."
             )
         merged: Dict[str, Dict[str, Any]] = {}
+        failures = {}
         global_index = 0
         for index, chunk_text in enumerate(chunk_texts, start=1):
             if reporter:
                 await reporter._emit_message(
                     f"Extracting questions — chunk {index}/{len(chunk_texts)}"
                 )
-            chunk_problems = await _extract_problems_call(
-                chunk_text,
-                provider,
-                reporter=reporter,
-                structure_mode=structure_mode,
-                extraction_hint=extraction_hint,
-                confirmed_candidates=confirmed_candidates,
-                manage_progress_lifecycle=False,
-                allow_empty=True,
-            )
+            try:
+                chunk_problems = await _extract_problems_call(
+                    chunk_text,
+                    provider,
+                    reporter=reporter,
+                    structure_mode=structure_mode,
+                    extraction_hint=extraction_hint,
+                    confirmed_candidates=confirmed_candidates,
+                    manage_progress_lifecycle=False,
+                    allow_empty=True,
+                )
+            except (ValueError, TransientLLMError, PermanentLLMError) as exc:
+                code = classify_background_error(exc, "problem_extraction_failed")
+                if isinstance(exc, PermanentLLMError) and not _local_preparation_rejection(provider, code):
+                    raise
+                failures.setdefault(code, exc)
+                continue
             for q in sorted(chunk_problems.values(), key=lambda item: str(item.get("q_id", ""))):
                 global_index += 1
                 item = dict(q)
                 item["q_id"] = f"q{global_index}"
                 merged[item["q_id"]] = item
+        # This compatibility API publishes the entire document in one write.
+        # Do not replace the existing questions with an incomplete extraction.
+        if len(failures) > 1:
+            from backend.domain.errors import ValidationError as DomainValidationError
+            raise DomainValidationError("Multiple chunks failed.", code="question_preparation_incomplete")
+        if failures:
+            raise next(iter(failures.values()))
         prob_dict = merged
     else:
         prob_dict = await _extract_problems_call(
@@ -602,8 +644,10 @@ async def _extract_problems_call(
                     fresh = extract_and_parse_json(response.content, CodeOutputSource)
                     if fresh.form == form:
                         bound = bind_recognized_code_output(fresh.model_dump(), stem=stem, document=text, number=q.number)
-                except StructuredOutputInvalidError:
-                    pass  # The unavailable descriptor retains the existing manual-review path.
+                except (StructuredOutputInvalidError, StructuredOutputBoundsError, PermanentLLMError) as exc:
+                    # Keep this descriptor unavailable for manual review.
+                    if not _local_recheck_error(provider, exc):
+                        raise
             if bound.source:
                 prob_dict[q.q_id]["stem"] = stem
             elif stem != q.stem:
@@ -1147,7 +1191,9 @@ async def parse_student_answer_sources(
                 response = (await ainvoke_with_rate_retry(provider, messages) if single_attempt
                             else await ainvoke_with_retry(provider, messages))
             except Exception as exc:
-                code = classify_background_error(exc, "submission_parse_failed")
+                # A later rejection cannot settle an earlier dispatch of this request.
+                code = ("provider_submit_uncertain" if getattr(exc, "submission_may_exist", False)
+                        else classify_background_error(exc, "submission_parse_failed"))
                 logger.warning(
                     "Submission recognition provider call failed; code=%s exception_type=%s",
                     code,
@@ -1190,9 +1236,13 @@ async def parse_student_answer_sources(
                     retryable=False,
                 )
             except Exception as exc:
+                # The format repair is itself a provider call. A rejection
+                # there must not inherit the first reply's parse error.
+                code = ("provider_submit_uncertain" if getattr(exc, "submission_may_exist", False)
+                        else "submission_parse_invalid" if isinstance(exc, StructuredOutputInvalidError)
+                        else classify_background_error(exc, "submission_parse_invalid"))
                 logger.warning(
-                    "Submission recognition returned invalid structured data; exception_type=%s",
-                    type(exc).__name__,
+                    "Submission format repair failed; code=%s exception_type=%s", code, type(exc).__name__,
                 )
                 return SubmissionSourceParseResult(
                     source_id=source.source_id,
@@ -1203,11 +1253,9 @@ async def parse_student_answer_sources(
                     student_candidate=None,
                     matched_answer_count=0,
                     unknown_question_ids=(),
-                    stable_error_code="submission_parse_invalid",
-                    failure_phase="structured_parse",
-                    retryable=is_retryable_background_error(
-                        "submission_parse_invalid"
-                    ),
+                    stable_error_code=code,
+                    failure_phase="structured_parse" if code == "submission_parse_invalid" else "recognition",
+                    retryable=is_retryable_background_error(code),
                 )
 
             payload, independent_unknown = (_independent_submission_payload(parsed, source, problems_data, known_question_ids)
@@ -1265,7 +1313,8 @@ async def parse_student_answer_sources(
 
             payload["stu_ans"] = matched_answers
             needs_identity_review = payload["identity_status"] != "matched"
-            incomplete = bool((payload.get("recognition") or {}).get("repair_question_ids"))
+            repairs = set((payload.get("recognition") or {}).get("repair_question_ids", []))
+            incomplete = bool(repairs)
             return SubmissionSourceParseResult(
                 source_id=source.source_id,
                 stored_file_id=source.stored_file_id,
@@ -1273,7 +1322,7 @@ async def parse_student_answer_sources(
                 status="parse_failed" if incomplete else "identity_conflict" if needs_identity_review else "parsed",
                 student=payload,
                 student_candidate=candidate,
-                matched_answer_count=len(matched_answers),
+                matched_answer_count=sum(answer["q_id"] not in repairs for answer in matched_answers),
                 unknown_question_ids=unknown_question_ids,
                 stable_error_code=(
                     "submission_parse_invalid" if incomplete else "identity_needs_review" if needs_identity_review else None
@@ -1584,7 +1633,7 @@ async def parse_student_answer_sources_from_ocr_markdown(
         unlabelled = not _OCR_NUMBERED_HEADING.search(text)
         matched_answers: list[dict[str, Any]] = []
         unknown_numbers: list[str] = []
-        too_long = False
+        oversized = set()
         from backend.services.question_matching import resolve_question_match
         for number, content in sections:
             q_id = resolve_question_match("" if unlabelled else number, content, problems_data)
@@ -1592,19 +1641,16 @@ async def parse_student_answer_sources_from_ocr_markdown(
                 if q_id is None:
                     unknown_numbers.append("unlabelled" if unlabelled else f"number:{number}"[:64])
                 continue
+            if q_id in oversized:
+                continue
             problem = source_problems[q_id]
-            if len(content) > 500_000:
-                too_long = True
-                matched_answers = []
-                unknown_numbers = []
-                break
             previous = next((answer for answer in matched_answers if answer['q_id'] == q_id), None)
+            if len(content) + (len(previous['content']) + 2 if previous else 0) > 500_000:
+                oversized.add(q_id)
+                if previous is not None:
+                    matched_answers.remove(previous)
+                continue
             if previous is not None:
-                if len(previous['content']) + len(content) + 2 > 500_000:
-                    too_long = True
-                    matched_answers = []
-                    unknown_numbers = []
-                    break
                 previous['content'] += '\n\n' + content
                 continue
             matched_answers.append(StudentAnswerInfo(
@@ -1631,7 +1677,7 @@ async def parse_student_answer_sources_from_ocr_markdown(
 
         candidate = student_id or None
         if not matched_answers:
-            too_long = too_long or any(len(content) > 500_000 for _number, content in sections)
+            too_long = bool(oversized) or any(len(content) > 500_000 for _number, content in sections)
             results.append(SubmissionSourceParseResult(
                 source_id=source.source_id,
                 stored_file_id=source.stored_file_id,
@@ -1660,18 +1706,20 @@ async def parse_student_answer_sources_from_ocr_markdown(
             "identity_match_method": identity_mode,
             "identity_status": "matched" if identity_matched else "needs_review",
         }
+        if oversized:
+            payload["recognition"] = {"missing_question_ids": sorted(oversized)}
         _sanitize_transcribed_programming_answers(payload, problems_data)
         results.append(SubmissionSourceParseResult(
             source_id=source.source_id,
             stored_file_id=source.stored_file_id,
             filename=source.filename,
-            status="parsed" if identity_matched else "identity_conflict",
+            status="parse_failed" if oversized else "parsed" if identity_matched else "identity_conflict",
             student=payload,
             student_candidate=candidate,
             matched_answer_count=len(matched_answers),
             unknown_question_ids=tuple(dict.fromkeys(unknown_numbers))[:100],
-            stable_error_code=None if identity_matched else "identity_needs_review",
-            failure_phase=None if identity_matched else "identity",
+            stable_error_code="submission_model_field_too_long" if oversized else None if identity_matched else "identity_needs_review",
+            failure_phase="structured_parse" if oversized else None if identity_matched else "identity",
             retryable=False,
         ))
 
@@ -1694,6 +1742,9 @@ async def parse_student_answer_sources_from_ocr_markdown(
         ).hexdigest()[:24]
         student["stu_id"] = f"duplicate_{digest}"
         student["identity_status"] = "needs_review"
+        if result.status == "parse_failed":
+            results[index] = replace(result, student=student)
+            continue
         results[index] = replace(
             result,
             status="identity_conflict",
@@ -1876,9 +1927,6 @@ async def parse_student_answers(
     results = await gather_work(*[process_one(f) for f in files_data])
 
     stu_dict = {r["stu_id"]: r for (r, _err) in results if r and r.get("stu_id")}
-    student_store.clear()
-    student_store.update(stu_dict)
-    logger.info(f"parse_student_answers: stored {len(stu_dict)} students")
 
     if reporter:
         await reporter.set_current_step(
@@ -1888,18 +1936,21 @@ async def parse_student_answers(
 
     # Surface a clear error when every file failed — otherwise the API silently
     # returns "0 students" and the frontend shows a successful empty result.
-    # The most common cause is an LLM connectivity issue (proxy/network/quota)
-    # that affects every concurrent request identically, so we report the first
-    # stable error code as representative.
+    # Only attach a provider cause when every file supports that diagnosis.
     if not stu_dict and files_data:
-        first_err = next((err for (_r, err) in results if err), None)
+        errors = [err for _, err in results if err is not None]
         msg = f"All {len(files_data)} student files failed to parse."
         if reporter:
             await reporter.set_error(msg)
-        if isinstance(first_err, BaseException):
-            raise RuntimeError(msg) from first_err
+        if len(errors) == len(results) and len({
+            classify_background_error(err, "submission_parse_failed") for err in errors
+        }) == 1:
+            raise RuntimeError(msg) from errors[0]
         raise RuntimeError(msg)
 
+    student_store.clear()
+    student_store.update(stu_dict)
+    logger.info(f"parse_student_answers: stored {len(stu_dict)} students")
     return stu_dict
 
 
@@ -2913,7 +2964,7 @@ async def generate_missing_question_materials(
             target_id, proposal = item.get("target_id"), item.get("rubric_definition")
         else:
             return
-        target = expected_targets.get(target_id)
+        target = expected_targets.get(target_id) if isinstance(target_id, str) else None
         if not target or target["target"] != "criterion":
             return
         from backend.services.rubric_review import review_extraction
@@ -2928,6 +2979,8 @@ async def generate_missing_question_materials(
             review_feedback[target["target_id"]] = extraction
 
     def source_bound_candidate(raw):
+        if isinstance(raw, dict) and not isinstance(raw.get("target_id"), str):
+            raise StructuredOutputInvalidError("Expected a string target_id.")
         if not isinstance(raw, dict) or raw.get("target_id") not in expected_targets:
             return raw
         item = dict(raw)
@@ -3267,8 +3320,8 @@ async def generate_missing_question_materials(
                     {**problems_data[candidate.q_id], "q_id": candidate.q_id},
                     candidate.rubric_definition.model_dump(mode="json"), pending[1])
                 verified_policy_checks[candidate.target_id] = checks
-            except (ValueError, DomainValidationError) as exc:
-                if not allow_partial:
+            except (ValueError, DomainValidationError, PermanentLLMError) as exc:
+                if not allow_partial or not _local_recheck_error(provider, exc):
                     raise
                 parsed.candidates.remove(candidate)
                 retain_review(candidate)
@@ -3367,12 +3420,13 @@ async def generate_missing_question_materials(
             candidate.test_cases = await resolve_generated_outputs(source, candidate.test_cases,
                 provider=provider, reporter=reporter, review_evidence=review_evidence)
             candidate.input_review_fingerprint = review_evidence.get("input_review_fingerprint")
-        except (ValueError, HostCodeExecutionDisabled, IsolatedRunnerUnavailable, TimeoutError) as exc:
-            if not allow_partial:
+        except (ValueError, HostCodeExecutionDisabled, IsolatedRunnerUnavailable, TimeoutError, PermanentLLMError) as exc:
+            if not allow_partial or not _local_recheck_error(provider, exc):
                 raise
             parsed.candidates.remove(candidate)
             if repair_feedback is not None:
                 repair_feedback[candidate.target_id] = (str(exc) if isinstance(exc, ValueError)
+                    else "Test inputs could not be verified." if isinstance(exc, PermanentLLMError)
                     else "Reference execution is unavailable; do not invent expected outputs.")
             if isinstance(exc, ReferenceExecutionError):
                 for sibling in list(parsed.candidates):

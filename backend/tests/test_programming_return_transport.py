@@ -48,3 +48,28 @@ def test_unordered_values_keep_nested_types_and_finite_numbers(actual, expected)
 async def test_uncomparable_return_is_ungraded_instead_of_student_runtime_failure(code):
     with pytest.raises(ValueError, match="^programming_return_value_unavailable$"):
         await run_sandbox(code, [Case(function_name="f", function_args=[], expected_return="1")])
+
+
+@pytest.mark.asyncio
+async def test_uncomparable_return_preserves_other_inputs_across_retries(monkeypatch):
+    from backend.services import programming_runs
+    from backend.tools import code_interpreter
+
+    monkeypatch.setattr(code_interpreter, "get_sandbox_limit", lambda: 1)
+    code = "def f(n): return n if n else object()"
+    cases = [Case(function_name="f", function_args=[n], expected_return=str(n)) for n in range(3)]
+    state = programming_runs.ProgrammingRun()
+    attempted = []
+    run_case = code_interpreter._run_case
+
+    async def record(source, case, *args):
+        attempted.append(case.function_args[0])
+        return await run_case(source, case, *args)
+
+    monkeypatch.setattr(code_interpreter, "_run_case", record)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="^programming_return_value_unavailable$"):
+            await programming_runs._execute_remaining(state, "suite", {}, code, cases, run_sandbox)
+    assert attempted == [0, 1, 2, 0]
+    saved = state.read("suite", programming_runs.PARTIAL)
+    assert [row["case_index"] for row in saved["rows"] if row["passed"]] == [1, 2]
