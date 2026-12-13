@@ -433,3 +433,21 @@ async def test_worker_reclaims_interrupted_edit_once_without_manual_retry(edit, 
     assert status(edit)["id"] == receipt["id"]
     assert await second.poll_once() == 0
     assert status(edit)["status"] == "done" and len(provider.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_worker_keeps_intermediate_subpart_score_and_blocks_only_progression(edit, monkeypatch):
+    owner, task, _, _ = edit
+    stem = "(a)（4分）求 x。\n(b) 求 y。[6 pts]"
+    assignment_repository.update_question(task, teacher_id=owner, q_id="q1", expected_version=current(edit).version,
+        stem=stem, criterion="(a) 4 分\n(b) 6 分", reference_answer="(a) x=1\n(b) y=2")
+    provider = Provider([])
+    submit(edit, stem=stem.replace("4分", "5分"))
+    await run_once(worker(monkeypatch, provider))
+    assert status(edit)["status"] == "done"
+    assert not provider.calls
+    assert current(edit).criterion == "(a) 5 分\n(b) 6 分"
+    assert task_facade._question_review_blockers([current(edit)])
+    task_facade.update_problem(task_id=task, owner_id=owner, q_id="q1", patch={"max_score": 11})
+    assert not task_facade._question_review_blockers([current(edit)])
+    assert [item.points for item in saved_draft(problem_from_question(current(edit))).plan.routes[0].items] == [5, 6]

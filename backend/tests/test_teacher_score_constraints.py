@@ -162,3 +162,49 @@ async def test_recovered_question_candidates_are_checked_before_reuse():
             completed_question_ids=["q1"],
         )
     assert error.value.code == "question_structure_score_mismatch"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stem,teacher,expected", [
+    ("(a)（4分）求 x。\n(b) 求 y。（6分）", {}, [4, 6]),
+    ("(a) Find x. [4 pts.]\n(b) (6 points) Find y.", {}, [4, 6]),
+    ("(a) (4 pt) Find x.\n(b) (6 marks) Find y.", {"(a)": "3", "(b)": "7"}, [3, 7]),
+    ("(a) 3 points determine a plane.\n(b) 7分线是什么？", {}, [5, 5]),
+    ("(a) (4 points) Find x.\n(b) Find y.", {}, [5, 5]),
+    ("(a) (4 points) Find x.\n(b) (8 points) Find y.", {}, [5, 5]),
+    ("(a) (4 points) Find x.\n(b) (6 points) Find y.", {}, [5, 5]),
+])
+async def test_printed_points_guide_generated_steps_without_extra_requests(monkeypatch, stem, teacher, expected):
+    from backend.agents import ingest_agent
+    from backend.services.rubric_drafts import saved_draft
+    from backend.skills.part_scoring import PartDecision, settle_parts
+    from backend.tests.part_rubric_fixtures import definition_for
+
+    problem = annotate_major_question_structures({"q1": dict(
+        q_id="q1", number="1", type="计算题", stem=stem, criterion="", max_score=10,
+        reference_answer="(a) x=1\n(b) y=2", teacher_subpart_points=teacher,
+    )})["q1"]
+    target = dict(target_id="q1:criterion", q_id="q1", target="criterion")
+    definition = definition_for(problem)
+    if "(4 points)" in stem and "(6 points)" in stem:
+        definition["part_rubric"]["parts"][0]["alternative"]["maximum"] = {"points": 5}
+    call = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"candidates": [{
+        **target, "rubric_definition": definition, "text_value": "",
+    }]})))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
+    candidate, = await ingest_agent.generate_missing_question_materials({"q1": problem}, [target], 6, object())
+    assert call.await_count == 1
+    assert "by subpart label" in call.call_args.args[1][0].content
+    problem.update(criterion=candidate.text_value, rubric_draft=candidate.rubric_draft,
+                   ai_completion_provenance={"criterion": {"source_kind": "ai_generated"}})
+    rules = saved_draft(problem).plan.part_rubric
+    assert [p.total_pts for p in rules.parts] == expected
+    assert [p.steps[0].total_pts for p in rules.parts] == expected
+    assert f"- (a) [{expected[0]}分]" in candidate.text_value
+    decisions = [PartDecision(part_id="p1", relevance="complete", method="reference", target_quote="part:p1",
+                              student_quote="student:1", progress="Solved for x.",
+                              steps=[dict(id="s1", outcome="earned", evidence="student:1", reason="x=1")]),
+                 PartDecision(part_id="p2", relevance="unanswered", method="undetermined", target_quote="part:p2",
+                              student_quote="", progress="No answer for y.")]
+    score, _ = settle_parts(rules, decisions, "x=1", stem)
+    assert score == expected[0]

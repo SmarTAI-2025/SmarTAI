@@ -231,8 +231,7 @@ def _normalize_generated_points(proposal, source):
             (part.get("label") is None or isinstance(part["label"], str)) for part in parts)
             or _point_budget(proposal.get("total_pts")) is None
             or (source.get("criterion") and source.get("criterion_source") != "ai")
-            or source.get("rubric_draft")
-            or has_explicit_scoring_policy(structure.get("shared_stem") or source.get("stem") or "", total)):
+            or source.get("rubric_draft")):
         return proposal
     labels = [canonical_label(part.get("label"), source.get("number")) for part in parts]
     source_parts = {canonical_label(part["label"]): part for part in subparts}
@@ -240,6 +239,19 @@ def _normalize_generated_points(proposal, source):
         return proposal
     fixed = {canonical_label(label): _point_budget(points) for label, points in (
         source.get("teacher_subpart_points") or parallel_part_budgets(source)).items()}
+    printed = {}
+    if not fixed and len(source_parts) > 1:
+        # Soft guidance only. Never turn a guessed stem allocation into a
+        # teacher constraint that can reject the response or trigger retries.
+        from backend.services.question_structure import printed_part_score
+        printed = {label: Decimal(m["points"]) for label, part in source_parts.items()
+                   if (m := printed_part_score(part.get("stem") or ""))}
+    use_printed = len(printed) == len(labels) and sum(printed.values()) == total
+    shared = structure.get("shared_stem") or ("" if use_printed else source.get("stem"))
+    if has_explicit_scoring_policy(shared or "", total):
+        return proposal
+    if use_printed:
+        fixed = printed
     if not set(fixed) <= set(labels) or any(value is None for value in fixed.values()):
         return proposal
     stated = [_point_budget(part.get("total_pts")) for part in parts]
@@ -286,6 +298,15 @@ def _normalize_generated_points(proposal, source):
             # absolute follow-through awards and let schema checks enforce them.
             updated_steps.append({**step, "total_pts": float(amount)})
         normalized.append({**part, "total_pts": float(budget), "steps": updated_steps})
+    if use_printed:
+        # Absolute caps and follow-through awards may no longer fit. Keep
+        # the original proposal for review rather than forcing a repair.
+        from backend.services.part_rubric import RubricPart
+        try:
+            for part in normalized:
+                RubricPart.model_validate(part)
+        except ValueError:
+            return proposal
     return {**proposal, "total_pts": float(total), "parts": normalized}
 
 
