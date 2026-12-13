@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Dict, Literal, Optional, TYPE_CHECKING
 
 from pydantic import BaseModel, Field
@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from backend.llm.providers import BaseProvider
 from backend.models import QuestionScorePolicy
 from backend.services.teacher_score_constraints import explicit_teacher_scores, normalize_question_number
+from backend.tools.problem_dedup import normalize_stem
 from backend.tools.structured_llm import structured_llm_call
 
 if TYPE_CHECKING:
@@ -64,12 +65,18 @@ def _heading_text(stem: str) -> str:
     return unicodedata.normalize("NFKC", stem[:256]).replace("**", "").lstrip(" \t\r\n#")
 
 
-def printed_max_score(stem: str, number: str | None = None, *, allow_inline=False) -> float | None:
+def _local_number(number: str | None) -> str:
+    # Extraction may qualify a repeated number as "Section A / 1".
+    return normalize_question_number(str(number or "").rsplit(" / ", 1)[-1])
+
+
+def score_heading(stem: str, number: str | None = None, *, allow_inline=False) -> re.Match | None:
+    """A bracketed rate can delimit an OCR question without setting its maximum."""
     text = _heading_text(stem)
     match = _POINTS.match(text)
     if not match and number:
         heading = _HEADING.match(text)
-        if heading and normalize_question_number(heading["number"]) == normalize_question_number(number):
+        if heading and normalize_question_number(heading["number"]) == _local_number(number):
             match = _POINTS.match(text, heading.end())
     if not match:
         return None
@@ -84,12 +91,31 @@ def printed_max_score(stem: str, number: str | None = None, *, allow_inline=Fals
         if not re.match(r" *(?:$|[\r\n\t|])", rest):
             return None
     points = float(match["points"])
-    return points if 0 < points <= 10_000 else None
+    return match if 0 < points <= 10_000 else None
+
+
+def printed_max_score(stem: str, number: str | None = None, *, allow_inline=False) -> float | None:
+    match = score_heading(stem, number, allow_inline=allow_inline)
+    if not match:
+        return None
+    # Distinguish "(2 points) each." from "(8 points) Each answer must ...".
+    if re.match(r"\s*(?:per\b|/\s*(?:items?\b|parts?\b|小题|小问|项|空)|"
+                r"(?:each|for\s+each\s+(?:item|part|question)|每(?:小题|小问|项|空))\s*(?:$|[.,;:。]))",
+                match.string[match.end():], re.I):
+        return None
+    return float(match["points"])
+
+
+def _opening(text: str, number: str | None = None) -> str:
+    # Locate a repeated question independently of the amount being verified.
+    match = score_heading(text, number, allow_inline=True)
+    return normalize_stem(match.string[match.end():] if match else _heading_text(text))
 
 
 def verify_printed_scores(problems: dict, predictions: dict, source: str) -> None:
     """Require the same points in the model decision, stem and numbered source heading."""
-    from_source = defaultdict(set)
+    from_source = defaultdict(list)
+    by_opening = defaultdict(list)
     if any(type(value) in (int, float) for value in predictions.values()):
         lines = source.splitlines()
         for index, line in enumerate(lines):
@@ -100,16 +126,33 @@ def verify_printed_scores(problems: dict, predictions: dict, source: str) -> Non
             title = text[heading.end():]
             if not title and index + 1 < len(lines):
                 title = lines[index + 1]
-            value = printed_max_score(title, allow_inline=True)
-            if value is not None:
-                from_source[normalize_question_number(heading["number"])].add(value)
+            # Include unscored headings so they cannot shift the next occurrence.
+            key = normalize_question_number(heading["number"])
+            from_source[key].append(title)
+            if opening := _opening(title):
+                by_opening[key, opening].append(title)
+
+    counts = Counter(_local_number(row.get("number")) for row in problems.values())
+    seen = Counter()
     for q_id, row in problems.items():
         number = row.get("number")
+        key = _local_number(number)
+        position = seen[key]
+        seen[key] += 1
         value = printed_max_score(row["stem"], number, allow_inline=True)
-        if value is not None:
-            predicted = predictions.get(q_id)
-            row["printed_score_verified"] = (type(predicted) in (int, float) and predicted == value
-                                             and from_source[normalize_question_number(number)] == {value})
+        if value is None:
+            continue
+        predicted = predictions.get(q_id)
+        titles = from_source[key]
+        title = titles[position] if len(titles) == counts[key] else ""
+        if len(titles) > 1:
+            # A partial or reordered response can still identify a unique
+            # source opening. Never accept a score just because it occurs elsewhere.
+            matches = by_opening[key, _opening(row["stem"], number)]
+            if len(matches) == 1:
+                title = matches[0]
+        row["printed_score_verified"] = (type(predicted) in (int, float) and predicted == value
+                                         and printed_max_score(title, allow_inline=True) == value)
 
 
 def resolve_known_score(problem: dict[str, Any], policy: QuestionScorePolicy,

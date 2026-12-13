@@ -87,12 +87,12 @@ def _ocr_markdown_sections(text: str, *, question_scores: bool = False) -> list[
     """Split conservative numbered Markdown without inventing content."""
     matches = list(_OCR_NUMBERED_HEADING.finditer(text))[:200]
     if question_scores:
-        from backend.skills.question_score import printed_max_score
+        from backend.skills.question_score import score_heading
         by_number_position = {m.start("number"): m for m in matches}
         for heading in _OCR_SCORE_HEADING.finditer(text):
             if not heading["prefix"] and heading["title"][0] not in "(（[【":
                 continue
-            if printed_max_score(heading["title"]) is not None:
+            if score_heading(heading["title"]) is not None:
                 by_number_position[heading.start("number")] = heading
         matches = sorted(by_number_position.values(), key=lambda m: m.start())[:200]
     if not matches:
@@ -175,7 +175,7 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
     - `q_id`: Unique question identifier as a STRING, starting from "q1" and incrementing as "q2", "q3", etc. **Must be a string with the `q` prefix — not a bare integer.**
     - `number`: The question number as a STRING (e.g. "1", "2.3", "III.").
     - `stem`: The complete question stem content, including all text, formulas, and code blocks. Keep any printed point value beside the major question number verbatim at the start of the stem.
-    - `printed_max_score`: Read the entire question to decide whether the heading explicitly assigns a total to this major question. Return that number only (e.g. 8 for "(8 points)", "[8 pts]" or "（8分）"). Return null for absent or ambiguous totals, subpart awards, step scores, section totals, or quantities in the question itself (e.g. "3 points determine a plane" or "3分线"). Never infer or add up points.
+    - `printed_max_score`: Include this additional field on every problem. Read the entire question to decide whether the heading explicitly assigns a total to this major question. Return that number only (e.g. 8 for "(8 points)", "[8 pts]" or "（8分）"). Return null for absent or ambiguous totals, per-item rates (e.g. "(2 points) per item"), subpart awards, step scores, section totals, or quantities in the question itself (e.g. "3 points determine a plane" or "3分线"). Never infer or add up points.
 
 3. **Problem Classification**: Classify what the student primarily has to demonstrate. **Use the specific Chinese terms below for the `type` field**:
     - **推理题**: Prove, derive, or justify a conclusion from assumptions, evidence, or cases. Includes proofs about definitions, logic puzzles (e.g. four statements with exactly one false), analyzing an algorithm's time complexity, and tracing the output of given code for a given input.
@@ -198,7 +198,7 @@ PROB_SYSTEM_PROMPT = """You are a professional AI teaching assistant with gradua
 
 6. **Given-program output reasoning**: If the task asks what one complete given program prints with a single specified stdin, classify it as 推理题 because of what the student is asked to do. Return the optional `code_output_candidate` only for this intent, even if some material is missing or unusable. Never apply it to implementation, code repair, complexity, proofs, or multipart questions. Use an object with form (choice, blank, or explanation), language (python, c, cpp, or the stated unsupported language), code (one verbatim standalone program, including its trailing newline), stdin (literal input bytes as text), input_quote (verbatim input statement or block including its label or delimiters), and choices (for choice only, map each original option label to its literal output text, without surrounding Markdown backticks). Put the exact program inside one unindented fenced block in stem. Copy the full input line or block verbatim into stem (e.g. Input: 3, stdin: 3, or 输入：3), and copy each option verbatim. Never fill missing code or input, change indentation, add a test, execute code, or predict any output. If the intent is clear but the program or input is absent, return an empty object. Omit the field for other questions.
 
-7. **Formatted Output**: Return a JSON object with key "problems" containing an array of objects with fields: "q_id", "number", "type", "stem", "criterion", "recognition_confidence", "printed_max_score". Text fields must be strings. Both numeric fields may be null. Example shape:
+7. **Formatted Output**: Return a JSON object with key "problems" containing an array of objects with fields: "q_id", "number", "type", "stem", "criterion", "recognition_confidence". Text fields must be strings; recognition_confidence must be a number or null. Example shape:
 {"problems": [
     {"q_id": "q1", "number": "1.1", "type": "概念题", "stem": "Please explain what 'Dependency Injection' is.", "criterion": "", "recognition_confidence": 0.98, "printed_max_score": null},
     {"q_id": "q2", "number": "1.2", "type": "计算题", "stem": "(8 pts) Solve the equation $x^2 - 5x + 6 = 0$.", "criterion": "", "recognition_confidence": 0.96, "printed_max_score": 8},

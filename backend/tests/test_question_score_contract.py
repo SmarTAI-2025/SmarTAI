@@ -180,6 +180,13 @@ async def test_default_and_uniform_score_policies_do_not_call_provider():
     ("1", "8 points A block slides on ice. Find its speed.", None),
     ("1", "8 points each. Answer the following.", None),
     ("1", "(8 points) Each answer must be justified.", 8),
+    ("1", "(2 points) per item. Answer all five items below.", None),
+    ("1", "[2 pts.] PER question.", None),
+    ("1", "(2 points) for each item.", None),
+    ("1", "(2 marks) each. Choose five.", None),
+    ("1", "（2分）每项，共五项。", None),
+    ("1", "(8 points) Each item must be justified.", 8),
+    ("1", "（2分）/小题。回答五个小题。", None),
     ("2", "Question 2 – 6 pts.\nSolve.", 6),
     ("1", "(2 pts each) Choose two.", None),
     ("1", "Point A lies on the circle.", None),
@@ -230,6 +237,7 @@ async def test_extraction_checks_score_in_the_same_response_without_an_extra_cal
         ("(8 points) Incorrect prediction.", 9),
         ("(1 pt) Invalid reply.", True),
         ("(5 points) Invalid reply.", {"score": 5}),
+        ("(2 points) per item. Answer all five items below.", 2),
     ]
     items = [dict(q_id=f"q{i}", number=str(i), stem=stem, printed_max_score=score,
                   criterion="", type="概念题") for i, (stem, score) in enumerate(cases, 1)]
@@ -247,11 +255,57 @@ async def test_extraction_checks_score_in_the_same_response_without_an_extra_cal
         assert "printed_max_score" not in item
     restored = {key: ArtifactProblemV1.model_validate(item).model_dump() for key, item in problems.items()}
     defaults = await resolve_question_score_policy(restored, QuestionScorePolicy(), None)
-    assert [r.max_score for r in defaults.values()] == [10, 8, 7.5, 10, 10, 10, 10, 10]
+    assert [r.max_score for r in defaults.values()] == [10, 8, 7.5, 10, 10, 10, 10, 10, 10]
     teacher = await resolve_question_score_policy(restored, QuestionScorePolicy(mode="uniform", uniform_max_score=10), None)
     assert [key for key, r in teacher.items() if r.issue_code] == ["q2", "q3"]
     assert all(r.max_score == 10 for r in teacher.values())
     call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [True, False])
+@pytest.mark.parametrize("qualified", [True, False])
+async def test_repeated_numbers_verify_each_printed_heading_independently(monkeypatch, partial, qualified):
+    from unittest.mock import AsyncMock
+    from backend.agents import ingest_agent
+
+    source = ("Section A\nQuestion 1: (4 points) Find x.\n"
+              "Section B\nQuestion 1: (8 pts) Find y.\n"
+              "Section C\nQuestion 1: Find z.")
+    items = [
+        dict(q_id=f"q{i}", number=f"Section {section} / 1" if qualified else "1",
+             stem=stem, printed_max_score=score, criterion="", type="计算题")
+        for i, (section, stem, score) in enumerate([
+            ("A", "(4 points) Find x.", 4), ("B", "(8 pts) Find y.", 8),
+            ("C", "(4 points) Find z.", 4),  # Cannot borrow another section's score.
+        ], 1)
+    ]
+    call = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"problems": items})))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
+    rows = await ingest_agent._extract_problems_call(source, SimpleNamespace(provider_id="test"), partial_source=partial)
+    defaults = await resolve_question_score_policy(rows, QuestionScorePolicy(), None)
+    assert [r.max_score for r in defaults.values()] == [4, 8, 10]
+    teacher = await resolve_question_score_policy(rows, QuestionScorePolicy(mode="uniform", uniform_max_score=4), None)
+    assert [r.stem_max_score for r in teacher.values()] == [None, 8, None]
+    call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source, stems, expected", [
+    ("1. (4 pts) Find x.\n1. (8 pts) Find y.", ["(8 pts) Find y."], [8]),
+    ("1. (4 pts) Find x.\n1. (8 pts) Find y.", ["(8 pts) Find y.", "(4 pts) Find x."], [8, 4]),
+    ("1. (4 pts) Find x.\n1. (8 pts) Find y.", ["(8 pts) Find x.", "(4 pts) Find y."], [10, 10]),
+    ("1. (4 pts) Solve.\n1. (8 pts) Solve.", ["(8 pts) Solve.", "(4 pts) Solve."], [10, 10]),
+    ("1. Explain.\n1. (8 pts) Find y.", ["Explain.", "(8 pts) Find y."], [10, 8]),
+])
+async def test_repeated_numbers_cannot_swap_or_shift_points(source, stems, expected):
+    from backend.skills.question_score import verify_printed_scores
+
+    rows = {f"q{i}": dict(number="1", stem=stem) for i, stem in enumerate(stems)}
+    predictions = {key: int(row["stem"][1]) if row["stem"].startswith("(") else None for key, row in rows.items()}
+    verify_printed_scores(rows, predictions, source)
+    scores = await resolve_question_score_policy(rows, QuestionScorePolicy(), None)
+    assert [r.max_score for r in scores.values()] == expected
 
 
 @pytest.mark.asyncio
@@ -261,19 +315,20 @@ async def test_ocr_prose_is_not_a_score_or_a_teacher_conflict(mode):
     from backend.progress.tracker import ProgressReporter
 
     text = ("Question 1: 3 points determine a plane. Explain under what conditions.\n"
-            "2. 3分线外投篮，命中率是多少？\n3. (8 points) Explain why.")
+            "2. 3分线外投篮，命中率是多少？\n"
+            "Question 3: (2 points) per item. Answer all five items below.\n4. (8 points) Explain why.")
     options = {"uniform_max_score": 10} if mode == "uniform" else (
-        {"per_question_text": "第1–3题每题10分"} if mode == "per_question" else {})
+        {"per_question_text": "第1–4题每题10分"} if mode == "per_question" else {})
     rows = await prepare_ocr_question_packages(
         [(SimpleNamespace(role="problem", filename="paper.md"), text)],
         provider_id="ocr", reporter=ProgressReporter("ocr-prose"), score_policy=QuestionScorePolicy(mode=mode, **options),
     )
-    for key in ("q1", "q2"):
+    for key in ("q1", "q2", "q3"):
         assert rows[key]["max_score"] == 10
         assert rows[key]["max_score_source"] == ("per_question_text" if mode == "per_question" else mode)
         assert not any(i["field"] == "max_score" for i in rows[key]["preparation_issues"])
-    assert rows["q3"]["max_score"] == (8 if mode == "default_10" else 10)
-    assert [i["code"] for i in rows["q3"]["preparation_issues"] if i["field"] == "max_score"] == (
+    assert rows["q4"]["max_score"] == (8 if mode == "default_10" else 10)
+    assert [i["code"] for i in rows["q4"]["preparation_issues"] if i["field"] == "max_score"] == (
         [] if mode == "default_10" else ["max_score_conflict"])
 
 
@@ -283,12 +338,13 @@ async def test_ocr_english_scores_with_no_separator_after_question_number():
     from backend.progress.tracker import ProgressReporter
 
     text = ("Question 1 (1 point) Explain.\nProblem 2.1 [2.5 pts.] Calculate.\n"
-            "Q3 5 PT\nSolve.\n4. Explain.\nQuestion 12 points to another example.")
+            "Q3 5 PT\nSolve.\n4. Explain.\nQuestion 12 points to another example.\n"
+            "Question 5 (2 points) per item. Answer all five items below.")
     rows = await prepare_ocr_question_packages(
         [(SimpleNamespace(role="problem", filename="paper.md"), text)],
         provider_id="ocr", reporter=ProgressReporter("english-ocr-scores"), score_policy=QuestionScorePolicy(),
     )
-    assert [(r["number"], r["max_score"]) for r in rows.values()] == [("1", 1), ("2.1", 2.5), ("3", 5), ("4", 10)]
+    assert [(r["number"], r["max_score"]) for r in rows.values()] == [("1", 1), ("2.1", 2.5), ("3", 5), ("4", 10), ("5", 10)]
 
 
 @pytest.mark.asyncio
