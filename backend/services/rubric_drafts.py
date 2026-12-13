@@ -1200,15 +1200,17 @@ def rebind_review_edit(prior, old_problem, problem, *, reuse_scoring_rules=False
     if old_text != new_text or old["max_score"] != new["max_score"]:
         # A single funded step for each part, with only its declared amount
         # changed. Never reinterpret numbers in mathematical criteria or limits.
-        if any(len(p.steps) != 1 or p.steps[0].source_quote for p in parts):
+        if any(len(p.steps) != 1 for p in parts):
             return None
-        old_lines, new_lines = old_text.strip().splitlines(), new_text.strip().splitlines()
+        old_lines = re.split(r"[\n;；+＋]", old_text.strip())
+        new_lines = re.split(r"[\n;；+＋]", new_text.strip())
         if len(old_lines) != len(parts) or len(new_lines) != len(parts):
             return None
         overrides = {(v["label"], v["stem"]): v.get("binding_text", v["text"]) for v in new.get("alternative_rules", {}).values()}
         for i, (part, before, after) in enumerate(zip(parts, old_lines, new_lines)):
             target = _allocation_marker_pattern(part.label) if part.label else ""
             statement = target + r"\s*(?:[：:]\s*)?(?:正确结果给|答对(?:给|得)|满分|共)?\s*(\d+(?:\.\d+)?)\s*分[。.]?\s*"
+            before, after = before.strip(), after.strip()
             was = re.fullmatch(statement, before)
             now = re.fullmatch(statement, after)
             if not was or not now or re.sub(r"\d+(?:\.\d+)?(?=\s*分)", "#", before) != re.sub(
@@ -1217,7 +1219,13 @@ def rebind_review_edit(prior, old_problem, problem, *, reuse_scoring_rules=False
             if Decimal(was[1]) != Decimal(str(part.total_pts)):
                 return None
             points = float(now[1])
-            step = part.steps[0].model_copy(update={"total_pts": points})
+            step = part.steps[0]
+            if step.source_quote:
+                from backend.services.math_source_evidence import match_source_quote
+                if not match_source_quote(before, step.source_quote):
+                    return None
+                step = step.model_copy(update={"source_quote": after})
+            step = step.model_copy(update={"total_pts": points})
             resized = part.model_copy(update={"total_pts": points, "steps": (step,)})
             try:
                 policy = bind_alternative(

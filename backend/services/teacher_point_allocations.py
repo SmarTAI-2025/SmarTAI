@@ -262,6 +262,9 @@ def _allocation_clauses(text, labels):
             else:
                 stop = left.end()
                 connector = re.match(rf"\s*{join}\s*", bridge, re.I)
+                if connector is None and (plus := re.match(r"\s*\+\s*", bridge)):
+                    if any(marker.match(bridge[plus.end():]) for _, marker in labels):
+                        connector = plus
                 following = stop + (connector.end() if connector else 0)
             yield normalized[start:stop], normalized[start:stop]
             start = following

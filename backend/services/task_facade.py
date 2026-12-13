@@ -6570,6 +6570,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
         if question_version is not None and question.version != question_version:
             _raise_stale_revision()
         from backend.services.math_grading_context import problem_from_question, uses_math_grading
+        from backend.services.math_rubric_plan import _question_input, _subpart_budgets, subpart_plan
         from backend.services.rubric_drafts import (
             RubricDraft, draft_fingerprint, rebind_review_edit, retarget_draft, saved_draft,
         )
@@ -6598,11 +6599,12 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                           and scoring_stem(teacher_patch["criterion"] or "") != scoring_stem(question.criterion or ""))
         fills_rubric = not str(question.criterion or "").strip() or _rubric_is_placeholder(question.criterion)
         fills_stem = not str(question.stem or "").strip() and bool(str(teacher_patch.get("stem") or "").strip())
-        changed_rule = changed_rule or (uses_math_grading(patch.get("type", question.type)) and (
+        math_question = uses_math_grading(patch.get("type", question.type))
+        changed_rule = changed_rule or (math_question and (
             fills_stem or (rubric_changed and (fills_rubric or patch.get("reference_answer", question.reference_answer)
                                               or _rubric_is_placeholder(teacher_patch["criterion"])))
         ))
-        prior_problem = problem_from_question(question) if changed_rule else None
+        prior_problem = problem_from_question(question) if changed_rule or (math_question and rubric_changed) else None
         source = dict(question.source or {})
         presentation = dict(source.get("presentation") or {})
         retire_default_max_score_review(presentation)
@@ -6830,11 +6832,20 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
                     review_status="needs_review",
                 ).model_dump()
             )
+        # Recognize complete declarations before interpreting any free-text
+        # rubric. Validate their total even when an earlier draft exists.
+        declared_points = False
+        if math_question and fixed_fields and fixed_fields <= {"rubric", "max_score"} and not patch.get("alternative_rule_edits"):
+            context = _question_input(problem_from_question(question))
+            context.update(criterion=patch.get("criterion", question.criterion) or "",
+                           max_score=patch.get("max_score", question.max_score),
+                           question_structure=structure.model_dump(), teacher_subpart_points={})
+            declared_points = bool(_subpart_budgets(context, require_matching_total=False))
         try:
             # An edited structured rubric is validated from its compiled JSON
             # below. A partial text scanner must not veto it before compilation.
             rubric_summary = (RubricPointSummaryV1(major_max_score=str(patch.get("max_score", question.max_score)))
-                              if compiled or (changed_rule and uses_math_grading(patch.get("type", question.type))) else validate_rubric_points(
+                              if not declared_points and (compiled or (changed_rule and math_question)) else validate_rubric_points(
                 str(patch.get("criterion", question.criterion) or ""),
                 patch.get("max_score", question.max_score),
                 structure, rubric_draft=presentation.get("rubric_draft"),
@@ -6846,6 +6857,13 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             ) from exc
         presentation["question_structure"] = structure.model_dump()
         presentation["rubric_point_summary"] = rubric_summary.model_dump()
+        if declared_points:
+            presentation.pop("teacher_subpart_points", None)
+            if "max_score" in teacher_patch:
+                presentation["max_score_source"] = "teacher_edited"
+                presentation["max_score_review_status"] = "confirmed"
+                presentation["preparation_issues"] = [issue for issue in presentation["preparation_issues"]
+                                                      if issue.get("code") != "max_score_conflict"]
         source["presentation"] = presentation
         for key in (
             "number", "type", "stem", "criterion", "max_score", "reference_answer", "test_cases"
@@ -6896,7 +6914,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
         if (patch.get("review_status") == "confirmed" and programming
                 and test_award_review_issue(question, programming_draft)):
             raise ValidationError("Fix the failed recognition or required material before confirming.", code="question_review_blocked")
-        if ((changed_rule and uses_math_grading(question.type)) or (compiled and not programming)
+        if (((changed_rule or declared_points) and math_question) or (compiled and not programming)
                 ) and question.stem.strip() and question.criterion.strip():
             candidate = problem_from_question(question)
             prior = saved_draft(prior_problem, allow_incomplete_alternative=True) if prior_problem else None
@@ -6918,6 +6936,10 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
             if draft is None and not generate_fresh:
                 draft = rebind_review_edit(prior, prior_problem, candidate,
                                            reuse_scoring_rules=patch.get("reuse_scoring_rules", False))
+            if draft is None and declared_points and (prior is None or prior.plan.part_rubric is None):
+                plan = subpart_plan(_question_input(candidate))
+                if plan is not None:
+                    draft = RubricDraft(plan=plan, content_fingerprint=draft_fingerprint(candidate))
             if draft is None:
                 # Free-text edits to just an alternative cannot change the main
                 # steps or any other part, even if the model proposes changes.

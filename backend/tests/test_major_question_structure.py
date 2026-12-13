@@ -304,25 +304,64 @@ def test_teacher_edit_rejects_11_of_10_without_partial_write():
     assert after["problem_data"]["q1"]["rubric_point_summary"]["total_points"] == "10"
 
 
-def test_teacher_can_atomically_change_major_maximum_and_matching_rubric():
+@pytest.mark.parametrize("prepared", ["text_only", "reference", "frozen"])
+def test_teacher_can_atomically_change_major_maximum_and_matching_rubric(monkeypatch, prepared):
+    from backend.db import assignment_repository
     from backend.services import task_facade
+    from backend.services.math_grading_context import problem_from_question
+    from backend.services.rubric_drafts import RubricDefinition, generated_rubric, saved_draft
+    from backend.tests.part_rubric_fixtures import definition_for
 
     owner_id = "major-atomic-owner"
     task_id = "major-atomic-task"
     _seed_task_with_two_part_question(owner_id, task_id)
+    question, = assignment_repository.list_questions(task_id, teacher_id=owner_id)
+    presentation = {**question.source["presentation"], "preparation_issues": [{
+        "issue_id": "printed", "q_id": "q1", "field": "max_score", "code": "max_score_conflict",
+        "severity": "warning", "status": "open", "details": {"stem_max_score": 8, "teacher_max_score": 10},
+    }]}
+    reference = None if prepared == "text_only" else "Compute part (a), then prove part (b)."
+    if prepared == "frozen":
+        problem = {key: getattr(question, key) for key in ("q_id", "number", "type", "stem", "criterion", "max_score")}
+        problem.update(question_structure=presentation["question_structure"], reference_answer=reference)
+        definition = definition_for(problem, budgets=(4, 6))
+        definition["part_rubric"]["parts"][0]["steps"][0]["source_quote"] = "(a) 4 分"
+        _, draft = generated_rubric(problem, RubricDefinition.model_validate(definition))
+        presentation["rubric_draft"] = draft.model_dump(mode="json")
+    assignment_repository.update_question(task_id, teacher_id=owner_id, q_id="q1", expected_version=question.version,
+        reference_answer=reference, source={"presentation": presentation})
+    def unexpected_model(*args):
+        pytest.fail("Explicit subpart allocations require no model")
+    monkeypatch.setattr(task_facade, "_compile_review_edit", unexpected_model)
     before = task_facade.get_task(task_id=task_id, owner_id=owner_id, full=True)
+    revised = "(a) 5 分 + (b) 6 分"
+    with pytest.raises(ValidationError) as exc:
+        task_facade.update_problem(task_id=task_id, owner_id=owner_id, q_id="q1", patch={"criterion": revised},
+                                   expected_revision=before["workflow_revision"])
+    assert exc.value.code == "rubric_subpart_points_mismatch"
 
     response = task_facade.update_problem(
         task_id=task_id,
         owner_id=owner_id,
         q_id="q1",
-        patch={"max_score": 11, "criterion": "(a) 5 分\n(b) 6 分"},
+        patch={"max_score": 11, "criterion": revised},
         expected_revision=before["workflow_revision"],
     )
 
     assert response["workflow_revision"] == before["workflow_revision"] + 1
     assert response["problem"]["max_score"] == 11
     assert response["problem"]["rubric_point_summary"]["total_points"] == "11"
+    assert not response["problem"]["rubric_confirmation_required"]
+    assert response["problem"]["max_score_source"] == "teacher_edited"
+    assert not any(issue["code"] == "max_score_conflict" for issue in response["problem"]["preparation_issues"])
+    saved, = assignment_repository.list_questions(task_id, teacher_id=owner_id)
+    plan = saved_draft(problem_from_question(saved)).plan
+    if prepared == "frozen":
+        assert [part.total_pts for part in plan.part_rubric.parts] == [5, 6]
+        assert plan.part_rubric.parts[0].steps[0].source_quote == "(a) 5 分"
+    else:
+        assert [item.points for item in plan.routes[0].items] == [5, 6]
+    assert not task_facade._question_review_blockers([saved])
 
 
 def test_legacy_question_without_metadata_derives_subparts_before_edit():
