@@ -240,6 +240,28 @@ def test_incomplete_grading_blocks_review_until_teacher_supplies_missing_scores(
     assert task_facade.get_task(task_id=case[0], owner_id=case[1])["status"] == "graded"
 
 
+def test_usage_counts_created_resources_once_across_replays(case, monkeypatch):
+    from types import SimpleNamespace
+    from backend.api import tasks
+    from backend.db.models import AdminUsageEventRecord
+
+    task_id, owner = case
+    actor = SimpleNamespace(id=owner, role="teacher")
+    for key in ("one", "one", "two"):
+        tasks.create_task(tasks.CreateTaskRequest(name="Assignment"), current=actor, idempotency_key=key)
+    for key in ("first", "retry"):
+        request = tasks.GradeRequest(request_id=key,
+            expected_workflow_revision=workflows.get_live_workflow(task_id, owner_id=owner).workflow_revision)
+        run_id = tasks.start_grading(task_id, request, actor)["job_id"]
+        assert tasks.start_grading(task_id, request, actor)["status"] == "already_running"
+        finish(case, run_id, monkeypatch)
+        assert tasks.start_grading(task_id, request, actor)["status"] == "already_finished"
+    with session_scope() as session:
+        events = list(session.scalars(select(AdminUsageEventRecord.event_name).where(
+            AdminUsageEventRecord.user_id == owner)))
+    assert (events.count("task_created"), events.count("grading_run_started")) == (2, 2)
+
+
 def test_active_alias_replay_after_terminal_does_not_execute_again(case, monkeypatch):
     first = start(case, "first")
     revision = workflows.get_live_workflow(case[0], owner_id=case[1]).workflow_revision

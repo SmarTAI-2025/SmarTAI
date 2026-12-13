@@ -226,7 +226,7 @@ def create_task(
         )
     except DomainError as exc:
         return domain_error_response(exc)
-    track_usage_event(event_name="task_created", user_id=current.id, role=current.role)
+    track_usage_event(event_name="task_created", created_id=result["task_id"], user_id=current.id, role=current.role)
     return result
 
 
@@ -801,7 +801,9 @@ def start_grading(
         )
     except DomainError as exc:
         return domain_error_response(exc)
-    track_usage_event(event_name="grading_run_started", user_id=current.id, role=current.role, dimensions={"surface": "task"})
+    if result["status"] == "started":
+        track_usage_event(event_name="grading_run_started", created_id=result["job_id"],
+                          user_id=current.id, role=current.role, dimensions={"surface": "task"})
     return result
 
 
