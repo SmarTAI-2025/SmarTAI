@@ -52,16 +52,20 @@ _HEADING = re.compile(
 )
 _ENGLISH_UNIT = r"(?:point|pt|mark)(?:s|\(s\))?\.?"
 _POINTS = re.compile(
-    r"(?P<bracket>[(【\[])?\s*(?:本题\s*)?(?:(?:共|满分|总分|worth|total)\s*[:=]?\s*)?"
+    r"(?P<bracket>[(【\[])?\s*(?P<prefix>(?:本题\s*)?(?:共|满分|总分|worth|total)\s*[:=]?\s*|本题\s*)?"
     rf"(?:(?P<label>{_ENGLISH_UNIT}|score)\s*[:=]\s*)?"
     r"(?P<points>[0-9]{1,5}(?:\.[0-9]{1,2})?)"
-    rf"(?(label)|\s*(?P<unit>分|{_ENGLISH_UNIT}))"
-    r"(?:\s+total)?(?(bracket)\s*(?P<close>[)】\]])|(?=$|[\s,.:。、;]))", re.I,
+    rf"(?(label)|\s*(?:分|{_ENGLISH_UNIT}))"
+    r"(?P<total>[ \t]+total\b)?(?(bracket)\s*(?P<close>[)】\]])|(?=$|[\s|,.:。、;]))", re.I,
 )
 
 
-def printed_max_score(stem: str, number: str | None = None) -> float | None:
-    text = unicodedata.normalize("NFKC", stem[:256]).replace("**", "").lstrip(" \t\r\n#")
+def _heading_text(stem: str) -> str:
+    return unicodedata.normalize("NFKC", stem[:256]).replace("**", "").lstrip(" \t\r\n#")
+
+
+def printed_max_score(stem: str, number: str | None = None, *, allow_inline=False) -> float | None:
+    text = _heading_text(stem)
     match = _POINTS.match(text)
     if not match and number:
         heading = _HEADING.match(text)
@@ -74,12 +78,38 @@ def printed_max_score(stem: str, number: str | None = None) -> float | None:
     rest = text[match.end():]
     if not match["bracket"] and re.match(r"[ \t]+(?:each\b|per\b)", rest, re.I):
         return None
-    # Avoid treating "3 points A, B and C ..." as an award.
-    if ((match["unit"] or "").lower() in {"point", "points"} and match.start() == match.start("points")
-            and re.match(r"[ \t]+(?:[A-Z](?:[,，]|\s+and\b)|are\b|lie\b|form\b|on\b|in\b)", rest)):
-        return None
+    # A unit alone can be ordinary prose ("3 points determine a plane").
+    # Without score notation, require a separate line or table cell.
+    if not (allow_inline or match["bracket"] or match["prefix"] or match["label"] or match["total"]):
+        if not re.match(r" *(?:$|[\r\n\t|])", rest):
+            return None
     points = float(match["points"])
     return points if 0 < points <= 10_000 else None
+
+
+def verify_printed_scores(problems: dict, predictions: dict, source: str) -> None:
+    """Require the same points in the model decision, stem and numbered source heading."""
+    from_source = defaultdict(set)
+    if any(type(value) in (int, float) for value in predictions.values()):
+        lines = source.splitlines()
+        for index, line in enumerate(lines):
+            text = _heading_text(line)
+            heading = _HEADING.match(text)
+            if not heading:
+                continue
+            title = text[heading.end():]
+            if not title and index + 1 < len(lines):
+                title = lines[index + 1]
+            value = printed_max_score(title, allow_inline=True)
+            if value is not None:
+                from_source[normalize_question_number(heading["number"])].add(value)
+    for q_id, row in problems.items():
+        number = row.get("number")
+        value = printed_max_score(row["stem"], number, allow_inline=True)
+        if value is not None:
+            predicted = predictions.get(q_id)
+            row["printed_score_verified"] = (type(predicted) in (int, float) and predicted == value
+                                             and from_source[normalize_question_number(number)] == {value})
 
 
 def resolve_known_score(problem: dict[str, Any], policy: QuestionScorePolicy,
@@ -88,7 +118,10 @@ def resolve_known_score(problem: dict[str, Any], policy: QuestionScorePolicy,
     if policy.mode == "per_question" and per_question_max is None:
         return ResolvedQuestionScore(max_score=DEFAULT_MAX_SCORE, source="default_10",
                                      review_status="needs_review", issue_code="max_score_not_found")
-    printed = printed_max_score(str(problem.get("stem") or ""), str(problem.get("number") or ""))
+    verified = problem.get("printed_score_verified")
+    printed = None if verified is False else printed_max_score(
+        str(problem.get("stem") or ""), str(problem.get("number") or ""), allow_inline=verified is True,
+    )
     if policy.mode == "default_10":
         return ResolvedQuestionScore(max_score=printed or DEFAULT_MAX_SCORE,
                                      source="question_stem" if printed else "default_10",

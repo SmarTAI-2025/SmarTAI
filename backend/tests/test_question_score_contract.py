@@ -168,18 +168,25 @@ async def test_default_and_uniform_score_policies_do_not_call_provider():
     ("1.2", "Problem 1.2: [7.25 pts] Find x.", 7.25),
     ("3", "3. (5 points) Explain.", 5),
     ("4", "4、共15分 求解。", 15),
-    ("4", "第4题15分 求解。", 15),
+    ("4", "第4题15分\n求解。", 15),
+    ("1", "3分 线外投篮。", None),
+    ("1", "3分，换成秒是多少？", None),
+    ("1", "5分\t求解。", 5),
+    ("1", "8 pts | Solve.", 8),
+    ("1", "Worth 8 points Solve.", 8),
+    ("1", "Points: 8 Solve.", 8),
+    ("1", "8 pts total Solve.", 8),
     ("1", "3 points A, B and C form a triangle.", None),
-    ("1", "8 points A block slides on ice. Find its speed.", 8),
+    ("1", "8 points A block slides on ice. Find its speed.", None),
     ("1", "8 points each. Answer the following.", None),
     ("1", "(8 points) Each answer must be justified.", 8),
-    ("2", "Question 2 – 6 pts. Solve.", 6),
+    ("2", "Question 2 – 6 pts.\nSolve.", 6),
     ("1", "(2 pts each) Choose two.", None),
     ("1", "Point A lies on the circle.", None),
     ("1", "(8分] 括号不完整。", None),
     ("1", "第2题（20分）解答。", None),
     ("1", "(1) (3分) 第一问 (2) (4分) 第二问", None),
-    ("1", "求解。\\n(a) 证明（3分） (b) 验算（4分）", None),
+    ("1", "求解。\n(a) 证明（3分） (b) 验算（4分）", None),
     ("1", "15分钟后还有多少水？", None),
     ("1", "（0分）无效", None),
     ("1", "(-2 points) Deduction", None),
@@ -201,10 +208,73 @@ async def test_only_explicit_major_heading_points_replace_the_default(number, st
     "8 point(s)", "8 pt(s)", "8 pts total", "Worth 8 points", "Points: 8", "Score: 8",
 ])
 async def test_english_heading_scores_with_and_without_brackets(annotation):
-    rows = {"q1": dict(number="1", stem=f"Question 1: {annotation} Solve for x."),
+    rows = {"q1": dict(number="1", stem=f"Question 1: {annotation}\nSolve for x."),
             "q2": dict(number="2", stem=f"({annotation}) Prove the claim.")}
     scores = await resolve_question_score_policy(rows, QuestionScorePolicy(), None)
     assert [s.max_score for s in scores.values()] == [8, 8]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [True, False])
+async def test_extraction_checks_score_in_the_same_response_without_an_extra_call(monkeypatch, partial):
+    from unittest.mock import AsyncMock
+    from backend.agents import ingest_agent
+    from backend.services.question_preparation_artifacts import ArtifactProblemV1
+
+    cases = [
+        ("3 points determine a plane. Explain under what conditions.", None),
+        ("（8分）证明结论。", 8),
+        ("7.5 pts Solve.", 7.5),
+        ("(6 points) Uncertain.", None),
+        ("[4 pts] Wrong number.", 4),
+        ("(8 points) Incorrect prediction.", 9),
+        ("(1 pt) Invalid reply.", True),
+        ("(5 points) Invalid reply.", {"score": 5}),
+    ]
+    items = [dict(q_id=f"q{i}", number=str(i), stem=stem, printed_max_score=score,
+                  criterion="", type="概念题") for i, (stem, score) in enumerate(cases, 1)]
+    source = "\n".join(f"Question {item['number']}: {item['stem']}" for item in items)
+    source = source.replace("Question 5:", "Question 15:").replace("Question 2: ", "Question 2:\n")
+    call = AsyncMock(return_value=SimpleNamespace(content=json.dumps({"problems": items})))
+    monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", call)
+    problems = await ingest_agent._extract_problems_call(
+        source, SimpleNamespace(provider_id="test"), partial_source=partial,
+    )
+    call.assert_awaited_once()
+    assert "printed_max_score" in call.await_args.args[1][0].content
+    for item in problems.values():
+        item.pop("source_incomplete", None)
+        assert "printed_max_score" not in item
+    restored = {key: ArtifactProblemV1.model_validate(item).model_dump() for key, item in problems.items()}
+    defaults = await resolve_question_score_policy(restored, QuestionScorePolicy(), None)
+    assert [r.max_score for r in defaults.values()] == [10, 8, 7.5, 10, 10, 10, 10, 10]
+    teacher = await resolve_question_score_policy(restored, QuestionScorePolicy(mode="uniform", uniform_max_score=10), None)
+    assert [key for key, r in teacher.items() if r.issue_code] == ["q2", "q3"]
+    assert all(r.max_score == 10 for r in teacher.values())
+    call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["default_10", "uniform", "per_question"])
+async def test_ocr_prose_is_not_a_score_or_a_teacher_conflict(mode):
+    from backend.agents.question_preparation_agent import prepare_ocr_question_packages
+    from backend.progress.tracker import ProgressReporter
+
+    text = ("Question 1: 3 points determine a plane. Explain under what conditions.\n"
+            "2. 3分线外投篮，命中率是多少？\n3. (8 points) Explain why.")
+    options = {"uniform_max_score": 10} if mode == "uniform" else (
+        {"per_question_text": "第1–3题每题10分"} if mode == "per_question" else {})
+    rows = await prepare_ocr_question_packages(
+        [(SimpleNamespace(role="problem", filename="paper.md"), text)],
+        provider_id="ocr", reporter=ProgressReporter("ocr-prose"), score_policy=QuestionScorePolicy(mode=mode, **options),
+    )
+    for key in ("q1", "q2"):
+        assert rows[key]["max_score"] == 10
+        assert rows[key]["max_score_source"] == ("per_question_text" if mode == "per_question" else mode)
+        assert not any(i["field"] == "max_score" for i in rows[key]["preparation_issues"])
+    assert rows["q3"]["max_score"] == (8 if mode == "default_10" else 10)
+    assert [i["code"] for i in rows["q3"]["preparation_issues"] if i["field"] == "max_score"] == (
+        [] if mode == "default_10" else ["max_score_conflict"])
 
 
 @pytest.mark.asyncio
@@ -213,7 +283,7 @@ async def test_ocr_english_scores_with_no_separator_after_question_number():
     from backend.progress.tracker import ProgressReporter
 
     text = ("Question 1 (1 point) Explain.\nProblem 2.1 [2.5 pts.] Calculate.\n"
-            "Q3 5 PT Solve.\n4. Explain.\nQuestion 12 points to another example.")
+            "Q3 5 PT\nSolve.\n4. Explain.\nQuestion 12 points to another example.")
     rows = await prepare_ocr_question_packages(
         [(SimpleNamespace(role="problem", filename="paper.md"), text)],
         provider_id="ocr", reporter=ProgressReporter("english-ocr-scores"), score_policy=QuestionScorePolicy(),
