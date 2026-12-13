@@ -160,6 +160,9 @@ async def test_existing_single_model_call_has_aliases_and_conflict_review(monkey
     invoke.assert_awaited_once()
     messages = invoke.await_args.args[1]
     assert 'sequence is only a search hint' in messages[0].content
+    assert 'exclude the question stem from "content"' in messages[0].content
+    assert 'even if the wording differs' in messages[0].content
+    assert 'formulas the student repeats' in messages[0].content
     assert '1.2.2' in messages[1].content and 'number_aliases' in messages[1].content
     assert 'Question Data' in messages[1].content
     saved = result.student['stu_ans'][0]
