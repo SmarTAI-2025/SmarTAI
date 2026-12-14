@@ -77,6 +77,90 @@ async def test_every_member_is_actually_read_after_a_dip(host, monkeypatch, dip)
 
 
 @pytest.mark.asyncio
+async def test_large_zip_overlaps_pdf_model_wait_only_after_render(host, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from backend.services import question_sources, task_facade
+    from backend.tests.test_class_zip_lifecycle import teacher, submit, operation, run, state
+    from backend.tests.test_recognition_executor import pdf
+    from backend.tests.test_recognition_recheck import Engine
+    from backend.tests.test_recognition_response_deadlines import AdmittedEngine
+
+    monkeypatch.setattr(task_facade, "SUBMISSION_UPLOAD_MAX_BYTES", 100)
+    case = teacher(monkeypatch)
+    answers = [f"StudentCode{i}. 1. A synthetic answer for this class." for i in (1, 2)]
+    engines = []
+    both_sent = asyncio.Barrier(2)
+
+    class WaitingEngine(Engine):
+        async def recognize(self, request):
+            await both_sent.wait()
+            return await super().recognize(request)
+
+    @asynccontextmanager
+    async def engine(**kwargs):
+        model = WaitingEngine(initial=[answers[len(engines)]], decision="keep_visual")
+        engines.append(model)
+        yield AdmittedEngine(model)
+
+    monkeypatch.setattr(question_sources, "recognition_engine", engine)
+    body = archive((f"S{i}_Student{i}.pdf", pdf(1, text=text)) for i, text in enumerate(answers, 1))
+    job = (await submit(case, body))["job_id"]
+    assert operation(case, job).payload["large_class_zip"]
+    await asyncio.wait_for(run(case, job), 20)
+    assert [len(e.reads) for e in engines] == [1, 1]
+    assert case.calls == {1: 1, 2: 1}
+    assert state(case)["submission_source_summary"]["parsed"] == 2
+
+
+@pytest.mark.asyncio
+async def test_pdf_overlap_requires_successful_render_and_quiet_headroom(host):
+    from backend.services.submission_page_window import rendering_page
+
+    readers = class_zip_capacity.ClassZipReaders()
+
+    async def enter(pdf):
+        async with readers.slot(pdf=pdf):
+            return readers.active
+
+    async def blocked(pdf=True):
+        task = asyncio.create_task(enter(pdf))
+        await asyncio.sleep(0)
+        assert not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    async with readers.slot(pdf=True):
+        with pytest.raises(ValueError):
+            async with rendering_page():
+                raise ValueError("invalid page")
+        await blocked()
+        async with rendering_page():
+            await blocked()
+        await blocked(pdf=False)
+        host.quiet = False
+        await blocked()
+        host.quiet = True
+        host.available = 677
+        await blocked()
+        host.available = 678
+        assert await asyncio.wait_for(enter(True), 1) == 2
+        async with readers.slot(pdf=True):
+            async with rendering_page():
+                pass
+            host.available = 741
+            await blocked()
+            host.available = 742
+            async with readers.slot(pdf=True):
+                async with rendering_page():
+                    pass
+                host.available = 900
+                await blocked()
+    assert readers.active == 0 and not readers.preparing and memory.PDF_RENDERED.get() is None
+
+
+@pytest.mark.asyncio
 async def test_mixed_members_preserve_type_bytes_and_ownership(host):
     host.available = 550
     image = encoded_image()
