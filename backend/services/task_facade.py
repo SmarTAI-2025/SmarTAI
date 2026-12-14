@@ -84,6 +84,8 @@ from backend.domain.errors import (
     InvalidTransition,
     LeaseLost,
     NotFound,
+    SourceStorageIntegrityFailed,
+    SourceStorageWriteFailed,
     ValidationError,
     VersionConflict,
 )
@@ -479,7 +481,17 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
     student_data = _serialize_student_data(task_id, owner_id, submissions, questions) if full else None
     source_summary, source_rows = _submission_source_projection(workflow, owner_id, current_students=student_data, questions=questions)
     incomplete_submissions = status in {"submissions_ready", "grading_setup"} and bool(source_summary["failed"] or source_summary["pending"])
-    submission_error_code = next((row["reason_code"] for row in source_rows if row.get("reason_code")), "submission_parse_failed") if incomplete_submissions else None
+    submission_error_code = None
+    if incomplete_submissions or (status == "error" and workflow.parse_job_id
+            and workflow.last_failed_job_id == workflow.parse_job_id and source_summary["failed"]):
+        causes = {row["reason_code"] for row in source_rows if row["status"] == "failed"}
+        # Correct older snapshots that promoted a member error. Retain independent
+        # operation-level errors such as a deadline or an interrupted commit.
+        # An active file may also hit the memory limit. Unread members
+        # make the memory stop a job-level reason even in a mixed batch.
+        memory_stop = workflow.error_code == "submission_memory_busy" and source_summary["pending"]
+        if incomplete_submissions or (workflow.error_code in causes and not memory_stop):
+            submission_error_code = _submission_failure_code(causes)
     if incomplete_submissions:
         status = "error"
     attention = not paused_status and bool(
@@ -572,6 +584,15 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
     if full or _include_source_rows:
         payload["submission_sources"] = source_rows
     return payload
+
+
+def _submission_failure_code(causes):
+    """Show a shared reason only when all failed files agree."""
+    if "provider_submit_uncertain" in causes:
+        return "provider_submit_uncertain"
+    if len(causes) > 1:
+        return "submission_batch_incomplete"
+    return next(iter(causes), None) or "submission_parse_failed"
 
 
 def _submission_source_projection(workflow, owner_id: str, *, current_students=None, questions=None) -> tuple[dict[str, int], list[dict]]:
@@ -4086,11 +4107,19 @@ async def run_task_submission_parsing(
                         await run_in_threadpool(source_outcome_repository.assert_source_write_fence,
                             owner_id=owner_id, assignment_id=task_id, operation_id=job_id,
                             expected_attempt=job_attempt, expected_lease_token=leased_operation.lease_token)
-                        saved = await run_in_threadpool(file_repository.save_file, storage=get_storage(),
-                            owner_id=owner_id, assignment_id=task_id, kind="submission_source_parse_v1",
-                            original_name=name, content=_serialize_submission_results([result]),
-                            content_type="application/json", fence_operation_id=job_id,
-                            fence_operation_attempt=job_attempt, fence_lease_token=leased_operation.lease_token)
+                        try:
+                            saved = await run_in_threadpool(file_repository.save_file, storage=get_storage(),
+                                owner_id=owner_id, assignment_id=task_id, kind="submission_source_parse_v1",
+                                original_name=name, content=_serialize_submission_results([result]),
+                                content_type="application/json", fence_operation_id=job_id,
+                                fence_operation_attempt=job_attempt, fence_lease_token=leased_operation.lease_token)
+                        except (SourceStorageWriteFailed, SourceStorageIntegrityFailed, OSError):
+                            # Keep the paid response for the aggregate. Without
+                            # a receipt, leave the child fenced and skip repair.
+                            if result.status in {"parse_failed", "no_matching_answer"}:
+                                return replace(result, retryable=False)
+                            return replace(result, status="parse_failed", stable_error_code="submission_persistence_failed",
+                                           failure_phase="result_persistence", retryable=True)
                         terminal = asyncio.get_running_loop().create_future()
                         lease_context.terminal_write = terminal
                         try:
@@ -4466,16 +4495,13 @@ async def run_task_submission_parsing(
         if paused_total is not None or not students or summary.failed_count or summary.pending_count:
             # A different file's earlier error must not hide an uncertain paid
             # request from the explicit-retry acknowledgement boundary.
-            if any(result.stable_error_code == "provider_submit_uncertain" for result in results):
-                code = "provider_submit_uncertain"
-            elif current_budget() is not None and current_budget().blocked:
+            causes = {result.stable_error_code for result in results
+                      if result.status in {"parse_failed", "no_matching_answer"}}
+            code = _submission_failure_code(causes)
+            if code != "provider_submit_uncertain" and current_budget() is not None and current_budget().blocked:
                 code = current_budget().code
-            elif paused_total is not None:
+            elif code != "provider_submit_uncertain" and paused_total is not None:
                 code = "submission_memory_busy"
-            else:
-                code = next((result.stable_error_code for result in results
-                             if result.status in {"parse_failed", "no_matching_answer"} and result.stable_error_code),
-                            "submission_parse_failed")
             safe_code = safe_background_error_code(code, "submission_parse_failed")
             await reporter.set_error(safe_code)
             snapshot = (await reporter.snapshot()).model_dump(mode="json")
@@ -4485,6 +4511,7 @@ async def run_task_submission_parsing(
                 job_id,
                 job_attempt,
                 safe_code,
+                has_save_failure=bool(causes & SUBMISSION_RESULT_SAVE_ERRORS),
                 expected_lease_token=(
                     leased_operation.lease_token
                     if leased_operation is not None else None
@@ -5304,6 +5331,7 @@ def _fail_operation(
     error_code: str, *, expected_lease_token: str | None = None,
     failed_source_id: str | None = None,
     operation_progress: dict | None = None,
+    has_save_failure: bool = False,
 ) -> bool:
     safe = safe_background_error_code(error_code, "workflow_failed")
     now = time.time()
@@ -5340,7 +5368,8 @@ def _fail_operation(
         if workflow is None:
             raise NotFound("workflow")
         if ((safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"})
-                or (safe in SUBMISSION_RESULT_SAVE_ERRORS and operation.operation_type == "submission_recognition")):
+                or (operation.operation_type == "submission_recognition" and (
+                    safe in SUBMISSION_RESULT_SAVE_ERRORS or (safe == "submission_batch_incomplete" and has_save_failure)))):
             from backend.services.execution_control import current_execution
             control = current_execution()
             from backend.services.workflow_deadlines import CHECKPOINT_KEY, policy
@@ -5461,6 +5490,9 @@ def task_state(*, task_id: str, owner_id: str, _live_claims: dict | None = None)
                         progress.setdefault("job_id", operation.id)
             except NotFound:
                 pass
+    if (progress and payload.get("error") == "submission_batch_incomplete" and workflow.parse_job_id
+            and workflow.last_failed_job_id == workflow.parse_job_id == progress.get("job_id")):
+        progress["error_detail"] = payload["error"]
     if progress and payload["status"] in {"problems_paused", "submissions_paused"}:
         progress.update(phase="paused", error_detail=None, model_waits=[], active=[])
     payload.update({

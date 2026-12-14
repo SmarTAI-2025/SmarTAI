@@ -130,6 +130,77 @@ def watch_reads(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_single_structure_write_failure_keeps_queued_files_and_paid_answers(monkeypatch):
+    case = teacher(monkeypatch)
+    case.registry.provider.effective_concurrency = 1
+    job = (await submit(case, archive(5)[0]))["job_id"]
+    storage = get_storage()
+    save = storage.save
+    refused = []
+
+    def fail_one(key, content):
+        if key.endswith("-result.json") and not refused:
+            refused.append(json.loads(content)[0]["filename"])
+            raise OSError("one structure write failed")
+        return save(key, content)
+
+    monkeypatch.setattr(storage, "save", fail_one)
+    await run(case, job)
+    assert len(refused) == 1
+    assert case.calls == Counter(range(1, 6))
+    sources = state(case)["submission_sources"]
+    assert len(sources) == 5
+    assert [(s["file_name"], s["reason_code"], s["failure_phase"]) for s in sources if s["status"] != "parsed"] == [
+        (refused[0], "submission_persistence_failed", "result_persistence")]
+    await run(case, await retry(case, job))
+    assert state(case)["status"] == "submissions_ready"
+    assert len(state(case)["student_data"]) == 5
+    assert case.calls == Counter(range(1, 6))
+
+
+@pytest.mark.asyncio
+async def test_mixed_member_failures_are_order_independent_and_retry_each_file(monkeypatch):
+    from backend.domain.errors import ValidationError
+
+    case = teacher(monkeypatch)
+    job = (await submit(case, archive(6)[0]))["job_id"]
+    reads = []
+    faults = {1: "submission_parse_invalid", 2: "submission_archive_processing_unavailable",
+              3: "pdf_extraction_failed"}
+    read = task_facade.read_question_source
+
+    async def read_member(**kwargs):
+        i = int(re.match(r"S(\d+)_", kwargs["filename"]).group(1))
+        reads.append(i)
+        if i in faults:
+            raise ValidationError("synthetic", code=faults[i])
+        return await read(**kwargs)
+
+    monkeypatch.setattr(task_facade, "read_question_source", read_member)
+    for order in (faults.copy(), {1: faults[3], 2: faults[1], 3: faults[2]}, {}):
+        faults = order
+        await run(case, job)
+        snapshot = state(case)
+        rows = snapshot["submission_sources"]
+        assert {i: row["reason_code"] for i, row in enumerate(rows, 1) if row["status"] == "failed"} == order
+        if order:
+            assert snapshot["error"] == operation(case, job).progress["error_detail"] == "submission_batch_incomplete"
+            # A legacy progress snapshot can still hold the first member's code.
+            with session_scope() as session:
+                saved = session.get(workflows.WorkflowOperationRecord, job)
+                saved.error_code = order[1]
+                saved.progress = {**saved.progress, "error_detail": order[1]}
+                session.get(workflows.AssignmentWorkflowRecord, case.task).error_code = order[1]
+            current = task_facade.task_state(task_id=case.task, owner_id=case.user.id)
+            assert current["error"] == current["progress"]["error_detail"] == "submission_batch_incomplete"
+            assert operation(case, job).error_code == order[1]
+            job = await retry(case, job)
+    assert snapshot["submission_source_summary"]["parsed"] == 6
+    assert Counter(reads) == Counter({1: 3, 2: 3, 3: 3, 4: 1, 5: 1, 6: 1})
+    assert case.calls == Counter(range(1, 7))
+
+
+@pytest.mark.asyncio
 async def test_only_eighth_retried_after_delete_then_preview_grade_and_release(monkeypatch):
     case = teacher(monkeypatch, fail=8)
     data, total = archive(12)

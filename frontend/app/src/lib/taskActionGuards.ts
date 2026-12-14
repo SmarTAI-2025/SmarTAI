@@ -1,6 +1,6 @@
 import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy, truncatedTeacherPageCopy } from "@/lib/submissionSourceOutcomes";
 import { isTaskAwaitingGrading } from "@/lib/taskFlow";
-import { imagePreparationLimitCopy, pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
+import { getSubmissionSourceReasonCopy, imagePreparationLimitCopy, pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
 import { getAPIErrorCode, getAPIErrorDetail, normalizeAPIError } from "@/api/client";
 import type { Locale } from "@/i18n/messages";
 import {
@@ -1247,6 +1247,23 @@ export function classifyRecoverableError(
       actionKind: "reupload",
       tone: "warning",
       technicalDetails,
+    };
+  }
+
+  if (code === "submission_batch_incomplete") {
+    const counts = new Map<string, number>();
+    for (const source of context.submissionSources ?? []) {
+      if (source.status !== "failed" || (context.jobId && source.job_id !== context.jobId)) continue;
+      const title = getSubmissionSourceReasonCopy(source, locale).title;
+      counts.set(title, (counts.get(title) ?? 0) + 1);
+    }
+    const summary = [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, locale))
+      .map(([title, count]) => tx(locale, `${count} 份文件：${title}`, `${count} ${count === 1 ? "file" : "files"}: ${title}`))
+      .join(" · ");
+    return {
+      title: tx(locale, "部分作答未完成", "Some submissions are incomplete"),
+      description: summary || tx(locale, "请查看每份文件的详情。", "See each file’s details."),
+      actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
     };
   }
 

@@ -678,6 +678,21 @@ describe("background task failure guidance", () => {
     expect(info.actionKind).toBe("retry");
   });
 
+  it("summarizes mixed failures by file count for the current job", () => {
+    const submissionSources = [
+      { job_id: "now", status: "failed", reason_code: "submission_parse_invalid" },
+      { job_id: "now", status: "failed", reason_code: "submission_archive_processing_unavailable" },
+      { job_id: "now", status: "failed", reason_code: "submission_archive_processing_unavailable" },
+      { job_id: "old", status: "failed", reason_code: "submission_parse_invalid" },
+    ] as import("@/types").SubmissionSourceOutcome[];
+    const context = { submissionSources, jobId: "now" };
+    const zh = classifyRecoverableError("submission_batch_incomplete", context);
+    const en = classifyRecoverableError("submission_batch_incomplete", { ...context, locale: "en-US" });
+    expect(zh.description).toMatch(/2 份文件：服务器暂时无法解压.*1 份文件：作答识别结果未通过校验/);
+    expect(en.description).toMatch(/2 files: Archive processing.*1 file: Submission recognition/);
+    expect(zh.actionKind).toBe("retry");
+  });
+
   it("explains an empty OCR result instead of using submission_parse_failed", () => {
     const info = classifyRecoverableError("ocr_empty_result", { locale: "zh-CN" });
 

@@ -363,8 +363,11 @@ async def test_failed_only_keeps_successful_pages_but_configuration_restart_rere
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("earlier_failure", [False, True])
-async def test_page_failure_details_survive_worker_restart_and_retry_is_explicit(monkeypatch, earlier_failure):
+@pytest.mark.parametrize("earlier_failure,reason", [
+    (False, "provider_submit_uncertain"), (True, "provider_submit_uncertain"),
+    (True, "recognition_result_save_timeout"),
+])
+async def test_page_failure_details_survive_worker_restart_and_retry_is_explicit(monkeypatch, earlier_failure, reason):
     from types import SimpleNamespace
     from backend.domain.errors import RecognitionError
     import json
@@ -378,7 +381,7 @@ async def test_page_failure_details_survive_worker_restart_and_retry_is_explicit
         if kw["filename"] == "earlier.txt":
             raise RecognitionError("provider_rate_limited")
         reads.append(kw["retry_key"])
-        raise RecognitionError("provider_submit_uncertain", failed_pages=[2], processed_pages=[1],
+        raise RecognitionError(reason, failed_pages=[2], processed_pages=[1],
                                page_diagnostics=diagnostics)
 
     monkeypatch.setattr(task_facade, "read_question_source", read)
@@ -406,9 +409,9 @@ async def test_page_failure_details_survive_worker_restart_and_retry_is_explicit
     row = next(row for row in before["submission_sources"] if row["file_name"] == "student.txt")
     assert row["status"] == "failed" and row["matched_answer_count"] == 0
     assert row["page_diagnostics"] == diagnostics
-    assert row["reason_code"] == "provider_submit_uncertain"
+    assert row["reason_code"] == reason
     persisted = workflow_repository.get_operation(queued["job_id"], owner_id=owner)
-    assert persisted.error_code == "provider_submit_uncertain"
+    assert persisted.error_code == (reason if reason == "provider_submit_uncertain" else "submission_batch_incomplete")
     from backend.services.submission_source_state import load_source_states
     assert load_source_states(persisted)[row["file_id"]]["page_diagnostics"] == diagnostics
 
