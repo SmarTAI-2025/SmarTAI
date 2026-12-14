@@ -2,35 +2,50 @@
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 
-from backend.domain.errors import DomainError
+from backend.domain.errors import DomainError, RecognitionError
 from backend.llm.host_capacity import HostCapacity
-from backend.tools.file_processing import LARGE_CLASS_ZIP, SUBMISSION_UPLOAD_MAX_BYTES, class_zip_memory_available
-
-
-PDF_READER_BYTES = 256 * 1024**2
+from backend.tools.class_zip_memory import (
+    LARGE_CLASS_ZIP, MEMORY_WAIT, READER_BYTES, MemoryWait, class_zip_memory_available, single_reader_available,
+)
+from backend.tools.file_processing import SUBMISSION_UPLOAD_MAX_BYTES
 
 
 class ClassZipReaders:
-    """Reserve working memory for in-flight PDFs before launching another reader."""
+    """Wait for headroom before each member. A temporary dip is not a file failure."""
 
     def __init__(self):
         self.active = 0
         self.changed = asyncio.Condition()
+        self.memory = MEMORY_WAIT.get() or MemoryWait()
+        self.paused = False
 
     @asynccontextmanager
     async def slot(self):
         from backend.llm.concurrency import read_memory
-        from backend.services.submission_work_budget import wait_for_admission
+        from backend.services.submission_work_budget import current_budget, wait_for_admission
 
+        budget = current_budget()
         async with self.changed:
-            while self.active:
-                memory = read_memory()
-                if memory is not None:
-                    available, total = memory
-                    if available >= max(512 * 1024**2, total // 4) + (self.active + 1) * PDF_READER_BYTES:
+            while True:
+                if budget is not None:
+                    budget.check()
+                if self.paused:
+                    raise RecognitionError("submission_memory_busy")
+                if self.active:
+                    memory = read_memory()
+                    if memory and memory[0] >= max(512 * 1024**2, memory[1] // 4) + (self.active + 1) * READER_BYTES:
+                        break
+                else:
+                    # Do not charge a slow sibling's OCR/model time to memory.
+                    ready = single_reader_available()
+                    if self.memory.expired(ready):
+                        self.paused = True
+                        raise RecognitionError("submission_memory_busy")
+                    if ready:
                         break
                 try:
-                    await wait_for_admission(asyncio.wait_for(self.changed.wait(), timeout=1))
+                    async with asyncio.timeout(1):
+                        await wait_for_admission(self.changed.wait())
                 except TimeoutError:
                     pass
             self.active += 1
@@ -43,7 +58,11 @@ class ClassZipReaders:
 
 
 def check_stored_read(size: int, *, new_upload: bool = False) -> None:
-    if size > SUBMISSION_UPLOAD_MAX_BYTES and not class_zip_memory_available(2 * size):
+    # Only the reserved recognition job gets the single-reader exception.
+    fits = single_reader_available if LARGE_CLASS_ZIP.get() and not new_upload else class_zip_memory_available
+    if size > SUBMISSION_UPLOAD_MAX_BYTES and not fits(2 * size):
+        if LARGE_CLASS_ZIP.get() and not new_upload:
+            raise RecognitionError("submission_memory_busy")
         code = "submission_upload_server_busy" if new_upload else "submission_archive_processing_unavailable"
         raise DomainError(code=code, status_code=503)
 
@@ -114,7 +133,9 @@ async def recognition_slot(operation):
             permit = try_zip_permit()
     with permit:
         token = LARGE_CLASS_ZIP.set(True)
+        wait_token = MEMORY_WAIT.set(MemoryWait())
         try:
             yield
         finally:
+            MEMORY_WAIT.reset(wait_token)
             LARGE_CLASS_ZIP.reset(token)

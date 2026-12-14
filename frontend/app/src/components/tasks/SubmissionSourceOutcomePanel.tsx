@@ -23,6 +23,7 @@ export function SubmissionSourceOutcomePanel({
   taskId,
   className,
   requiredOnly = false,
+  pendingNotStarted = false,
 }: {
   summary?: SubmissionSourceSummary;
   sources?: SubmissionSourceOutcome[];
@@ -30,6 +31,7 @@ export function SubmissionSourceOutcomePanel({
   taskId?: string;
   className?: string;
   requiredOnly?: boolean;
+  pendingNotStarted?: boolean;
 }) {
   const { hash } = useLocation();
   const sourceKey = sources.map(source => source.source_id).join(",");
@@ -78,7 +80,7 @@ export function SubmissionSourceOutcomePanel({
             {tx(locale, "本批文件识别结果", "Submission source results")}
           </h2>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            {equation(counts, locale)}
+            {equation(counts, locale, pendingNotStarted)}
             {requiredAnswerCount > 0
               ? tx(locale, `。有 ${requiredAnswerCount} 份作答需要处理，请逐题核对。`, `. ${requiredAnswerCount} responses need action; review each answer.`)
               : hasTerminalAttention
@@ -105,7 +107,7 @@ export function SubmissionSourceOutcomePanel({
         <CountBadge tone="warning" label={tx(locale, "身份待确认", "Identity review")} value={counts.identity_needs_review} />
         {counts.manual_review ? <CountBadge tone="warning" label={tx(locale, "待人工处理", "Manual review")} value={counts.manual_review} /> : null}
         {counts.pending > 0 ? (
-          <CountBadge tone="neutral" label={tx(locale, "处理中", "Processing")} value={counts.pending} />
+          <CountBadge tone="neutral" label={pendingNotStarted ? tx(locale, "未开始", "Not started") : tx(locale, "处理中", "Processing")} value={counts.pending} />
         ) : null}
       </div>
 
@@ -276,12 +278,13 @@ function summarize(sources: SubmissionSourceOutcome[]): SubmissionSourceSummary 
   };
 }
 
-function equation(summary: SubmissionSourceSummary, locale: Locale): string {
+function equation(summary: SubmissionSourceSummary, locale: Locale, pendingNotStarted: boolean): string {
   let base = locale === "en-US"
     ? `${summary.uploaded} uploaded = ${summary.parsed} parsed + ${summary.failed} failed + ${summary.identity_needs_review} identity review`
     : `${summary.uploaded} 份上传 = ${summary.parsed} 份成功 + ${summary.failed} 份失败 + ${summary.identity_needs_review} 份身份待确认`;
   if (summary.manual_review) base += locale === "en-US" ? ` + ${summary.manual_review} manual review` : ` + ${summary.manual_review} 份待人工处理`;
   if (!summary.pending) return base;
+  if (pendingNotStarted) return locale === "en-US" ? `${base} + ${summary.pending} not started` : `${base} + ${summary.pending} 份未开始`;
   return locale === "en-US" ? `${base} + ${summary.pending} processing` : `${base} + ${summary.pending} 份处理中`;
 }
 

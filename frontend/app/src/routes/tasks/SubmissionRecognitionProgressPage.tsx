@@ -12,7 +12,7 @@ import { useManuallyCompleteSubmissionRecognition, useRetrySubmissionRecognition
 import { useStageProviders } from "@/api/hooks";
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { getAPIErrorCode } from "@/api/client";
-import { submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
+import { hasUnstartedSubmissions, submissionRequiresReupload } from "@/lib/submissionSourceOutcomes";
 import { SmarTAIMascot } from "@/components/brand/SmarTAIMascot";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { SubmissionSourceOutcomePanel } from "@/components/tasks/SubmissionSourceOutcomePanel";
@@ -61,11 +61,12 @@ export function SubmissionRecognitionProgressPage() {
   const [retryError, setRetryError] = useJobRecoveryError(taskId, failedJobId);
   const providerId = providerChoice && providerChoice.taskId === taskId ? providerChoice.id : taskState?.submission_recognition_provider_id ?? "";
   const uncertain = taskState?.error === "provider_submit_uncertain" || getAPIErrorCode(retryError) === "provider_submit_uncertain";
+  const unread = hasUnstartedSubmissions(taskState);
   // Use the retry endpoint's classification of errors that need another upload;
   // mixed batches may still recover other files, including with another model.
   const requiresReupload = taskState?.error === "submission_retry_source_unavailable"
     || ["submission_retry_source_unavailable", "submission_retry_requires_reupload"].includes(getAPIErrorCode(retryError) ?? "")
-    || submissionRequiresReupload(taskState?.submission_sources);
+    || (!unread && submissionRequiresReupload(taskState?.submission_sources));
   async function continueManually() {
     if (!taskId || !failedJobId || !taskState || openingManual || manualRecognition.isPending) return;
     setRetryError(null);
@@ -116,7 +117,7 @@ export function SubmissionRecognitionProgressPage() {
     try { await Promise.all([taskQuery.refetch(), progressQuery.refetch()]); }
     finally { setRefreshing(false); }
   };
-  const progressFailure = retryError ?? progressQuery.progress?.error_detail
+  const progressFailure = retryError ?? (unread ? taskState?.error : null) ?? progressQuery.progress?.error_detail
     ?? [...(progressQuery.progress?.messages ?? [])].reverse().find((event) => event.level === "error")?.message
     ?? taskState?.error
     ?? taskState?.submission_sources?.find(source => source.status === "failed")?.reason_code
@@ -177,6 +178,7 @@ export function SubmissionRecognitionProgressPage() {
           />}
           {!paused && <SubmissionSourceOutcomePanel
             requiredOnly
+            pendingNotStarted={unread}
             summary={progressQuery.data?.submission_source_summary ?? taskQuery.data?.submission_source_summary}
             sources={progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources}
             locale={locale}

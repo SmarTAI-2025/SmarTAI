@@ -22,7 +22,6 @@ import tarfile
 import tempfile
 import threading
 import zipfile
-from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -46,6 +45,10 @@ except ImportError:
 from fastapi import HTTPException
 
 from backend.config import settings
+from backend.domain.errors import RecognitionError
+from backend.tools.class_zip_memory import (
+    LARGE_CLASS_ZIP, acquire_worker, class_zip_memory_available, deferred_reader, single_reader_available,
+)
 from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES
 from backend.tools.submission_limits import DEMO_MEMBER_MAX_BYTES, SUBMISSION_SOURCE_MAX_BYTES, demo_submission
 from backend.tools.pdf_worker_lifecycle import reap_pdf_worker
@@ -433,15 +436,17 @@ async def _extract_pdf_payload(
             status_code=501,
             detail={"code": "pdf_processing_unavailable"},
         )
-    if not _PDF_EXTRACTION_SLOTS.acquire(blocking=False):
+    permit = await acquire_worker(_PDF_EXTRACTION_SLOTS, wait=LARGE_CLASS_ZIP.get())
+    if permit is None:
         raise HTTPException(status_code=429, detail={"code": "pdf_extraction_busy"})
+    permits, worker_args = permit
     launch_task = None
     try:
         launch_task = asyncio.create_task(asyncio.create_subprocess_exec(
             sys.executable,
             str(_PDF_WORKER_PATH),
             str(max_pages),
-            str(max_characters), *class_zip_worker_args(),
+            str(max_characters), *worker_args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -500,7 +505,8 @@ async def _extract_pdf_payload(
         try:
             await reap_pdf_worker(launch_task)
         finally:
-            _PDF_EXTRACTION_SLOTS.release()
+            for _ in range(permits):
+                _PDF_EXTRACTION_SLOTS.release()
 
 
 async def inspect_baidu_ocr_upload(
@@ -550,18 +556,20 @@ async def inspect_baidu_ocr_upload(
             status_code=503,
             detail={"code": "media_inspection_unavailable"},
         )
-    if not _PDF_EXTRACTION_SLOTS.acquire(blocking=False):
+    permit = await acquire_worker(_PDF_EXTRACTION_SLOTS, wait=LARGE_CLASS_ZIP.get(), image=mode == "inspect-image")
+    if permit is None:
         raise HTTPException(
             status_code=429,
             detail={"code": "media_inspection_busy"},
         )
+    permits, worker_args = permit
     launch_task = None
     try:
         launch_task = asyncio.create_task(asyncio.create_subprocess_exec(
             sys.executable,
             str(_PDF_WORKER_PATH),
             mode,
-            str(limit), *class_zip_worker_args(),
+            str(limit), *worker_args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -611,7 +619,8 @@ async def inspect_baidu_ocr_upload(
         try:
             await reap_pdf_worker(launch_task)
         finally:
-            _PDF_EXTRACTION_SLOTS.release()
+            for _ in range(permits):
+                _PDF_EXTRACTION_SLOTS.release()
 
 
 async def extract_text_from_pdf(
@@ -849,12 +858,19 @@ async def _extract_docx_text(body: bytes, *, slot_timeout_seconds: float | None 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + slot_timeout_seconds if slot_timeout_seconds is not None else None
     slots = _PDF_EXTRACTION_SLOTS
-    while not slots.acquire(blocking=False):
-        if budget is not None:
-            budget.check()
-        if deadline is not None and loop.time() >= deadline:
+    permits, worker_args = 1, ()
+    if LARGE_CLASS_ZIP.get():
+        permit = await acquire_worker(slots, wait=True, timeout=slot_timeout_seconds, office=True)
+        if permit is None:
             raise HTTPException(429, detail={"code": "source_docx_busy"})
-        await wait_for_admission(asyncio.sleep(0.02))
+        permits, worker_args = permit
+    else:
+        while not slots.acquire(blocking=False):
+            if budget is not None:
+                budget.check()
+            if deadline is not None and loop.time() >= deadline:
+                raise HTTPException(429, detail={"code": "source_docx_busy"})
+            await wait_for_admission(asyncio.sleep(0.02))
     launch_task = None
     started = False
     try:
@@ -863,7 +879,7 @@ async def _extract_docx_text(body: bytes, *, slot_timeout_seconds: float | None 
             started = True
         async with asyncio.timeout(DOCX_EXTRACTION_TIMEOUT_SECONDS):
             launch_task = asyncio.create_task(asyncio.create_subprocess_exec(
-                sys.executable, "-B", str(_NATIVE_OFFICE_WORKER_PATH), ".docx", str(DOCX_MAX_CHARACTERS),
+                sys.executable, "-B", str(_NATIVE_OFFICE_WORKER_PATH), ".docx", str(DOCX_MAX_CHARACTERS), *worker_args,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL))
             process = await asyncio.shield(launch_task)
             output, _ = await process.communicate(body)
@@ -889,7 +905,8 @@ async def _extract_docx_text(body: bytes, *, slot_timeout_seconds: float | None 
         finally:
             if started:
                 budget.finish()
-            slots.release()
+            for _ in range(permits):
+                slots.release()
 
 
 def _is_valid_file(name: str) -> bool:
@@ -992,26 +1009,6 @@ def _archive_infrastructure_error(exc: Exception) -> bool:
     )
 
 
-LARGE_CLASS_ZIP = ContextVar("large_class_zip", default=False)
-
-
-def class_zip_worker_args() -> tuple[str, ...]:
-    if not LARGE_CLASS_ZIP.get():
-        return ()
-    if not class_zip_memory_available(256 * 1024**2):
-        raise HTTPException(503, detail={"code": "submission_archive_processing_unavailable"})
-    return ("--class-zip",)
-
-
-def class_zip_memory_available(working_bytes: int) -> bool:
-    from backend.llm.concurrency import read_memory
-    memory = read_memory()
-    if memory is None:
-        return True
-    available, total = memory
-    return available >= max(512 * 1024**2, total // 4) + working_bytes
-
-
 def validate_class_zip_directory(data: bytes) -> int:
     return sum(class_zip_sizes(data))
 
@@ -1034,12 +1031,13 @@ def extract_raw_files_from_archive(file_bytes: bytes, filename: str, *,
                                    content_type: str | None = None,
                                    owner_id: str = "",
                                    large_zip_pdfs: bool = False, defer_class_pdfs: bool = False,
+                                   defer_class_text: bool = False,
                                    saved_members: dict[int, RawUploadSource] | None = None) -> list[RawUploadSource]:
     try:
         member_limit = DEMO_MEMBER_MAX_BYTES if demo_submission(owner_id) else SUBMISSION_ARCHIVE_MAX_MEMBER_BYTES
         return _extract_raw_files_from_archive(file_bytes, filename, content_type=content_type, member_limit=member_limit,
                                                large_zip_pdfs=large_zip_pdfs, defer_class_pdfs=defer_class_pdfs,
-                                               saved_members=saved_members)
+                                               defer_class_text=defer_class_text, saved_members=saved_members)
     except Exception as exc:
         if _archive_infrastructure_error(exc):
             raise RuntimeError("submission_archive_processing_unavailable") from exc
@@ -1054,6 +1052,7 @@ def _extract_raw_files_from_archive(
     member_limit: int,
     large_zip_pdfs: bool = False,
     defer_class_pdfs: bool = False,
+    defer_class_text: bool = False,
     saved_members: dict[int, RawUploadSource] | None = None,
 ) -> list[RawUploadSource]:
     """Unpack original bytes without performing OCR or text parsing.
@@ -1149,20 +1148,33 @@ def _extract_raw_files_from_archive(
             sizes = [item.file_size for item in members]
             _validate_archive_members(sizes, expanded_limit)
             large_batch = large_zip_pdfs and (sum(sizes) > SUBMISSION_ARCHIVE_MAX_EXPANDED_BYTES or len(file_bytes) > SUBMISSION_UPLOAD_MAX_BYTES)
-            # Code/TXT ownership checks need their bytes up front. Images and
-            # PDFs share the memory-gated, per-student reader.
+            # Only TXT and Markdown need content for archive_code_paths.
+            # Under the host reservation, stream other formats (including
+            # native code and DOCX) even when this is a mixed archive.
             media = (".pdf", *IMAGE_MEDIA_TYPES)
+            reserved = large_batch and defer_class_pdfs and LARGE_CLASS_ZIP.get()
             deferred = large_batch and defer_class_pdfs and all(i.filename.lower().endswith(media) for i in members)
-            if large_batch and not class_zip_memory_available((256 if deferred else 512) * 1024**2):
+            # Avoid a second admission while the compressed bytes are still
+            # resident just because a non-programming ZIP contains a TXT.
+            eager_text = () if defer_class_text else (".txt", ".md", ".markdown")
+            if reserved:
+                eager_bytes = sum(i.file_size for n, i in enumerate(members)
+                                  if i.filename.lower().endswith(eager_text) and i.file_size <= member_limit
+                                  and n not in (saved_members or {}))
+                if eager_bytes and not single_reader_available(eager_bytes + 2 * member_limit):
+                    raise RecognitionError("submission_memory_busy")
+            elif large_batch and not class_zip_memory_available((256 if deferred else 512) * 1024**2):
                 raise RuntimeError("submission_archive_processing_unavailable")
 
-            def read_media(info, name):
+            reader = None
+
+            def read_deferred(info, name):
                 # One member at a time. ZipExtFile also checks its CRC. The actual
                 # bytes may never exceed this member's share of the declared total.
-                with zipfile.ZipFile(io.BytesIO(file_bytes)) as reader, reader.open(info) as stream:
+                with reader.open(info) as stream:
                     data = _read_archive_member(stream, min(info.file_size, member_limit))
                 if len(data) != info.file_size:
-                    raise zipfile.BadZipFile("Incomplete media member")
+                    raise zipfile.BadZipFile("Incomplete class member")
                 return inspect_member(name, data)
             for index, item in enumerate(members):
                 repaired_name = _repair_zip_member_name(item)
@@ -1182,11 +1194,13 @@ def _extract_raw_files_from_archive(
                 if saved_members and index in saved_members:
                     sources.append(saved_members[index])
                     continue
-                if deferred:
-                    media_type = IMAGE_MEDIA_TYPES.get(_ext(clean), "application/pdf")
-                    sources.append(RawUploadSource(clean, None, media_type, load_pdf=partial(read_media, item, clean)))
+                if deferred or (reserved and not clean.lower().endswith(eager_text)):
+                    if reader is None:
+                        reader = deferred_reader(file_bytes)
+                    media_type = IMAGE_MEDIA_TYPES.get(_ext(clean)) or infer_upload_content_type(clean)
+                    sources.append(RawUploadSource(clean, None, media_type, load_pdf=partial(read_deferred, item, clean)))
                     continue
-                if large_batch and not class_zip_memory_available(maximum * 2):
+                if large_batch and not reserved and not class_zip_memory_available(maximum * 2):
                     add_failure(clean, index, "submission_archive_processing_unavailable")
                     continue
                 try:
