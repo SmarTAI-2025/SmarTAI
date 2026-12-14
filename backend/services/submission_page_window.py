@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from backend.llm.concurrency import HARD_LIMIT, MEMORY_PER_CALL, read_memory
 from backend.services.submission_work_budget import current_budget, local_slot
+from backend.tools.class_zip_memory import PDF_RENDERED
 
 _READER_BYTES = 256 * 1024**2  # One PDF reader's working allowance.
 
@@ -81,6 +82,14 @@ class SubmissionPageWindow:
 
 @asynccontextmanager
 async def rendering_page():
+    async with _render_slot():
+        yield
+    if rendered := PDF_RENDERED.get():
+        await rendered()
+
+
+@asynccontextmanager
+async def _render_slot():
     """Avoid overlapping the first two render peaks on a constrained host.
 
     Release on obtaining the image, before any model or network wait. Once

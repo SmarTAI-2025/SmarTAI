@@ -984,7 +984,8 @@ async def prepare_submission_sources(
     async def read_source(index):
         nonlocal lease_error
         try:
-            async with local_slot(gate), (readers.slot() if readers else nullcontext()):
+            pdf = LARGE_CLASS_ZIP.get() and raw_sources[index].content_type == "application/pdf"
+            async with local_slot(gate), (readers.slot(pdf=pdf) if readers else nullcontext()):
                 check_lease()
                 await prepare_one(index, raw_sources[index])
         except LeaseLost as exc:

@@ -14,6 +14,7 @@ from backend.llm import concurrency
 
 MIB = 1024**2
 LARGE_CLASS_ZIP = ContextVar("large_class_zip", default=False)
+PDF_RENDERED = ContextVar("class_zip_pdf_rendered", default=None)
 READER_BYTES = 256 * MIB  # 192 MiB worker growth + startup and transport.
 IMAGE_BYTES = 384 * MIB  # 320 MiB worker growth + startup and transport.
 SINGLE_READER_FLOOR = 550 * MIB
@@ -95,6 +96,15 @@ def single_reader_available(working_bytes: int = READER_BYTES) -> bool:
     if available >= max(512 * MIB, total // 4) + working_bytes:
         return True
     return _exclusive_fits(available, total, working_bytes)
+
+
+def can_overlap_pdf(available: int, total: int, rendered: int) -> bool:
+    # After the first render, native peaks are separately gated in acquire_worker.
+    # Reserve 64 MiB per PDF for the original, transport and page buffers.
+    # Include the incoming file above the floor: it is loaded before the
+    # worker checks memory again. Its buffers already count in READER_BYTES.
+    buffers = 64 * MIB
+    return _exclusive_fits(available - (rendered + 1) * buffers, total, READER_BYTES + rendered * buffers)
 
 
 def worker_plan(*, image: bool, office: bool = False) -> tuple[int, tuple[str, ...]] | None:
