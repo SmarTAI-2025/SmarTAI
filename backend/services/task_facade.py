@@ -3950,6 +3950,12 @@ async def run_task_submission_parsing(
                     source_question_ids[source_id] = expected
                 key = (raw.filename, raw.saved_sha256 or hashlib.sha256(raw.content).hexdigest())
                 saved = retry_results.get((*key, stored_file_id) if zip_manifest else key)
+                # A retry can change which IDs collide. Reconcile the original
+                # candidate again, never an earlier display suffix or hash.
+                if (saved and saved.student and saved.student_candidate
+                        and saved.student_candidate != saved.student["stu_id"]
+                        and saved.student.get("identity_status") == "needs_review"):
+                    saved = replace(saved, student={**saved.student, "stu_id": saved.student_candidate})
                 if not (saved and saved.student and saved.status in {"parsed", "identity_conflict"}
                         and expected <= {a["q_id"] for a in saved.student["stu_ans"]}
                         and not _submission_result_incomplete(saved)):
@@ -4165,7 +4171,8 @@ async def run_task_submission_parsing(
                 # Each response is saved before a repair is dispatched. Repairs
                 # see only unfinished questions and cannot overwrite valid fields.
                 with llm_attempt_budget():
-                    for repair_index in range(3):
+                    attempts = range(3)
+                    for repair_index in attempts:
                         async def invoke():
                             parser_kwargs = dict(identity_mode=identity_mode, roster_entries=roster_entries,
                                 source_question_ids={unit.source_id: list(pending)})
@@ -4173,8 +4180,13 @@ async def run_task_submission_parsing(
                                 parsed = await parse_student_answer_sources_from_ocr_markdown(
                                     [unit], problem_data, **parser_kwargs)
                             else:
+                                review_blank_ids = frozenset()
+                                if repair_index == attempts[-1] and retained and retained.student:
+                                    review_blank_ids = frozenset(a["q_id"] for a in retained.student["stu_ans"]
+                                        if not (a.get("content") or "").strip() and "recognition_incomplete" in (a.get("flag") or []))
                                 parsed = await parse_student_answer_sources([unit], problem_data, provider,
-                                    single_attempt=True, independent_answers=True, **parser_kwargs)
+                                    single_attempt=True, independent_answers=True,
+                                    review_blank_ids=review_blank_ids, **parser_kwargs)
                             return merge_parse_repair(retained, parsed[0], target_ids, problems=problem_data)
                         retained = await durable_source_parse(unit, invoke, pending, repair_index=repair_index)
                         if route.is_baidu_ocr or retained.stable_error_code == "provider_submit_uncertain":
@@ -5730,7 +5742,7 @@ def grading_readiness(
                         pending_advice = bool(_ASSIGNMENT_REVIEW_FLAGS.intersection(answer.flag or []))
                     else:
                         pending_advice = status not in {"confirmed", "edited"} and (
-                            has_matching_related_advice or BOUNDARY_REVIEW_FLAG in (answer.flag or [])
+                            has_matching_related_advice or bool({BOUNDARY_REVIEW_FLAG, "recognition_blank_review"}.intersection(answer.flag or []))
                             or confidence_needs_attention(_answer_recognition_confidence(answer.flag))
                             or (status == "edited_assignment" and bool(public_answer_diagnostics([{
                                 "flag": answer.flag, "review_status": "edited", "reviewed_field": "assignment"}])))

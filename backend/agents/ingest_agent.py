@@ -885,7 +885,7 @@ class _IndependentStudentSubmission(BaseModel):
     stu_ans: Any = None
 
 
-def _independent_submission_payload(parsed, source, problems_data, known_question_ids):
+def _independent_submission_payload(parsed, source, problems_data, known_question_ids, *, review_blank_ids=()):
     """Keep bounded verified fields; never convert a malformed answer to blank work."""
     fallback_id, fallback_name, _ = _ocr_identity_candidate(source.text or "", source.filename)
     fallback = identity_filename(source.filename)
@@ -959,10 +959,16 @@ def _independent_submission_payload(parsed, source, problems_data, known_questio
         # A model-declared blank needs checking if the OCR itself leaves
         # relevant writing unreadable or a nearby written heading unmatched.
         if not answer["content"].strip() and q_id in doubtful_blanks:
-            answer["flag"] = ["recognition_incomplete", *answer["flag"]]
-            # Confidence and review flags describe this rejected blank. A
-            # recovered transcription must retain its own confidence and flags.
-            invalid_fields.extend(("flag", "recognition_confidence"))
+            # A repeated, valid blank after the bounded repairs is reviewable.
+            # Never turn missing fields, failed pages or unreadable work reported
+            # by the parser itself into an accepted empty answer.
+            if (q_id in review_blank_ids and not invalid_fields and not recognition_has_failure(summary)
+                    and not is_programming_question_type(problems_data[q_id].get("type"))
+                    and not content_failure_flags(answer["flag"]) and q_id not in model_review_ids):
+                answer["flag"] = ["recognition_blank_review", *answer["flag"]]
+            else:
+                answer["flag"] = ["recognition_incomplete", *answer["flag"]]
+                invalid_fields.extend(("flag", "recognition_confidence"))
         if len(answer["flag"]) > 97:
             answer["flag"] = answer["flag"][:97]
             invalid_fields.append("flag")
@@ -1012,6 +1018,7 @@ async def parse_student_answer_sources(
     source_runner=None,
     source_question_ids: dict[str, list[str]] | None = None,
     independent_answers: bool = False,
+    review_blank_ids: frozenset[str] = frozenset(),
 ) -> list[SubmissionSourceParseResult]:
     """Return exactly one durable-ready result for every original source."""
     if not sources:
@@ -1210,7 +1217,8 @@ async def parse_student_answer_sources(
                     ),
                 )
 
-            payload, independent_unknown = (_independent_submission_payload(parsed, source, problems_data, known_question_ids)
+            payload, independent_unknown = (_independent_submission_payload(
+                parsed, source, problems_data, known_question_ids, review_blank_ids=review_blank_ids)
                 if independent_answers else (parsed.model_dump(), ()))
             from backend.services.question_matching import mark_question_match_conflicts
             mark_question_match_conflicts(payload, problems_data)
@@ -1362,6 +1370,7 @@ def normalize_submission_source_identities(results):
     for index, result in enumerate(results):
         if result.student is not None and result.student_candidate:
             candidate_groups[_normalize_identity_value(result.student_candidate)].append(index)
+    reserved = set(candidate_groups)
     positions = {index: position for indexes in candidate_groups.values() if len(indexes) > 1
                  for position, index in enumerate(indexes, 1)}
     normalized = []
@@ -1371,10 +1380,18 @@ def normalize_submission_source_identities(results):
             continue
         student = dict(result.student)
         if index in positions:
-            digest = hashlib.sha256(
-                f"{result.student_candidate}\0{result.source_id}\0{positions[index]}".encode()
-            ).hexdigest()[:24]
-            student.update(stu_id=f"duplicate_{digest}", identity_status="needs_review")
+            # Keep the original candidate in the outcome. Reserve real IDs
+            # first, including ones that already look like a generated suffix.
+            position = positions[index]
+            while True:
+                suffix = f"-{position}"
+                display_id = result.student_candidate[:160 - len(suffix)] + suffix
+                key = _normalize_identity_value(display_id)
+                if key not in reserved:
+                    reserved.add(key)
+                    break
+                position += 1
+            student.update(stu_id=display_id, identity_status="needs_review")
             if result.status in {"parsed", "identity_conflict"}:
                 result = replace(result, status="identity_conflict",
                     stable_error_code="duplicate_student_identity", failure_phase="identity")
@@ -1675,32 +1692,7 @@ async def parse_student_answer_sources_from_ocr_markdown(
             retryable=False,
         ))
 
-    candidate_groups: dict[str, list[int]] = defaultdict(list)
-    for index, result in enumerate(results):
-        if result.student is not None and result.student_candidate:
-            candidate_groups[_normalize_identity_value(result.student_candidate)].append(index)
-    duplicate_positions = {
-        index: position
-        for indexes in candidate_groups.values()
-        if len(indexes) > 1
-        for position, index in enumerate(indexes, 1)
-    }
-    for index, position in duplicate_positions.items():
-        result = results[index]
-        assert result.student is not None
-        student = dict(result.student)
-        digest = hashlib.sha256(
-            f"{result.student_candidate}\0{result.source_id}\0{position}".encode()
-        ).hexdigest()[:24]
-        student["stu_id"] = f"duplicate_{digest}"
-        student["identity_status"] = "needs_review"
-        results[index] = replace(
-            result,
-            status="identity_conflict",
-            student=student,
-            stable_error_code="duplicate_student_identity",
-            failure_phase="identity",
-        )
+    results = normalize_submission_source_identities(results)
 
     if reporter:
         recognized = [result for result in results if result.student is not None]

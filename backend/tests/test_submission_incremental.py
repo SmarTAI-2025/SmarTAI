@@ -59,7 +59,7 @@ def test_saved_verified_answers_survive_page_final_save_failure(gap):
     ("1.2.6. Answer: 7", [], .98, False),
     ("1.1.7. Answer: 3", [], .98, False),
 ])
-def test_an_empty_answer_requires_confirmation_only_when_the_source_contradicts_it(text, reasons, confidence, blocked):
+def test_an_empty_answer_gets_targeted_repair_only_when_the_source_contradicts_it(text, reasons, confidence, blocked):
     from backend.agents.ingest_agent import _IndependentStudentSubmission, _independent_submission_payload
     problems = {"q1": {"number": "1.1.5"}, "q2": {"number": "1.1.7"}}
     source = SimpleNamespace(text=text, filename="work.pdf", recognition={"confidence_reasons": reasons})
@@ -70,6 +70,26 @@ def test_an_empty_answer_requires_confirmation_only_when_the_source_contradicts_
     assert result["recognition"]["repair_question_ids"] == (["q1"] if blocked else [])
     assert ("recognition_manual_pending" in result["stu_ans"][0]["flag"]) is blocked
     assert result["stu_ans"][1]["content"] == "student work" and not result["stu_ans"][1]["flag"]
+
+
+@pytest.mark.parametrize("changes,source_error,kind", [
+    ({"content": None}, None, "concept"),
+    ({"flag": ["recognition_failed"]}, None, "concept"),
+    ({"flag": ["recognition_manual_pending"]}, None, "concept"),
+    ({"flag": "invalid"}, None, "concept"),
+    ({}, "provider_submit_uncertain", "concept"),
+    ({}, None, "programming"),
+])
+def test_blank_advice_cannot_clear_actual_parse_failures_or_programming_gates(changes, source_error, kind):
+    from backend.agents.ingest_agent import _IndependentStudentSubmission, _independent_submission_payload
+    problems = {"q": {"number": "1", "type": kind}}
+    source = SimpleNamespace(text="[illegible]", filename="work.pdf",
+        recognition={"confidence_reasons": ["low_confidence_content"], "error_code": source_error})
+    answer = {"q_id": "q", "number": "1", "type": kind, "content": "", **changes}
+    raw = _IndependentStudentSubmission(stu_id="S1", stu_name="Sample", stu_ans=[answer])
+    student, _ = _independent_submission_payload(raw, source, problems, {"q"}, review_blank_ids={"q"})
+    assert student["recognition"]["repair_question_ids"] == ["q"]
+    assert "recognition_blank_review" not in student["stu_ans"][0]["flag"]
 
 
 def test_repair_of_a_doubtful_blank_uses_the_recovered_answers_confidence_and_flags():
@@ -1648,7 +1668,7 @@ async def test_manual_source_diagnostics_follow_new_conflicts_and_repairs_withou
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recovers", [False, True])
-async def test_pdf_page_units_do_not_accept_low_confidence_unreadable_work_as_blank(monkeypatch, recovers):
+async def test_pdf_page_units_retry_doubtful_blank_then_send_to_review(monkeypatch, recovers):
     from backend.services.question_source_batches import saved_page_evidence
     from backend.tests.test_recognition_agent import pdf
 
@@ -1679,17 +1699,94 @@ async def test_pdf_page_units_do_not_accept_low_confidence_unreadable_work_as_bl
         content=pdf([p["text"] for p in pages]), content_type="application/pdf", registry=registry)
     await task_facade.run_durable_submission_recognition(_claim(owner, queued["job_id"]))
     saved = task_facade.get_task(task_id=task, owner_id=owner, full=True)
-    if not recovers:
-        assert saved["submission_sources"][0]["status"] != "parsed"
-        await continue_manually(task_id=task, owner_id=owner, job_id=queued["job_id"],
-                                expected_revision=saved["workflow_revision"])
-        saved = task_facade.get_task(task_id=task, owner_id=owner, full=True)
+    assert saved["status"] == "submissions_ready"
+    assert saved["submission_sources"][0]["status"] == "parsed"
+    assert saved["submission_source_summary"]["failed"] == 0
     answers = {a["q_id"]: a for a in saved["student_data"]["S1"]["stu_ans"]}
     assert answers["q1"]["content"] == ("Recovered work." if recovers else "")
-    assert ("recognition_manual_pending" in answers["q1"]["flag"]) is not recovers
+    assert ("recognition_blank_review" in answers["q1"]["flag"]) is not recovers
+    assert "recognition_manual_pending" not in answers["q1"]["flag"]
+    assert "recognition_blank_review" not in answers["q2"]["flag"]
+    assert answers["q1"]["recognition_confidence"] == 1
     assert "recognition_manual_pending" not in answers["q2"]["flag"]
     assert answers["q3"]["content"] == "Legible work."
     assert calls.count(["q1"]) == (1 if recovers else 2)
     assert sum("q2" in ids for ids in calls) == sum("q3" in ids for ids in calls) == 1
-    assert ("submission_recognition_blocked" in task_facade.grading_readiness(
-        task_id=task, owner_id=owner)["blocking_issues"]) is not recovers
+    readiness = task_facade.grading_readiness(task_id=task, owner_id=owner)
+    assert "submission_recognition_blocked" not in readiness["blocking_issues"]
+    assert ("submission_recognition_needs_review" in readiness["warnings"]) is not recovers
+
+    if not recovers:
+        task_facade.update_student_answer(task_id=task, owner_id=owner, display_student_id="S1",
+            q_id="q1", patch={"review_status": "confirmed"}, expected_revision=saved["workflow_revision"])
+        reviewed = task_facade.get_task(task_id=task, owner_id=owner)
+        assert not reviewed["submission_sources"][0]["answer_diagnostics"]
+        assert "submission_recognition_needs_review" not in task_facade.grading_readiness(
+            task_id=task, owner_id=owner)["warnings"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_member", ["other.txt", "a.txt"])
+async def test_retry_keeps_duplicate_sources_and_blank_advice(monkeypatch, failed_member):
+    owner, task = _seed_task(with_question=True)
+    failed = True
+    calls = []
+
+    async def read(**kwargs):
+        name = kwargs["filename"]
+        calls.append(name)
+        if name == failed_member == "other.txt" and failed:
+            raise ValidationError("Temporary read timeout", code="provider_timeout")
+        return SimpleNamespace(text=kwargs["content"].decode(), recognition={"confidence_reasons": ["low_confidence_content"]})
+
+    async def invoke(messages):
+        text = messages[-1].content.split("**[Student Submission Content]**:")[-1]
+        sid = "S1-1" if "other response" in text else "S1"
+        content = "" if "[unclear]" in text else "other response" if sid == "S1-1" else "saved work"
+        flags = ["recognition_failed"] if failed_member == "a.txt" and failed and not content else []
+        return SimpleNamespace(content=json.dumps(dict(stu_id=sid, stu_name="Sample", stu_ans=[
+            dict(q_id="q1", number="1", type="concept", content=content, flag=flags, recognition_confidence=1)])))
+
+    registry = _registry(monkeypatch, invoke)
+    monkeypatch.setattr(task_facade, "read_question_source", read)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("a.txt", "[unclear]")
+        archive.writestr("b.txt", "saved work")
+        archive.writestr("other.txt", "other response")
+    queued = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
+        filename="answers.zip", content=buffer.getvalue(), content_type="application/zip", registry=registry)
+    await task_facade.run_durable_submission_recognition(_claim(owner, queued["job_id"]))
+    before = task_facade.get_task(task_id=task, owner_id=owner)
+    assert before["status"] == "error"
+    assert before["submission_source_summary"]["failed"] == 1
+    assert before["submission_source_summary"]["identity_needs_review"] == (2 if failed_member == "other.txt" else 1)
+
+    failed = False
+    calls.clear()
+    retry = await tasks.retry_submission_recognition_endpoint(task_id=task, job_id=queued["job_id"],
+        request=tasks.RetrySubmissionRecognitionRequest(expected_workflow_revision=before["workflow_revision"]),
+        background_tasks=_BackgroundTasks(), current=SimpleNamespace(id=owner), registry=registry)
+    await task_facade.run_durable_submission_recognition(_claim(owner, retry["job_id"]))
+    after = task_facade.get_task(task_id=task, owner_id=owner)
+    assert calls == [failed_member]
+    assert after["status"] == "submissions_ready"
+    assert after["submission_source_summary"]["failed"] == 0
+    assert after["submission_source_summary"]["identity_needs_review"] == 2
+    assert [s["student_candidate"] for s in after["submission_sources"]
+            if s["reason_code"] == "duplicate_student_identity"] == ["S1", "S1"]
+    students = after["student_data"]
+    assert set(students) == {"S1-1", "S1-2", "S1-3"}
+    assert students["S1-1"]["stu_ans"][0]["content"] == "other response"
+    assert "recognition_blank_review" in students["S1-2"]["stu_ans"][0]["flag"]
+    assert students["S1-3"]["stu_ans"][0]["content"] == "saved work"
+    assert len({student["source_id"] for student in students.values()}) == 3
+    for current, corrected in [("S1-2", "S1"), ("S1-3", "S2")]:
+        assert "submission_identities_unresolved" in task_facade.grading_readiness(
+            task_id=task, owner_id=owner)["blocking_issues"]
+        task_facade.update_student_identity(task_id=task, owner_id=owner, current_display_id=current,
+            new_display_id=corrected, new_display_name="Sample", expected_revision=after["workflow_revision"])
+        after = task_facade.get_task(task_id=task, owner_id=owner)
+    assert "submission_identities_unresolved" not in task_facade.grading_readiness(
+        task_id=task, owner_id=owner)["blocking_issues"]
+    assert after["student_data"]["S2"]["stu_ans"][0]["content"] == "saved work"

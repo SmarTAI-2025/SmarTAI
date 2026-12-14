@@ -713,4 +713,20 @@ async def test_duplicate_student_ids_preserve_both_sources_for_review(monkeypatc
     ]
     ids = [result.student["stu_id"] for result in results if result.student]
     assert len(set(ids)) == 2
-    assert all(value.startswith("duplicate_") and len(value) <= 160 for value in ids)
+    assert ids == ["S003-1", "S003-2"]
+    assert all(result.student_candidate == "S003" for result in results)
+
+
+def test_duplicate_suffixes_are_unique_even_when_long_ids_share_a_prefix():
+    from backend.agents.ingest_agent import SubmissionSourceParseResult, normalize_submission_source_identities
+    prefix = "A" * 158
+    ids = [prefix + "01", prefix.lower() + "01", prefix + "02", prefix + "02", prefix + "-1"]
+    rows = [SubmissionSourceParseResult(str(i), str(i), f"{i}.pdf", "parsed",
+        {"stu_id": sid, "stu_name": "Sample", "identity_status": "matched"}, sid, 1, (), None, None, False)
+        for i, sid in enumerate(ids)]
+    results = normalize_submission_source_identities(rows)
+    display = [r.student["stu_id"] for r in results]
+    assert len({sid.casefold() for sid in display}) == len(ids)
+    assert all(len(sid) <= 160 for sid in display)
+    assert [r.student_candidate for r in results] == ids
+    assert display[-1] == ids[-1] and results[-1].status == "parsed"
