@@ -169,6 +169,26 @@ async def test_no_visual_route_keeps_native_text_searchable_without_complete_cov
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["provider_unreachable", "provider_overloaded", "provider_rate_limited"])
+async def test_transient_page_problem_does_not_pause_later_pages(code):
+    who, doc_id, job_id = queued(pdf(3))
+    calls = []
+
+    async def read(request, *args, **kwargs):
+        number, = request.pages
+        calls.append(number)
+        usage = SimpleNamespace(patch_calls=0, empty_recovery_calls=0,
+            model_dump=lambda **_: dict(initial_calls=1, usage_complete=False))
+        return SimpleNamespace(assembly=None, artifact_ids=[], operation_usage=usage,
+                               safe_error_code=code if number == 1 else "ocr_empty_result")
+
+    await KnowledgeIngestionWorker(registry_factory=lambda _: Registry(), page_reader=read).run_once(job_id)
+    assert calls == [1, 2, 3]
+    assert [p["error_code"] for p in repo.manifest(doc_id, who)["pages"]] == [code, "ocr_empty_result", "ocr_empty_result"]
+    assert get_document(doc_id, who).ingestion_summary["usage"]["initial_calls"] == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["provider_region_unsupported", "provider_auth_failed", "provider_quota_exceeded",
                                   "provider_daily_quota_exceeded"])
 async def test_provider_wide_rejection_pauses_before_requesting_remaining_pages(code):

@@ -60,13 +60,16 @@ export function SubmissionRecognitionProgressPage() {
   const failedJobId = taskState?.last_failed_job_id ?? (incomplete ? taskState?.parse_job_id : null);
   const [retryError, setRetryError] = useJobRecoveryError(taskId, failedJobId);
   const providerId = providerChoice && providerChoice.taskId === taskId ? providerChoice.id : taskState?.submission_recognition_provider_id ?? "";
-  const uncertain = taskState?.error === "provider_submit_uncertain" || getAPIErrorCode(retryError) === "provider_submit_uncertain";
+  const currentSources = taskState?.submission_sources?.filter(source => !failedJobId || source.job_id === failedJobId);
+  const causes = new Set(currentSources?.filter(source => source.status === "failed").map(source => source.reason_code));
+  const uncertain = taskState?.error === "provider_submit_uncertain" || causes.has("provider_submit_uncertain")
+    || getAPIErrorCode(retryError) === "provider_submit_uncertain";
   const unread = hasUnstartedSubmissions(taskState);
   // Use the retry endpoint's classification of errors that need another upload;
   // mixed batches may still recover other files, including with another model.
   const requiresReupload = taskState?.error === "submission_retry_source_unavailable"
     || ["submission_retry_source_unavailable", "submission_retry_requires_reupload"].includes(getAPIErrorCode(retryError) ?? "")
-    || (!unread && submissionRequiresReupload(taskState?.submission_sources));
+    || (!unread && submissionRequiresReupload(currentSources));
   async function continueManually() {
     if (!taskId || !failedJobId || !taskState || openingManual || manualRecognition.isPending) return;
     setRetryError(null);
@@ -117,10 +120,8 @@ export function SubmissionRecognitionProgressPage() {
     try { await Promise.all([taskQuery.refetch(), progressQuery.refetch()]); }
     finally { setRefreshing(false); }
   };
-  const progressFailure = retryError ?? (unread ? taskState?.error : null) ?? progressQuery.progress?.error_detail
-    ?? [...(progressQuery.progress?.messages ?? [])].reverse().find((event) => event.level === "error")?.message
-    ?? taskState?.error
-    ?? taskState?.submission_sources?.find(source => source.status === "failed")?.reason_code
+  const progressFailure = retryError ?? taskState?.error ?? progressQuery.progress?.error_detail
+    ?? (causes.size > 1 ? "submission_batch_incomplete" : causes.values().next().value)
     ?? progressQuery.error
     ?? taskQuery.error;
 
@@ -155,8 +156,10 @@ export function SubmissionRecognitionProgressPage() {
     const paused = status === "submissions_paused";
     const info = classifyRecoverableError(progressFailure, {
       locale,
-      submissionSources: progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources,
-      providerFailures: progressQuery.progress?.provider_failures,
+      // A memory stop explains the unread files. Keep each attempted
+      // file's reason in the panel without replacing the stop notice.
+      submissionSources: retryError || (unread && taskState?.error === "submission_memory_busy") ? undefined : currentSources,
+      providerFailures: retryError ? undefined : progressQuery.progress?.provider_failures,
       phase: progressQuery.progress?.current_step ?? progressQuery.progress?.phase ?? "submission_recognition",
       jobId: failedJobId,
       taskId,
@@ -179,8 +182,8 @@ export function SubmissionRecognitionProgressPage() {
           {!paused && <SubmissionSourceOutcomePanel
             requiredOnly
             pendingNotStarted={unread}
-            summary={progressQuery.data?.submission_source_summary ?? taskQuery.data?.submission_source_summary}
-            sources={progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources}
+            summary={taskState?.submission_source_summary}
+            sources={currentSources}
             locale={locale}
             taskId={taskId}
             className="mt-4"
@@ -301,8 +304,8 @@ export function SubmissionRecognitionProgressPage() {
 
       <SubmissionSourceOutcomePanel
         requiredOnly
-        summary={progressQuery.data?.submission_source_summary ?? taskQuery.data?.submission_source_summary}
-        sources={progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources}
+        summary={taskState?.submission_source_summary}
+        sources={taskState?.submission_sources}
         locale={locale}
         taskId={taskId}
         className="mt-4"

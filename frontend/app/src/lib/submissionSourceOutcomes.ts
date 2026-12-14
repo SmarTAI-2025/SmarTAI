@@ -13,6 +13,18 @@ export function submissionRequiresReupload(sources: SubmissionSourceOutcome[] | 
   return unfinished.length > 0 && unfinished.every(source => source.status === "failed" && source.requires_reupload === true);
 }
 
+export function submissionFailureSummary(sources: SubmissionSourceOutcome[], locale: Locale) {
+  const counts = new Map<string, number>();
+  for (const source of sources) {
+    if (source.status !== "failed") continue;
+    const title = getSubmissionSourceReasonCopy(source, locale).title;
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+  }
+  return [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, locale))
+    .map(([title, count]) => tx(locale, `${count} 份文件：${title}`, `${count} ${count === 1 ? "file" : "files"}: ${title}`))
+    .join(" · ");
+}
+
 export function programmingArchiveGuidance(locale: Locale): string {
   return tx(locale, "用学号和姓名标记学生目录，每题一份独立源码，并在文件名中标明题号，例如 Q4.py、Q5.py。同一题的多文件工程请先整理成一个可独立运行的文件。",
     "Label each student folder with the student ID and name. Submit one self-contained source file per question, with the question number in its name (e.g. Q4.py and Q5.py). Combine files that form a single project before uploading.");
@@ -622,10 +634,22 @@ const REASON_COPY: Record<string, ReasonFactory> = {
   pdf_character_limit_exceeded: (locale) => fileCopy(locale, "PDF 文字量超过上限", "The PDF exceeds the text limit", "拆分 PDF 后重新上传。", "Split the PDF and upload again."),
   pdf_extraction_failed: (locale) => fileCopy(locale, "PDF 内容无法读取", "The PDF could not be read", "检查文件是否损坏或加密，并尝试重新导出。", "Check whether the file is damaged or encrypted, and export it again."),
   pdf_ocr_render_failed: (locale) => fileCopy(locale, "扫描 PDF 无法转成 OCR 页面", "The scanned PDF could not be rendered for OCR", "尝试重新导出 PDF，或逐页转为清晰图片。", "Export the PDF again, or convert each page to a clear image."),
-  submission_archive_processing_unavailable: (locale) => ({
-    title: tx(locale, "服务器暂时无法解压", "Archive processing is temporarily unavailable"),
-    description: tx(locale, "解压工具不可用或服务器临时资源不足，原文件已保留；这不代表压缩包已损坏。", "The extraction tool is unavailable or the server temporarily lacks resources. The original is preserved; this does not mean the archive is damaged."),
-    nextStep: tx(locale, "稍后重试；持续失败时联系管理员，或改用 ZIP 上传。", "Retry later. If it persists, contact an administrator or upload a ZIP instead."),
+  submission_result_unavailable: (locale) => ({
+    title: tx(locale, "未取得这份文件的处理结果", "No recorded result for this file"),
+    description: tx(locale, "无法确认这份文件是否已处理。", "We could not verify whether this file was processed."),
+    nextStep: tx(locale, "请重试未完成的文件。", "Retry the unfinished files."),
+  }),
+  submission_retry_source_unavailable: (locale) => ({
+    title: tx(locale, "这份原件无法读取", "This original file is unavailable"),
+    description: tx(locale, "未将这份文件发送给模型。", "This file was not sent to the model."),
+    nextStep: tx(locale, "请重新选择原件。", "Select the original file again."),
+  }),
+  submission_archive_processing_unavailable: (locale, source) => ({
+    title: tx(locale, "压缩包内文件暂时无法处理", "Archive member processing is temporarily unavailable"),
+    description: source.failure_phase === "archive"
+      ? tx(locale, "这份文件未能从压缩包中取出，本轮尚未进入作答识别。原文件已保留。", "This file could not be extracted. Recognition did not start for it on this attempt. The original is preserved.")
+      : tx(locale, "服务器未能解压或读取这份文件。原文件已保留。", "The server could not extract or read this file. The original is preserved."),
+    nextStep: tx(locale, "请稍后重试。如果仍然失败，请联系管理员。", "Retry later. Contact your administrator if the problem persists."),
   }),
   submission_archive_empty: (locale) => archiveCopy(locale, "压缩包中没有学生文件", "The archive contains no student files", "确认压缩包不是空的，且文件没有全部放在系统隐藏目录中。", "Make sure the archive is not empty and files are not all in hidden system folders."),
   submission_programming_multiple_files: (locale) => ({

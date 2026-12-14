@@ -234,7 +234,7 @@ export interface SubmissionSourceOutcome {
   file_id: string;
   file_name: string;
   content_type: string;
-  size_bytes: number;
+  size_bytes: number | null;
   status: SubmissionSourceStatus;
   internal_status: SubmissionSourceInternalStatus;
   requires_identity_review?: boolean;

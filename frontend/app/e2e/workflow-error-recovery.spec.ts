@@ -60,10 +60,47 @@ async function fixture(page: Page, stage: "problems" | "submissions" | "grading"
     return json({ items: [], total: 0 });
   });
   page.on("dialog", (dialog) => void dialog.accept());
-  return { calls, errors, replacement };
+  return { calls, errors, replacement, task };
 }
 
 for (const locale of ["zh-CN", "en-US"]) {
+  test(`mixed ZIP diagnostics count files independently and survive refresh: ${locale}`, async ({ page }, info) => {
+    const zh = locale === "zh-CN";
+    await page.setViewportSize({ width: zh ? 1440 : 390, height: 900 });
+    const { task, calls, errors } = await fixture(page, "submissions", "submission_parse_invalid", false, undefined, locale);
+    const files = Array.from({ length: 125 }, (_, i) => ({
+      source_id: String(i), file_id: String(i), file_name: `upload-${String(i).padStart(3, "0")}.pdf`,
+      job_id: task.parse_job_id, content_type: "application/pdf", size_bytes: i ? null : 1024,
+      status: "failed", internal_status: "parse_failed", matched_answer_count: i ? 0 : 6,
+      reason_code: i ? "submission_archive_processing_unavailable" : "submission_parse_invalid",
+      answer_required_diagnostic_count: i ? 0 : 1, retryable: true, unknown_question_ids: [],
+    }));
+    Object.assign(task, { submission_sources: files,
+      submission_source_summary: { uploaded: 125, parsed: 0, failed: 125, pending: 0, identity_needs_review: 0 } });
+    await page.goto("/tasks/recovery-task/submissions/progress");
+    const alert = page.getByRole("alert");
+    for (const refresh of [false, true]) {
+      if (refresh) {
+        files.reverse();
+        task.error = "submission_batch_incomplete";
+        await page.reload();
+      }
+      await expect(alert).toContainText(zh ? "125 份文件未完成识别" : "125 files need further processing");
+      await expect(alert).toContainText(zh ? "124 份文件：压缩包" : "124 files: Archive member");
+      await expect(page.getByText(zh ? "已匹配 6 条作答" : "6 responses matched")).toBeVisible();
+      await expect(alert).toContainText(zh ? "1 份文件：作答识别" : "1 file: Submission recognition");
+      await expect(page.getByText(zh ? /1 条作答需要逐题核对/ : /1 response needs action/)).toBeVisible();
+      await expect(page.getByText("184 B")).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await alert.screenshot({ path: info.outputPath(`mixed-${refresh}.png`) });
+      await page.getByRole("button", { name: zh ? "查看全部 125 份文件" : "Show all 125 files" }).click();
+      await expect(page.getByText("upload-124.pdf")).toBeVisible();
+      await expect(page.getByText("upload-000.pdf")).toBeVisible();
+    }
+    expect(calls).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
   test(`each preparation material has one replaceable source: ${locale}`, async ({ page }) => {
     const { calls, errors } = await fixture(page, "problems", undefined, false, undefined, locale);
     const zh = locale === "zh-CN";

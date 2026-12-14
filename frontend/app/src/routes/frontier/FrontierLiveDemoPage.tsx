@@ -3,6 +3,7 @@ import { isTaskAwaitingGrading, isTaskPaused } from "@/lib/taskFlow";
 import { TASK_ACTION_KEYS, TASK_STAGE_KEYS } from "@/lib/taskPresentation";
 import { HANDWRITTEN_FIXTURE, QUESTION_FIXTURE, SUBMISSION_FIXTURE, DEMO_SCORE_POLICY, fixtureFile } from "@/lib/frontierFixtures";
 import { RecoverableActionState } from "@/components/ui/RecoverableActionState";
+import { SubmissionSourceOutcomePanel } from "@/components/tasks/SubmissionSourceOutcomePanel";
 import { classifyRecoverableError, materialOcrRetryLabel, needsMaterialOcr } from "@/lib/taskActionGuards";
 import { useGradingIntent } from "@/hooks/useGradingIntent";
 import { getCurrentSemesterId } from "@/lib/semesters";
@@ -267,9 +268,12 @@ export function FrontierLiveDemoPage() {
   }, [taskIdFromUrl, searchParams.get("workflow")]);
 
   const needsOcr = needsMaterialOcr(snapshot);
+  const failedSources = snapshot?.parse_job_id && snapshot.last_failed_job_id === snapshot.parse_job_id
+    ? snapshot.submission_sources?.filter(source => source.job_id === snapshot.parse_job_id) : undefined;
   const recovery = error && classifyRecoverableError(error.code ?? snapshot?.error ?? error.message, {
     locale, taskId: taskId ?? undefined,
-    jobId: snapshot?.grading_job_id ?? undefined,
+    jobId: snapshot?.last_failed_job_id ?? snapshot?.grading_job_id ?? undefined,
+    submissionSources: failedSources,
     phase: snapshot?.progress?.current_step ?? undefined,
     providerFailures: snapshot?.progress?.provider_failures,
   });
@@ -661,6 +665,9 @@ export function FrontierLiveDemoPage() {
             />
           ) : null}
 
+          {!requiredReview && recovery && failedSources?.length ? (
+            <SubmissionSourceOutcomePanel requiredOnly sources={failedSources} locale={locale} className="mt-4" />
+          ) : null}
           <div className="mt-6 flex flex-wrap items-center gap-3">
             {!error && snapshot && isTaskPaused(snapshot.status) ? (
               <Button onClick={() => void retryFailedItems()} disabled={busy}>

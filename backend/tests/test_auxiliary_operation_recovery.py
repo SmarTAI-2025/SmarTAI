@@ -115,6 +115,57 @@ def _claim_auxiliary_operation(owner_id, operation_id, *, worker_id="fresh-worke
     return LeasedOperation(claimed, worker_id=worker_id, lease_seconds=60)
 
 
+@pytest.mark.parametrize("kind", ["ai_completion", "material_import"])
+def test_premature_material_apply_leaves_queued_work_claimable(kind):
+    owner, task = _seed_task(with_question=True)
+    job, _ = workflow_repository.create_operation(
+        assignment_id=task, owner_id=owner, operation_type=kind, input_hash="a" * 64,
+    )
+    revision = task_facade.claim_workflow_operation_atomic(
+        task_id=task, owner_id=owner, operation_id=job.id,
+        expected_operation_attempt=job.attempt, expected_workflow_revision=0,
+        workflow_changes={"active_operation": kind, "active_job_id": job.id},
+    )
+    response = task_preparation.apply_material_import(
+        task, job.id, task_preparation.ApplyMaterialImportRequest(expected_workflow_revision=revision),
+        current=SimpleNamespace(id=owner),
+    )
+    assert response.status_code == (404 if kind == "ai_completion" else 409)
+    workflow = workflow_repository.get_workflow(task, owner_id=owner)
+    assert workflow.active_job_id == job.id and workflow.error_code is None
+    assert _claim_auxiliary_operation(owner, job.id).attempt == job.attempt
+
+
+def test_rejected_material_apply_keeps_plan_but_cannot_overwrite_newer_answer():
+    owner, task = _seed_task(with_question=True)
+    current = SimpleNamespace(id=owner)
+
+    def plan(answer):
+        job, _ = workflow_repository.create_operation(
+            assignment_id=task, owner_id=owner, operation_type="material_import", input_hash=answer * 64,
+            payload={"base_workflow_revision": 0, "candidates": [
+                dict(candidate_id="c", q_id="q1", target="reference_answer", text_value=answer),
+            ]},
+        )
+        workflow_repository.update_operation(job.id, owner_id=owner, expected_attempt=job.attempt, status="ready")
+        return job.id
+
+    def apply(job_id, candidate, revision):
+        request = task_preparation.ApplyMaterialImportRequest(
+            accepted_candidate_ids=[candidate], expected_workflow_revision=revision,
+        )
+        return task_preparation.apply_material_import(task, job_id, request, current=current)
+
+    old, new = plan("a"), plan("b")
+    assert apply(new, "unknown", 0).status_code >= 400
+    assert workflow_repository.get_operation(new, owner_id=owner).status == "ready"
+    result = apply(new, "c", 0)
+    assert result["status"] == "applied"
+    assert apply(old, "c", result["workflow_revision"]).status_code == 409
+    assert workflow_repository.get_workflow(task, owner_id=owner).error_code is None
+    assert assignment_repository.list_questions(task, teacher_id=owner)[0].reference_answer == "b"
+
+
 @pytest.mark.asyncio
 async def test_fresh_material_worker_reads_artifact_and_keeps_text_out_of_payload(monkeypatch):
     owner_id, task_id = _seed_task(with_question=True)

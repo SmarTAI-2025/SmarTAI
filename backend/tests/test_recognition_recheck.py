@@ -165,7 +165,7 @@ async def test_mathematical_wrongness_or_blank_marker_does_not_trigger_extra(ini
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [RecognitionError("provider_auth_failed"), RecognitionError("provider_quota_exceeded"),
                                   RecognitionError("provider_submit_uncertain")])
-async def test_any_initial_failure_halts_rechecks_of_other_successful_pages(error):
+async def test_shared_or_unsettled_initial_failure_halts_rechecks(error):
     engine = Engine(initial=["[unclear] + 1 = 3", error])
     initial, data, kwargs = await initial_read(engine, pdf=True, pages=2)
     result = await recheck_recognition(initial, data, **kwargs)
@@ -182,14 +182,35 @@ async def test_any_initial_failure_halts_rechecks_of_other_successful_pages(erro
     (RecognitionCandidateV1(kind="vision", status="ok", text='{"decision":', finish_reason="length", provider_route_id="selected"), None),
     (None, RecognitionError("provider_auth_failed")), (None, RecognitionError("provider_submit_uncertain")),
 ])
-async def test_failed_recheck_keeps_before_charges_once_and_halts_other_rechecks(raw, error):
+async def test_rechecks_count_settled_replies_and_stop_on_shared_or_pending_errors(raw, error):
     engine = Engine(raw=raw, error=error)
     initial, data, kwargs = await initial_read(engine, pdf=True, pages=2)
     result = await recheck_recognition(initial, data, **kwargs)
-    assert len(engine.repairs) == len(result.repair_execution.calls) == 1
+    expected_calls = 1 if error else 2
+    assert len(engine.repairs) == len(result.repair_execution.calls) == expected_calls
     assert result.document.final_markdown == initial.document.final_markdown
-    assert result.document.usage.total_calls == 3 and result.repair_execution.stop_codes
+    assert result.document.usage.total_calls == 2 + expected_calls and result.repair_execution.stop_codes
     assert result.repair_execution.budget.pending_calls == int(error is not None and error.code == "provider_submit_uncertain")
+    assert RecognitionAssemblyV1.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["initial", "recheck"])
+async def test_local_refusal_cannot_cancel_another_pages_selected_recheck(stage):
+    engine = Engine(initial=[RecognitionError("provider_content_blocked") if stage == "initial" else "[unclear]",
+                             "[unclear]"])
+    original = engine.repair
+
+    async def repair(request):
+        engine.error = RecognitionError("provider_content_blocked") if request.page_number == 1 else None
+        return await original(request)
+
+    engine.repair = repair
+    initial, data, kwargs = await initial_read(engine, pdf=True, pages=2)
+    result = await recheck_recognition(initial, data, **kwargs)
+    assert [request.page_number for request in engine.repairs] == ([2] if stage == "initial" else [1, 2])
+    assert result.document.pages[1].spans[0].final_text == engine.text
+    assert result.document.usage.total_calls == 2 + len(engine.repairs)
     assert RecognitionAssemblyV1.model_validate_json(result.model_dump_json()) == result
 
 

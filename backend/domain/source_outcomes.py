@@ -97,6 +97,8 @@ SAFE_SOURCE_REASON_CODES = RECOGNITION_ERROR_CODES | frozenset({
     "submission_source_unsupported",
     "submission_source_too_large",
     "submission_source_persistence_failed",
+    "submission_retry_source_unavailable",
+    "submission_result_unavailable",
     "submission_parse_failed",
     "submission_parse_invalid",
     "submission_model_field_too_long",
@@ -126,6 +128,7 @@ NO_MATCH_REASON_CODES = frozenset(reason for reason, _phase in NO_MATCH_DIAGNOST
 # not infer this from a failure phase or from automatic retryability: provider
 # uncertainty, credentials, worker failures and unknown errors can recover.
 SOURCE_REUPLOAD_REASON_CODES = frozenset({
+    "submission_retry_source_unavailable",
     "source_docx_limit_exceeded", "source_docx_invalid", "source_docx_incomplete", "source_text_too_large",
     "submission_archive_empty",
     "submission_archive_directories_only",
@@ -156,6 +159,26 @@ SOURCE_REUPLOAD_REASON_CODES = frozenset({
 def source_requires_reupload(reason_code: str | None, retryable: bool) -> bool:
     """Shared by the retry guard and its public per-source projection."""
     return not retryable and reason_code in SOURCE_REUPLOAD_REASON_CODES
+
+
+def submission_failure_code(codes) -> str:
+    """One cause only when the failed sources agree. Uncertain sends retain their billing guard."""
+    distinct = set(codes)
+    if "provider_submit_uncertain" in distinct:
+        return "provider_submit_uncertain"
+    if len(distinct) == 1:
+        return distinct.pop() or "submission_parse_failed"
+    return "submission_batch_incomplete" if distinct else "submission_parse_failed"
+
+
+def unresolved_source_code(operation_code: str | None) -> str:
+    """A missing receipt proves no individual cause, even if a sibling raised."""
+    if operation_code in {
+        "operation_cancelled", "submission_time_limit_reached", "submission_wall_time_limit_reached",
+        "submission_outcome_persistence_failed", "submission_persistence_failed",
+    }:
+        return operation_code
+    return "submission_result_unavailable"
 
 
 def source_diagnostic_is_valid(

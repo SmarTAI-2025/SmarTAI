@@ -14,7 +14,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) {
       const yellow = { issue_id: "yellow", field: "stem", code: "recognition_needs_review", status: "open", severity: "warning" };
       const displayId = requiredCount === 2 ? "imported_real" : "S2026001";
       const correction = { student_id: displayId, q_id: "advisory", score: 8, max_score: 10, confidence: .2, review_reasons: ["low_confidence"], expert_results: [] };
-      const source = { source_id: "source", file_id: "file", file_name: "示例学生_S2026001.txt", content_type: "text/plain", size_bytes: 100,
+      const source = { job_id: "failed", source_id: "source", file_id: "file", file_name: "示例学生_S2026001.txt", content_type: "text/plain", size_bytes: 100,
         status: requiredCount === 2 ? "parsed" : "failed", internal_status: requiredCount === 2 ? "parsed" : "parse_failed", reason_code: requiredCount === 2 ? undefined : "recognition_response_invalid", retryable: requiredCount !== 2, matched_answer_count: 1, unknown_question_ids: [],
         answer_diagnostic_count: 147 + requiredCount, answer_required_diagnostic_count: requiredCount,
         answer_diagnostics: [
@@ -64,7 +64,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) {
       if (stage === "grading") await expect(panel).toContainText(zh ? `张三（测试）（${displayId}）` : `张三（测试） (${displayId})`);
       if (requiredCount === 2 && stage === "submissions") {
         await expect(panel.locator("details").first()).toHaveAttribute("open");
-        await expect(panel).toContainText(zh ? "有 2 份作答需要处理" : "2 responses need action");
+        await expect(panel).toContainText(zh ? "有 2 条作答需要逐题核对" : "2 responses need action");
         await expect(panel.getByRole("link", { name: zh ? "重新选择文件" : "Choose files again" })).toHaveCount(0);
       }
       if (stage === "problems") await expect(panel).not.toContainText("9.9");
@@ -75,7 +75,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) {
           : `${requiredCount} responses need action, including ${requiredCount} with no valid score.`);
         await expect(panel.getByRole("listitem")).toHaveCount(Math.min(20, requiredCount));
       }
-      else await expect(panel).toContainText(zh ? `${requiredCount} 份作答需要关注` : `${requiredCount} responses need attention`);
+      else await expect(panel).toContainText(zh ? `${requiredCount} 条作答需要关注` : `${requiredCount} ${requiredCount === 1 ? "response needs" : "responses need"} attention`);
       const list = panel.locator(stage === "submissions" ? "ol" : "ul").first();
       const dimensions = await list.evaluate(el => ({ height: el.clientHeight, scroll: el.scrollHeight }));
       expect(dimensions.height).toBeLessThanOrEqual(stage === "submissions" ? 260 : 192);

@@ -73,6 +73,19 @@ class RecognitionCallResultV1(EvidenceModel):
     submission_may_exist: bool = False
 
 
+def local_read_failure(candidate) -> bool:
+    """Only for settled calls. Never use this to replay an attempted unit."""
+    from backend.llm.provider_errors import CONTENT_FAILURES
+
+    return (candidate.safe_error_code in CONTENT_FAILURES or candidate.finish_reason == "refused"
+            or "provider_refused" in candidate.warning_codes or candidate.safe_error_code in {
+                "provider_response_invalid", "recognition_response_invalid", "provider_request_rejected",
+                "provider_image_payload_invalid", "provider_result_too_large", "provider_result_unavailable",
+                "provider_overloaded", "provider_unreachable", "provider_unavailable", "provider_timeout",
+                "provider_upstream_unavailable", "provider_capacity_unavailable", "provider_rate_limited",
+            })
+
+
 def _uses_model_scheduler(engine):
     from backend.llm.providers import BaseProvider
     from backend.llm.registry import _GuardedSharedProvider

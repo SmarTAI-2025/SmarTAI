@@ -242,15 +242,16 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                 await progress.set_current_step("recognition_recheck", message=f"Retrying truncated submission page {batch[0]}")
                 run = await read(_longer_submission_read(scoped))
 
+            if run.status == "already_running":
+                raise RecognitionError("recognition_already_running")
         except RecognitionError as exc:
             # A failed independent batch must not suppress later pages. These
             # pages are recorded as failed, never automatically resubmitted.
+            code = "provider_submit_uncertain" if exc.submission_may_exist else exc.code
             failed_pages.update(batch)
-            failure_codes.append(exc.code)
-            page_errors.extend(dict(page=number, error_code=exc.code, status_code=None) for number in batch)
+            failure_codes.append(code)
+            page_errors.extend(dict(page=number, error_code=code, status_code=None) for number in batch)
             return
-        if run.status == "already_running":
-            raise RecognitionError("recognition_already_running")
         runs.append(_receipt(run))
         document = run.assembly.document if run.assembly else None
         if document is None:
@@ -383,14 +384,18 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     text = "\n\n".join(span.final_text for number in sorted(pages)
                         for span in pages[number].spans if span.final_text)
     incomplete = bool(failed_pages or unprocessed_pages or failure_codes)
+    failure_codes.extend(item["error_code"] for item in page_errors if item["error_code"] and
+                         item["error_code"] != "teacher_page_recovery_budget_exhausted")
     error_code = ("provider_submit_uncertain" if "provider_submit_uncertain" in failure_codes
-                  else failure_codes[0] if failure_codes else "question_source_incomplete") if incomplete else None
+                  else failure_codes[0] if len(set(failure_codes)) == 1 else "question_source_incomplete") if incomplete else None
     if error_code == "teacher_page_output_truncated" and (unprocessed_pages or len(set(failure_codes)) > 1):
         error_code = "question_source_incomplete"
     diagnostics = dict(total_pages=total_pages, processed_pages=sorted(pages), failed_pages=sorted(failed_pages),
                        unprocessed_pages=sorted(unprocessed_pages), page_errors=page_errors)
     if not text.strip() or (incomplete and not (allow_partial or allow_native_partial)):
-        raise RecognitionError(("provider_vision_not_supported" if allow_native_partial and not text.strip() else error_code) or (
+        if allow_native_partial and not text.strip() and error_code in {None, "visual_capability_unavailable"}:
+            error_code = "provider_vision_not_supported"
+        raise RecognitionError(error_code or (
             image_quality_failure("ocr_empty_result", documents[-1] if documents else None)),
             failed_pages=sorted(failed_pages | unprocessed_pages), processed_pages=sorted(pages),
             page_diagnostics=diagnostics)

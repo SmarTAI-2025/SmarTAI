@@ -21,7 +21,7 @@ from backend.db.file_repository import (
     get_file,
     save_file,
 )
-from backend.domain.errors import InvalidTransition, LeaseLost, RecognitionError
+from backend.domain.errors import DomainError, InvalidTransition, LeaseLost, RecognitionError
 from backend.services.background_errors import (
     classify_background_error,
     is_retryable_background_error,
@@ -854,23 +854,39 @@ async def prepare_submission_sources(
             return
         if raw.content is None and not original:
             raise RuntimeError("submission_source_persistence_failed")
-        if reuse_source is not None and reuse_source(raw, source_id, stored_file_id):
-            if original and container_file.availability_status != "unavailable":
-                if not await run_in_threadpool(get_storage().exists, original.storage_key):
-                    await run_in_threadpool(class_zip_sources.read_member, original, container_file,
-                                            zip_manifest, order_index, fence)
-                await member_ready(order_index)
+        reuse = reuse_source is not None and reuse_source(raw, source_id, stored_file_id)
+        if original and (not reuse or container_file.availability_status != "unavailable"):
+            try:
+                if not reuse or not await run_in_threadpool(get_storage().exists, original.storage_key):
+                    data = await run_in_threadpool(class_zip_sources.read_member, original, container_file,
+                                                   zip_manifest, order_index, fence)
+                    if not reuse:
+                        raw = replace(raw, content=data)
+                    del data
+            except LeaseLost:
+                raise
+            except (DomainError, OSError) as exc:
+                # The manifest and ownership were checked before dispatch.
+                # Failure to read this member must not cancel sibling readers.
+                # No provider request is made here, even for a storage timeout.
+                code = exc.code if isinstance(exc, DomainError) else "submission_archive_processing_unavailable"
+                if code not in {
+                    "submission_retry_source_unavailable", "submission_archive_processing_unavailable",
+                    "submission_memory_busy",
+                }:
+                    raise
+                await source_ready(PreparedSubmissionSource(
+                    source_id=source_id, stored_file_id=stored_file_id, filename=raw.filename,
+                    content_type=raw.content_type, text=None, pre_error_code=code,
+                    failure_phase="source_read", retryable=is_retryable_background_error(code)))
+                return
+            await member_ready(order_index)
+        if reuse:
             await source_ready(PreparedSubmissionSource(
                 source_id=source_id, stored_file_id=stored_file_id,
                 filename=raw.filename, content_type=raw.content_type, text=None,
             ))
             return
-        if original:
-            data = await run_in_threadpool(class_zip_sources.read_member, original, container_file,
-                                           zip_manifest, order_index, fence)
-            raw = replace(raw, content=data)
-            del data
-            await member_ready(order_index)
         document_ocr_checkpointed = False
         recognition = None
         try:
