@@ -88,6 +88,7 @@ export function submissionSourceHasNoMatchedResponses(
     && source.source_id === student.source_id
     && (source.status === "parsed" || source.status === "identity_needs_review")
     && student.stu_ans.every(answer => !answer.content?.trim() && !answerReviewNextBlocked(answer))
+    && !student.stu_ans.some(answer => answer.review_status !== "confirmed" && answer.flag?.includes("recognition_blank_review"))
     && student.stu_ans.some(answer => answer.review_status !== "confirmed"));
 }
 
@@ -104,7 +105,7 @@ export function answerHasOptionalAdvice(answer?: StudentAnswerInfo): boolean {
   }
   if (!answer || answer.review_status === "confirmed" || answer.review_status === "edited") return false;
   const confidence = confidenceValue(answer.recognition_confidence);
-  return Boolean(answer.flag?.some(flag => ["authorship_uncertain", "external_annotation_present",
+  return Boolean(answer.flag?.some(flag => ["recognition_blank_review", "authorship_uncertain", "external_annotation_present",
     "recognition_boundary_uncertain", "recognition_matching_advisory", "question_identifier_conflict",
     "question_identifier_mismatch", "identifier_mismatch", "unclear_crossed_out_work", "crossed_out_text_unclear", "formula_crop_review"].includes(flag)
     || (flag.trim().toLowerCase() !== "recognition_uncertain" && isUnclearAnswerFlag(flag))))

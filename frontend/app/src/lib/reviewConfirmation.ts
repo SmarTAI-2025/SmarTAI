@@ -365,9 +365,19 @@ export function studentIdentityInvalid(student: StudentSubmission): boolean {
   return [student.stu_id, student.stu_name].some(value => studentIdentityIssue(value) !== null);
 }
 
+export function duplicateIdentityReview(student: StudentSubmission, sources: SubmissionSourceOutcome[] = []): boolean {
+  if (!student.source_id || student.identity_status !== "needs_review" || studentIdentityInvalid(student)) return false;
+  const source = sources.find(item => item.source_id === student.source_id);
+  if (source?.reason_code !== "duplicate_student_identity") return false;
+  const filename = source.file_name.split(/[\\/]/).pop();
+  return student.stu_name !== filename && source.student_candidate !== filename;
+}
+
 export function studentIdentityReviewBlocked(student: StudentSubmission, sources: SubmissionSourceOutcome[] = []): boolean {
   if (studentIdentityInvalid(student)) return true;
-  const matching = sources.filter(source => source.source_id === student.source_id || source.student_candidate === student.stu_id);
+  // Confirming one original with the unsuffixed ID must not bind it to its sibling.
+  const matching = sources.filter(source => source.source_id === student.source_id
+    || (source.student_candidate === student.stu_id && (!student.source_id || source.reason_code !== "duplicate_student_identity")));
   return Boolean(student.source_id && student.identity_status !== "matched") || matching.some(source => source.resolution_status !== "identity_resolved"
     && (source.status === "identity_needs_review" || source.internal_status === "identity_conflict"));
 }

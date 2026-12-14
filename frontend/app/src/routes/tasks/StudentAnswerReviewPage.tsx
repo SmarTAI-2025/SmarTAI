@@ -2,10 +2,10 @@ import { compareStudentIds } from "@/lib/sortValues";
 import { flushSync } from "react-dom";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { answerReviewNotes } from "@/lib/submissionReview";
-import { questionTypeLabel } from "@/lib/reviewLabels";
+import { duplicateIdentityLabel, questionTypeLabel } from "@/lib/reviewLabels";
 import { focusReviewLocation, ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { answerNeedsConfirmation, answerReviewAttention, answerReviewResolved } from "@/lib/submissionReview";
-import { submissionReviewBlockers, submissionConfirmationBlockers, answerReviewBlocked, studentIdentityIssue, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
+import { submissionReviewBlockers, submissionConfirmationBlockers, answerReviewBlocked, studentIdentityIssue, duplicateIdentityReview, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { useDraftLeave } from "@/hooks/useDraftLeave";
@@ -233,6 +233,7 @@ function StudentAnswerReviewForm() {
   const isDirty = dirtyQuestionIds.size > 0 || assignmentDirtyIds.size > 0 || identityDirty;
   const pendingAnswers = questions.filter((question) => answerNeedsConfirmation(answers.get(question.id)));
   const identityBlocked = Boolean(student && studentIdentityReviewBlocked(student, taskQuery.data?.submission_sources));
+  const duplicateIdentity = Boolean(student && duplicateIdentityReview(student, taskQuery.data?.submission_sources));
   const pendingIdentity = student?.identity_status === "needs_review" || identityBlocked;
   const mutationBusy = savingQuestionId !== null || identityAction !== null || identityMutation.isPending || batchProgress !== null;
   const answerDrafts = useRef(new Map<string, DraftFieldHandle>());
@@ -661,7 +662,7 @@ function StudentAnswerReviewForm() {
               label={t("studentSubmissionMetricIdentity")}
               value={t(pendingIdentity ? "studentSubmissionIdentityReview" : "studentSubmissionIdentityMatched")}
               detail={student.identity_match_method ? t(identityMethodKey(student.identity_match_method)) : "—"}
-              tone={identityBlocked ? "danger" : pendingIdentity ? "neutral" : "accent"}
+              tone={duplicateIdentity ? "warning" : identityBlocked ? "danger" : pendingIdentity ? "neutral" : "accent"}
             />
             <ReviewMetric
               label={t("studentSubmissionMetricCoverage")}
@@ -735,9 +736,9 @@ function StudentAnswerReviewForm() {
           >
           <div className="min-w-0">
           {student.identity_status || identityOpen ? (
-            <div id={identityOpen ? undefined : "identity-save-location"} className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
-              <p className={cn("text-sm", identityBlocked && "font-medium text-red-700 dark:text-red-300")}>{identityBlocked ? t("submissionReviewQueueIdentity") : tx(locale, "请核对姓名与学号；无误时可直接确认。", "Check the student name and ID, then confirm if correct.")}</p>
-              <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked} busy={identityAction === "confirm"} disabled={mutationBusy || identityDirty} onClick={() => void saveIdentity(true)} />
+            <div id={identityOpen ? undefined : "identity-save-location"} className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", duplicateIdentity ? "border-amber-200 text-amber-700 dark:text-amber-300" : identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
+              <p className={cn("text-sm", identityBlocked && "font-medium")}>{duplicateIdentity ? duplicateIdentityLabel(locale) : identityBlocked ? t("submissionReviewQueueIdentity") : tx(locale, "请核对姓名与学号；无误时可直接确认。", "Check the student name and ID, then confirm if correct.")}</p>
+              <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked && !duplicateIdentity} busy={identityAction === "confirm"} disabled={mutationBusy || identityDirty} onClick={() => void saveIdentity(true)} />
               {identityError && !identityOpen ? <p role="alert" className="w-full text-xs text-danger">{identityError}</p> : null}
             </div>
           ) : null}
@@ -1206,7 +1207,7 @@ function ReviewMetric({ label, value, detail, tone = "primary" }: {
           "min-w-0 truncate text-[22px] font-bold leading-7 tracking-[-0.02em]",
           tone === "primary" && "text-primary",
           tone === "accent" && "text-teal-600 dark:text-teal-300",
-          tone === "warning" && "text-amber-600 dark:text-red-300",
+          tone === "warning" && "text-amber-600 dark:text-amber-300",
           tone === "danger" && "text-red-500 dark:text-red-300",
           tone === "neutral" && "text-foreground",
         )} title={value}>
