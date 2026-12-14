@@ -531,9 +531,10 @@ def merge_source_answer_units(results, source, problems):
         student["identity_status"] = "needs_review"
     failure = next((result for result in failures if result.stable_error_code == "provider_submit_uncertain"),
                    failures[0] if failures else None)
+    failure_phase = "result_persistence" if failure and failure.stable_error_code == "submission_persistence_failed" else "recognition"
     return replace(first, student=student, student_candidate=student["stu_id"], matched_answer_count=len(answers),
         status="parse_failed" if incomplete else "identity_conflict" if conflict else first.status,
         stable_error_code=(failure.stable_error_code if failure else "submission_parse_failed") if incomplete
             else "identity_needs_review" if conflict else first.stable_error_code,
-        failure_phase="recognition" if incomplete else "identity" if conflict else first.failure_phase,
+        failure_phase=failure_phase if incomplete else "identity" if conflict else first.failure_phase,
         retryable=any(result.retryable for result in failures) if failures else incomplete)

@@ -1,6 +1,6 @@
 import { failedSubmissionCopy, invalidSubmissionCopy, programmingArchiveGuidance, truncatedLocatorCopy, truncatedSubmissionPageCopy, truncatedTeacherPageCopy } from "@/lib/submissionSourceOutcomes";
 import { isTaskAwaitingGrading } from "@/lib/taskFlow";
-import { imagePreparationLimitCopy, pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
+import { getSubmissionSourceReasonCopy, imagePreparationLimitCopy, pdfLocalLimitCopy } from "@/lib/submissionSourceOutcomes";
 import { getAPIErrorCode, getAPIErrorDetail, normalizeAPIError } from "@/api/client";
 import type { Locale } from "@/i18n/messages";
 import {
@@ -1247,6 +1247,37 @@ export function classifyRecoverableError(
       actionKind: "reupload",
       tone: "warning",
       technicalDetails,
+    };
+  }
+
+  if (code === "submission_batch_incomplete") {
+    const counts = new Map<string, number>();
+    for (const source of context.submissionSources ?? []) {
+      if (source.status !== "failed" || (context.jobId && source.job_id !== context.jobId)) continue;
+      let reason: string;
+      switch (source.reason_code) {
+        case "submission_archive_processing_unavailable":
+          reason = tx(locale, "暂时无法解压", "could not be unpacked");
+          break;
+        case "submission_parse_invalid":
+          reason = tx(locale, "识别结果未通过校验", "failed recognition validation");
+          break;
+        default: {
+          const title = getSubmissionSourceReasonCopy(source, locale).title;
+          reason = tx(locale, `遇到「${title}」的问题`, `had the issue “${title}”`);
+        }
+      }
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    }
+    const summary = [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, locale))
+      .map(([reason, count]) => tx(locale, `有 ${count} 份文件${reason}`, `${count} ${count === 1 ? "file" : "files"} ${reason}`))
+      .join(tx(locale, "，", ". "));
+    const guidance = tx(locale, "可查看每个失败文件的具体信息，重试未通过的部分。",
+      "Check the details of each failed file and retry the affected items.");
+    return {
+      title: tx(locale, "部分作答识别未完成", "Some submissions could not be fully recognized"),
+      description: summary ? summary + tx(locale, "。", ". ") + guidance : guidance,
+      actionLabel: tx(locale, "重试未完成部分", "Retry unfinished work"), actionKind: "retry", tone: "warning", technicalDetails,
     };
   }
 
