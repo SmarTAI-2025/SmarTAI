@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import os
 import re
 import socket
 import ssl
@@ -61,9 +62,46 @@ class ResolvedEndpoint:
     addresses: tuple[str, ...]
 
 
+def _local_llm_allowlist() -> set[str]:
+    raw = os.environ.get("SMARTAI_LOCAL_LLM_BASE_URLS", "")
+    allowed: set[str] = set()
+    for item in raw.split(","):
+        candidate = item.strip().rstrip("/")
+        if not candidate:
+            continue
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            continue
+        if (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            and not parsed.username
+            and not parsed.password
+            and not parsed.query
+            and not parsed.fragment
+        ):
+            allowed.add(urlunsplit((parsed.scheme, parsed.netloc.lower(), parsed.path.rstrip("/"), "", "")))
+    return allowed
+
+
+def is_local_llm_endpoint(value: str | None) -> bool:
+    if not value:
+        return False
+    try:
+        parsed = urlsplit(value.strip())
+        canonical = urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), "", ""))
+    except ValueError:
+        return False
+    return canonical in _local_llm_allowlist()
+
+
 def canonicalize_provider_base_url(value: str) -> str:
     """Return one stable HTTPS Base URL or raise a safe policy error."""
     raw = value.strip()
+    if is_local_llm_endpoint(raw):
+        parsed = urlsplit(raw)
+        return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), "", ""))
     if (
         not raw
         or len(raw) > 512
@@ -252,6 +290,9 @@ def resolve_public_endpoint(
     canonical = canonicalize_provider_base_url(base_url)
     hostname = urlsplit(canonical).hostname
     assert hostname is not None
+    if is_local_llm_endpoint(canonical):
+        loopback_ip = "127.0.0.1" if hostname != "::1" else "::1"
+        return ResolvedEndpoint(canonical, hostname, (loopback_ip,))
     try:
         raw_addresses = tuple((resolver or _system_resolver)(hostname, 443))
     except ProviderEndpointError:
@@ -733,6 +774,12 @@ def build_safe_provider_clients(
     allowed_target_url: str | None = None,
 ) -> tuple[httpx.Client, httpx.AsyncClient]:
     """Build redirect-free clients whose sockets only use reviewed addresses."""
+    if is_local_llm_endpoint(base_url):
+        timeout = httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 15.0))
+        return (
+            httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False),
+            httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False),
+        )
     endpoint = resolve_public_endpoint(base_url, resolver=resolver)
     return build_safe_provider_clients_for_endpoint(
         endpoint,
@@ -786,6 +833,12 @@ def build_safe_provider_clients_for_endpoint(
 
 def build_safe_provider_catalog_client(base_url: str, target_url: str, *, timeout_seconds: float) -> httpx.Client:
     """Allow one fixed GET on the existing public, pinned endpoint transport."""
+    if is_local_llm_endpoint(base_url):
+        return httpx.Client(
+            timeout=httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 15.0)),
+            follow_redirects=False,
+            trust_env=False,
+        )
     return httpx.Client(
         transport=_PinnedHTTPTransport(
             resolve_public_endpoint(base_url), revalidate=True,

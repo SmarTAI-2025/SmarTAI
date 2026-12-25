@@ -376,6 +376,59 @@ def get_task(task_id: str, current: User = Depends(require_teacher)):
     return _domain(lambda: task_facade.get_task(task_id=task_id, owner_id=current.id))
 
 
+class BandBaseScoreRequest(BaseModel):
+    base_score: float = Field(gt=0, le=1000)
+
+
+def _check_band_base_score_access(task_id: str, current: User) -> None:
+    from backend.services.band_deduction import can_manage_base_score
+
+    assignment = assignment_repository.get_assignment_unscoped(task_id)
+    if not can_manage_base_score(
+        user_id=current.id,
+        user_role=getattr(current, "role", ""),
+        assignment_owner_id=assignment.teacher_id,
+        assignment_teacher_id=assignment.teacher_id,
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No permission to manage band base score")
+
+
+@router.get("/{task_id}/band-base-score")
+def get_band_base_score(task_id: str, current: User = Depends(require_teacher)):
+    from backend.services.band_deduction import get_band_state
+
+    try:
+        _check_band_base_score_access(task_id, current)
+        return get_band_state(task_id)
+    except DomainError as exc:
+        return domain_error_response(exc)
+
+
+@router.put("/{task_id}/band-base-score")
+async def update_band_base_score(
+    task_id: str,
+    payload: BandBaseScoreRequest,
+    current: User = Depends(require_teacher),
+):
+    from starlette.concurrency import run_in_threadpool
+    from backend.services.band_deduction import adjust_base_score
+
+    if getattr(current, "is_read_only", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Read-only account")
+    try:
+        _check_band_base_score_access(task_id, current)
+        return await run_in_threadpool(
+            adjust_base_score,
+            assignment_id=task_id,
+            new_base_score=payload.base_score,
+            actor_id=current.id,
+        )
+    except DomainError as exc:
+        return domain_error_response(exc)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
 @router.get("/{task_id}/source-files")
 def get_source_files(
     task_id: str,

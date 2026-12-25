@@ -254,6 +254,14 @@ async def run_grading(
     Raises on a batch-level failure (the caller marks the run failed); per-
     question failures are mapped to ``needs_review`` results, not dropped.
     """
+    if grading_setup is not None and getattr(grading_setup, "scoring_mode", "standard") == "band_deduction":
+        from backend.services.band_deduction import run_band_deduction_grading
+
+        return await run_band_deduction_grading(
+            run_id=run_id, assignment_id=assignment_id, teacher_id=teacher_id,
+            questions=questions, frozen_revisions=frozen_revisions, registry=registry,
+            reporter=reporter, grading_setup=grading_setup, reused_pairs=reused_pairs,
+        )
     selected = {sid: {q.q_id for q in questions if (rev.id, q.q_id) not in (reused_pairs or set())}
                 for rev, sid in frozen_revisions} if reused_pairs is not None else None
     selection_options = {"question_ids_by_student": selected} if selected is not None else {}

@@ -209,6 +209,7 @@ class AssignmentWorkflowRecord(Base):
     initial_content_language: Mapped[str | None] = mapped_column(String(2), nullable=True)
     grading_setup_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     grading_setup_updated_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    band_deduction_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     final_result_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     final_result_updated_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Monotonic fence shared by raw-source reservations/publication and final

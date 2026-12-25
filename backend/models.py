@@ -659,6 +659,7 @@ class TaskGradingSetup(BaseModel):
     feedback_tone: GradingFeedbackTone = "neutral"
     feedback_length: GradingFeedbackLength = "medium"
     feedback_language: GradingFeedbackLanguage = "zh"
+    scoring_mode: Literal["standard", "band_deduction"] = "standard"
     suggest_corrections: bool = True
     low_confidence_threshold: float = Field(default=0.60, ge=0.30, le=0.80)
 
