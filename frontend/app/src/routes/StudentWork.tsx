@@ -1,12 +1,12 @@
 import { StudentIdentity } from "@/components/auth/StudentIdentity";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, GraduationCap } from "lucide-react";
-import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { lazy, useState } from "react";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { getAPIErrorCode, getJSON, postJSON } from "@/api/client";
 import { listStudentWork } from "@/api/tasks";
 import { useStageProviders } from "@/api/hooks";
-import { CollectionProvider, base, status, studentUrl as url, type Head, type Work } from "@/components/tasks/CollectionContext";
+import { CollectionProvider, base, studentUrl as url, type Head, type Work } from "@/components/tasks/CollectionContext";
 import { LiveReview } from "@/components/tasks/LiveReview";
 import { dateTime } from "@/components/tasks/CollectionSetup";
 import { Button } from "@/components/ui/Button";
@@ -17,6 +17,9 @@ import { answerReviewNextBlocked } from "@/lib/reviewConfirmation";
 import { SubmissionFilePicker, SubmissionUploadAction, SubmissionUploadLayout } from "./tasks/AddSubmissionsPage";
 import { QuestionPreparationDetailPage, QuestionPreparationOverviewPage } from "./tasks/reviewPages";
 import { ExpertsPage } from "./ExpertsPage";
+
+const RecognitionProgress = lazy(() => import("./tasks/SubmissionRecognitionProgressPage").then(m => ({ default: m.StudentRecognitionProgress })));
+const GradingProgress = lazy(() => import("./tasks/GradingProgressPage").then(m => ({ default: m.StudentGradingProgress })));
 
 const panel = "grid gap-5 rounded-xl border bg-card p-6 sm:p-8";
 const back = "inline-flex items-center gap-2 text-sm font-semibold text-primary";
@@ -91,7 +94,7 @@ function Upload({ work, refresh }: { work: Work; refresh: () => Promise<unknown>
     },
     onSuccess: async () => { await refresh(); set({ task: work.task.id, step: "answers" }); },
   });
-  const pending = !!row.recognition && !["completed","failed","cancelled"].includes(row.recognition);
+  const pending = recognizing(row);
   const busy = save.isPending || pending || applying;
   return <SubmissionUploadLayout title={zh ? "上传我的作答" : "Upload my answers"}>
     <SubmissionFilePicker selectedFile={file} selectSubmission={f => { if (!busy && !row.locked) choose(f); }}
@@ -115,11 +118,15 @@ function Upload({ work, refresh }: { work: Work; refresh: () => Promise<unknown>
   </SubmissionUploadLayout>;
 }
 
+function recognizing(row: Work["rows"][number]) {
+  return row.recognition === "pending" || row.recognition === "running";
+}
+
 function PersonalWork({ task }: { task: string }) {
   const [params, set] = useSearchParams();
   const zh = useI18n().locale === "zh-CN";
   const requested = params.get("step");
-  const query = useQuery({ queryKey: ["student-work", task], queryFn: () => getJSON<Work>(base + task), refetchInterval: 3000, retry: false });
+  const query = useQuery({ queryKey: ["student-work", task], queryFn: () => getJSON<Work>(base + task), refetchInterval: q => q.state.data?.progress ? 1500 : 3000, retry: false });
   const grade = useMutation({
     mutationFn: (revision: number) => postJSON(base + task + "/grade", { revision }),
     onSuccess: async () => { await query.refetch(); set({ task, step: "results" }); },
@@ -127,8 +134,13 @@ function PersonalWork({ task }: { task: string }) {
   if (!query.data || query.isError) return <Link className={back} to="/student">{query.isLoading ? (zh ? "读取中…" : "Loading…") : (zh ? "作业已不可用，返回我的作业" : "Work unavailable. Go back")}</Link>;
   const work = query.data;
   const row = work.rows[0];
-  const step = requested === "upload" || (requested === "answers" && row.uploaded) || (requested === "results" && row.grading)
-    ? requested : "questions";
+  const isGrading = row.grading === "queued" || row.grading === "running";
+  if (requested === "upload" && recognizing(row)) return <Navigate replace to={url(task, "answers")} />;
+  if (requested === "answers" && isGrading) return <Navigate replace to={url(task, "results")} />;
+  const step = requested === "upload" || (requested === "answers" && row.uploaded)
+    ? requested : requested === "results" && row.grading ? "results" : "questions";
+  const showRecognition = step === "answers" && row.recognition !== "completed";
+  const showGrading = step === "results" && (isGrading || !row.results.length);
   const grading = step === "results";
   const blocked = row.answers.some(a => answerReviewNextBlocked(a));
   const next = step === "questions"
@@ -155,13 +167,15 @@ function PersonalWork({ task }: { task: string }) {
   </>;
   return <CollectionProvider work={work} student step={step} next={next} refresh={query.refetch}
     actions={!grading && !row.locked && <Link className={back} to={url(task, "upload")}>{zh ? "重新上传" : "Replace file"}</Link>}
-    summary={<>{status(row, grading, zh)}
+    summary={<>
+      {row.submitted && (zh ? "提交时间 " : "Submitted ") + dateTime(row.submitted, zh ? "zh-CN" : "en-US")}
       {!grading && !row.can_edit && (zh ? " · 作答已锁定" : " · Locked")}
-      {row.submitted && (zh ? " · 提交时间 " : " · Submitted ") + dateTime(row.submitted, zh ? "zh-CN" : "en-US")}
       {row.late && (zh ? " · 迟交，整份作业最高 " + row.cap + " 分" : " · Late, total capped at " + row.cap)}
     </>}
     notice={notice}>
     {step === "questions" ? params.has("focus") ? <QuestionPreparationDetailPage/> : <QuestionPreparationOverviewPage/>
+      : showRecognition ? <RecognitionProgress />
+      : showGrading ? <GradingProgress />
       : step === "upload" ? <Upload work={work} refresh={query.refetch}/>
       : <LiveReview />}
   </CollectionProvider>;

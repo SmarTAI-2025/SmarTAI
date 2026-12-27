@@ -44,7 +44,7 @@ it("keeps the selected class while verifying identity, then waits for explicit c
   await waitFor(() => expect(postJSON).toHaveBeenLastCalledWith("/tasks/student-work/join", { code: head.code }));
 });
 
-function openWork(step: string, extraQuestions: object[] = []) {
+function openWork(step: string, extraQuestions: object[] = [], row: Record<string, unknown> = {}) {
   const id = "example";
   const root = "/tasks/student-work/" + id;
   vi.mocked(getJSON).mockImplementation(async path => {
@@ -55,16 +55,18 @@ function openWork(step: string, extraQuestions: object[] = []) {
       questions: [{ q_id: "q1", number: "1", stem: "试写一个排序函数", type: "programming", max_score: 10,
         material_presence: { answer: true, tests: true, rubric: true }, criterion: "" }, ...extraQuestions],
       rows: [{ id: "self", number: "001", name: "同学甲", uploaded: 1, revision: 2, locked: true,
-        can_edit: false, grading: "completed", total: 8, cap: 10, recognition: "completed",
+        can_edit: false, grading: "completed", raw_total: 8, total: 8, cap: 10, recognition: "completed",
         answers: [{ q_id: "q1", content: "return sorted(a)", flag: [], review_status: "confirmed" }],
-        results: [{ q_id: "q1", max_score: 10, score: 8, teacher_score: 8, teacher_comment: "请补充复杂度", review_status: "confirmed", expert_results: [] }] }],
+        results: [{ q_id: "q1", max_score: 10, score: 8, provisional_score: 6, teacher_score: 8, teacher_comment: "请补充复杂度", review_status: "confirmed", expert_results: [] }], ...row }],
     };
   });
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}>
     <I18nProvider><MemoryRouter initialEntries={["/student?task=" + id + "&step=" + step]}>
       <StudentWork />
     </MemoryRouter></I18nProvider>
   </QueryClientProvider>);
+  return client;
 }
 
 it("uses the question matrix and sidebar with availability only, no hidden material or teacher requests", async () => {
@@ -101,7 +103,48 @@ it.each(["answers", "results"])("uses the full %s detail with read-only personal
   expect(screen.queryByText("查看结果分析")).toBeNull();
   expect(screen.queryByText(/左右切学生/)).toBeNull();
   if (step === "results") {
-    expect(screen.getByDisplayValue("请补充复杂度")).toHaveAttribute("readonly");
-    expect(screen.getByDisplayValue("8")).toHaveAttribute("readonly");
+    const assessment = within(screen.getByRole("region", { name: "教师终评" }));
+    expect(assessment.getByText("请补充复杂度")).toBeVisible();
+    expect(assessment.getByText("8 / 10")).toBeVisible();
+    expect(assessment.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("6 / 10")).toBeVisible();
   }
+});
+
+it.each([
+  ["upload", { recognition: "pending", grading: null, answers: [], results: [] }, "answers"],
+  ["answers", { recognition: "running", grading: null, answers: [], results: [] }, "answers"],
+  ["answers", { grading: "queued", results: [] }, "results"],
+  ["results", { grading: "running", results: [] }, "results"],
+] as const)("waits on %s for %j before showing %s", async (step, progress, destination) => {
+  const row: Record<string, unknown> = { ...progress };
+  const client = openWork(step, [], row);
+  expect((await screen.findAllByRole("progressbar")).length).toBeGreaterThan(0);
+  expect(screen.queryByRole("table")).toBeNull();
+  for (const key of Object.keys(progress)) delete row[key];
+  if (destination === "answers") row.grading = null;
+  await client.invalidateQueries({ queryKey: ["student-work", "example"] });
+  const table = await screen.findByRole("table");
+  expect(table).not.toHaveTextContent(/提交状态|批改状态|总分/);
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(destination === "answers" ? "作答校对总览" : "批改结果");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(vi.mocked(getJSON).mock.calls.every(([path]) => path.startsWith("/tasks/student-work/"))).toBe(true);
+});
+
+it("shows a late cap only in the detail without reducing individual scores", async () => {
+  openWork("results&row=self", [], { late: true, total: 7, cap: 7 });
+  expect(await screen.findByText("迟交")).toBeVisible();
+  expect(screen.getByText("总分")).toHaveTextContent("8 / 10");
+  expect(screen.getByText("实际得分")).toHaveTextContent("7 / 10");
+  expect(screen.getByText("8 / 10", { selector: "span" })).toBeVisible();
+});
+
+it("edits the Markdown and LaTeX source of a formatted answer", async () => {
+  const content = String.raw`**Bound** $n \ge n_0$, $\frac{a}{b} \le C$`;
+  openWork("answers&row=self", [], { locked: false, can_edit: true, grading: null, results: [],
+    answers: [{ q_id: "q1", content, flag: [], review_status: "pending" }] });
+  expect(await screen.findByText("Bound", { selector: "strong" })).toBeVisible();
+  expect(document.querySelector(".katex .mfrac")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "修改" }));
+  expect(screen.getByDisplayValue(content)).toBeVisible();
 });

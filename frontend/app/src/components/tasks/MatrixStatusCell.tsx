@@ -46,3 +46,12 @@ export function MatrixStatusCell({
     </Link>
   );
 }
+
+export function PendingMatrixCell({ label }: { label: string }) {
+  return (
+    <span role="img" aria-label={label} title={label}
+      className="flex h-8 w-full min-w-10 items-center justify-center rounded-[7px] bg-slate-100 text-base font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+      −
+    </span>
+  );
+}

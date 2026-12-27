@@ -21,8 +21,8 @@ import { resolveSubmissionQuery, selectSubmissionQuestions } from "@/lib/taskPre
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { MatrixViewLink } from "@/components/tasks/MatrixViewLink";
 import { MatrixQueueWorkspace } from "@/components/tasks/MatrixQueueWorkspace";
-import { MatrixStatusCell, type MatrixStatusTone } from "@/components/tasks/MatrixStatusCell";
-import { getMatrixIdentityLayout, MATRIX_ACTION_COLUMN_WIDTH, MATRIX_QUESTION_COLUMN_WIDTH } from "@/components/tasks/matrixLayout";
+import { MatrixStatusCell, PendingMatrixCell, type MatrixStatusTone } from "@/components/tasks/MatrixStatusCell";
+import { getReviewMatrixLayout, MATRIX_ACTION_COLUMN_WIDTH } from "@/components/tasks/matrixLayout";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { MessageKey } from "@/i18n/messages";
 import { cn } from "@/lib/cn";
@@ -117,7 +117,7 @@ export function SubmissionReviewOverviewPage() {
   }, [filter, questions, searchParams, smartFilter.intent, students]);
 
   const rawSort = searchParams.get("sort") ?? smartFilter.intent?.sort ?? "id_asc";
-  const headerSort = useColumnSort(["id", "name", ...(collection ? ["status"] : []), ...questions.map((question) => `question:${question.id}`)],
+  const headerSort = useColumnSort(["id", "name", ...(collection?.columns.statuses ? ["status"] : []), ...questions.map((question) => `question:${question.id}`)],
     /^(?:id|name)_(?:asc|desc)$/.test(rawSort) ? { key: rawSort.split("_")[0], direction: rawSort.endsWith("desc") ? "desc" : "asc" }
       : rawSort === "student_id" || rawSort === "student_name" ? { key: rawSort === "student_id" ? "id" : "name", direction: "asc" } : null,
     smartFilter.cancel);
@@ -432,43 +432,35 @@ function SubmissionMatrix({
 
   const studentIdLabel = t("submissionReviewColumnId");
   const studentNameLabel = t("submissionReviewColumnName");
-  const identityLayout = getMatrixIdentityLayout({
+  const actionColumnWidth = onDelete ? 96 : MATRIX_ACTION_COLUMN_WIDTH;
+  const layout = getReviewMatrixLayout({
     questionCount: questions.length,
     studentIds: students.map((student) => collection?.number(student.stu_id) ?? student.stu_id),
     studentNames: students.map((student) => student.stu_name || student.stu_id),
     studentIdLabel,
     studentNameLabel,
     reserveIdStatusIcon: students.some((student) => studentIdentityReviewBlocked(student, sources)),
-  });
-  const actionColumnWidth = onDelete ? 96 : MATRIX_ACTION_COLUMN_WIDTH;
-  const tableMinWidth = Math.max(
-    740,
-    identityLayout.studentIdWidth
-      + identityLayout.studentNameWidth
-      + actionColumnWidth
-      + (collection ? 128 : 0)
-      + questions.length * MATRIX_QUESTION_COLUMN_WIDTH,
-  );
+  }, collection?.columns, actionColumnWidth);
 
   return (
-    <div className="h-full w-full overflow-auto overscroll-contain">
+    <div className="h-full w-full overflow-auto overscroll-contain" style={layout.container}>
       <table
         className="w-full border-collapse text-left text-[13px]"
-        style={{ minWidth: `${tableMinWidth}px` }}
+        style={layout.table}
       >
         <thead className="sticky top-0 z-20 bg-slate-100/95 text-[12px] font-semibold text-muted-foreground backdrop-blur-sm dark:bg-slate-800/95">
           <tr className="h-[42px] border-b">
             <SortableTableHead
               className="sm:sticky left-0 z-30 whitespace-nowrap bg-slate-100/95 px-3 dark:bg-slate-800/95"
-              style={{ width: identityLayout.studentIdWidth, minWidth: identityLayout.studentIdWidth, maxWidth: identityLayout.studentIdWidth }}
+              style={layout.id}
              direction={directionFor(columnSort, "id")} onSort={() => onSort("id")}>{studentIdLabel}</SortableTableHead>
             <SortableTableHead
               className="sm:sticky z-30 whitespace-nowrap bg-slate-100/95 px-3 dark:bg-slate-800/95"
-              style={{ left: identityLayout.studentIdWidth, width: identityLayout.studentNameWidth, minWidth: identityLayout.studentNameWidth, maxWidth: identityLayout.studentNameWidth }}
+              style={layout.name}
              direction={directionFor(columnSort, "name")} onSort={() => onSort("name")}>{studentNameLabel}</SortableTableHead>
-            <CollectionHeading sort={columnSort} onSort={onSort} />
+            <CollectionHeading layout={layout} sort={columnSort} onSort={onSort} />
             {questions.map((question) => (
-              <SortableTableHead locale={locale} direction={directionFor(columnSort, `question:${question.id}`)} onSort={() => onSort(`question:${question.id}`)} label={question.label} key={question.id} className="w-[60px] min-w-[60px] max-w-[60px] px-1 text-center" title={question.type || question.label}>
+              <SortableTableHead locale={locale} direction={directionFor(columnSort, `question:${question.id}`)} onSort={() => onSort(`question:${question.id}`)} label={question.label} key={question.id} className={layout.question} title={question.type || question.label}>
                 {question.label}
               </SortableTableHead>
             ))}
@@ -484,11 +476,12 @@ function SubmissionMatrix({
               <tr key={student.stu_id} className="h-[52px] bg-card transition-colors hover:bg-muted/25">
                 <td
                   className="sm:sticky left-0 z-10 whitespace-nowrap bg-card px-3 font-semibold text-foreground"
-                  style={{ width: identityLayout.studentIdWidth, minWidth: identityLayout.studentIdWidth, maxWidth: identityLayout.studentIdWidth }}
+                  style={layout.id}
                 >
                   {entryHref ? <Link
                     to={entryHref}
                     className="inline-flex items-center gap-2 whitespace-nowrap outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
+                    style={layout.idLink}
                     title={number}
                   >
                     {studentIdentityReviewBlocked(student, sources) ? (
@@ -499,19 +492,19 @@ function SubmissionMatrix({
                 </td>
                 <td
                   className="sm:sticky z-10 whitespace-nowrap bg-card px-3 text-muted-foreground"
-                  style={{ left: identityLayout.studentIdWidth, width: identityLayout.studentNameWidth, minWidth: identityLayout.studentNameWidth, maxWidth: identityLayout.studentNameWidth }}
+                  style={layout.name}
                   title={student.stu_name || student.stu_id}
                 >
                   {student.stu_name || student.stu_id}
                 </td>
                 <CollectionStatus id={student.stu_id} />
                 {questions.map((question) => (
-                  <td key={question.id} className="w-[60px] min-w-[60px] max-w-[60px] px-1 text-center">
-                    {entryHref && <AnswerStatusLink
+                  <td key={question.id} className={layout.question}>
+                    {entryHref ? <AnswerStatusLink
                       answer={answers.get(question.id)}
                       to={collection?.detail(student.stu_id, question.id) ?? studentReviewPath(taskId, student.stu_id, question.id, returnSearch)}
                       t={t}
-                    />}
+                    /> : collection && <PendingMatrixCell label={collection.state(student.stu_id)} />}
                   </td>
                 ))}
                 <td className="px-3 text-right" style={{ width: actionColumnWidth }}>

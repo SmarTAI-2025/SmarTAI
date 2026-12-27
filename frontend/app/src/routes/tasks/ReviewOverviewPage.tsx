@@ -18,8 +18,8 @@ import { EMPTY_FILTER_INTENT, supportsFilterIntent } from "@/lib/taskFilterInten
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { MatrixViewLink } from "@/components/tasks/MatrixViewLink";
 import { MatrixQueueWorkspace } from "@/components/tasks/MatrixQueueWorkspace";
-import { MatrixStatusCell, type MatrixStatusTone } from "@/components/tasks/MatrixStatusCell";
-import { getMatrixIdentityLayout, MATRIX_ACTION_COLUMN_WIDTH, MATRIX_QUESTION_COLUMN_WIDTH } from "@/components/tasks/matrixLayout";
+import { MatrixStatusCell, PendingMatrixCell, type MatrixStatusTone } from "@/components/tasks/MatrixStatusCell";
+import { getReviewMatrixLayout } from "@/components/tasks/matrixLayout";
 import { correctionReviewReasonIds, pendingScoreReview, programmingAdvisoryReasons, reviewReasonLabel, buildResultsModel, hasPartialExperts, hasUnknownConfidence, effectiveCorrectionScore, formatConfidence, formatPercent, mathReviewLabels, type QuestionSummary, type ResultsModel, type StudentSummary } from "@/components/tasks/resultsModel";
 import { collectOverviewReviewItems, correctionReviewNotes, type ReviewItem } from "@/components/tasks/resultsReviewModel";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -77,7 +77,7 @@ export function ReviewOverviewPage() {
   }, [collection, query, annotatedKeys, model, reviewItems, searchParams, smartFilter.intent]);
 
   const rawSort = searchParams.get("sort") ?? smartFilter.intent?.sort;
-  const headerSort = useColumnSort(["id", "name", ...(collection ? ["status"] : []), ...model.questions.map((question) => `question:${question.id}`)],
+  const headerSort = useColumnSort(["id", "name", ...(collection?.columns.statuses ? ["status"] : []), ...model.questions.map((question) => `question:${question.id}`)],
     rawSort && /^(?:id|name)_(?:asc|desc)$/.test(rawSort) ? { key: rawSort.split("_")[0], direction: rawSort.endsWith("desc") ? "desc" : "asc" } : null,
     smartFilter.cancel);
   const selection = useMemo(() => ({ ...naturalSelection,
@@ -336,21 +336,13 @@ function ReviewHeatmap({
   const questionById = new Map(model.questions.map((question) => [question.id, question]));
   const studentIdLabel = copy(locale, "studentId");
   const studentNameLabel = copy(locale, "studentName");
-  const identityLayout = getMatrixIdentityLayout({
+  const layout = getReviewMatrixLayout({
     questionCount: questions.length,
     studentIds: students.map((student) => collection?.number(student.id) ?? student.id),
     studentNames: students.map((student) => student.name !== student.id ? student.name : "—"),
     studentIdLabel,
     studentNameLabel,
-  });
-  const tableMinWidth = Math.max(
-    740,
-    identityLayout.studentIdWidth
-      + identityLayout.studentNameWidth
-      + MATRIX_ACTION_COLUMN_WIDTH
-      + (collection ? 224 : 0)
-      + questions.length * MATRIX_QUESTION_COLUMN_WIDTH,
-  );
+  }, collection?.columns);
 
   return (
     <section className="h-[330px] min-w-0 overflow-hidden rounded-[10px] border bg-card" aria-labelledby="review-heatmap-title">
@@ -361,24 +353,24 @@ function ReviewHeatmap({
           <p className="mt-3 max-w-md text-sm text-muted-foreground">{copy(locale, "noMatch")}</p>
         </div>
       ) : (
-        <div className="h-full overflow-auto overscroll-contain">
+        <div className="h-full overflow-auto overscroll-contain" style={layout.container}>
           <table
             className="w-full border-collapse text-left text-[13px]"
-            style={{ minWidth: `${tableMinWidth}px` }}
+            style={layout.table}
           >
             <thead className="sticky top-0 z-20 bg-slate-100/95 text-[12px] font-semibold text-muted-foreground backdrop-blur-sm dark:bg-slate-800/95">
               <tr className="h-[42px] border-b">
                 <SortableTableHead
                   className="sm:sticky left-0 z-30 whitespace-nowrap bg-slate-100/95 px-3 dark:bg-slate-800/95"
-                  style={{ width: identityLayout.studentIdWidth, minWidth: identityLayout.studentIdWidth, maxWidth: identityLayout.studentIdWidth }}
+                  style={layout.id}
                  direction={directionFor(columnSort, "id")} onSort={() => onSort("id")} locale={locale}>{studentIdLabel}</SortableTableHead>
                 <SortableTableHead
                   className="sm:sticky z-30 whitespace-nowrap bg-slate-100/95 px-3 dark:bg-slate-800/95"
-                  style={{ left: identityLayout.studentIdWidth, width: identityLayout.studentNameWidth, minWidth: identityLayout.studentNameWidth, maxWidth: identityLayout.studentNameWidth }}
+                  style={layout.name}
                  direction={directionFor(columnSort, "name")} onSort={() => onSort("name")} locale={locale}>{studentNameLabel}</SortableTableHead>
-                <CollectionHeading sort={columnSort} onSort={onSort} />
+                <CollectionHeading layout={layout} sort={columnSort} onSort={onSort} />
                 {questions.map((question) => (
-                  <SortableTableHead direction={directionFor(columnSort, `question:${question.id}`)} onSort={() => onSort(`question:${question.id}`)} label={question.label} locale={locale} title={locale === "zh-CN" ? "按该题复核状态排序" : "Sort by this question’s review status"} key={question.id} className="w-[60px] min-w-[60px] max-w-[60px] px-1 text-center">
+                  <SortableTableHead direction={directionFor(columnSort, `question:${question.id}`)} onSort={() => onSort(`question:${question.id}`)} label={question.label} locale={locale} title={locale === "zh-CN" ? "按该题复核状态排序" : "Sort by this question’s review status"} key={question.id} className={layout.question}>
                     {question.label}
                   </SortableTableHead>
                 ))}
@@ -393,14 +385,14 @@ function ReviewHeatmap({
                   <tr key={student.id} className="h-[52px] bg-card transition-colors hover:bg-muted/25">
                     <th
                       className="sm:sticky left-0 z-10 whitespace-nowrap bg-card px-3 text-[12px] font-semibold text-foreground"
-                      style={{ width: identityLayout.studentIdWidth, minWidth: identityLayout.studentIdWidth, maxWidth: identityLayout.studentIdWidth }}
+                      style={layout.id}
                       title={collection?.number(student.id) ?? student.id}
                     >
                       {collection?.number(student.id) ?? student.id}
                     </th>
                     <td
                       className="sm:sticky z-10 whitespace-nowrap bg-card px-3 text-[12px] text-muted-foreground"
-                      style={{ left: identityLayout.studentIdWidth, width: identityLayout.studentNameWidth, minWidth: identityLayout.studentNameWidth, maxWidth: identityLayout.studentNameWidth }}
+                      style={layout.name}
                       title={student.name}
                     >
                       {student.name !== student.id ? student.name : "—"}
@@ -409,10 +401,11 @@ function ReviewHeatmap({
                     {questions.map((question) => {
                       const correction = correctionByQuestion.get(question.id);
                       const key = reviewCellKey(student.id, question.id);
-                      if (!correction || !matchedCellKeys.has(key)) return <td key={question.id} className="h-[52px] w-[60px] min-w-[60px] max-w-[60px] px-1" />;
                       return (
-                        <td key={question.id} className="h-[52px] w-[60px] min-w-[60px] max-w-[60px] px-1">
-                          <ReviewCell
+                        <td key={question.id} className={layout.container ? layout.question : "h-[52px] w-[60px] min-w-[60px] max-w-[60px] px-1"}>
+                          {!correction && collection && !collection.student
+                            ? <PendingMatrixCell label={collection.state(student.id)} />
+                            : correction && matchedCellKeys.has(key) && <ReviewCell
                             locale={locale}
                             href={collection?.detail(student.id, question.id) ?? reviewDetailHref(taskId, student.id, question.id, returnTo)}
                             correction={correction}
@@ -420,7 +413,7 @@ function ReviewHeatmap({
                             annotated={annotatedKeys.has(key)}
                             confirmed={confirmedKeys.has(key)}
                             question={questionById.get(question.id)}
-                          />
+                          />}
                         </td>
                       );
                     })}

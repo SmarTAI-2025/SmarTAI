@@ -122,6 +122,10 @@ def test_visibility_upload_and_personal_grading(group, monkeypatch):
         response = upload(api, path)
         assert response.status_code == 202, response.text
         assert upload(api, path).status_code == 409
+        pending = api.get(path).json()["progress"]
+        assert pending["phase"] == "pending" and pending["total_students"] == 1
+        assert pending["messages"][0]["message"] == "activity_queued"
+        assert not third.get(path).json()["progress"]
         recognize(owner, task, sid)
         data = api.get(path).json()
         assert "test_cases" not in data["questions"][0]
@@ -134,13 +138,21 @@ def test_visibility_upload_and_personal_grading(group, monkeypatch):
         assert source_storage_repository.source_quota_usage(sid).used_bytes == len(b"my solution")
         assert client(owner).delete("/tasks/source-storage/originals/" + row["original_id"]).status_code == 404
         assert row["answers"][0]["content"] == "My solution"
-        patch = {"revision": row["revision"], "content": sid+"-corrected"}
+        source = sid + r" **bound** $n \ge n_0$, $\frac{|f(n)|}{|g(n)|} \le C$"
+        patch = {"revision": row["revision"], "content": source}
         changed = api.put(path + "/answers/q1", json=patch)
         assert changed.is_success, changed.text
         assert api.put(path + "/answers/q1", json=patch).status_code == 409
-        version = api.get(path).json()["rows"][0]["revision"]
+        saved = api.get(path).json()["rows"][0]
+        assert saved["answers"][0]["content"] == source
+        version = saved["revision"]
         start = api.post(path + "/grade", json=dict(revision=version))
         assert start.is_success, start.text
+        progress = api.get(path).json()["progress"]
+        assert progress["phase"] == "grading" and progress["total_students"] == 1
+        assert not progress["messages"] and not progress["active"]
+        assert "run_id" not in progress and "provider_id" not in progress
+        assert not collection_view.workspace(task, owner)["progress"]
         assert upload(api, path, revision=version+1).status_code == 409
         assert api.put(path + "/answers/q1", json={**patch, "revision": version+1}).status_code == 409
         with session_scope() as session:

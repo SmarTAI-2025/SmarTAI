@@ -69,3 +69,34 @@ function interpolate(start: number, end: number, progress: number) {
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
+
+// Keep normal batch sizing. Long identifiers must leave room for the next
+// question and the actions even at the smallest sticky-column breakpoint.
+export function getReviewMatrixLayout(input: MatrixIdentityLayoutInput, columns?: {
+  statuses?: string[];
+}, actionWidth = MATRIX_ACTION_COLUMN_WIDTH) {
+  const preferred = getMatrixIdentityLayout(input);
+  const studentIdWidth = Math.min(preferred.studentIdWidth, 228);
+  const studentNameWidth = Math.min(preferred.studentNameWidth, 164);
+  const balanced = !!columns || studentIdWidth < preferred.studentIdWidth || studentNameWidth < preferred.studentNameWidth;
+  const status = columns?.statuses ? Math.max(104, widestText(columns.statuses) + 32) : 0;
+  const minimum = studentIdWidth + studentNameWidth + actionWidth + status
+    + input.questionCount * MATRIX_QUESTION_COLUMN_WIDTH;
+  const flexible = input.questionCount + 2 + Number(!!status);
+  // Use the same container-relative width for the sticky offset and column.
+  // Percentages resolve against different boxes in a scrolling table.
+  const width = (base: number) => balanced
+    ? `max(${base}px, calc(${base}px + (100cqw - ${minimum}px) / ${flexible}))`
+    : base;
+  const wrap = balanced ? { whiteSpace: "normal" as const, overflowWrap: "anywhere" as const } : undefined;
+  const fixed = (size: number | string) => ({ width: size, minWidth: size, maxWidth: size, ...wrap });
+  return {
+    table: { minWidth: `${balanced ? minimum : Math.max(740, minimum)}px`, tableLayout: balanced ? "fixed" as const : undefined },
+    id: fixed(width(studentIdWidth)),
+    name: { left: width(studentIdWidth), ...fixed(width(studentNameWidth)) },
+    statusWidth: status ? width(status) : undefined,
+    idLink: balanced ? { ...wrap, maxWidth: "100%" } : undefined,
+    container: balanced ? { containerType: "inline-size" as const } : undefined,
+    question: balanced ? "min-w-[60px] px-1.5 text-center" : "w-[60px] min-w-[60px] max-w-[60px] px-1 text-center",
+  };
+}

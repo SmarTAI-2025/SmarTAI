@@ -75,7 +75,30 @@ def results(items, personal):
     return output
 
 
-def workspace(task_id, owner_id, student_id=None):
+def _personal_progress(recognition, run, owner_id, count):
+    """Only a member's aggregate counters and known steps, never job or provider details."""
+    if run and run.status in {"queued", "running"}:
+        from backend.services.task_history_progress import progress_fields
+        snapshot = task_facade._grading_progress(run.id, owner_id) if run.status == "running" else {}
+        numeric = {key: snapshot[key] for key in ("completed_units", "running_units", "saved_units",
+                   "fully_saved_units", "pending_finalization_units") if isinstance(snapshot.get(key), int)}
+        return dict(phase="grading", total_students=1, total_questions=count, messages=[], active=[],
+                    **numeric, **progress_fields("grading", snapshot))
+    if not recognition or recognition.status not in {"pending", "running"}:
+        return None
+    step, event = {
+        "submission_staged": ("reading_source", "activity_reading"),
+        "submission_parser_pending": ("recognizing_submissions", "activity_recognizing"),
+        "submission_candidate_ready": ("consolidating_submission_results", "activity_saved"),
+    }.get(recognition.checkpoint_stage, ("preparing_submission_files", "activity_preparing"))
+    pending = recognition.status == "pending"
+    return dict(phase="pending" if pending else "parsing", total_students=1, total_questions=count,
+                completed_units=0, active=[],
+                current_step=step, stage_metrics={"identities_matched": 1},
+                messages=[dict(level="info", ts=recognition.updated_at, message="activity_queued" if pending else event)])
+
+
+def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
     query = select(CollectionMember, UserRecord, GradingRunRecord, workflow_repository.WorkflowOperationRecord).outerjoin(
@@ -131,7 +154,14 @@ def workspace(task_id, owner_id, student_id=None):
                 original_id=member.original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")
-    return dict(task=head, revision=workflow.workflow_revision, rows=rows,
+    progress = None
+    if student_id:
+        # These records have been scoped to this assignment and member above.
+        _, _, run, recognition = members[0]
+        progress = _personal_progress(recognition, run, owner_id, len(questions))
+        if _live_claims is not None and run and run.status == "running":
+            _live_claims[run.id] = (run.lease_owner, run.lease_expiry)
+    return dict(task=head, revision=workflow.workflow_revision, rows=rows, progress=progress,
         questions=[dict(q_id=q.q_id, number=q.number, type=q.type, stem=q.stem,
                         criterion=q.criterion if not student_id or head["show_prepared_rubric"] else "",
                         # Presence is public. Never serialize solutions, cases, filenames or private provenance.

@@ -97,8 +97,13 @@ def _owner(task_id, current):
 
 
 @router.get("/{task_id}")
-def work(task_id: str, current=Depends(require_student)):
-    return _domain(lambda: collection_view.workspace(task_id, _owner(task_id, current), current.id))
+async def work(task_id: str, current=Depends(require_student)):
+    claims = {}
+    data = await run_in_threadpool(_domain, lambda: collection_view.workspace(
+        task_id, _owner(task_id, current), current.id, _live_claims=claims))
+    for run_id, claim in claims.items():
+        await task_facade.merge_live_grading_counts(data["progress"], run_id, claim)
+    return data
 
 
 @router.get("/{task_id}/files")

@@ -2,7 +2,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n/I18nProvider";
 import { SortableTableHead, directionFor, type ColumnSort } from "@/components/ui/SortableTableHead";
-import type { Correction, ProblemInfo, StudentAnswerInfo, Task, TaskCollection, TaskResultResponse } from "@/types";
+import type { JobProgress, Correction, ProblemInfo, StudentAnswerInfo, Task, TaskCollection, TaskResultResponse } from "@/types";
 
 export const base = "/tasks/student-work/";
 export interface Head extends TaskCollection { suggested_model?: string; id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
@@ -11,7 +11,7 @@ export interface Row {
   recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; late: boolean; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
   answers: StudentAnswerInfo[]; results: Correction[];
 }
-export interface Work { task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }
+export interface Work { progress?: (JobProgress & { progress_percent?: number | null; eta_seconds?: number | null }) | null; task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }
 
 export function status(row: Row, grading: boolean, zh: boolean) {
   if (!row.uploaded) return zh ? "未提交" : "Not submitted";
@@ -25,7 +25,6 @@ export function status(row: Row, grading: boolean, zh: boolean) {
   return row.grading || row.answers.every(a => a.review_status === "confirmed" || a.review_status === "edited")
     ? (zh ? "复核完成" : "Reviewed") : (zh ? "待复核" : "To review");
 }
-
 
 export const studentUrl = (task: string, step = "questions") => "/student?" + new URLSearchParams({ task, step });
 
@@ -66,6 +65,9 @@ function useProjection({ work, student, step, refresh, ...slots }: Options) {
     const item = rows.get(id);
     return item ? status(item, grading, zh) + (item.late ? zh ? " · 迟交" : " · Late" : "") : "";
   };
+  const columns = {
+    statuses: student ? undefined : work.rows.map(r => state(r.id)),
+  };
   const { task, result } = useMemo(() => {
     const name = (r: Row) => r.name + (r.guest && !student ? (zh ? "(旁听)" : " (guest)") : "");
     const task: Task = {
@@ -89,7 +91,7 @@ function useProjection({ work, student, step, refresh, ...slots }: Options) {
     return { task, result };
   }, [work, rowId, zh, student, taskId]);
   const loaded = { isLoading: false, isFetching: false, isSuccess: true, isError: false, refetch: refresh } as const;
-  return { ...slots, step, student, work, row, rows, taskId, focus, overview, detail, ready, number, state, refresh,
+  return { ...slots, columns, step, student, work, row, rows, taskId, focus, overview, detail, ready, number, state, refresh,
     taskQuery: { ...loaded, data: task }, resultQuery: { ...loaded, data: result } };
 }
 
@@ -100,26 +102,18 @@ export function CollectionProvider({ children, ...options }: Options & { childre
 }
 export const useCollection = () => useContext(Context);
 
-export function CollectionHeading({ sort, onSort }: { sort: ColumnSort | null; onSort: (key: string) => void }) {
+export function CollectionHeading({ sort, onSort, layout }: { layout: { statusWidth?: number | string }; sort: ColumnSort | null; onSort: (key: string) => void }) {
   const collection = useCollection();
   const { locale } = useI18n();
-  if (!collection) return null;
-  const grading = collection.step === "results";
+  if (!collection || collection.student) return null;
   const zh = locale === "zh-CN";
-  return <>
-    <SortableTableHead className="whitespace-nowrap px-3" locale={locale} direction={directionFor(sort, "status")} onSort={() => onSort("status")}>
-      {grading ? zh ? "批改状态" : "Grading" : zh ? "提交状态" : "Submission"}
-    </SortableTableHead>
-    {grading && <th className="whitespace-nowrap px-3">{zh ? "总分 / 上限" : "Total / cap"}</th>}
-  </>;
+  return <SortableTableHead style={{ width: layout.statusWidth }} className="whitespace-nowrap px-3" locale={locale} direction={directionFor(sort, "status")} onSort={() => onSort("status")}>
+    {collection.step === "results" ? zh ? "批改状态" : "Grading" : zh ? "提交状态" : "Submission"}
+  </SortableTableHead>;
 }
 
 export function CollectionStatus({ id }: { id: string }) {
   const collection = useCollection();
-  if (!collection) return null;
-  const row = collection.rows.get(id);
-  return <>
-    <td className="whitespace-nowrap px-3 text-xs font-semibold">{collection.state(id)}</td>
-    {collection.step === "results" && <td className="whitespace-nowrap px-3 text-xs font-semibold">{row?.total ?? "—"} / {row?.cap}</td>}
-  </>;
+  if (!collection || collection.student) return null;
+  return <td className="whitespace-nowrap px-3 text-xs font-semibold">{collection.state(id)}</td>;
 }
