@@ -1,3 +1,4 @@
+import { useReviewTask } from "@/hooks/useReviewTask";
 import { sortQuestions } from "@/lib/questionOrder";
 import { CaseNumberPicker } from "@/components/tasks/CaseNumberPicker";
 import { programmingCaseInput } from "@/lib/programmingCaseInput";
@@ -29,7 +30,7 @@ import {
 } from "lucide-react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { useTask, useUpdateQuestionProvider } from "@/api/hooks/tasks";
+import { useUpdateQuestionProvider } from "@/api/hooks/tasks";
 import { useQuestionReview } from "@/hooks/useQuestionReview";
 import { useQuestionStemSaves, type QuestionFieldSave } from "@/hooks/useQuestionStemSaves";
 import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
@@ -65,13 +66,12 @@ function useManualEditor(problem: ProblemInfo, fields: string[]) {
 
 export function QuestionPreparationDetailPage() { const { taskId, jobId } = useParams(); return <QuestionPreparationDetailPageForm key={`${taskId}:${jobId ?? ""}`} />; }
 function QuestionPreparationDetailPageForm() {
-  const { taskId, questionId } = useParams();
+  const { collection, taskId, taskQuery, questionId } = useReviewTask({ refetchOnMount: "always", pollLinkedQuestions: true });
   const stableTaskId = taskId ?? "";
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
   const { locale, t } = useI18n();
-  const taskQuery = useTask(taskId, { refetchOnMount: "always", pollLinkedQuestions: true });
   const stemSaves = useQuestionStemSaves(stableTaskId, taskQuery.data?.workflow_revision,
     taskQuery.data?.status === "problems_ready");
   const updateModel = useUpdateQuestionProvider();
@@ -142,7 +142,7 @@ function QuestionPreparationDetailPageForm() {
         positionedPathRef.current = pathKey;
         const requestedAnchor = decodeURIComponent(location.hash.replace(/^#/, ""));
         if (requestedAnchor.startsWith("question-save-") && focusReviewLocation(requestedAnchor)) return;
-        if (requestedAnchor === questionAnchorId(target.q_id)) scrollQuestionIntoView(target.q_id, "auto");
+        if (requestedAnchor === questionAnchorId(target.q_id) || (target.material_presence && questionId && target !== filtered[0])) scrollQuestionIntoView(target.q_id, "auto");
       });
     });
     return () => {
@@ -224,7 +224,7 @@ function QuestionPreparationDetailPageForm() {
     scrollQuestionIntoView(targetId, "smooth");
   }
 
-  const overviewHref = `/tasks/${encodeURIComponent(taskId)}/questions${searchParams.size ? `?${searchParams.toString()}` : ""}`;
+  const overviewHref = collection?.overview ?? `/tasks/${encodeURIComponent(taskId)}/questions${searchParams.size ? `?${searchParams.toString()}` : ""}`;
   const pendingSaves = linkedSaveLocations(taskId, taskQuery.data?.problem_data, stemSaves.pending, locale);
   const patch = updateProblem.variables;
   if (confirmingProblem) {
@@ -330,7 +330,7 @@ function QuestionPreparationDetailPageForm() {
     <div className="w-full max-w-[1300px]">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">{tx(locale, "审核题目资料", "Review Question Materials")}</h1>
+          <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">{collection ? tx(locale, "查看题目资料", "View Question Materials") : tx(locale, "审核题目资料", "Review Question Materials")}</h1>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">{tx(locale, "连续浏览每道题的题干、标答和评分标准；只有编程题显示测试样例。", "Review each question, reference answer, and rubric together. Test cases appear only for programming questions.")}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -398,7 +398,7 @@ function QuestionPreparationDetailPageForm() {
         placeholder={tx(locale, "找出缺少标答的题目", "Find questions missing reference answers")} />
 
       {readOnly ? <p className="mt-4 rounded-[8px] border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200">
-        {linkedLocked
+        {collection ? tx(locale, "题目资料仅供查看。点击“查看原文件”可对照教师公开的资料。", "Open the original to compare the materials your teacher shared.") : linkedLocked
           ? tx(locale, "关联任务已开始识别作答，题目和评分标准已锁定。", "Answer recognition has started in a linked task. Questions and scoring rules are locked.")
           : tx(locale, "当前任务已进入后续阶段，可浏览和确认复核，不能修改资料正文。", "This task has moved to a later stage. You can review and confirm materials; content editing is unavailable.")}
       </p> : null}
@@ -442,7 +442,7 @@ function QuestionPreparationDetailPageForm() {
 
           <div className="min-w-0 space-y-5">
             {filtered.map((problem, index) => (
-              <QuestionPackageCard
+              <QuestionPackageCard publicView={!!collection}
                 key={problem.q_id}
                 problem={problem}
                 index={index}
@@ -460,15 +460,15 @@ function QuestionPreparationDetailPageForm() {
                 onSaveText={saveText}
                 onSaveTests={saveTests}
                 onNavigate={scrollToQuestion}
-                onConfirm={linkedLocked ? undefined : (item) => void confirmReview([item])}
+                onConfirm={collection || linkedLocked ? undefined : (item) => void confirmReview([item])}
               />
             ))}
 
             <ReviewStageActions
               note={tx(locale, `共 ${problems.length} 道题`, `${problems.length} questions`)}
-              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} busy={confirmingAll && confirming} disabled={savingQuestion || linkedLocked} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem) && !questionReviewResolved(problem)), true)} />}
+              confirmation={!collection && <ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} busy={confirmingAll && confirming} disabled={savingQuestion || linkedLocked} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem) && !questionReviewResolved(problem)), true)} />}
               back={{ href: overviewHref, label: tx(locale, "返回题目资料总览", "Back to Question Material Overview") }}
-              next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
+              next={collection?.next ?? { label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
                 if (hasDirty) { setShowUnsavedReview(true); return; }
                 const issues = questionReviewBlockers(problems, taskId, locale);
                 if (issues.length) setNextBlockers(issues);
@@ -579,10 +579,10 @@ export function QuestionPackageCard({ publicView = false, problem, index, total,
         ) : null}
       </div>
 
-      {!publicView && <footer className="flex items-center justify-between border-t px-5 py-3 sm:px-6">
-        <span className="text-xs text-muted-foreground">{tx(locale, "浏览态会渲染 LaTeX 或代码；点击修改可编辑源码。", "LaTeX and code are rendered while browsing; click Edit to edit the source.")}</span>
+      <footer className="flex items-center justify-between border-t px-5 py-3 sm:px-6">
+        <span className="text-xs text-muted-foreground">{publicView ? tx(locale, "使用上一题、下一题浏览题目。", "Use Previous and Next to browse questions.") : tx(locale, "浏览态会渲染 LaTeX 或代码；点击修改可编辑源码。", "LaTeX and code are rendered while browsing; click Edit to edit the source.")}</span>
         <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} compact />
-      </footer>}
+      </footer>
     </article>
   );
 }

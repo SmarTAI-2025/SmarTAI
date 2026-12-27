@@ -155,9 +155,13 @@ def test_public_materials_are_allowlisted(group, prepared_visible, original_visi
         record.show_prepared_rubric = prepared_visible
         question = session.scalar(select(AssignmentQuestionRecord).where(AssignmentQuestionRecord.assignment_id == task))
         question.reference_answer = "never expose this"
+        question.test_cases = [{"input": "never expose this input", "output": "never expose this output"}]
     response = api.get(path)
     assert "never expose this" not in response.text
-    assert bool(response.json()["questions"][0]["criterion"]) == prepared_visible
+    public = response.json()["questions"][0]
+    assert bool(public["criterion"]) == prepared_visible
+    assert public["material_presence"] == {"answer": True, "rubric": True, "tests": True}
+    assert not {"reference_answer", "test_cases", "solution_code", "material_provenance"} & public.keys()
     files = api.get(path + "/files").json()
     assert [f["role"] for f in files] == (["problem", "rubric"] if original_visible else ["problem"])
     for ref in refs[1:]:

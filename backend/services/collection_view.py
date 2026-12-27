@@ -134,6 +134,9 @@ def workspace(task_id, owner_id, student_id=None):
     return dict(task=head, revision=workflow.workflow_revision, rows=rows,
         questions=[dict(q_id=q.q_id, number=q.number, type=q.type, stem=q.stem,
                         criterion=q.criterion if not student_id or head["show_prepared_rubric"] else "",
+                        # Presence is public. Never serialize solutions, cases, filenames or private provenance.
+                        material_presence=dict(answer=bool((q.reference_answer or "").strip()),
+                                               rubric=bool((q.criterion or "").strip()), tests=bool(q.test_cases)),
                         max_score=float(q.max_score)) for q in questions])
 
 

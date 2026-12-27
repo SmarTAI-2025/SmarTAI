@@ -40,13 +40,13 @@ export function SmarTAIAppMark({
   );
 }
 
-export function SmarTAINavigationBrand() {
+export function SmarTAINavigationBrand({ compact = false }: { compact?: boolean } = {}) {
   return (
     <>
-      <SmarTAIAppMark className="h-8 w-5 min-[390px]:hidden" />
+      <SmarTAIAppMark className={compact ? "h-8 w-5 sm:hidden" : "h-8 w-5 min-[390px]:hidden"} />
       <SmarTAIWordmark
         alt=""
-        className="hidden w-[104px] min-[390px]:block min-[420px]:w-[116px] sm:w-[132px] lg:w-[142px]"
+        className={compact ? "hidden sm:block sm:w-[132px] lg:w-[142px]" : "hidden w-[104px] min-[390px]:block min-[420px]:w-[116px] sm:w-[132px] lg:w-[142px]"}
       />
     </>
   );

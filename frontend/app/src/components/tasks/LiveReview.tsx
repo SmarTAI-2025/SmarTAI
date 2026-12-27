@@ -1,7 +1,4 @@
-import { SubmissionReviewOverviewPage } from "@/routes/tasks/SubmissionReviewOverviewPage";
-import { StudentAnswerReviewPage } from "@/routes/tasks/StudentAnswerReviewPage";
-import { ReviewOverviewPage } from "@/routes/tasks/ReviewOverviewPage";
-import { ReviewDetailPage } from "@/routes/tasks/ReviewDetailPage";
+import { SubmissionReviewOverviewPage, StudentAnswerReviewPage, ReviewOverviewPage, ReviewDetailPage } from "@/routes/tasks/reviewPages";
 import { useCollection } from "./CollectionContext";
 
 export function LiveReview() {
