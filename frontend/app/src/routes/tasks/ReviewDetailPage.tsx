@@ -1,3 +1,4 @@
+import { useCollection } from "@/components/tasks/CollectionContext";
 import { ProgrammingCaseDetails } from "@/components/tasks/ProgrammingJudgeResults";
 import { ScoreRoundingNotes } from "@/components/tasks/ScoreRoundingNotes";
 import { userFacingError } from "@/lib/taskActionGuards";
@@ -66,22 +67,28 @@ function savedReviewDraft(correction?: Correction): ReviewDraft {
 /** R02: one student, every question, one continuous and auditable teacher-review workspace. */
 export function ReviewDetailPage() { const { taskId, studentId } = useParams(); return <ReviewDetailForm key={`${taskId}:${studentId}`} />; }
 function ReviewDetailForm() {
-  const { taskId, studentId, questionId } = useParams();
+  const route = useParams();
+  const collection = useCollection();
+  const taskId = collection?.taskId ?? route.taskId;
+  const studentId = collection?.row?.id ?? route.studentId;
+  const questionId = collection?.focus ?? route.questionId;
   const { locale, t } = useI18n();
   const navigate = useNavigate();
   const [blockedReviews, setBlockedReviews] = useState<ReviewBlocker[]>([]);
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const preserveScroll = useNavigationType() === "REPLACE" && location.state?.preserveScroll === true;
-  const taskQuery = useTask(taskId);
-  const resultQuery = useTaskResult(taskId);
+  const batchTask = useTask(collection ? undefined : taskId);
+  const taskQuery = collection?.taskQuery ?? batchTask;
+  const batchResults = useTaskResult(collection ? undefined : taskId);
+  const resultQuery = collection?.resultQuery ?? batchResults;
   const updateReview = useUpdateCorrectionReview();
-  const finalizationQuery = useTaskFinalization(taskId);
+  const finalizationQuery = useTaskFinalization(collection ? undefined : taskId);
   const model = useMemo(() => buildResultsModel(taskQuery.data, resultQuery.data, "id"), [resultQuery.data, taskQuery.data]);
   const student = model.students.find((item) => item.id === studentId) ?? null;
   const requestedQuestionId = questionId === "all" ? "" : questionId ?? "";
   const questionQuery = searchParams.get("question") ?? "";
-  const overviewHref = taskId
+  const overviewHref = collection ? collection.overview : taskId
     ? getSafeTaskReturnTo(taskId, searchParams.get("returnTo")) ?? `/tasks/${encodeURIComponent(taskId)}/review`
     : "/history";
 
@@ -163,6 +170,7 @@ function ReviewDetailForm() {
 
 
   const buildHref = useCallback((nextStudentId: string, nextQuestionId: string, preserveFilters = true) => {
+    if (collection) return collection.detail(nextStudentId, nextQuestionId);
     const nextParams = preserveFilters ? new URLSearchParams(searchParams) : new URLSearchParams();
     nextParams.delete("student");
     if (!preserveFilters) {
@@ -171,7 +179,7 @@ function ReviewDetailForm() {
     }
     const serialized = nextParams.toString();
     return `/tasks/${encodeURIComponent(taskId ?? "")}/review/${encodeURIComponent(nextStudentId)}/${encodeURIComponent(nextQuestionId)}${serialized ? `?${serialized}` : ""}`;
-  }, [searchParams, taskId]);
+  }, [collection, searchParams, taskId]);
 
   const navigateTo = useCallback((href: string) => navigate(href), [navigate]);
 
@@ -338,7 +346,7 @@ function ReviewDetailForm() {
   async function persistReview(question: QuestionSummary, expectedWorkflowRevision: number, confirm: boolean) {
     const prepared = prepareConfirmedReview(question);
     if (!prepared.ok) return prepared;
-    if (!taskId || !student) {
+    if (collection?.student || !taskId || !student) {
       return { ok: false as const, message: tx(locale, "缺少任务或学生信息。", "Task or student information is missing.") };
     }
     if (businessBusy.current || reviewDrafts.current.get(question.id)?.conflict) return { ok: false as const, message: tx(locale, "请先处理草稿冲突，或等待保存完成。", "Resolve the draft conflict or wait for saving to finish.") };
@@ -359,6 +367,7 @@ function ReviewDetailForm() {
         teacher_comment: prepared.teacherComment,
         confirm,
       });
+      if (collection && !batchSavingRef.current) await collection.refresh();
       if (!mounted.current || activeStudentKeyRef.current !== savingStudentKey) return { ok: false as const, message: tx(locale, "编辑页面已变化。", "The editor has changed.") };
       if (await reviewDrafts.current.get(question.id)?.clear(submittedDraft) === false) return { ok: false as const, message: tx(locale, "保存期间又有修改，当前输入已保留。", "Input changed while saving. Your current input is preserved.") };
       if (!mounted.current || activeStudentKeyRef.current !== savingStudentKey) return { ok: false as const, message: tx(locale, "编辑页面已变化。", "The editor has changed.") };
@@ -470,6 +479,7 @@ function ReviewDetailForm() {
       toast.success(tx(locale, "该学生全部批改结果已确认。", "All grading results for this student are confirmed."));
     } finally {
       batchSavingRef.current = false;
+      if (collection) void collection.refresh();
       if (activeStudentKeyRef.current === savingStudentKey) setBatchProgress(null);
     }
   }
@@ -515,7 +525,7 @@ function ReviewDetailForm() {
   }
   return (
     <div className="w-full max-w-[1300px] pb-8">
-      {student?.corrections.map((correction) => {
+      {!collection?.student && student?.corrections.map((correction) => {
         const baseline = savedReviewDraft(correction);
         return <DraftField key={correction.q_id} id={correction.q_id} handles={reviewDrafts}
           scope={`results-review:${taskId}:${encodeURIComponent(studentId ?? "")}:${encodeURIComponent(correction.q_id)}`}
@@ -527,7 +537,7 @@ function ReviewDetailForm() {
           <h1 className="text-[28px] font-bold leading-9 tracking-[-0.02em] text-foreground sm:text-[30px]">
             {tx(locale, `复核详情：${student?.name ?? "—"}`, `Review Detail: ${student?.name ?? "—"}`)}
           </h1>
-          {student ? <p className="mt-1 text-[12px] text-muted-foreground">{student.id} · {tx(locale, "全部题目连续复核", "Continuous review of all questions")}</p> : null}
+          {student ? <p className="mt-1 text-[12px] text-muted-foreground">{collection?.number(student.id) ?? student.id} · {tx(locale, "全部题目连续复核", "Continuous review of all questions")}</p> : null}
         </div>
         {taskId ? (
           <Link to={overviewHref} className="inline-flex h-9 shrink-0 self-end items-center gap-1.5 rounded-[8px] border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted sm:self-auto">
@@ -558,14 +568,14 @@ function ReviewDetailForm() {
           <StudentNavigation
             className="mt-5"
             locale={locale}
-            current={{ id: student.id, primary: student.name, secondary: student.id }}
+            current={{ id: student.id, primary: student.name, secondary: collection?.number(student.id) ?? student.id }}
             previous={previousStudent}
             next={nextStudent}
             onSelect={goToStudent}
           />
           {savingReviews ? <p id="result-confirm-progress" role="status" className="mt-2 rounded-lg bg-primary/5 px-3 py-2 text-xs text-primary">{savingNavigationMessage}</p> : null}
 
-          {student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} jobId={taskQuery.data?.grading_job_id} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
+          {!collection && student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} jobId={taskQuery.data?.grading_job_id} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={!collection && student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
 
 
           <ResultQuestionQuery fixedOrder className="mt-3" locale={locale} taskId={taskId} filter={questionFilter}
@@ -600,7 +610,8 @@ function ReviewDetailForm() {
                       taskId={taskId}
                       active={activeQuestion?.id === question.id}
                       locale={locale}
-                      student={student}
+                      readOnly={collection?.student}
+                      student={collection ? { ...student, id: collection.number(student.id) } : student}
                       question={question}
                       correction={correction}
                       primaryProviderId={correction?.primary_provider_id ?? resultQuery.data?.primary_provider_id ?? undefined}
@@ -626,10 +637,10 @@ function ReviewDetailForm() {
           )}
 
           <ReviewStageActions className="mt-6"
-            note={tx(locale, "可以一次确认该学生其余待复核的批改结果。", "Confirm the remaining reviews for this student at once.")}
-            confirmation={<ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} resolved={dirtyQuestionIds.size === 0 && student.corrections.every(correction => isCorrectionReviewConfirmed(correction) || correctionReviewResolved(correction))} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
+            note={collection?.student ? undefined : tx(locale, "可以一次确认该学生其余待复核的批改结果。", "Confirm the remaining reviews for this student at once.")}
+            confirmation={!collection?.student && <ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} resolved={dirtyQuestionIds.size === 0 && student.corrections.every(correction => isCorrectionReviewConfirmed(correction) || correctionReviewResolved(correction))} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
             back={{ href: overviewHref, label: tx(locale, "返回复核总览", "Back to Review Overview") }}
-            next={{ label: tx(locale, "查看结果分析", "View Results & Analysis"), pending: pendingSaves, onClick: () => {
+            next={collection?.next ?? { label: tx(locale, "查看结果分析", "View Results & Analysis"), pending: pendingSaves, onClick: () => {
               if (dirty) { toast.info(tx(locale, "请先保存修改后的分数和评语。", "Save your edited scores and comments first.")); return; }
               if (blockingReviewItems.length || !finalizationQuery.data?.ready_for_confirmation) {
                 if (blockingReviewItems.length) setBlockedReviews(blockingReviewItems.flatMap(item => correctionReviewNotes(item.correction, locale).filter(note => note.severity === "blocking").map(note => ({ label: `${item.student.name} · ${locale === "zh-CN" ? `第 ${item.question.label} 题` : `Question ${item.question.label}`} · ${note.label}`, href: buildHref(item.student.id, item.question.id, false) }))));

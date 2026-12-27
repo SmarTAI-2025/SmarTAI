@@ -1,3 +1,4 @@
+import { useCollection, studentUrl } from "@/components/tasks/CollectionContext";
 import { Check } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
@@ -43,6 +44,9 @@ const COMPACT_ENGLISH_LABELS = [
 // configures grading before viewing answers and has a separate code page.
 type Step = number | "code";
 const batchOrder: Step[] = STEP_KEYS.map((_, index) => index);
+const personalOrder: Step[] = [2, 3, 4, 6];
+const personalSteps = ["questions", "upload", "answers", "results"];
+const personalLabels = [["查看题目", "Questions"], ["上传作答", "Upload"], ["校对作答", "Review Answers"], ["批改结果", "Results"]];
 const collectionOrder: Step[] = [0, 1, 2, 3, 5, "code", 4, 6, 7];
 const collectionLabels: Partial<Record<Step, [string, string]>> = {
   3: ["提交设置", "Submission Settings"],
@@ -80,15 +84,19 @@ export function NewTaskStepper({
   const taskQuery = useTask(taskId);
   const location = useLocation();
   const published = !!taskQuery.data?.collection;
-  const order = collecting || published ? collectionOrder : batchOrder;
+  const view = useCollection();
+  const personal = view?.student ? view.work.rows[0] : undefined;
+  const order = personal ? personalOrder : collecting || published ? collectionOrder : batchOrder;
   const currentStep = order.indexOf(active);
   const label = (index: number) => {
     const step = order[index];
+    if (personal) return personalLabels[index][locale === "zh-CN" ? 0 : 1];
     const custom = order === collectionOrder && collectionLabels[step];
     return custom ? custom[locale === "zh-CN" ? 0 : 1] : t(STEP_KEYS[step as number]);
   };
   const href = (index: number) => {
     const step = order[index];
+    if (view?.student) return studentUrl(view.taskId, personalSteps[index]);
     const root = "/tasks/" + encodeURIComponent(taskId ?? "");
     if (step === "code") return root + "/submission-code";
     if (order === collectionOrder && step === 3) return root + "/submissions/upload?mode=student";
@@ -101,7 +109,7 @@ export function NewTaskStepper({
   // Once the server task is available it is the authority.  Keeping the URL's
   // current step reachable made stale deep links look valid after an upstream
   // replacement had deliberately rewound the workflow.
-  const effectiveReachableStep = published ? order.length - 1
+  const effectiveReachableStep = personal ? (personal.grading ? 3 : personal.uploaded ? 2 : 1) : published ? order.length - 1
     : collecting ? currentStep
     : taskQuery.data
     ? getTaskReachableStep(taskQuery.data)
@@ -120,7 +128,7 @@ export function NewTaskStepper({
       <ol className="flex w-max min-w-full items-center">
         {order.map((step, index) => {
           const fullLabel = label(index);
-          const compactLabel = order === collectionOrder && collectionLabels[step]
+          const compactLabel = personal || order === collectionOrder && collectionLabels[step]
             ? fullLabel : COMPACT_ENGLISH_LABELS[step as number];
 
           return (
@@ -129,14 +137,14 @@ export function NewTaskStepper({
               key={step}
               className={`flex min-w-max items-center ${index < order.length - 1 ? "flex-1" : "shrink-0"}`}
             >
-              {blockedFromStep !== undefined && index >= order.indexOf(blockedFromStep) ? (
+              {!view && blockedFromStep !== undefined && index >= order.indexOf(blockedFromStep) ? (
                 <button type="button" title={lockedStepReason} aria-label={fullLabel}
                   onClick={onLockedStepActivate}
                   className="group flex shrink-0 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
                   <StepMarker index={index} currentStep={currentStep} />
                   <StepLabel compactLabel={compactLabel} fullLabel={fullLabel} isEnglish={locale === "en-US"} className="text-muted-foreground" />
                 </button>
-              ) : index <= effectiveReachableStep && (taskId || index === 0) ? (
+              ) : index <= effectiveReachableStep && (personal || taskId || index === 0) ? (
                 <Link
                   to={href(index)}
                   state={returnStateStep === undefined || returnStateStep === step ? returnState : undefined}

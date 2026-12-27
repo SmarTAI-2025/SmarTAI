@@ -9,7 +9,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { answerReviewAttention, answerReviewQueueReason } from "@/lib/submissionReview";
 import { AnswerReviewCard } from "@/routes/tasks/StudentAnswerReviewPage";
 import { ReviewQuestionCard } from "@/routes/tasks/ReviewDetailPage";
-import type { Correction, ProblemInfo, StudentAnswerInfo, TaskCollection, TaskResultResponse } from "@/types";
+import type { Correction, ProblemInfo, TaskResultResponse } from "@/types";
 import type { SourceFileDescriptor, TaskSourceFiles } from "@/types/sourcePreview";
 import { MatrixQueueWorkspace } from "./MatrixQueueWorkspace";
 import { MatrixStatusCell } from "./MatrixStatusCell";
@@ -18,14 +18,8 @@ import { buildResultsModel } from "./resultsModel";
 import { correctionReviewBlocked, correctionReviewNotes } from "./resultsReviewModel";
 import { OriginalFilePreviewPanel } from "./OriginalFilePreviewPanel";
 
-export const base = "/tasks/student-work/";
-export interface Head extends TaskCollection { suggested_model?: string; id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
-export interface Row {
-  id: string; name: string; number: string; uploaded?: number; submitted?: number; revision: number;
-  recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; late: boolean; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
-  answers: StudentAnswerInfo[]; results: Correction[];
-}
-export interface Work { task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }
+import { base, status, type Work, type Row } from "./CollectionContext";
+export { base, status, type Work, type Head } from "./CollectionContext";
 
 export function asResults(work: Work): TaskResultResponse {
   return { status: "completed", task_id: work.task.id,
@@ -74,19 +68,6 @@ export function Files({ task, student, row }: { task: string; student: boolean; 
         previewUrl={url} previewText={text} onClose={() => setSelected(undefined)} onRetry={() => void preview.refetch()} t={t} />
     </div>}
   </div>;
-}
-
-export function status(row: Row, grading: boolean, zh: boolean) {
-  if (!row.uploaded) return zh ? "未提交" : "Not submitted";
-  if (row.recognition === "failed") return zh ? "识别失败" : "Recognition failed";
-  if (!row.answers.length) return zh ? "识别中" : "Recognizing";
-  if (grading) {
-    if (row.results.length) return row.grading === "partial_failed" ? (zh ? "部分失败" : "Partial") : (zh ? "已批改" : "Graded");
-    if (["failed", "cancelled"].includes(row.grading ?? "")) return zh ? "批改失败" : "Failed";
-    return row.grading ? (zh ? "批改中" : "Grading") : (zh ? "待批改" : "Not graded");
-  }
-  return row.grading || row.answers.every(a => a.review_status === "confirmed" || a.review_status === "edited")
-    ? (zh ? "复核完成" : "Reviewed") : (zh ? "待复核" : "To review");
 }
 
 export function CollectionReview({ work, student, grading, refresh }: {

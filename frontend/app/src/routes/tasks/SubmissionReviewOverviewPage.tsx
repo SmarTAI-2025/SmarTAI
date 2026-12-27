@@ -1,3 +1,4 @@
+import { useCollection, CollectionHeading, CollectionStatus } from "@/components/tasks/CollectionContext";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
 import { ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions, reviewActionClass } from "@/components/tasks/ReviewConfirmation";
 import { submissionReviewBlockers, submissionRecognitionIncomplete, answerReviewBlocked, duplicateIdentityReview, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
@@ -60,12 +61,15 @@ interface SubmissionQueueItem {
 }
 
 export function SubmissionReviewOverviewPage() {
-  const { taskId } = useParams();
+  const route = useParams();
+  const collection = useCollection();
+  const taskId = collection?.taskId ?? route.taskId;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { locale, t } = useI18n();
   // A completed /state poll may arrive before the cached task detail changes.
-  const taskQuery = useTask(taskId, { refetchOnMount: "always" });
+  const batchTask = useTask(collection ? undefined : taskId, { refetchOnMount: "always" });
+  const taskQuery = collection?.taskQuery ?? batchTask;
   const readingCompletion = taskQuery.isFetching && !hasTaskReachedStep(taskQuery.data, 4);
   const answerMutation = useUpdateStudentAnswer();
   const manualMutation = useManuallyCompleteSubmissionRecognition();
@@ -95,7 +99,7 @@ export function SubmissionReviewOverviewPage() {
     () => buildSubmissionQuestions(Object.values(taskQuery.data?.problem_data ?? {}), students),
     [students, taskQuery.data?.problem_data],
   );
-  const stats = useMemo(() => getSubmissionReviewStats(students, questions), [questions, students]);
+  const stats = useMemo(() => getSubmissionReviewStats(collection ? students.filter(s => collection.ready(s.stu_id)) : students, questions), [collection, questions, students]);
   const pendingIdentities = students.filter((student) => student.identity_status === "needs_review" || studentIdentityReviewBlocked(student, taskQuery.data?.submission_sources));
   const identityTone = pendingIdentities.every(student => duplicateIdentityReview(student, taskQuery.data?.submission_sources)) ? "warning" : "danger";
   const pendingAnswers = students.flatMap((student) => (student.stu_ans ?? [])
@@ -116,22 +120,23 @@ export function SubmissionReviewOverviewPage() {
   }, [filter, questions, searchParams, smartFilter.intent, students]);
 
   const rawSort = searchParams.get("sort") ?? smartFilter.intent?.sort ?? "id_asc";
-  const headerSort = useColumnSort(["id", "name", ...questions.map((question) => `question:${question.id}`)],
+  const headerSort = useColumnSort(["id", "name", ...(collection ? ["status"] : []), ...questions.map((question) => `question:${question.id}`)],
     /^(?:id|name)_(?:asc|desc)$/.test(rawSort) ? { key: rawSort.split("_")[0], direction: rawSort.endsWith("desc") ? "desc" : "asc" }
       : rawSort === "student_id" || rawSort === "student_name" ? { key: rawSort === "student_id" ? "id" : "name", direction: "asc" } : null,
     smartFilter.cancel);
   const selection = useMemo(() => ({ ...naturalSelection,
     students: sortColumnRows(naturalSelection.students, headerSort.current, (student, key) => {
       if (key === "name") return student.stu_name || student.stu_id;
-      if (key === "id") return student.stu_id;
+      if (key === "status") return collection?.state(student.stu_id) ?? "";
+      if (key === "id") return collection?.number(student.stu_id) ?? student.stu_id;
       const state = getAnswerState(answerMap(student).get(key.slice("question:".length)));
       return { reviewed: 0, recognized: 1, flagged: 2, empty: 3, missing: 4 }[state];
     }),
-  }), [naturalSelection, headerSort.current?.key, headerSort.current?.direction]);
+  }), [collection, naturalSelection, headerSort.current?.key, headerSort.current?.direction]);
 
   useEffect(() => { latestSearchParamsRef.current = new URLSearchParams(searchParams); }, [searchParams]);
 
-  if (taskQuery.isSuccess && !taskQuery.isFetching && taskId) {
+  if (!collection && taskQuery.isSuccess && !taskQuery.isFetching && taskId) {
     if (!hasTaskReachedStep(taskQuery.data, 4) || submissionRecognitionIncomplete(taskQuery.data)) {
       return <Navigate replace to={getTaskDestination(taskQuery.data)} />;
     }
@@ -147,11 +152,11 @@ export function SubmissionReviewOverviewPage() {
   }
 
   const returnSearch = searchParams.toString();
-  const firstStudent = selection.students[0];
-  const detailHref = taskId && firstStudent ? studentReviewPath(taskId, firstStudent.stu_id, null, returnSearch) : undefined;
+  const firstStudent = selection.students.find(student => !collection || collection.ready(student.stu_id));
+  const detailHref = taskId && firstStudent ? collection?.detail(firstStudent.stu_id) ?? studentReviewPath(taskId, firstStudent.stu_id, null, returnSearch) : undefined;
   const queueItems = taskId
-    ? buildSubmissionQueueItems(selection.students, selection.questions, taskId, returnSearch, locale,
-      taskQuery.data?.submission_sources, questions[0]?.id)
+    ? buildSubmissionQueueItems(collection ? selection.students.filter(s => collection.ready(s.stu_id)) : selection.students, selection.questions, taskId, returnSearch, locale,
+      taskQuery.data?.submission_sources, questions[0]?.id, collection?.detail)
     : [];
   const pendingReviews = advisoryCandidates.filter(({ student, answer }) => queueItems.some(item => item.key === `${student.stu_id}:${answer.answer_id ?? answer.q_id}` && item.severity === "advisory"));
 
@@ -272,6 +277,7 @@ export function SubmissionReviewOverviewPage() {
           />
         </dl>
 
+        {collection?.notice}
         {isTaskAwaitingGrading(taskQuery.data?.status) && students.length > 0 ? (
           <div className="mt-4 rounded-[10px] border bg-card p-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -300,7 +306,7 @@ export function SubmissionReviewOverviewPage() {
               onClick={() => {
                 smartFilter.cancel();
                 latestSearchParamsRef.current = new URLSearchParams();
-                setSearchParams({}, { replace: true });
+                setSearchParams(collection?.student ? { task: collection.taskId, step: "answers" } : {}, { replace: true });
               }}
               className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-primary outline-none hover:underline focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
             >
@@ -338,7 +344,7 @@ export function SubmissionReviewOverviewPage() {
               </div>
               {countError ? <p role="alert" className="mt-3 text-sm text-danger">{countError}</p> : null}
             </form>
-          ) : students.length === 0 || questions.length === 0 ? (
+          ) : (!collection && students.length === 0) || questions.length === 0 ? (
             <section className="overflow-hidden rounded-[10px] border bg-card">
               <MatrixState
                 title={t("submissionReviewEmptyTitle")}
@@ -368,16 +374,16 @@ export function SubmissionReviewOverviewPage() {
                   </section>
                 )}
                 queue={(
-                  <SubmissionReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={!pendingIdentities.length && !pendingAnswers.length && !submissionReviewBlockers(taskQuery.data, locale).length} disabled={!pendingReviews.length} busy={batchProgress !== null} onClick={() => void confirmAll()} />} items={queueItems} t={t} />
+                  <SubmissionReviewQueue confirmation={collection ? null : <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentities.length && !pendingAnswers.length && !submissionReviewBlockers(taskQuery.data, locale).length} disabled={!pendingReviews.length} busy={batchProgress !== null} onClick={() => void confirmAll()} />} items={queueItems} t={t} />
                 )}
               />
 
               <ReviewStageActions
                 note={locale === "zh-CN" ? `显示 ${selection.students.length}/${students.length} 位学生 · ${selection.questions.length}/${questions.length} 道题` : `Showing ${selection.students.length}/${students.length} students · ${selection.questions.length}/${questions.length} questions`}
-                leftAction={addStudentButton}
+                leftAction={collection?.actions ?? addStudentButton}
 
                 back={{ href: detailHref, disabled: !detailHref, label: locale === "zh-CN" ? "查看作答详情" : "View Submission Details" }}
-                next={{ label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
+                next={collection?.next ?? { label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
                   const issues = submissionReviewBlockers(taskQuery.data, locale);
                   if (issues.length) setBlocked(issues);
                   else navigate(`/tasks/${taskId}/grading-setup`);
@@ -416,6 +422,7 @@ function SubmissionMatrix({
   t: (key: MessageKey) => string;
 }) {
   const { locale } = useI18n();
+  const collection = useCollection();
   if (students.length === 0 || questions.length === 0) {
     return (
       <MatrixState
@@ -429,7 +436,7 @@ function SubmissionMatrix({
   const studentNameLabel = t("submissionReviewColumnName");
   const identityLayout = getMatrixIdentityLayout({
     questionCount: questions.length,
-    studentIds: students.map((student) => student.stu_id),
+    studentIds: students.map((student) => collection?.number(student.stu_id) ?? student.stu_id),
     studentNames: students.map((student) => student.stu_name || student.stu_id),
     studentIdLabel,
     studentNameLabel,
@@ -441,6 +448,7 @@ function SubmissionMatrix({
     identityLayout.studentIdWidth
       + identityLayout.studentNameWidth
       + actionColumnWidth
+      + (collection ? 128 : 0)
       + questions.length * MATRIX_QUESTION_COLUMN_WIDTH,
   );
 
@@ -460,6 +468,7 @@ function SubmissionMatrix({
               className="sm:sticky z-30 whitespace-nowrap bg-slate-100/95 px-3 dark:bg-slate-800/95"
               style={{ left: identityLayout.studentIdWidth, width: identityLayout.studentNameWidth, minWidth: identityLayout.studentNameWidth, maxWidth: identityLayout.studentNameWidth }}
              direction={directionFor(columnSort, "name")} onSort={() => onSort("name")}>{studentNameLabel}</SortableTableHead>
+            <CollectionHeading sort={columnSort} onSort={onSort} />
             {questions.map((question) => (
               <SortableTableHead locale={locale} direction={directionFor(columnSort, `question:${question.id}`)} onSort={() => onSort(`question:${question.id}`)} label={question.label} key={question.id} className="w-[60px] min-w-[60px] max-w-[60px] px-1 text-center" title={question.type || question.label}>
                 {question.label}
@@ -471,23 +480,24 @@ function SubmissionMatrix({
         <tbody className="divide-y">
           {students.map((student) => {
             const answers = answerMap(student);
-            const entryHref = studentReviewPath(taskId, student.stu_id, null, returnSearch);
+            const number = collection?.number(student.stu_id) ?? student.stu_id;
+            const entryHref = collection ? collection.ready(student.stu_id) ? collection.detail(student.stu_id) : null : studentReviewPath(taskId, student.stu_id, null, returnSearch);
             return (
               <tr key={student.stu_id} className="h-[52px] bg-card transition-colors hover:bg-muted/25">
                 <td
                   className="sm:sticky left-0 z-10 whitespace-nowrap bg-card px-3 font-semibold text-foreground"
                   style={{ width: identityLayout.studentIdWidth, minWidth: identityLayout.studentIdWidth, maxWidth: identityLayout.studentIdWidth }}
                 >
-                  <Link
+                  {entryHref ? <Link
                     to={entryHref}
                     className="inline-flex items-center gap-2 whitespace-nowrap outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
-                    title={student.stu_id}
+                    title={number}
                   >
                     {studentIdentityReviewBlocked(student, sources) ? (
                       <span className={cn("h-2 w-2 shrink-0 rounded-full", duplicateIdentityReview(student, sources) ? "bg-amber-500" : "bg-red-500")} aria-label={t("submissionReviewIdentityNeedsReview")} />
                     ) : null}
-                    <span>{student.stu_id}</span>
-                  </Link>
+                    <span>{number}</span>
+                  </Link> : number}
                 </td>
                 <td
                   className="sm:sticky z-10 whitespace-nowrap bg-card px-3 text-muted-foreground"
@@ -496,18 +506,19 @@ function SubmissionMatrix({
                 >
                   {student.stu_name || student.stu_id}
                 </td>
+                <CollectionStatus id={student.stu_id} />
                 {questions.map((question) => (
                   <td key={question.id} className="w-[60px] min-w-[60px] max-w-[60px] px-1 text-center">
-                    <AnswerStatusLink
+                    {entryHref && <AnswerStatusLink
                       answer={answers.get(question.id)}
-                      to={studentReviewPath(taskId, student.stu_id, question.id, returnSearch)}
+                      to={collection?.detail(student.stu_id, question.id) ?? studentReviewPath(taskId, student.stu_id, question.id, returnSearch)}
                       t={t}
-                    />
+                    />}
                   </td>
                 ))}
                 <td className="px-3 text-right" style={{ width: actionColumnWidth }}>
                   <div className="inline-flex items-center gap-1">
-                    <MatrixViewLink to={entryHref} locale={locale} iconOnly />
+                    {entryHref && <MatrixViewLink to={entryHref} locale={locale} iconOnly />}
                     {onDelete ? <button type="button" disabled={rowBusy} onClick={() => onDelete(student)} title={locale === "zh-CN" ? "删除" : "Delete"} aria-label={`${locale === "zh-CN" ? "删除学生" : "Delete student"} ${student.stu_id}`} className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-red-50 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><Trash2 aria-hidden="true" className="h-4 w-4" /></button> : null}
                   </div>
                 </td>
@@ -663,6 +674,7 @@ function buildSubmissionQueueItems(
   locale: "zh-CN" | "en-US",
   sources: SubmissionSourceOutcome[] = [],
   firstQuestionId?: string,
+  detail?: (id: string, q: string) => string,
 ): SubmissionQueueItem[] {
   const items: SubmissionQueueItem[] = [];
   const sourcesById = new Map(sources.map(source => [source.source_id, source]));
@@ -707,7 +719,7 @@ function buildSubmissionQueueItems(
         if (!reason) continue;
         items.push({
         key: `${student.stu_id}:${answer.answer_id ?? question.id}${severity === "blocking" ? ":blocking" : ""}`,
-        href: studentReviewPath(taskId, student.stu_id, answer.answer_id ?? question.id, returnSearch),
+        href: detail?.(student.stu_id, answer.answer_id ?? question.id) ?? studentReviewPath(taskId, student.stu_id, answer.answer_id ?? question.id, returnSearch),
         studentId: student.stu_id,
         studentName: student.stu_name || student.stu_id,
         questionLabel: question.label,

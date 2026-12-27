@@ -1,3 +1,4 @@
+import { useCollection } from "@/components/tasks/CollectionContext";
 import { compareStudentIds } from "@/lib/sortValues";
 import { flushSync } from "react-dom";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
@@ -98,14 +99,18 @@ const STATUS_KEYS: Record<SubmissionAnswerState, MessageKey> = {
 export function StudentAnswerReviewPage() { const { taskId, studentId } = useParams(); return <StudentAnswerReviewForm key={`${taskId}:${studentId}`} />; }
 function StudentAnswerReviewForm() {
   const [blocked, setBlocked] = useState<ReviewBlocker[]>([]);
-  const { taskId, studentId } = useParams();
+  const route = useParams();
+  const collection = useCollection();
+  const taskId = collection?.taskId ?? route.taskId;
+  const studentId = collection?.row?.id ?? route.studentId;
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const preserveScroll = useNavigationType() === "REPLACE" && location.state?.preserveScroll === true;
   const navigate = useNavigate();
   const { locale, t } = useI18n();
-  const taskQuery = useTask(taskId);
-  const readOnly = Boolean(taskQuery.data && !isTaskAwaitingGrading(taskQuery.data.status));
+  const batchTask = useTask(collection ? undefined : taskId);
+  const taskQuery = collection?.taskQuery ?? batchTask;
+  const readOnly = collection ? !collection.student || !collection.row?.can_edit : Boolean(taskQuery.data && !isTaskAwaitingGrading(taskQuery.data.status));
   const answerMutation = useUpdateStudentAnswer();
   const identityMutation = useUpdateStudentIdentity();
   const [drafts, setDrafts] = useState<Record<string, AnswerDraft>>({});
@@ -127,7 +132,7 @@ function StudentAnswerReviewForm() {
   const [batchTotal, setBatchTotal] = useState(0);
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
   const mutationLock = useRef(false);
-  const identityRequested = searchParams.get("identity") === "edit";
+  const identityRequested = !collection && searchParams.get("identity") === "edit";
   const questionFilterParam = searchParams.get("questionFilter") ?? "";
   const initializedStudentRef = useRef<string | null>(null);
   const positionedRouteRef = useRef<string | null>(null);
@@ -170,7 +175,7 @@ function StudentAnswerReviewForm() {
   };
   const [selectedSource, setSelectedSource] = useState<{ student: string; source: string } | null>(null);
   const sourceChoices = student?.source_choices ?? [];
-  const sourceCount = sourceChoices.length || (student?.source_filename ? 1 : 0);
+  const sourceCount = sourceChoices.length || (student?.source_filename ? 1 : student?.source_id ? 1 : 0);
   const sourceScope = `${taskId}:${studentId}`;
   const selectedSourceChoice = sourceChoices.find((choice) => selectedSource?.student === sourceScope
     && selectedSource.source === choice.source_id) ?? sourceChoices[0];
@@ -189,13 +194,13 @@ function StudentAnswerReviewForm() {
     if (!student || identitySavingStudent) return;
     if (identityHydrated.current && (identityDraft.dirty || identityDraft.savedAt || identityDraft.conflict)) return;
     identityHydrated.current = true;
-    setIdentityOpen(identityRequested && !readOnly);
+    setIdentityOpen(!collection && identityRequested && !readOnly);
     setIdentityId(student?.stu_id ?? "");
     setIdentityName(student?.stu_name ?? "");
     setIdentityError(null);
     setEditingQuestionIds(new Set());
     setBatchMessage(null);
-  }, [student?.stu_id, student?.stu_name, identityRequested, readOnly]);
+  }, [!!collection, student?.stu_id, student?.stu_name, identityRequested, readOnly]);
 
   useEffect(() => {
     if (!student) return;
@@ -239,7 +244,7 @@ function StudentAnswerReviewForm() {
   const answerDrafts = useRef(new Map<string, DraftFieldHandle>());
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const identityDraft = useDraftProtection({ scope: `identity:${taskId}:${encodeURIComponent(studentId ?? "")}`, value: { identityId, identityName }, baseline: { identityId: student?.stu_id ?? "", identityName: student?.stu_name ?? "" }, version: JSON.stringify([student?.stu_id, student?.stu_name]), enabled: Boolean(student && !readOnly), busy: mutationBusy, onRestore: (restored) => { setIdentityId(restored.identityId); setIdentityName(restored.identityName); setIdentityOpen(true); } });
+  const identityDraft = useDraftProtection({ scope: `identity:${taskId}:${encodeURIComponent(studentId ?? "")}`, value: { identityId, identityName }, baseline: { identityId: student?.stu_id ?? "", identityName: student?.stu_name ?? "" }, version: JSON.stringify([student?.stu_id, student?.stu_name]), enabled: Boolean(!collection && student && !readOnly), busy: mutationBusy, onRestore: (restored) => { setIdentityId(restored.identityId); setIdentityName(restored.identityName); setIdentityOpen(true); } });
   const leave = useDraftLeave();
 
 
@@ -323,7 +328,7 @@ function StudentAnswerReviewForm() {
   }, [isDirty, questionNeighbors.next?.id, questionNeighbors.previous?.id, studentNeighbors.next?.stu_id, studentNeighbors.previous?.stu_id]);
 
 
-  if (taskQuery.isSuccess && taskId && !hasTaskReachedStep(taskQuery.data, 4)) {
+  if (!collection && taskQuery.isSuccess && taskId && !hasTaskReachedStep(taskQuery.data, 4)) {
     return <Navigate replace to={getTaskDestination(taskQuery.data)} />;
   }
 
@@ -341,6 +346,7 @@ function StudentAnswerReviewForm() {
 
   function goToStudent(target: StudentSubmission | null) {
     if (!target || !taskId || !confirmLeave()) return;
+    if (collection) return navigate(collection.detail(target.stu_id));
     const nextSearch = new URLSearchParams(searchParams);
     nextSearch.delete("studentFilter");
     nextSearch.delete("question");
@@ -615,7 +621,7 @@ function StudentAnswerReviewForm() {
       ? tx(locale, "正在确认学生身份", "Confirming student identity")
       : tx(locale, "正在保存学生姓名与学号", "Saving student name and ID") });
   }
-  const backHref = buildBackHref(taskId, searchParams);
+  const backHref = collection?.overview ?? buildBackHref(taskId, searchParams);
 
   return (
     <div className="w-full max-w-[1300px]">
@@ -636,7 +642,7 @@ function StudentAnswerReviewForm() {
       <ReviewBlockDialog locale={locale} issues={blocked} onClose={() => setBlocked([])} />
       <NewTaskStepper currentStep={4} blockedFromStep={submissionReviewBlockers(taskQuery.data, locale).length ? 5 : undefined} lockedStepReason={locale === "zh-CN" ? "请先处理关键问题" : "Resolve required items first"} onLockedStepActivate={() => setBlocked(submissionReviewBlockers(taskQuery.data, locale))} />
 
-      {readOnly ? (
+      {!collection && readOnly ? (
         <div className="mt-4 rounded-[9px] border bg-card px-4 py-3 text-[12px] leading-5 text-muted-foreground">
           {tx(locale, "当前为历史回看；身份与作答内容只读，仍可确认核对结果。", "Historical view: identity and response content are read-only; you can still confirm your review.")}
         </div>
@@ -683,15 +689,16 @@ function StudentAnswerReviewForm() {
             />
           </dl>
 
+          {collection?.notice}
           <div className="mt-5">
           <StudentNavigation
-            student={student}
+            student={collection ? { ...student, stu_id: collection.number(student.stu_id) } : student}
             previous={studentNeighbors.previous}
             next={studentNeighbors.next}
             onPrevious={() => goToStudent(studentNeighbors.previous)}
             onNext={() => goToStudent(studentNeighbors.next)}
             identityOpen={identityOpen}
-            readOnly={readOnly}
+            readOnly={readOnly || !!collection}
             onToggleIdentity={() => {
               if (readOnly) return;
               if (identityOpen) identityDraft.requestLeave(() => setIdentityOpen(false)); else setIdentityOpen(true);
@@ -735,7 +742,7 @@ function StudentAnswerReviewForm() {
             className="mt-3"
           >
           <div className="min-w-0">
-          {student.identity_status || identityOpen ? (
+          {!collection && (student.identity_status || identityOpen) ? (
             <div id={identityOpen ? undefined : "identity-save-location"} className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", duplicateIdentity ? "border-amber-200 text-amber-700 dark:text-amber-300" : identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
               <p className={cn("text-sm", identityBlocked && "font-medium")}>{duplicateIdentity ? duplicateIdentityLabel(locale) : identityBlocked ? t("submissionReviewQueueIdentity") : tx(locale, "请核对姓名与学号；无误时可直接确认。", "Check the student name and ID, then confirm if correct.")}</p>
               <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked && !duplicateIdentity} busy={identityAction === "confirm"} disabled={mutationBusy || identityDirty} onClick={() => void saveIdentity(true)} />
@@ -840,7 +847,8 @@ function StudentAnswerReviewForm() {
                 {filteredQuestions.map((question, index) => (
                   <AnswerReviewCard
                     key={question.id}
-                    assignmentControl={answers.get(question.id)?.answer_id ? <AnswerAssignmentField
+                    perspective={collection ? collection.student ? "student" : "teacher" : undefined}
+                    assignmentControl={!collection && answers.get(question.id)?.answer_id ? <AnswerAssignmentField
                       scope={`answer-question:${taskId}:${studentId}:${question.id}`}
                       value={answers.get(question.id)!.q_id} options={questionOptions} locale={locale}
                       readOnly={readOnly} saving={mutationBusy}
@@ -897,9 +905,9 @@ function StudentAnswerReviewForm() {
 
           {batchStatus && <p id="answer-confirm-progress" role="status" className="mt-3 text-sm">{batchStatus}</p>}
           <ReviewStageActions className="mb-8 mt-6"
-            confirmation={!student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
+            confirmation={!collection && !student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
             back={{ href: backHref, label: t("answerReviewBackOverview") }}
-            next={{ label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
+            next={collection?.next ?? { label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
               const issues = submissionReviewBlockers(taskQuery.data, locale);
               if (issues.length) setBlocked(issues);
               else navigate(`/tasks/${encodeURIComponent(taskId)}/grading-setup`);

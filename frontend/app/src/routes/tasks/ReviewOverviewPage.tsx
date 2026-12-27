@@ -1,3 +1,4 @@
+import { useCollection, CollectionHeading, CollectionStatus } from "@/components/tasks/CollectionContext";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
 import { isCorrectionReviewConfirmed, correctionReviewBlocked, correctionReviewNextBlocked } from "@/components/tasks/resultsReviewModel";
@@ -30,14 +31,18 @@ import type { Correction, FilterIntentResult } from "@/types";
 
 /** R01: compact Figma-14 review overview backed only by persisted grading results. */
 export function ReviewOverviewPage() {
-  const { taskId } = useParams();
+  const route = useParams();
+  const collection = useCollection();
+  const taskId = collection?.taskId ?? route.taskId;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { locale } = useI18n();
-  const taskQuery = useTask(taskId, { refetchOnMount: "always" });
-  const resultQuery = useTaskResult(taskId);
-  const commentsQuery = useTeacherComments(taskId);
-  const finalizationQuery = useTaskFinalization(taskId);
+  const batchTask = useTask(collection ? undefined : taskId, { refetchOnMount: "always" });
+  const taskQuery = collection?.taskQuery ?? batchTask;
+  const batchResults = useTaskResult(collection ? undefined : taskId);
+  const resultQuery = collection?.resultQuery ?? batchResults;
+  const commentsQuery = useTeacherComments(collection ? undefined : taskId);
+  const finalizationQuery = useTaskFinalization(collection ? undefined : taskId);
   const confirmReviews = useConfirmResultReviews();
   const confirmingRef = useRef(false);
   const [blockedDialog, setBlockedDialog] = useState(false);
@@ -69,16 +74,19 @@ export function ReviewOverviewPage() {
     const intent = smartFilter.intent ?? EMPTY_FILTER_INTENT;
     const requested = searchParams.get("sort") as FilterIntentResult["sort"];
     const withSort = requested ? { ...intent, sort: requested } : intent;
-    return selectReviewOverviewFromIntent(model, reviewItems, annotatedKeys, supportsFilterIntent(withSort, "review_overview") ? withSort : intent);
-  }, [annotatedKeys, model, reviewItems, searchParams, smartFilter.intent]);
+    const selected = selectReviewOverviewFromIntent(model, reviewItems, annotatedKeys, supportsFilterIntent(withSort, "review_overview") ? withSort : intent);
+    // A roster row has no matching cells before grading, but must stay visible.
+    return collection && !query ? { ...selected, students: model.students, questions: model.questions } : selected;
+  }, [collection, query, annotatedKeys, model, reviewItems, searchParams, smartFilter.intent]);
 
   const rawSort = searchParams.get("sort") ?? smartFilter.intent?.sort;
-  const headerSort = useColumnSort(["id", "name", ...model.questions.map((question) => `question:${question.id}`)],
+  const headerSort = useColumnSort(["id", "name", ...(collection ? ["status"] : []), ...model.questions.map((question) => `question:${question.id}`)],
     rawSort && /^(?:id|name)_(?:asc|desc)$/.test(rawSort) ? { key: rawSort.split("_")[0], direction: rawSort.endsWith("desc") ? "desc" : "asc" } : null,
     smartFilter.cancel);
   const selection = useMemo(() => ({ ...naturalSelection,
     students: sortColumnRows(naturalSelection.students, headerSort.current, (student, key) => {
-      if (key === "id") return student.id;
+      if (key === "status") return collection?.state(student.id) ?? "";
+      if (key === "id") return collection?.number(student.id) ?? student.id;
       if (key === "name") return student.name;
       const correction = student.corrections.find((item) => item.q_id === key.slice("question:".length));
       if (!correction) return null;
@@ -86,7 +94,7 @@ export function ReviewOverviewPage() {
       if (confirmedKeys.has(reviewCellKey(student.id, correction.q_id))) return 0;
       return reviewItems.some((item) => item.student.id === student.id && item.question.id === correction.q_id) ? 2 : 1;
     }),
-  }), [naturalSelection, headerSort.current?.key, headerSort.current?.direction, confirmedKeys, reviewItems]);
+  }), [collection, naturalSelection, headerSort.current?.key, headerSort.current?.direction, confirmedKeys, reviewItems]);
 
   // Failed runs must first enter manual recovery; a legacy query flag cannot bypass it.
   if (taskId && task && !taskQuery.isFetching && !taskQuery.isError && !hasTaskReachedStep(task, 6)) {
@@ -104,8 +112,8 @@ export function ReviewOverviewPage() {
     ? `/tasks/${encodeURIComponent(taskId)}/review${searchParams.toString() ? `?${searchParams.toString()}` : ""}`
     : "";
   const visibleReviewItems = pendingReviewItems.filter((item) => selection.matchedCellKeys.has(reviewCellKey(item.student.id, item.question.id)));
-  const firstStudent = selection.students[0];
-  const targetHref = taskId && firstStudent ? reviewDetailHref(taskId, firstStudent.id, "all", overviewReturnTo) : undefined;
+  const firstStudent = selection.students.find(student => !collection || collection.ready(student.id));
+  const targetHref = taskId && firstStudent ? collection?.detail(firstStudent.id) ?? reviewDetailHref(taskId, firstStudent.id, "all", overviewReturnTo) : undefined;
   const disagreementCount = model.students.reduce(
     (total, student) => total + student.corrections.filter(correction => !isCorrectionReviewConfirmed(correction) && isExpertDisagreement(correction)).length,
     0,
@@ -148,6 +156,7 @@ export function ReviewOverviewPage() {
       setBatchError(userFacingError(error, locale));
     } finally {
       confirmingRef.current = false;
+      if (collection) void collection.refresh();
     }
   }
 
@@ -167,7 +176,7 @@ export function ReviewOverviewPage() {
   return (
     <div className="w-full max-w-[1300px]">
       <h1 className="min-h-9 text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
-        {copy(locale, "title")}
+        {collection?.student ? (locale === "zh-CN" ? "批改结果" : "Grading results") : copy(locale, "title")}
       </h1>
       <NewTaskStepper
         currentStep={6}
@@ -188,7 +197,7 @@ export function ReviewOverviewPage() {
           action={copy(locale, "retry")}
           onAction={() => { void Promise.all([taskQuery.refetch(), resultQuery.refetch(), commentsQuery.refetch(), finalizationQuery.refetch()]); }}
         />
-      ) : !model.students.length || !model.questions.length ? (
+      ) : (!collection && !model.students.length) || !model.questions.length ? (
         <PageState title={copy(locale, "empty")} href="/history" action={copy(locale, "viewHistory")} />
       ) : (
         <>
@@ -199,7 +208,7 @@ export function ReviewOverviewPage() {
             </section>
           ) : null}
           <div className="mt-5 grid grid-cols-2 gap-4 xl:grid-cols-4 xl:gap-5">
-            <MetricCard value={formatMetricPercent(model.classAveragePercent)} label={copy(locale, "average")} tone="primary" />
+            <MetricCard value={formatMetricPercent(model.classAveragePercent)} label={collection?.student ? (locale === "zh-CN" ? "得分率" : "Score") : copy(locale, "average")} tone="primary" />
             <MetricCard value={String(pendingReviewItems.filter(item => item.category === "low-confidence").length)} label={copy(locale, "lowConfidence")} tone="warning" />
             <MetricCard value={String(disagreementCount)} label={copy(locale, "disagreement")} tone="primary" />
             <MetricCard value={`${confirmedKeys.size}/${model.students.reduce((total, student) => total + student.corrections.length, 0)}`} label={copy(locale, "annotated")} tone="accent" />
@@ -222,6 +231,7 @@ export function ReviewOverviewPage() {
             </p>
           ) : null}
 
+          {collection?.notice}
           {confirmStatus && <p id="grading-confirm-progress" role="status" className="mt-3 text-sm">{confirmStatus}</p>}
           <MatrixQueueWorkspace
             className={query ? "mt-5" : "mt-7"}
@@ -242,7 +252,7 @@ export function ReviewOverviewPage() {
               />
             )}
             queue={(
-              <ReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={model.students.every(student => student.corrections.every(isCorrectionReviewConfirmed)) && remainingReviewCount === 0} disabled={!confirmableReviews.length && !blockingReviewItems.length} busy={confirmReviews.isPending} onClick={() => void confirmAllReviews()} />}
+              <ReviewQueue confirmation={collection?.student ? null : <ReviewConfirmButton locale={locale} all confirmed={model.students.every(student => student.corrections.every(isCorrectionReviewConfirmed)) && remainingReviewCount === 0} disabled={!confirmableReviews.length && !blockingReviewItems.length} busy={confirmReviews.isPending} onClick={() => void confirmAllReviews()} />}
                 locale={locale}
                 taskId={taskId}
                 items={pendingReviewItems.filter((item) => selection.matchedCellKeys.has(reviewCellKey(item.student.id, item.question.id)))}
@@ -252,12 +262,13 @@ export function ReviewOverviewPage() {
           />
 
           <ReviewStageActions
-            note={remainingReviewCount > 0
+            leftAction={collection?.actions}
+            note={collection ? undefined : remainingReviewCount > 0
               ? (locale === "zh-CN" ? `还有 ${remainingReviewCount} 个关键问题需要处理。` : `${remainingReviewCount} required items need correction.`)
               : copy(locale, "readyHint")}
 
             back={{ href: targetHref, disabled: !targetHref, label: locale === "zh-CN" ? "查看批改详情" : "View Grading Details" }}
-            next={{ id: "confirm-review-complete", label: locale === "zh-CN" ? "查看结果分析" : "View Results & Analysis", pending: confirmStatus ? [
+            next={collection?.next ?? { id: "confirm-review-complete", label: locale === "zh-CN" ? "查看结果分析" : "View Results & Analysis", pending: confirmStatus ? [
               { href: "#grading-confirm-progress", label: confirmStatus },
             ] : undefined, onClick: () => readyForConfirmation ? viewResults() : setBlockedDialog(true) }}
           >
@@ -323,13 +334,14 @@ function ReviewHeatmap({
   columnSort: ColumnSort | null;
   onSort: (key: string) => void;
 }) {
+  const collection = useCollection();
   const reviewByKey = new Map(reviewItems.map((item) => [reviewCellKey(item.student.id, item.question.id), item]));
   const questionById = new Map(model.questions.map((question) => [question.id, question]));
   const studentIdLabel = copy(locale, "studentId");
   const studentNameLabel = copy(locale, "studentName");
   const identityLayout = getMatrixIdentityLayout({
     questionCount: questions.length,
-    studentIds: students.map((student) => student.id),
+    studentIds: students.map((student) => collection?.number(student.id) ?? student.id),
     studentNames: students.map((student) => student.name !== student.id ? student.name : "—"),
     studentIdLabel,
     studentNameLabel,
@@ -339,6 +351,7 @@ function ReviewHeatmap({
     identityLayout.studentIdWidth
       + identityLayout.studentNameWidth
       + MATRIX_ACTION_COLUMN_WIDTH
+      + (collection ? 224 : 0)
       + questions.length * MATRIX_QUESTION_COLUMN_WIDTH,
   );
 
@@ -366,6 +379,7 @@ function ReviewHeatmap({
                   className="sm:sticky z-30 whitespace-nowrap bg-slate-100/95 px-3 dark:bg-slate-800/95"
                   style={{ left: identityLayout.studentIdWidth, width: identityLayout.studentNameWidth, minWidth: identityLayout.studentNameWidth, maxWidth: identityLayout.studentNameWidth }}
                  direction={directionFor(columnSort, "name")} onSort={() => onSort("name")} locale={locale}>{studentNameLabel}</SortableTableHead>
+                <CollectionHeading sort={columnSort} onSort={onSort} />
                 {questions.map((question) => (
                   <SortableTableHead direction={directionFor(columnSort, `question:${question.id}`)} onSort={() => onSort(`question:${question.id}`)} label={question.label} locale={locale} title={locale === "zh-CN" ? "按该题复核状态排序" : "Sort by this question’s review status"} key={question.id} className="w-[60px] min-w-[60px] max-w-[60px] px-1 text-center">
                     {question.label}
@@ -377,15 +391,15 @@ function ReviewHeatmap({
             <tbody className="divide-y">
               {students.map((student) => {
                 const correctionByQuestion = new Map(student.corrections.map((correction) => [correction.q_id, correction]));
-                const entryHref = questions.length ? reviewDetailHref(taskId, student.id, "all", returnTo) : null;
+                const entryHref = collection ? collection.ready(student.id) ? collection.detail(student.id) : null : questions.length ? reviewDetailHref(taskId, student.id, "all", returnTo) : null;
                 return (
                   <tr key={student.id} className="h-[52px] bg-card transition-colors hover:bg-muted/25">
                     <th
                       className="sm:sticky left-0 z-10 whitespace-nowrap bg-card px-3 text-[12px] font-semibold text-foreground"
                       style={{ width: identityLayout.studentIdWidth, minWidth: identityLayout.studentIdWidth, maxWidth: identityLayout.studentIdWidth }}
-                      title={student.id}
+                      title={collection?.number(student.id) ?? student.id}
                     >
-                      {student.id}
+                      {collection?.number(student.id) ?? student.id}
                     </th>
                     <td
                       className="sm:sticky z-10 whitespace-nowrap bg-card px-3 text-[12px] text-muted-foreground"
@@ -394,6 +408,7 @@ function ReviewHeatmap({
                     >
                       {student.name !== student.id ? student.name : "—"}
                     </td>
+                    <CollectionStatus id={student.id} />
                     {questions.map((question) => {
                       const correction = correctionByQuestion.get(question.id);
                       const key = reviewCellKey(student.id, question.id);
@@ -402,7 +417,7 @@ function ReviewHeatmap({
                         <td key={question.id} className="h-[52px] w-[60px] min-w-[60px] max-w-[60px] px-1">
                           <ReviewCell
                             locale={locale}
-                            href={reviewDetailHref(taskId, student.id, question.id, returnTo)}
+                            href={collection?.detail(student.id, question.id) ?? reviewDetailHref(taskId, student.id, question.id, returnTo)}
                             correction={correction}
                             item={reviewByKey.get(key)}
                             annotated={annotatedKeys.has(key)}
@@ -450,6 +465,7 @@ function correctionQueueReason(correction: Correction, locale: Locale, severity:
 }
 
 function ReviewQueue({ locale, taskId, items, returnTo, confirmation }: { confirmation: React.ReactNode; locale: Locale; taskId: string; items: ReviewItem[]; returnTo: string }) {
+  const collection = useCollection();
   return <ReviewQueuePanel locale={locale} confirmation={confirmation} items={items.flatMap(item => {
     return (["blocking", "advisory"] as const).flatMap(severity => {
       const reason = correctionQueueReason(item.correction, locale, severity, item);
@@ -457,7 +473,7 @@ function ReviewQueue({ locale, taskId, items, returnTo, confirmation }: { confir
       return [{
         key: `${reviewCellKey(item.student.id, item.question.id)}:${severity}`, title: `${item.student.name} · ${item.question.label}`,
         reason, severity,
-        href: reviewDetailHref(taskId, item.student.id, item.question.id, returnTo),
+        href: collection?.detail(item.student.id, item.question.id) ?? reviewDetailHref(taskId, item.student.id, item.question.id, returnTo),
       }];
     });
   })} />;
