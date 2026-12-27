@@ -14,7 +14,7 @@ def upgrade():
         sa.Column("soft_due", sa.BigInteger()),
         sa.Column("hard_due", sa.BigInteger()),
         sa.Column("late_factor", sa.Float(), nullable=False),
-        sa.Column("show_answer", sa.Boolean(), nullable=False),
+        sa.Column("show_prepared_rubric", sa.Boolean(), nullable=False),
         sa.Column("show_rubric", sa.Boolean(), nullable=False),
         sa.Column("has_roster", sa.Boolean(), nullable=False),
         sa.Column("published_at", sa.Float(), nullable=False))

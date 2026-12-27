@@ -63,7 +63,7 @@ export function dateTime(seconds: number, locale: string) {
 function PublishForm({ task }: { task: Task }) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
-  const [answer, showAnswer] = useState(false);
+  const [prepared, showPrepared] = useState(false);
   const [rubric, showRubric] = useState(false);
   const [soft, setSoft] = useState("");
   const [hard, setHard] = useState("");
@@ -80,7 +80,7 @@ function PublishForm({ task }: { task: Task }) {
       const data = new FormData();
       data.set("revision", String(task.workflow_revision));
       data.set("recognition_provider_id", provider);
-      data.set("show_answer", String(answer));
+      data.set("show_prepared_rubric", String(prepared));
       data.set("show_rubric", String(rubric));
       if (soft) {
         data.set("soft_due", String(Date.parse(soft) / 1000));
@@ -103,7 +103,7 @@ function PublishForm({ task }: { task: Task }) {
   return <form onSubmit={e => { e.preventDefault(); if (!publish.isPending) publish.mutate(); }} className="grid gap-5">
     <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{zh ? "学生自行提交" : "Student submissions"}</h2>
       <Link className="text-sm font-semibold text-primary" to={root + "/grading-setup?for=collection"}>{zh ? "设置批改模型" : "Grading settings"}</Link></div>
-    <StageProviderSelect allowByok onApplyingChange={setApplying} id="collect-provider" label={zh ? "推荐作答识别模型" : "Recognition model"}
+    <StageProviderSelect allowByok onApplyingChange={setApplying} id="collect-provider" placeholder={zh ? "请选择推荐模型" : "Choose a recommendation"} label={zh ? "推荐作答识别模型" : "Recognition model"}
       hint={zh ? "学生用自己的可用模型识别作答。图片与扫描件需要支持图片输入。" : "Students choose from their own models. Scans need image support."}
       experts={experts} value={provider} onChange={setProvider} locale={locale} />
     <section className="grid gap-5 rounded-xl border bg-card p-6">
@@ -120,8 +120,8 @@ function PublishForm({ task }: { task: Task }) {
     </section>
     <fieldset className="grid gap-3 rounded-xl border bg-card p-6 text-sm">
       <h3 className="font-semibold">{zh ? "学生可见资料" : "Materials visible to students"}</h3>
-      <p className="text-xs text-muted-foreground">{zh ? "题目及题目原件始终可见。请先检查文件内容，防止夹带标答。测试用例和内部备注不公开。" : "Questions and their originals are visible. Check them for embedded answers. Tests and internal notes stay private."}</p>
-      <label className="flex items-center gap-2"><input type="checkbox" checked={answer} onChange={e => showAnswer(e.target.checked)} />{zh ? "公开 AI 整理后的标答" : "Show prepared reference answers"}</label>
+      <p className="text-xs text-muted-foreground">{zh ? "题目及题目原件始终可见。请先检查文件内容，防止夹带标答。标答、代码、测试样例和内部备注不公开。" : "Questions and their originals are visible. Check them for embedded answers. Tests and internal notes stay private."}</p>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={prepared} onChange={e => showPrepared(e.target.checked)} />{zh ? "公开 AI 整理后的评分标准" : "Show prepared rubric"}</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={rubric} onChange={e => showRubric(e.target.checked)} />{zh ? "公开教师提交的评分标准文字或文件" : "Show original rubric text or files"}</label>
     </fieldset>
     <label className="flex cursor-pointer flex-wrap items-center gap-4 rounded-xl border border-dashed bg-card p-6 hover:border-primary focus-within:ring-2">

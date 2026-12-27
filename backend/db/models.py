@@ -533,7 +533,7 @@ class TaskCollection(Base):
     soft_due: Mapped[int | None] = mapped_column(BigInteger)
     hard_due: Mapped[int | None] = mapped_column(BigInteger)
     late_factor: Mapped[float] = mapped_column(Float)
-    show_answer: Mapped[bool] = mapped_column(Boolean, default=False)
+    show_prepared_rubric: Mapped[bool] = mapped_column(Boolean, default=False)
     show_rubric: Mapped[bool] = mapped_column(Boolean, default=False)
     has_roster: Mapped[bool] = mapped_column(Boolean)
     published_at: Mapped[float] = mapped_column(Float, default=time.time)

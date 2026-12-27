@@ -37,7 +37,7 @@ def protect_published_inputs(request: Request):
 
 
 def publish(task_id, owner_id, expected_revision, recognition_provider_id, emails,
-            soft_due=None, hard_due=None, late_factor=None, show_answer=False, show_rubric=False):
+            soft_due=None, hard_due=None, late_factor=None, show_prepared_rubric=False, show_rubric=False):
     now = time.time()
     if (any(t is not None and (t % 60 or t <= now or t > 253402300740) for t in (soft_due, hard_due))
             or soft_due is not None and hard_due is not None and soft_due >= hard_due
@@ -70,7 +70,7 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
         record = TaskCollection(assignment_id=task_id, published_at=now,
             code="".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(12)),
             soft_due=soft_due, hard_due=hard_due, late_factor=late_factor if soft_due else 1,
-            show_answer=show_answer, show_rubric=show_rubric, has_roster=bool(emails))
+            show_prepared_rubric=show_prepared_rubric, show_rubric=show_rubric, has_roster=bool(emails))
         session.add(record)
         workflow.submission_recognition_provider_id = recognition_provider_id
         workflow.workflow_revision += 1
@@ -86,7 +86,7 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
 def publish_collection(task_id: str, revision: int = Form(ge=0), recognition_provider_id: str = Form(max_length=240),
                        soft_due: int | None = Form(None), hard_due: int | None = Form(None),
                        late_factor: float | None = Form(None), roster: UploadFile | None = File(None),
-                       show_answer: bool = Form(False), show_rubric: bool = Form(False),
+                       show_prepared_rubric: bool = Form(False), show_rubric: bool = Form(False),
                        current=Depends(require_teacher), registry=Depends(get_scoped_expert_registry)):
     from backend.api.tasks import _validate_grading_setup
     from backend.models import TaskGradingSetup
@@ -103,7 +103,7 @@ def publish_collection(task_id: str, revision: int = Form(ge=0), recognition_pro
             if len(body) > SUBMISSION_ROSTER_MAX_BYTES:
                 raise HTTPException(413, detail={"code": "submission_roster_too_large"})
             emails = parse_email_roster(body, roster.filename or "")
-        return publish(task_id, current.id, revision, route.route_id, emails, soft_due, hard_due, late_factor, show_answer, show_rubric)
+        return publish(task_id, current.id, revision, route.route_id, emails, soft_due, hard_due, late_factor, show_prepared_rubric, show_rubric)
     except DomainError as exc:
         return domain_error_response(exc)
 

@@ -366,7 +366,7 @@ export interface TaskCollection {
   hard_due: number | null;
   late_factor: number;
   has_roster: boolean;
-  show_answer: boolean;
+  show_prepared_rubric: boolean;
   show_rubric: boolean;
 }
 

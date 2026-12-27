@@ -437,7 +437,7 @@ def delete_task(*, task_id: str, owner_id: str) -> dict[str, Any]:
 def collection_fields(record):
     return {"code": record.code, "soft_due": record.soft_due, "hard_due": record.hard_due,
             "late_factor": record.late_factor, "has_roster": record.has_roster,
-            "show_answer": record.show_answer, "show_rubric": record.show_rubric}
+            "show_prepared_rubric": record.show_prepared_rubric, "show_rubric": record.show_rubric}
 
 
 def list_tasks(*, owner_id: str) -> dict[str, dict]:
