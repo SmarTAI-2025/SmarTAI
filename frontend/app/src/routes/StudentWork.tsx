@@ -123,8 +123,10 @@ function Upload({ work, refresh }: { work: Work; refresh: () => Promise<unknown>
   const pending = !!row.recognition && !["completed","failed","cancelled"].includes(row.recognition);
   return <div className="mx-auto grid w-full max-w-4xl gap-4">
     <div className={panel}>
-      <h2 className="text-lg font-semibold">{zh ? "上传学生作答" : "Upload your work"}</h2>
-      <p className="text-sm leading-6 text-muted-foreground">{zh ? "上传后立即识别，使用你的模型和额度。锁定前可重新上传或修改识别文字。重新上传会替换当前作答，重新识别会再次计费。开始批改后不能再改。迟交开始前已交的作答到时锁定，其他作答在停止提交时锁定。" : "Recognition uses your own quota. Before locking, you can edit or replace the file. A replacement starts a new paid recognition. Grading locks your answers."}</p>
+      <h2 className="text-lg font-semibold">{zh ? "上传我的作答" : "Upload your work"}</h2>
+      <p className="text-sm leading-6 text-muted-foreground">{zh ? "上传后立即识别，使用你的模型和额度。锁定前可重新上传或修改识别文字。重新上传会替换当前作答，重新识别会再次计费。开始批改后不能再改。最后一次上传或保存的时间就是提交时间。" : "Recognition uses your own quota. Before locking, you can edit or replace the file. A replacement starts a new paid recognition. Grading locks your answers."}</p>
+      {!row.locked && <p className="text-sm text-muted-foreground">{work.task.soft_due && (zh ? "按时提交的作答在迟交开始时锁定。迟交只限制整份作业的最高分。" : "On-time work locks when late submission starts. Late work has a total score cap. ")}
+        {work.task.hard_due && (zh ? "停止提交后无法上传或修改。" : "You cannot upload or edit after closing.")}</p>}
       {row.locked ? <p>{zh ? "作答已锁定，不能再换文件。" : "Uploads are locked."}</p> :
         <label className="grid min-h-56 cursor-pointer place-content-center justify-items-center gap-4 rounded-[10px] border-2 border-dashed bg-muted/30 p-6 text-center hover:border-primary focus-within:ring-2"
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); choose(e.dataTransfer.files[0]); }}>

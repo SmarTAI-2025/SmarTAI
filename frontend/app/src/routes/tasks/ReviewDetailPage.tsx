@@ -712,7 +712,7 @@ export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, s
             <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground dark:bg-slate-800">{questionTypeLabel(question.type, locale)}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <p className="text-[11px] text-muted-foreground">{tx(locale, "题目、作答、SmarTAI 结果和教师最终结果在同一卡片内连续复核。", "Review the question, student response, SmarTAI result, and teacher result in one card.")}</p>
+            <p className="text-[11px] text-muted-foreground">{readOnly ? tx(locale, "查看你的作答、得分和反馈。", "View your work, score and feedback.") : tx(locale, "题目、作答、SmarTAI 结果和教师最终结果在同一卡片内连续复核。", "Review the question, student response, SmarTAI result, and teacher result in one card.")}</p>
             {!alreadyConfirmed && correction ? <ReviewIssueNotes issues={correctionReviewNotes(correction, locale)} /> : null}
           </div>
         </div>
@@ -727,7 +727,7 @@ export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, s
           <ContentBlock title={tx(locale, "题目", "Question")}>
             {question.stem ? <MarkdownMath className="text-[13px] leading-6 text-foreground">{question.stem}</MarkdownMath> : <EmptyText locale={locale} text="未提供题干。" en="No question stem was provided." />}
           </ContentBlock>
-          <ContentBlock title={tx(locale, "学生作答", "Student Response")} meta={`${student.id} · ${question.label}`}>
+          <ContentBlock title={readOnly ? tx(locale, "我的作答", "My answer") : tx(locale, "学生作答", "Student Response")} meta={`${student.id} · ${question.label}`}>
             {answer?.content ? <StudentAnswerContent answer={answer} question={question} className="text-[13px] leading-6 text-foreground" /> : <EmptyText locale={locale} text="未识别到这道题的作答。" en="No response was recognized for this question." />}
           </ContentBlock>
         </div>
@@ -790,7 +790,14 @@ export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, s
             ) : <EmptyText locale={locale} text="这道题没有可复核的批改结果。" en="No grading result is available for this question." />}
           </section>
 
-          <section className="flex min-h-[300px] flex-col rounded-[9px] border bg-background px-5 py-4" aria-labelledby={`teacher-result-${question.id}`}>
+          {readOnly ? <section className="min-w-0 rounded-[9px] border bg-background px-5 py-4">
+            <div className="flex justify-between gap-2 font-bold">
+              <h3>{tx(locale, "当前得分", "Current score")}</h3>
+              <span>{correction?.score ?? "—"} / {correction?.max_score}</span>
+            </div>
+            {draft.comment && <p className="mt-4 whitespace-pre-wrap break-words text-sm">{draft.comment}</p>}
+            {correction?.review_status === "pending" && <p className="mt-3 text-sm text-muted-foreground">{tx(locale, "等待教师复核", "Awaiting teacher review")}</p>}
+          </section> : <section className="flex min-h-[300px] flex-col rounded-[9px] border bg-background px-5 py-4" aria-labelledby={`teacher-result-${question.id}`}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 id={`teacher-result-${question.id}`} className="text-[16px] font-bold text-foreground">{tx(locale, "教师最终结果", "Teacher Final Result")}</h3>
@@ -830,13 +837,13 @@ export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, s
               <ReviewSaveButton locale={locale} dirty={dirty} pending={submitting} disabled={!correction || saving || readOnly} onClick={onSave} />
             </div>}
             {saveError ? <p className="mt-3 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700" role="alert">{saveError}</p> : null}
-          </section>
+          </section>}
         </div>
 
-        <section className="mt-4 rounded-[9px] bg-muted/45 px-4 py-3" aria-label={tx(locale, "评分标准", "Rubric")}>
+        {(!readOnly || question.criterion) && <section className="mt-4 rounded-[9px] bg-muted/45 px-4 py-3" aria-label={tx(locale, "评分标准", "Rubric")}>
           <h3 className="text-[12px] font-bold text-foreground">{tx(locale, "评分标准", "Rubric")}</h3>
           {question.criterion ? <MarkdownMath className="mt-1 text-[12px] leading-5 text-muted-foreground">{question.criterion}</MarkdownMath> : <EmptyText locale={locale} text="未提供评分标准。" en="No rubric was provided." />}
-        </section>
+        </section>}
       </div>
     </article>
   );

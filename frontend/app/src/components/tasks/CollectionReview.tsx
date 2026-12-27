@@ -84,7 +84,7 @@ export function status(row: Row, grading: boolean, zh: boolean) {
     if (["failed", "cancelled"].includes(row.grading ?? "")) return zh ? "批改失败" : "Failed";
     return row.grading ? (zh ? "批改中" : "Grading") : (zh ? "待批改" : "Not graded");
   }
-  return row.answers.every(a => a.review_status === "confirmed" || a.review_status === "edited")
+  return row.grading || row.answers.every(a => a.review_status === "confirmed" || a.review_status === "edited")
     ? (zh ? "复核完成" : "Reviewed") : (zh ? "待复核" : "To review");
 }
 
@@ -191,7 +191,7 @@ function Detail({ work, row, question, grading, student, refresh, navigate }: {
   const questions = work.questions.map(q => ({ id: q.q_id, label: q.number, stem: q.stem, type: q.type }));
   const index = questions.findIndex(q => q.id === qid);
   const readonly = !student || !row.can_edit;
-  return <AnswerReviewCard question={questions[index]} answer={answer} previous={questions[index-1]} next={questions[index+1]}
+  return <AnswerReviewCard perspective={student ? "student" : "teacher"} question={questions[index]} answer={answer} previous={questions[index-1]} next={questions[index+1]}
     draft={{ content: draft?.content ?? answer?.content ?? "" }} dirty={!!draft && draft.content !== answer?.content}
     editing={!!draft && !readonly} saving={save.isPending} savingContent={!!draft && save.isPending} confirming={!draft && save.isPending}
     assignmentDirty={false} locked={readonly || save.isPending} readOnly={readonly} showUnmatchedSourceAdvice={false}
