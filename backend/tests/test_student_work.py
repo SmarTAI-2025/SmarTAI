@@ -94,6 +94,7 @@ def test_visibility_upload_and_personal_grading(group, monkeypatch):
         data = api.get(path).json()
         assert "test_cases" not in data["questions"][0]
         row, = data["rows"]
+        assert not row["late"]
         assert row["id"] == sid and row["guest"] == (sid != "first")
         file = path + "/files/" + row["original_id"]
         assert third.get(file).status_code == 404
@@ -121,7 +122,10 @@ def test_visibility_upload_and_personal_grading(group, monkeypatch):
         call = finish((task, owner), run, monkeypatch, failed=())
         assert list(call["student_store"]) == [sid]
         row, = client(sid, "student").get(path).json()["rows"]
-        assert row["results"][0]["score"] == 8
+        mark, = row["results"]
+        assert mark["score"] == 8
+        assert "result_id" not in mark and mark["expert_results"] == [] and mark["logs"] is None
+        assert "teacher-route" not in client(sid, "student").get(path).text
     assert credentials == ["first", "second", owner, owner]
     with session_scope() as session:
         assert len(session.scalars(select(StoredFileRecord).where(StoredFileRecord.kind=="student_original")).all()) == 2
@@ -164,7 +168,7 @@ def test_public_materials_are_allowlisted(group, prepared_visible, original_visi
             assert download.status_code == 404
 
 
-def test_replacement_uses_one_original_and_task_deletion_cascades(group):
+def test_replacement_uses_one_original_and_task_deletion_cascades(group, monkeypatch):
     from backend.db.models import TaskCollection, SubmissionRecord, AssignmentRecord
     from backend.storage import get_storage
     from backend.tests.test_source_cleanup import _task_delete_worker, _finish_task_delete
@@ -180,6 +184,14 @@ def test_replacement_uses_one_original_and_task_deletion_cascades(group):
         keys = session.scalars(select(StoredFileRecord.storage_key).where(
             StoredFileRecord.owner_id == "first", StoredFileRecord.kind=="student_original")).all()
     assert len(keys) == 2
+    from backend.db.models import GradingRunRecord
+    version = api.get(path).json()["rows"][0]["revision"]
+    assert api.post(path + "/grade", json={"revision": version}).is_success
+    with session_scope() as session:
+        run = session.get(CollectionMember, (task, "first@example.edu")).run_id
+    finish((task, owner), run, monkeypatch, failed=())
+    assert api.get(path).json()["rows"][0]["total"] == 8
+    assert collection_view.workspace(task, owner)["rows"][0]["total"] == 8
     assert task_facade.delete_task(task_id=task, owner_id=owner)["status"] == "deletion_pending"
     assert api.get(path).status_code == 404
     assert api.get(root + "/mine").json() == []
@@ -190,6 +202,7 @@ def test_replacement_uses_one_original_and_task_deletion_cascades(group):
         for table in (TaskCollection, CollectionMember, SubmissionRecord, StoredFileRecord):
             assert session.scalar(select(table).where(table.assignment_id==task)) is None
         assert session.get(AssignmentRecord, task) is None
+        assert session.get(GradingRunRecord, run) is None
     assert all(not get_storage().exists(key) for key in keys)
     assert source_storage_repository.source_quota_usage("first").used_bytes == 0
 

@@ -66,8 +66,8 @@ export default function StudentHome() {
   const navigate = useNavigate();
   return <div className="min-h-screen bg-muted/40">
     <header className="border-b bg-card">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-3 md:px-8">
-        <SmarTAIWordmark alt="SmarTAI" className="mr-auto w-28 md:w-36" />
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-3 max-sm:gap-1 max-sm:[&>button]:px-2 md:px-8">
+        <SmarTAIWordmark alt="SmarTAI" className="mr-auto w-20 sm:w-28 md:w-36" />
         <span className="mr-2 hidden max-w-44 truncate text-sm text-muted-foreground sm:block">{user?.username}</span>
         <Link title={zh ? "模型设置" : "Models"} aria-label={zh ? "模型设置" : "Models"} className="rounded-lg border p-2" to="?models=1"><Settings2 size={16}/></Link>
         <OriginalStorage compact/>
