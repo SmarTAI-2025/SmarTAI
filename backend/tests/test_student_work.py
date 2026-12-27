@@ -70,6 +70,38 @@ def recognize(owner, task, sid):
     asyncio.run(student_work.run_student_recognition(LeasedOperation(claim, worker_id="test", lease_seconds=120)))
 
 
+def test_roster_reads_current_profile_and_storage_is_account_scoped(group):
+    owner, task, code, _ = group
+    with session_scope() as session:
+        student = session.get(UserRecord, "first")
+        student.real_name = student.student_number = None
+    teacher = client(owner)
+    api = client("first", "student")
+    usage = "/tasks/source-storage/usage"
+    path = root + "/" + task
+
+    def roster_row():
+        row, = teacher.get(f"/tasks/{task}/collection").json()["rows"]
+        return row["name"], row["number"]
+
+    assert roster_row() == ("first", "first@example.edu")
+    assert api.post(root + "/join", json=code).status_code == 409
+    profile = {"real_name": "Test Student", "student_number": "00123"}
+    assert api.put("/auth/student-identity", json=profile).is_success
+    assert roster_row() == ("Test Student", "00123")
+    assert api.put("/auth/student-identity", json={**profile, "student_number": "42"}).status_code == 409
+    assert api.post(root + "/join", json=code).is_success
+    assert api.get(usage).json()["used_bytes"] == 0
+    teacher_bytes = teacher.get(usage).json()["used_bytes"]
+    assert upload(api, path).status_code == 202
+    recognize(owner, task, "first")
+    assert api.get(usage).json()["used_bytes"] == len(b"my solution")
+    assert teacher.get(usage).json()["used_bytes"] == teacher_bytes
+    assert client("second", "student").get(usage).json()["used_bytes"] == 0
+    assert api.get("/tasks/" + task).status_code == 403
+    assert roster_row() == ("Test Student", "00123")
+
+
 def test_visibility_upload_and_personal_grading(group, monkeypatch):
     owner, task, code, credentials = group
     path = root + "/" + task

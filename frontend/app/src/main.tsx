@@ -10,7 +10,7 @@ import { WorkflowTimeoutsProvider } from "@/providers/WorkflowTimeouts";
 import { RequireWorkspaceSession } from "@/components/auth/RequireTeacherSession";
 const SubmissionCodePage = React.lazy(() => import("@/components/tasks/CollectionSetup").then(m => ({ default: m.SubmissionCodePage })));
 const CollectionRoute = React.lazy(() => import("@/routes/tasks/TeacherCollection").then(m => ({ default: m.CollectionRoute })));
-const StudentHome = React.lazy(() => import("@/routes/StudentHome"));
+const StudentWork = React.lazy(() => import("@/routes/StudentWork").then(module => ({ default: module.StudentWork })));
 import { RouteRecoveryPage } from "@/routes/RouteRecoveryPage";
 import "@/styles/globals.css";
 
@@ -125,7 +125,14 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
   { path: "/forgot-password/check-email", element: routeElement(<PasswordResetCheckEmailPage />) },
   { path: "/reset-password", element: routeElement(<ResetPasswordPage />) },
   { path: "/student/login", element: routeElement(<LoginPage key="student" student />) },
-  { path: "/student", element: <RequireWorkspaceSession student>{routeElement(<StudentHome />)}</RequireWorkspaceSession> },
+  {
+    path: "/student",
+    element: <RequireWorkspaceSession student><AppShell /></RequireWorkspaceSession>,
+    children: [
+      { index: true, element: routeElement(<StudentWork />) },
+      { path: "settings/account", element: routeElement(<SettingsPage />) },
+    ],
+  },
   {
     errorElement: <RouteRecoveryPage />,
     element: (

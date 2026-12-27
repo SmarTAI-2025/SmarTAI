@@ -1,12 +1,48 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { expect, it, vi } from "vitest";
-import { getJSON } from "@/api/client";
+import { beforeEach, expect, it, vi } from "vitest";
+import { getJSON, postJSON, putJSON } from "@/api/client";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { StudentWork } from "./StudentWork";
 
-vi.mock("@/api/client", async actual => ({ ...await actual<typeof import("@/api/client")>(), getJSON: vi.fn() }));
+vi.mock("@/api/client", async actual => ({
+  ...await actual<typeof import("@/api/client")>(), getJSON: vi.fn(), postJSON: vi.fn(), putJSON: vi.fn(),
+}));
+
+beforeEach(() => { vi.clearAllMocks(); });
+
+it("keeps the selected class while verifying identity, then waits for explicit confirmation", async () => {
+  const head = { name: "作业一", course_name: "算法", tags: [], code: "ABC123" };
+  vi.mocked(getJSON).mockImplementation(async path => path === "/auth/student-identity"
+    ? { real_name: null, student_number: null } : []);
+  vi.mocked(postJSON).mockResolvedValue(head);
+  vi.mocked(putJSON).mockImplementation(async (_, body) => body);
+  render(<QueryClientProvider client={new QueryClient()}>
+    <I18nProvider><MemoryRouter initialEntries={["/student"]}><StudentWork /></MemoryRouter></I18nProvider>
+  </QueryClientProvider>);
+  fireEvent.change(screen.getByLabelText("输入作业码"), { target: { value: head.code } });
+  fireEvent.click(screen.getByText("识别作业码"));
+  const confirm = await screen.findByText("确认课程");
+  const dialog = document.querySelector("dialog")!;
+  dialog.showModal = () => dialog.setAttribute("open", "");
+  dialog.close = () => dialog.removeAttribute("open");
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  expect(await screen.findByRole("dialog", { name: "请先完成实名认证" })).toBeVisible();
+  fireEvent.click(screen.getByText("去实名"));
+  expect(screen.getByText("确认保存")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("姓名"), { target: { value: "同学甲" } });
+  fireEvent.change(screen.getByLabelText("学号"), { target: { value: "00123" } });
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByText("确认保存"));
+  await waitFor(() => expect(dialog).not.toHaveAttribute("open"));
+  expect(putJSON).toHaveBeenCalledWith("/auth/student-identity", { real_name: "同学甲", student_number: "00123" });
+  expect(postJSON).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(head.name)).toBeVisible();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(postJSON).toHaveBeenLastCalledWith("/tasks/student-work/join", { code: head.code }));
+});
 
 function openWork(step: string, extraQuestions: object[] = []) {
   const id = "example";
@@ -26,7 +62,7 @@ function openWork(step: string, extraQuestions: object[] = []) {
   });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <I18nProvider><MemoryRouter initialEntries={["/student?task=" + id + "&step=" + step]}>
-      <StudentWork identified />
+      <StudentWork />
     </MemoryRouter></I18nProvider>
   </QueryClientProvider>);
 }

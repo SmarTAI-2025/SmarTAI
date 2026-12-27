@@ -1,8 +1,10 @@
+import { StudentIdentity } from "@/components/auth/StudentIdentity";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, GraduationCap } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { getAPIErrorCode, getJSON, postJSON } from "@/api/client";
+import { listStudentWork } from "@/api/tasks";
 import { useStageProviders } from "@/api/hooks";
 import { CollectionProvider, base, status, studentUrl as url, type Head, type Work } from "@/components/tasks/CollectionContext";
 import { LiveReview } from "@/components/tasks/LiveReview";
@@ -37,11 +39,11 @@ function Header({ head }: { head: Head }) {
   </div>;
 }
 
-function Join({ identified }: { identified: boolean }) {
+function Join() {
   const zh = useI18n().locale === "zh-CN";
   const [, setParams] = useSearchParams();
   const [code, setCode] = useState("");
-  const mine = useQuery({ queryKey: ["student-work"], queryFn: () => getJSON<{id:string;name:string}[]>(base+"mine") });
+  const mine = useQuery({ queryKey: ["student-work"], queryFn: listStudentWork });
   const lookup = useMutation({ mutationFn: () => postJSON<Head>(base + "lookup", { code: code.trim() }) });
   const join = useMutation({ mutationFn: () => postJSON<Head>(base + "join", { code: lookup.data?.code }),
     onSuccess: head => setParams({ task: head.id, step: "questions" }) });
@@ -57,11 +59,10 @@ function Join({ identified }: { identified: boolean }) {
       {lookup.isError && <p role="alert" className="text-sm text-danger">{zh ? "没有找到作业，请核对作业码。" : "Check the code and try again."}</p>}
     </form> : <section className={panel}>
       <Header head={lookup.data} />
-      {!identified && <p className="text-sm text-amber-700">{zh ? "请先在右上角填写实名信息，保存后再确认课程。" : "Add your name and student ID in the top right before joining."}</p>}
       {join.isError && <p role="alert" className="text-sm text-danger">{zh ? "暂时无法加入，请重新核对作业码和实名信息。" : "Check your profile and code, then try again."}</p>}
       <div className="flex flex-wrap justify-end gap-3">
         <Button variant="secondary" onClick={() => { lookup.reset(); join.reset(); }}>{zh ? "不是我的课程，修改作业码" : "Wrong class, change code"}</Button>
-        <Button disabled={!identified || join.isPending} onClick={() => join.mutate()}>{zh ? "确认课程" : "Confirm class"}</Button>
+        <StudentIdentity onConfirmClass={() => join.mutate()} joining={join.isPending} />
       </div>
     </section>}
     {!!mine.data?.length && <section className={panel}><h2 className="font-semibold">{zh ? "已加入的作业" : "Your work"}</h2>
@@ -105,7 +106,7 @@ function Upload({ work, refresh }: { work: Work; refresh: () => Promise<unknown>
     <SubmissionUploadAction disabled={!file || !provider || busy || row.locked} onClick={() => {
       if (!row.uploaded || window.confirm(zh ? "替换作答并重新识别？将消耗你的模型额度。" : "Replace your work and use your quota again?")) save.mutate();
     }} message={save.isError ? <p role="alert" className="text-danger">{getAPIErrorCode(save.error) === "source_storage_quota_exceeded"
-      ? (zh ? "空间不足，请在右上角清理原件后重试。" : "Free up space in Manage originals and retry.")
+      ? (zh ? "空间不足，请在账户设置中管理原件，清理后重试。" : "Free up space under Account settings → Manage originals, then retry.")
       : (zh ? "上传未完成，请核对截止时间、文件和模型。" : "Check the deadline, file and model.")}</p>
       : !experts.length && !row.locked ? <Link to="?models=1" className={back}>{zh ? "前往模型设置" : "Set up models"}</Link>
       : <div className="text-muted-foreground">{suggested && !row.locked ? (zh ? "教师推荐的识别模型" : "Recommended model") + " · " + (suggested.display_name || suggested.model) : <Deadline head={work.task}/>}</div>}>
@@ -166,10 +167,10 @@ function PersonalWork({ task }: { task: string }) {
   </CollectionProvider>;
 }
 
-export function StudentWork({ identified }: { identified: boolean }) {
+export function StudentWork() {
   const [params] = useSearchParams();
   const zh = useI18n().locale === "zh-CN";
   const task = params.get("task");
   if (params.has("models")) return <><Link className={back} to="/student"><ArrowLeft size={16}/>{zh ? "我的作业" : "My work"}</Link><ExpertsPage student/></>;
-  return task ? <PersonalWork key={task} task={task}/> : <Join identified={identified}/>;
+  return task ? <PersonalWork key={task} task={task}/> : <Join/>;
 }

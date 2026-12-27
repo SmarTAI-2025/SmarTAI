@@ -16,14 +16,14 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { useFrontierWorkspace } from "@/lib/frontierContext";
 import { FrontierExitLink } from "@/components/auth/FrontierExitLink";
 
-export function AppShell({ studentActions, children }: { studentActions?: React.ReactNode; children?: React.ReactNode } = {}) {
-  const personal = !!studentActions;
+export function AppShell({ children }: { children?: React.ReactNode } = {}) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
   const mobileCloseRef = useRef<HTMLButtonElement>(null);
   const mobilePanelRef = useRef<HTMLElement>(null);
   const { t, locale } = useI18n();
   const currentUser = useCurrentUser();
+  const personal = currentUser.data?.role === "student";
   const frontier = useFrontierWorkspace();
   const HomeLink = frontier ? FrontierExitLink : Link;
   const expertsQuery = useExperts(!frontier);
@@ -134,14 +134,13 @@ export function AppShell({ studentActions, children }: { studentActions?: React.
             aria-label={t("appName")}
             className="shrink-0 outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <SmarTAINavigationBrand compact={personal} />
+            <SmarTAINavigationBrand />
           </HomeLink>
 
           <PrimaryNavigation personal={personal} className="ml-7 hidden lg:flex" />
 
           <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
-            {studentActions}
-            <LanguageToggle className={personal ? "max-sm:px-1.5" : undefined}/>
+            <LanguageToggle />
             {!frontier && <ModelStatusMenu personal={personal}
               experts={experts}
               enabledCount={enabledCount}

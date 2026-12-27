@@ -151,7 +151,7 @@ function isCommentOnlyLine(line) {
 
 function isAllowedVisibleText(relativePath, line, rule) {
   if (rule.id === "visible-assignment-publishing" && /\bassignments?\b/i.test(line)
-      && ["src/routes/LoginPage.tsx", "src/routes/StudentHome.tsx"].includes(relativePath)) return true;
+      && relativePath === "src/routes/LoginPage.tsx") return true;
   if (relativePath === "src/routes/StudentUnavailablePage.tsx" && line.includes(allowedStudentUnavailableText)) {
     return true;
   }
