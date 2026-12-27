@@ -195,6 +195,6 @@ export function StudentWork({ identified }: { identified: boolean }) {
   const [params] = useSearchParams();
   const zh = useI18n().locale === "zh-CN";
   const task = params.get("task");
-  if (params.has("models")) return <><Link className={back} to="/student"><ArrowLeft size={16}/>{zh ? "我的作业" : "My work"}</Link><ExpertsPage/></>;
+  if (params.has("models")) return <><Link className={back} to="/student"><ArrowLeft size={16}/>{zh ? "我的作业" : "My work"}</Link><ExpertsPage student/></>;
   return task ? <PersonalWork key={task} task={task}/> : <Join identified={identified}/>;
 }
