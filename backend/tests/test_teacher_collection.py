@@ -92,3 +92,82 @@ def test_grace_only_for_blocked_work_keeps_time_and_cannot_replace_file(group, m
     assert graded["total"] == graded["cap"] == 5
     assert graded["raw_total"] == graded["results"][0]["score"] == 8
 
+
+def test_teacher_refresh_keeps_queries_bounded_and_respects_individual_caps(group, monkeypatch):
+    from sqlalchemy import event
+    from backend.db.models import UserRecord
+    from backend.services import collection_view
+
+    owner, task, _, _ = group
+    with session_scope() as session:
+        engine = session.get_bind()
+        settings = session.get(TaskCollection, task)
+        settings.soft_due = time.time() - 60
+        settings.late_factor = .8
+        for i in range(6):
+            sid = f"pupil{i}"
+            session.add(UserRecord(id=sid, username=sid, email=sid + "@example.edu", role="student",
+                                   password_hash="disabled", real_name="Pupil", student_number=str(i)))
+
+    def refresh():
+        queries = []
+        def track(*args):
+            queries.append(args[2])
+        event.listen(engine, "before_cursor_execute", track)
+        try:
+            rows = collection_view.workspace(task, owner)["rows"]
+            return [r for r in rows if r["grading"]], len(queries)
+        finally:
+            event.remove(engine, "before_cursor_execute", track)
+
+    for i in range(6):
+        sid = f"pupil{i}"
+        api, path = submitted(group, sid)
+        row, = api.get(path).json()["rows"]
+        assert api.post(path + "/grade", json={"revision": row["revision"]}).is_success
+        with session_scope() as session:
+            run = session.get(CollectionMember, (task, sid+"@example.edu")).run_id
+        finish((task, owner), run, monkeypatch, failed=(), score=7 if i % 2 else 9)
+        if i == 0:
+            _, baseline = refresh()
+
+    rows, queries = refresh()
+    assert len(rows) == 6
+    for i, row in enumerate(rows):
+        assert row["late"] and row["guest"] and row["number"] == str(i)
+        assert row["results"][0]["score"] == (7 if i % 2 else 9)
+        assert row["total"] == (7 if i % 2 else 8)
+        assert row["answers"][0]["content"] == "My solution"
+    assert queries <= baseline + 2, (baseline, queries)
+    student = client("pupil2", "student").get(root + "/" + task).json()
+    only, = student["rows"]
+    assert only["id"] == "pupil2" and only["total"] == 8
+    assert only["answers"] == rows[2]["answers"]
+
+def test_concurrent_teacher_and_student_clicks_share_one_grade(group):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from backend.db.models import GradingRunRecord
+
+    owner, task, _, _ = group
+    api, path = submitted(group, "first")
+    version = api.get(path).json()["rows"][0]["revision"]
+    teacher_path = "/tasks/" + task + "/collection/grade"
+    gate = Barrier(4)
+
+    def start(index):
+        gate.wait(timeout=10)
+        if index % 2:
+            return client(owner).post(teacher_path, json={"first": version})
+        return client("first", "student").post(path + "/grade", json={"revision": version})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(start, range(4)))
+    assert all(r.is_success or r.status_code == 409 for r in responses), [r.text for r in responses]
+    with session_scope() as session:
+        run, = session.scalars(select(GradingRunRecord).where(GradingRunRecord.assignment_id == task)).all()
+        member = session.get(CollectionMember, (task, "first@example.edu"))
+        assert (run.teacher_id, run.collection_student, run.status) == (owner, "first", "queued")
+        assert member.run_id == run.id and member.revision == version + 1
+    assert client(owner).post(teacher_path, json={"first": version}).json()["queued"] == []
+    assert api.get(path).json()["rows"][0]["locked"]

@@ -1412,8 +1412,12 @@ def _serialize_student_data(task_id: str, owner_id: str, submissions, questions)
     return output
 
 
-def _active_submissions(task_id: str, owner_id: str):
-    submissions = submission_repository.list_submissions(task_id, actor_id=owner_id)
+def _active_submissions(task_id: str, owner_id: str, *, collection_student: str | None = None):
+    if collection_student:
+        own = submission_repository.get_submission_for_student(task_id, student_id=collection_student)
+        submissions = [own] if own else []
+    else:
+        submissions = submission_repository.list_submissions(task_id, actor_id=owner_id)
     presentations = workflow_repository.list_student_presentations(task_id)
     inactive_ids = {
         student_id
@@ -5726,9 +5730,7 @@ def grading_readiness(
         task_id, owner_id=owner_id
     )
     questions = assignment_repository.get_questions_by_assignment(task_id)
-    submissions = _active_submissions(task_id, owner_id)
-    if collection_student:
-        submissions = [sub for sub in submissions if sub.student_id == collection_student]
+    submissions = _active_submissions(task_id, owner_id, collection_student=collection_student)
     presentations = workflow_repository.list_student_presentations(task_id)
     source_summary, source_rows = _submission_source_projection(workflow, owner_id, questions=questions)
 
@@ -6085,9 +6087,7 @@ def start_task_grading(
         issue = blocking_issues[0]
         raise InvalidTransition(issue, code=issue)
     questions = assignment_repository.get_questions_by_assignment(task_id)
-    submissions = _active_submissions(task_id, owner_id)
-    if collection_student:
-        submissions = [sub for sub in submissions if sub.student_id == collection_student]
+    submissions = _active_submissions(task_id, owner_id, collection_student=collection_student)
     presentations = workflow_repository.list_student_presentations(task_id)
     revisions = [
         submission_repository.get_revision(

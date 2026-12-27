@@ -1543,6 +1543,26 @@ def list_results_for_run(run_id: str, *, include_missing: bool = False) -> list[
         return [_result_to_dto(r, reviews.get(r.id)) for r in records]
 
 
+def collection_results(session, runs, question_ids):
+    """Project authorized personal runs in one pass, preserving missing-score reviews."""
+    grouped = {run.id: [] for run in runs}
+    if not grouped:
+        return grouped
+    records = session.scalars(select(GradeResultRecord)
+        .where(GradeResultRecord.grading_run_id.in_(grouped.keys()))
+        .order_by(GradeResultRecord.q_id)).all()
+    for row in records:
+        grouped[row.grading_run_id].append(row)
+    reviews = _latest_reviews_by_result(session, [row.id for row in records])
+    for run in runs:
+        rows = grouped[run.id]
+        if question_ids.difference(row.question_id for row in rows):
+            rows.extend(_missing_result_records(session, run, rows))
+        grouped[run.id] = [_result_to_dto(row, reviews.get(row.id)) for row in rows
+                           if row.student_id == run.collection_student]
+    return grouped
+
+
 def list_results_for_review(assignment_id: str) -> list[education.GradeResultDTO]:
     """Failed/needs_review results across the latest runs of an assignment."""
     with session_scope() as session:

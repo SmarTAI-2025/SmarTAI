@@ -1,11 +1,12 @@
 """Role projections of the same membership, answer revisions and reviews."""
 import time
+from collections import defaultdict
 
 from sqlalchemy import select
 
-from backend.db import assignment_repository, grading_repository, submission_repository, workflow_repository
+from backend.db import assignment_repository, grading_repository, workflow_repository
 from backend.db.models import (AssignmentRecord, AssignmentTagRecord, CollectionMember, CourseRecord,
-                               GradingRunRecord, TagRecord, TaskCollection, UserRecord)
+                               GradingRunRecord, SubmissionAnswerRecord, SubmissionRecord, TagRecord, TaskCollection, UserRecord)
 from backend.db.session import session_scope
 from backend.domain.errors import NotFound
 from backend.services import source_files, task_facade
@@ -40,13 +41,27 @@ def late(collection, member):
     return bool(collection.soft_due and member.submitted_at and member.submitted_at >= collection.soft_due)
 
 
-def results(run, personal):
-    if not run or run.status not in {"completed", "partial_failed"}:
-        return []
+def _answers(session, task_id, student_ids, questions):
+    if not student_ids:
+        return {}
+    review = workflow_repository.SubmissionAnswerPresentationRecord
+    query = (select(SubmissionRecord.student_id, SubmissionAnswerRecord, review.review_status)
+        .join(SubmissionAnswerRecord, SubmissionAnswerRecord.revision_id == SubmissionRecord.current_revision_id)
+        .outerjoin(review, review.answer_id == SubmissionAnswerRecord.id)
+        .where(SubmissionRecord.assignment_id == task_id, SubmissionRecord.student_id.in_(student_ids))
+        .order_by(SubmissionAnswerRecord.id))
+    grouped, statuses = defaultdict(list), {}
+    for sid, answer, status in session.execute(query):
+        grouped[sid].append(answer)
+        statuses[answer.id] = status
+    problems = task_facade._answer_match_problems(questions)
+    return {sid: task_facade._serialize_review_answers(answers, statuses, questions, match_problems=problems)
+            for sid, answers in grouped.items()}
+
+
+def results(items, personal):
     output = []
-    for item in grading_repository.list_results_for_run(run.id, include_missing=True):
-        if item.student_id != run.collection_student:
-            continue
+    for item in items:
         reviewed = task_facade._serialize_correction(item)
         if personal:
             # A new internal field on a teacher review must not become part of the student API.
@@ -63,12 +78,6 @@ def results(run, personal):
 def workspace(task_id, owner_id, student_id=None):
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
-    if student_id:
-        own = submission_repository.get_submission_for_student(task_id, student_id=student_id)
-        submissions = [own] if own else []
-    else:
-        submissions = task_facade._active_submissions(task_id, owner_id)
-    students = task_facade._serialize_student_data(task_id, owner_id, submissions, questions)
     query = select(CollectionMember, UserRecord, GradingRunRecord, workflow_repository.WorkflowOperationRecord).outerjoin(
         UserRecord, (UserRecord.email == CollectionMember.email) & (UserRecord.role == "student")
         & UserRecord.is_active.is_(True)).outerjoin(GradingRunRecord, GradingRunRecord.id == CollectionMember.run_id
@@ -88,15 +97,26 @@ def workspace(task_id, owner_id, student_id=None):
         suggested = workflow.submission_recognition_provider_id or ""
         if student_id and suggested.startswith("sg_"):
             head["suggested_model"] = suggested
-        for member, user, run, recognition in session.execute(query.order_by(CollectionMember.email)):
+        # Fetch the visible membership revisions first. A concurrent save can only
+        # make this view stale, never authorize edits against an unseen revision.
+        members = session.execute(query.order_by(CollectionMember.email)).all()
+        ready, runs = [], []
+        for member, _, run, recognition in members:
+            if run and (run.collection_student != member.student_id or run.assignment_id != task_id
+                        or run.teacher_id != owner_id):
+                raise NotFound("run")
+            if run and run.status in {"completed", "partial_failed"}:
+                runs.append(run)
+            if recognition and recognition.status == "completed":
+                ready.append(member.student_id)
+        answers = _answers(session, task_id, ready, questions)
+        grades = grading_repository.collection_results(session, runs, {q.id for q in questions})
+        maximum = sum(float(q.max_score) for q in questions)
+        for member, user, run, recognition in members:
             sid = member.student_id
-            student = students.get(sid, {})
             is_late = late(collection, member)
             factor = collection.late_factor if is_late else 1
-            if run and (run.collection_student != sid or run.assignment_id != task_id):
-                raise NotFound("run")
-            marks = results(run, bool(student_id))
-            maximum = sum(float(q.max_score) for q in questions)
+            marks = results(grades.get(member.run_id, ()), bool(student_id))
             cap = round(maximum * factor, 6)
             earned = round(sum(m["score"] or 0 for m in marks), 6) if marks else None
             rows.append(dict(id=sid or member.email, name=(user.real_name or user.username) if user else "—",
@@ -104,7 +124,7 @@ def workspace(task_id, owner_id, student_id=None):
                 uploaded=member.uploaded_at, submitted=member.submitted_at, revision=member.revision,
                 recognition=recognition.status if recognition else None, grading=run.status if run else None,
                 locked=locked(collection, member), guest=bool(collection.has_roster and not member.on_roster),
-                answers=student.get("stu_ans", []) if recognition and recognition.status == "completed" else [],
+                answers=answers.get(sid, []),
                 results=marks, late=is_late, factor=factor, cap=cap, raw_total=earned,
                 total=min(earned, cap) if earned is not None else None, review_until=member.review_until,
                 can_edit=not locked(collection, member, editing=True),
