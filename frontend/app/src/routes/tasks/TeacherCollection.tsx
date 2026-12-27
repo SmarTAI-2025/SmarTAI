@@ -60,7 +60,7 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
   return <div className="w-full max-w-[1300px]">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-[30px] font-bold tracking-tight">{title}</h1><p className="mt-1 text-sm text-muted-foreground">{data.task.name}</p></div>
-      <CopyCode code={data.task.code}/>
+      {step !== 5 && <CopyCode code={data.task.code}/>}
     </div>
     <NewTaskStepper currentStep={step}/>
     <div className="mt-8 grid min-w-0 gap-5">
@@ -96,8 +96,12 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
         <CollectionReview work={data} grading={grading} student={false} refresh={refresh}/>
       </>}
       {!row && <div className="flex justify-end gap-5 text-sm font-semibold text-primary">
-        {grading && <Link to={root + "/submissions"}>{zh ? "查看学生作答" : "View submissions"}</Link>}
-        <Link className="inline-flex items-center gap-1" to={root + (step === 6 ? "/results" : "/review")}>{step === 6 ? (zh ? "学情分析与导出" : "Performance analysis") : (zh ? "批改复核" : "Review grading")}<ArrowRight size={16}/></Link>
+        {step === 5 ? <Link className="inline-flex items-center gap-1" to={root + "/submission-code"}>
+          {zh ? "查看作业码" : "View code"}<ArrowRight size={16}/>
+        </Link> : <>
+          {grading && <Link to={root + "/submissions"}>{zh ? "查看学生作答" : "View submissions"}</Link>}
+          <Link className="inline-flex items-center gap-1" to={root + (step === 6 ? "/results" : "/review")}>{step === 6 ? (zh ? "学情分析与导出" : "Performance analysis") : (zh ? "批改复核" : "Review grading")}<ArrowRight size={16}/></Link>
+        </>}
       </div>}
     </div>
   </div>;

@@ -7,7 +7,7 @@ import { useExperts, useTaskHistory, useTasks } from "@/api/hooks";
 import { useTaskProgress } from "@/hooks/useTaskProgress";
 import { KnowledgeActivityPanel } from "@/components/knowledge-base/KnowledgeActivityPanel";
 import { DEFAULT_HISTORY_QUERY } from "@/components/history/historyQuery";
-import { TaskListActions, useTaskListDeletion, type TaskListDeletion } from "@/components/history/TaskListActions";
+import { TaskActionCells, TaskActionHeadings, TaskListActions, useTaskListDeletion, type TaskListDeletion } from "@/components/history/TaskListActions";
 import { formatHistoryEta, formatHistoryTime, taskCourseAndTags, TASK_LIST_COLUMNS } from "@/components/history/historyPresentation";
 import { GradingHistoryPanel } from "@/components/history/GradingHistoryPanel";
 import { LocalDraftManager } from "@/components/ui/LocalDraftManager";
@@ -274,9 +274,9 @@ function DashboardTaskTable({
           role="row"
           className="col-span-full grid grid-cols-subgrid min-h-[42px] items-center border-b text-[12px] font-semibold leading-[15px] text-muted-foreground"
         >
-          {DASHBOARD_TASK_HEADINGS.map(key => <div key={key} role="columnheader"
-            className={key === "historyColumnStage" || key === "historyColumnActions" ? "text-center" : "px-3"}>{t(key)}</div>)}
-        {showCodes && <div role="columnheader" className="hidden text-center md:block">{locale === "zh-CN" ? "作业码" : "Code"}</div>}
+          {DASHBOARD_TASK_HEADINGS.slice(0, -1).map(key => <div key={key} role="columnheader"
+            className={key === "historyColumnStage" ? "text-center" : "px-3"}>{t(key)}</div>)}
+          <TaskActionHeadings showCodes={showCodes}/>
         </div>
         <div role="rowgroup" className="col-span-full grid min-h-55 grid-cols-subgrid bg-card">
           {isLoading ? <DesktopLoadingRows label={t("loading")} /> : null}
@@ -406,8 +406,7 @@ function DesktopTaskRow({ task: listedTask, courseTags, deletion, showCodes }: D
           {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status])}
         </Link>
       </div>
-      <div role="cell" className="flex justify-center"><TaskListActions task={task} deletion={deletion} /></div>
-      {showCodes && <div role="cell" className="hidden text-center md:block">{task.collection && <CopyCode code={task.collection.code} compact />}</div>}
+      <TaskActionCells task={task} deletion={deletion} showCodes={showCodes}/>
     </div>
   );
 }

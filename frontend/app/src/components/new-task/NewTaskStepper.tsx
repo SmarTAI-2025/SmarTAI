@@ -39,8 +39,21 @@ const COMPACT_ENGLISH_LABELS = [
   "Analysis",
 ] as const;
 
+// Pages keep their existing task step IDs. Only the student-submission flow
+// configures grading before viewing answers and has a separate code page.
+type Step = number | "code";
+const batchOrder: Step[] = STEP_KEYS.map((_, index) => index);
+const collectionOrder: Step[] = [0, 1, 2, 3, 5, "code", 4, 6, 7];
+const collectionLabels: Partial<Record<Step, [string, string]>> = {
+  3: ["提交设置", "Submission Settings"],
+  5: ["批改配置", "Grading Settings"],
+  code: ["发放作业码", "Share Code"],
+  4: ["查看作答", "View Submissions"],
+};
+
 interface NewTaskStepperProps {
-  currentStep?: number;
+  currentStep?: Step;
+  collecting?: boolean;
   reachableStep?: number;
   returnState?: unknown;
   returnStateStep?: number;
@@ -52,7 +65,8 @@ interface NewTaskStepperProps {
 }
 
 export function NewTaskStepper({
-  currentStep = 0,
+  currentStep: active = 0,
+  collecting = false,
   reachableStep,
   returnState,
   returnStateStep,
@@ -65,13 +79,31 @@ export function NewTaskStepper({
   const { taskId } = useParams();
   const taskQuery = useTask(taskId);
   const location = useLocation();
+  const published = !!taskQuery.data?.collection;
+  const order = collecting || published ? collectionOrder : batchOrder;
+  const currentStep = order.indexOf(active);
+  const label = (index: number) => {
+    const step = order[index];
+    const custom = order === collectionOrder && collectionLabels[step];
+    return custom ? custom[locale === "zh-CN" ? 0 : 1] : t(STEP_KEYS[step as number]);
+  };
+  const href = (index: number) => {
+    const step = order[index];
+    const root = "/tasks/" + encodeURIComponent(taskId ?? "");
+    if (step === "code") return root + "/submission-code";
+    if (order === collectionOrder && step === 3) return root + "/submissions/upload?mode=student";
+    if (collecting && !published && step === 5) return root + "/grading-setup?for=collection";
+    return stepHref(taskId, step, location.pathname, location.search, taskQuery.data);
+  };
   const navRef = useRef<HTMLElement>(null);
   const currentStepRef = useRef<HTMLLIElement>(null);
   const [requestedStep, setRequestedStep] = useState<number | null>(null);
   // Once the server task is available it is the authority.  Keeping the URL's
   // current step reachable made stale deep links look valid after an upstream
   // replacement had deliberately rewound the workflow.
-  const effectiveReachableStep = taskQuery.data
+  const effectiveReachableStep = published ? order.length - 1
+    : collecting ? currentStep
+    : taskQuery.data
     ? getTaskReachableStep(taskQuery.data)
     : Math.max(currentStep, reachableStep ?? currentStep);
 
@@ -86,17 +118,18 @@ export function NewTaskStepper({
   return (
     <nav ref={navRef} aria-label={t("newTaskWorkflow")} className="mt-[14px] overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       <ol className="flex w-max min-w-full items-center">
-        {STEP_KEYS.map((key, index) => {
-          const fullLabel = t(key);
-          const compactLabel = COMPACT_ENGLISH_LABELS[index];
+        {order.map((step, index) => {
+          const fullLabel = label(index);
+          const compactLabel = order === collectionOrder && collectionLabels[step]
+            ? fullLabel : COMPACT_ENGLISH_LABELS[step as number];
 
           return (
             <li
               ref={index === currentStep ? currentStepRef : undefined}
-              key={key}
-              className={`flex min-w-max items-center ${index < STEP_KEYS.length - 1 ? "flex-1" : "shrink-0"}`}
+              key={step}
+              className={`flex min-w-max items-center ${index < order.length - 1 ? "flex-1" : "shrink-0"}`}
             >
-              {blockedFromStep !== undefined && index >= blockedFromStep ? (
+              {blockedFromStep !== undefined && index >= order.indexOf(blockedFromStep) ? (
                 <button type="button" title={lockedStepReason} aria-label={fullLabel}
                   onClick={onLockedStepActivate}
                   className="group flex shrink-0 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
@@ -105,8 +138,8 @@ export function NewTaskStepper({
                 </button>
               ) : index <= effectiveReachableStep && (taskId || index === 0) ? (
                 <Link
-                  to={stepHref(taskId, index, location.pathname, location.search, taskQuery.data)}
-                  state={returnStateStep === undefined || returnStateStep === index ? returnState : undefined}
+                  to={href(index)}
+                  state={returnStateStep === undefined || returnStateStep === step ? returnState : undefined}
                   aria-current={index === currentStep ? "step" : undefined}
                   aria-label={fullLabel}
                   title={fullLabel}
@@ -120,7 +153,7 @@ export function NewTaskStepper({
                     className={`transition-colors group-hover:text-primary ${index === currentStep ? "font-semibold text-foreground" : "text-muted-foreground"}`}
                   />
                 </Link>
-              ) : index === lockedStep && lockedStepReason && onLockedStepActivate ? (
+              ) : step === lockedStep && lockedStepReason && onLockedStepActivate ? (
                 <button
                   type="button"
                   title={lockedStepReason}
@@ -142,7 +175,7 @@ export function NewTaskStepper({
                   type="button"
                   className="flex shrink-0 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={fullLabel}
-                  title={locale === "zh-CN" ? `请先完成“${t(STEP_KEYS[effectiveReachableStep])}”` : `Complete ${t(STEP_KEYS[effectiveReachableStep])} first`}
+                  title={locale === "zh-CN" ? `请先完成“${label(effectiveReachableStep)}”` : `Complete ${label(effectiveReachableStep)} first`}
                   onClick={() => setRequestedStep(index)}
                 >
                   <StepMarker index={index} currentStep={currentStep} />
@@ -154,7 +187,7 @@ export function NewTaskStepper({
                   />
                 </button>
               )}
-              {index < STEP_KEYS.length - 1 ? (
+              {index < order.length - 1 ? (
                 <span
                   aria-hidden="true"
                   data-step-connector
@@ -168,9 +201,9 @@ export function NewTaskStepper({
       {requestedStep !== null && requestedStep > effectiveReachableStep ? (
         <p role="status" className="mt-2 whitespace-normal text-xs text-muted-foreground">
           {locale === "zh-CN"
-            ? `请先完成“${t(STEP_KEYS[effectiveReachableStep])}”，再继续“${t(STEP_KEYS[requestedStep])}”。`
-            : `Complete ${t(STEP_KEYS[effectiveReachableStep])} before continuing to ${t(STEP_KEYS[requestedStep])}.`}
-          {taskId ? <Link to={stepHref(taskId, effectiveReachableStep, location.pathname, location.search, taskQuery.data)} className="ml-2 font-semibold text-primary underline" onClick={() => setRequestedStep(null)}>
+            ? `请先完成“${label(effectiveReachableStep)}”，再继续“${label(requestedStep)}”。`
+            : `Complete ${label(effectiveReachableStep)} before continuing to ${label(requestedStep)}.`}
+          {taskId ? <Link to={href(effectiveReachableStep)} className="ml-2 font-semibold text-primary underline" onClick={() => setRequestedStep(null)}>
             {locale === "zh-CN" ? "前往当前步骤" : "Go to current step"}
           </Link> : null}
         </p>

@@ -271,7 +271,7 @@ function GradingSetupPageForm() {
       if (!await localDraft.clear({ setup, advancedOpen })) return;
       if (!localDraft.isCurrent()) return;
       leave.discardAndLeave(() => {
-        navigate(collecting ? "/tasks/" + taskId + "/submissions/upload?mode=student" : "/tasks/" + taskId + "/grading/preflight");
+        navigate(collecting ? "/tasks/" + taskId + "/submission-code" : "/tasks/" + taskId + "/grading/preflight");
         if (collecting) void client.invalidateQueries({ queryKey: taskKeys.all });
       });
     } catch (error) {
@@ -304,7 +304,7 @@ function GradingSetupPageForm() {
       <h1 className="min-h-9 break-words text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
         {gradingSetupText(locale, "title")}
       </h1>
-      <NewTaskStepper currentStep={5} />
+      <NewTaskStepper currentStep={5} collecting={collecting} />
 
       <section data-draft-width="1190" className="mx-auto mt-[35px] w-full max-w-[1190px] rounded-[12px] border bg-card px-5 pb-5 pt-5 sm:min-h-[620px] sm:px-10 sm:pb-6 sm:pt-6">
         {!taskId ? (

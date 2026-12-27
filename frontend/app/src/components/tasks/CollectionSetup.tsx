@@ -2,8 +2,9 @@ import { CopyCode } from "./CopyCode";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, FileSpreadsheet, FolderUp, UsersRound } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { getAPIErrorCode, postJSON } from "@/api/client";
+import { useTask } from "@/api/hooks/tasks";
 import { useStageProviders } from "@/api/hooks";
 export const collectionDraft = (id: string) => ["collection-preview", id] as const;
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
@@ -15,27 +16,72 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { enabledStageProviders } from "@/lib/modelPresentation";
 import type { Task } from "@/types";
 
+const action = "inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground hover:opacity-90";
+
+export function SubmissionCodePage() {
+  const { taskId } = useParams();
+  const { locale } = useI18n();
+  const zh = locale === "zh-CN";
+  const root = "/tasks/" + encodeURIComponent(taskId ?? "");
+  const { data: task, isFetching, isError, refetch } = useTask(taskId, { refetchOnMount: "always" });
+  if (isError) return <Button onClick={() => void refetch()}>{zh ? "重新获取作业码" : "Retry loading code"}</Button>;
+  if (!task?.collection) return isFetching
+    ? <p role="status">{zh ? "正在读取作业码…" : "Loading code…"}</p>
+    : <Navigate replace to={root + "/submissions/upload"}/>;
+  const collection = task.collection;
+  return <div className="w-full max-w-[1300px]">
+    <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em]">{zh ? "发放作业码" : "Share Code"}</h1>
+    <NewTaskStepper currentStep="code" />
+    <section className="mx-auto mt-[45px] max-w-[900px] rounded-xl border bg-card px-5 py-10 text-center">
+      <h2 className="font-semibold text-muted-foreground">{task.name}</h2>
+      <p className="my-5 select-all font-mono text-[clamp(1.375rem,4.6vw,3.5rem)] font-bold tracking-[0.08em] text-primary">{collection.code}</p>
+      <CopyCode code={collection.code} />
+      <p className="mx-auto mt-6 max-w-xl text-sm leading-6">{zh ? "将作业码发给学生。学生登录学生端，输入作业码并确认课程后，即可查看题目和提交作答。" : "Share this code with students. They sign in, enter the code and confirm the class to view questions and submit work."}</p>
+      <div className="my-6 flex flex-wrap justify-center gap-x-6 gap-y-2 border-y py-4 text-sm text-muted-foreground">
+        <span>{collection.has_roster ? (zh ? "名单外标注旁听" : "Guests marked separately") : (zh ? "持码加入" : "Join by code")}</span>
+        <span>{collection.soft_due ? (zh ? "迟交起始 " : "Late from ") + dateTime(collection.soft_due, locale) + (zh ? " · 最高得分 " : " · Score cap ") + Number((collection.late_factor * 100).toFixed(2)) + "%" : (zh ? "不设迟交上限" : "No late penalty")}</span>
+        <span>{collection.hard_due ? (zh ? "停止提交 " : "Closes ") + dateTime(collection.hard_due, locale) : (zh ? "不限提交时间" : "No closing time")}</span>
+      </div>
+      <Link className={action} to={root + "/submissions"}>{zh ? "查看提交情况" : "View submissions"}<ArrowRight size={16} /></Link>
+    </section>
+  </div>;
+}
+
+function Rules({ soft, hard, factor, prepared, rubric }: {
+  soft: number | null; hard: number | null; factor: number; prepared: boolean; rubric: boolean;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh-CN";
+  return <div className="grid gap-2 text-sm text-muted-foreground">
+    <p>{soft ? (zh ? "迟交开始 " : "Late from ") + dateTime(soft, locale) + (zh ? " · 总分上限 " : " · Total cap ") + Number((factor*100).toFixed(2)) + "%" : (zh ? "不设迟交上限" : "No late cap")}
+      {" · "}{hard ? (zh ? "停止提交 " : "Closes ") + dateTime(hard, locale) : (zh ? "不限提交时间" : "No closing time")}</p>
+    <p>{zh ? "学生可见" : "Students can view"} · {[
+      zh ? "题目及原件" : "Questions and originals",
+      prepared && (zh ? "AI 整理的评分标准" : "Prepared rubric"),
+      rubric && (zh ? "教师提交的评分标准原件" : "Original rubric"),
+    ].filter(Boolean).join(" · ")}</p>
+  </div>;
+}
+
 export function CollectionSetup({ task, student }: { task: Task; student: boolean }) {
   const { locale, t } = useI18n();
   const zh = locale === "zh-CN";
   const root = "/tasks/" + task.task_id;
   const collection = task.collection;
-  const action = "inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground hover:opacity-90";
   return <div className="w-full max-w-[1300px]">
-    <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em]">{t("submissionUploadTitle")}</h1>
-    <NewTaskStepper currentStep={3} />
+    <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em]">{student || collection ? (zh ? "提交设置" : "Submission Settings") : t("submissionUploadTitle")}</h1>
+    <NewTaskStepper currentStep={3} collecting={student} />
     <div className="mx-auto mt-[45px] max-w-[900px]">
-      {collection ? <section className="rounded-xl border bg-card px-5 py-10 text-center">
-        <h2 className="font-semibold text-muted-foreground">{zh ? "作业码" : "Submission code"}</h2>
-        <p className="my-5 select-all font-mono text-[clamp(1.375rem,4.6vw,3.5rem)] font-bold tracking-[0.08em] text-primary">{collection.code}</p>
-        <CopyCode code={collection.code} />
-        <p className="mx-auto mt-6 max-w-xl text-sm leading-6">{zh ? "将作业码发给学生。学生登录学生端，输入作业码并确认课程后，即可查看题目和提交作答。" : "Share this code with students. They sign in, enter the code and confirm the class to view questions and submit work."}</p>
-        <div className="my-6 flex flex-wrap justify-center gap-x-6 gap-y-2 border-y py-4 text-sm text-muted-foreground">
-          <span>{collection.has_roster ? (zh ? "名单外标注旁听" : "Guests marked separately") : (zh ? "持码加入" : "Join by code")}</span>
-          <span>{collection.soft_due ? (zh ? "迟交起始 " : "Late from ") + dateTime(collection.soft_due, locale) + (zh ? " · 最高得分 " : " · Score cap ") + Number((collection.late_factor * 100).toFixed(2)) + "%" : (zh ? "不设迟交上限" : "No late penalty")}</span>
-          <span>{collection.hard_due ? (zh ? "停止提交 " : "Closes ") + dateTime(collection.hard_due, locale) : (zh ? "不限提交时间" : "No closing time")}</span>
-        </div>
-        <Link className={action} to={root + "/submissions"}>{zh ? "查看提交情况" : "View submissions"}<ArrowRight size={16} /></Link>
+      {collection ? <section className="grid gap-5 rounded-xl border bg-card p-6">
+        <h2 className="text-xl font-semibold">{task.name}</h2>
+        <p className="text-sm">{collection.has_roster
+          ? (zh ? "已导入名单，名单外学生标注为旁听。" : "Roster imported. Other students are marked as guests.")
+          : (zh ? "未导入名单，持码加入的学生均正常显示。" : "No roster. All students with the code are included.")}</p>
+        <Rules soft={collection.soft_due} hard={collection.hard_due} factor={collection.late_factor}
+          prepared={collection.show_prepared_rubric} rubric={collection.show_rubric}/>
+        <Link className={action + " justify-self-end"} to={root + "/grading-setup"}>
+          {zh ? "查看批改配置" : "View grading settings"}<ArrowRight size={16}/>
+        </Link>
       </section> : !student ? <>
         <h2 className="text-center text-xl font-semibold">{zh ? "如何收集学生作答？" : "How will you collect student work?"}</h2>
         <div className="mt-7 grid gap-5 sm:grid-cols-2">
@@ -107,15 +153,8 @@ function PublishForm({ task }: { task: Task }) {
     const emails = preview.data.emails;
     return <section className="grid gap-5 rounded-xl border bg-card p-6">
       <h2 className="text-xl font-semibold">{zh ? "核对学生名单" : "Review roster"} · {emails.length}</h2>
-      <div className="grid gap-2 text-sm text-muted-foreground">
-        <p>{soft ? (zh ? "迟交开始 " : "Late from ") + dateTime(Date.parse(soft)/1000, locale) + (zh ? " · 总分上限 " : " · Total cap ") + Number((Number(factor)*100).toFixed(2)) + "%" : (zh ? "不设迟交上限" : "No late cap")}
-          {" · "}{hard ? (zh ? "停止提交 " : "Closes ") + dateTime(Date.parse(hard)/1000, locale) : (zh ? "不限提交时间" : "No closing time")}</p>
-        <p>{zh ? "学生可见" : "Students can view"} · {[
-          zh ? "题目及原件" : "Questions and originals",
-          prepared && (zh ? "AI 整理的评分标准" : "Prepared rubric"),
-          rubric && (zh ? "教师提交的评分标准原件" : "Original rubric"),
-        ].filter(Boolean).join(" · ")}</p>
-      </div>
+      <Rules soft={soft ? Date.parse(soft)/1000 : null} hard={hard ? Date.parse(hard)/1000 : null}
+        factor={Number(factor)} prepared={prepared} rubric={rubric} />
       {!emails.length ? <p className="text-sm">{zh ? "未导入名单，持码加入的学生均正常显示。" : "No roster. All students with the code are included."}</p> :
         <div className="max-h-72 overflow-auto rounded-lg border"><table className="w-full text-left text-sm"><thead className="bg-muted"><tr><th className="p-3">#</th><th>{zh ? "学生注册邮箱" : "Student email"}</th></tr></thead>
           <tbody>{emails.map((email, i) => <tr key={email} className="border-t"><td className="p-3">{i+1}</td><td>{email}</td></tr>)}</tbody>

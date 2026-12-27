@@ -7,6 +7,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { Providers } from "@/providers/Providers";
 import { WorkflowTimeoutsProvider } from "@/providers/WorkflowTimeouts";
 import { RequireWorkspaceSession } from "@/components/auth/RequireTeacherSession";
+const SubmissionCodePage = React.lazy(() => import("@/components/tasks/CollectionSetup").then(m => ({ default: m.SubmissionCodePage })));
 const CollectionRoute = React.lazy(() => import("@/routes/tasks/TeacherCollection").then(m => ({ default: m.CollectionRoute })));
 const StudentHome = React.lazy(() => import("@/routes/StudentHome"));
 import { RouteRecoveryPage } from "@/routes/RouteRecoveryPage";
@@ -154,6 +155,7 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
       { path: "tasks/:taskId/edit", element: routeElement(<NewTaskPage />) },
       { path: "tasks/:taskId", element: routeElement(<TaskEntryRedirect />) },
       { path: "tasks/:taskId/upload/problems", element: routeElement(<AddProblemsPage />) },
+      { path: "tasks/:taskId/submission-code", element: routeElement(<SubmissionCodePage />) },
       { path: "tasks/:taskId/submissions/upload", element: routeElement(<AddSubmissionsPage />) },
       { path: "tasks/:taskId/submissions/progress", element: routeElement(<SubmissionRecognitionProgressPage />) },
       { path: "tasks/:taskId/submissions", element: routeElement(<CollectionRoute step={4}><SubmissionReviewOverviewPage /></CollectionRoute>) },

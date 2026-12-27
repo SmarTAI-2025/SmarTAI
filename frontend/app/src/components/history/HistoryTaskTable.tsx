@@ -1,7 +1,7 @@
 import { CopyCode } from "@/components/tasks/CopyCode";
 import { COLLECTION_COLUMNS } from "@/components/history/historyPresentation";
 import { SortableTableHead } from "@/components/ui/SortableTableHead";
-import { TaskListActions, type TaskListDeletion } from "./TaskListActions";
+import { TaskActionCells, TaskActionHeadings, type TaskListDeletion } from "./TaskListActions";
 import { taskCourseAndTags, TASK_LIST_COLUMNS } from "./historyPresentation";
 import { Link } from "react-router-dom";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -68,8 +68,7 @@ export function HistoryTaskTable({
               direction={sort === "updated_asc" ? "asc" : sort === "updated_desc" ? "desc" : null}
               onSort={() => onFilter({ sort: sort === "updated_asc" ? "updated_desc" : "updated_asc" })}>{t("historyColumnUpdated")}</SortableTableHead>
             <div role="columnheader" className="hidden px-[14px] md:block">{t("historyColumnNext")}</div>
-            <div role="columnheader" className="text-center">{t("historyColumnActions")}</div>
-          {showCodes && <div role="columnheader" className="hidden text-center md:block">{locale === "zh-CN" ? "作业码" : "Code"}</div>}
+              <TaskActionHeadings showCodes={showCodes}/>
         </div>
 
           <div role="rowgroup" className="col-span-full grid grid-cols-subgrid overflow-visible rounded-[8px] border bg-card">
@@ -187,10 +186,7 @@ function HistoryTaskRow({
           {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(HISTORY_ACTION_KEYS[task.status])}
         </Link>
       </div>
-      <div role="cell" className="flex justify-center">
-        <TaskListActions task={task} deletion={deletion} />
-      </div>
-      {showCodes && <div role="cell" className="hidden text-center md:block">{task.collection && <CopyCode code={task.collection.code} compact />}</div>}
+      <TaskActionCells task={task} deletion={deletion} showCodes={showCodes}/>
     </div>
   );
 }
