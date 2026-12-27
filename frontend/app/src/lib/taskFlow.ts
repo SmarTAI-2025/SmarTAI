@@ -52,7 +52,7 @@ type TaskReachabilityInput = Partial<TaskDestinationInput> & Partial<Pick<Task, 
 
 export function getTaskReachableStep(task?: TaskReachabilityInput | null): number {
   if (!task) return 0;
-  if (task.collection) return 8;
+  if (task.collection) return 7;
   switch (task.status) {
     case "draft":
       return (task.problem_count ?? 0) > 0 ? 2 : 1;

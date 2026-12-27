@@ -169,12 +169,12 @@ function HistoryTaskRow({
       </div>
 
       <div role="cell" className="min-w-0 px-1 py-2 text-center">
-        <Link to={destination} title={t(HISTORY_STAGE_KEYS[task.status])} className={cn("inline-flex min-h-7 max-w-full items-center justify-center rounded-full px-3 py-1 text-[13px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", historyStatusTone(task.status))}>
-          <span className="min-w-0">{t(HISTORY_STAGE_KEYS[task.status])}</span>
+        <Link to={destination} title={task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(HISTORY_STAGE_KEYS[task.status])} className={cn("inline-flex min-h-7 max-w-full items-center justify-center rounded-full px-3 py-1 text-[13px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", historyStatusTone(task.status))}>
+          <span className="min-w-0">{task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(HISTORY_STAGE_KEYS[task.status])}</span>
         </Link>
         <div className="mt-1 flex min-w-0 items-center gap-1 md:hidden">
           <Link to={destination} className="min-w-0 flex-1 text-[11px] font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring">
-            {t(HISTORY_ACTION_KEYS[task.status])}
+            {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(HISTORY_ACTION_KEYS[task.status])}
           </Link>
         </div>
       </div>
@@ -183,8 +183,8 @@ function HistoryTaskRow({
       <div role="cell" className="hidden px-[14px] tabular-nums text-muted-foreground md:block">{formatHistoryEta(task.eta_seconds, locale)}</div>
       <div role="cell" className="hidden px-[14px] tabular-nums text-muted-foreground md:block">{formatHistoryTime(task.updated_at, locale)}</div>
       <div role="cell" className="hidden min-w-0 items-center gap-1 px-[14px] md:flex">
-          <Link to={destination} title={t(HISTORY_ACTION_KEYS[task.status])} className="min-w-0 flex-1 font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring">
-          {t(HISTORY_ACTION_KEYS[task.status])}
+          <Link to={destination} title={task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(HISTORY_ACTION_KEYS[task.status])} className="min-w-0 flex-1 font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring">
+          {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(HISTORY_ACTION_KEYS[task.status])}
         </Link>
       </div>
       <div role="cell" className="flex justify-center">

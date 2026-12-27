@@ -22,7 +22,7 @@ export const base = "/tasks/student-work/";
 export interface Head extends TaskCollection { id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
 export interface Row {
   id: string; name: string; number: string; uploaded?: number; submitted?: number; revision: number;
-  recognition?: string; grading?: string; original_id?: string; batch_ready: boolean; guest: boolean; locked: boolean; factor: number; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
+  recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
   answers: StudentAnswerInfo[]; results: Correction[];
 }
 export interface Work { task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }

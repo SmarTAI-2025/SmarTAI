@@ -388,7 +388,7 @@ function DesktopTaskRow({ task: listedTask, courseTags, deletion, showCodes }: D
       </div>
       <div role="cell" className="min-w-0 px-1 text-center">
         <Link to={getTaskDestination(task)} className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <StatusPill status={task.status}>{t(STAGE_KEYS[task.status])}</StatusPill>
+          <StatusPill status={task.status}>{task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(STAGE_KEYS[task.status])}</StatusPill>
         </Link>
       </div>
       <div role="cell" className="px-3 tabular-nums text-muted-foreground">
@@ -403,7 +403,7 @@ function DesktopTaskRow({ task: listedTask, courseTags, deletion, showCodes }: D
           to={getTaskDestination(task)}
           className="block font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {t(ACTION_KEYS[task.status])}
+          {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status])}
         </Link>
       </div>
       <div role="cell" className="flex justify-center"><TaskListActions task={task} deletion={deletion} /></div>
@@ -427,11 +427,11 @@ function MobileTaskCard({ task: listedTask, courseTags, deletion }: DashboardTas
             {courseTags && <p className="mt-1 text-xs text-muted-foreground">{courseTags}</p>}
             <p className="mt-1 text-xs text-muted-foreground">{formatTaskTime(task.updated_at, true, locale)}</p>
           </div>
-          <StatusPill status={task.status}>{t(STAGE_KEYS[task.status])}</StatusPill>
+          <StatusPill status={task.status}>{task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(STAGE_KEYS[task.status])}</StatusPill>
         </div>
         <div className="flex min-h-8 items-center justify-between gap-3 pr-[76px] text-xs text-muted-foreground">
           <span>{t("dashboardColumnProgress")}{t("dashboardLabelSeparator")}{progressValue}</span>
-          <span className="font-medium text-primary">{t(ACTION_KEYS[task.status])}</span>
+          <span className="font-medium text-primary">{task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status])}</span>
         </div>
       </Link>
       {task.collection && <CopyCode compact code={task.collection.code} />}

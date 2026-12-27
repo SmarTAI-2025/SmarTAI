@@ -236,7 +236,7 @@ function GradingSetupPageForm() {
       setActionError(locale === "zh-CN" ? "请返回学生提交页面重新核对名单和截止时间。" : "Return to student submissions and check the roster again.");
       return;
     }
-    if (collecting && !window.confirm(locale === "zh-CN" ? "确认全班使用此批改配置并生成作业码？发码后题目、评分依据、模型、推理强度和反馈设置将锁定，所有批改使用你的额度。" : "Use these settings for the class and create a code? Questions, grading basis, models, reasoning and feedback settings will lock. Grading uses your quota.")) return;
+    if (collecting && !window.confirm(selectedExperts.map(model => (model.display_name || model.model) + (locale === "zh-CN" ? " · 推理强度 " : " · Reasoning ") + (model.reasoning_effort || (locale === "zh-CN" ? "默认" : "Default"))).join("\n") + "\n\n" + (locale === "zh-CN" ? "确认全班使用此批改配置并生成作业码？发码后题目、评分依据、模型、推理强度和反馈设置将锁定，所有批改使用你的额度。" : "Use these settings for the class and create a code? Questions, grading basis, models, reasoning and feedback settings will lock. Grading uses your quota."))) return;
     setSavingServerKey(serverKey);
     try {
       const savedResponse = await saveSetup.mutateAsync({
@@ -249,7 +249,7 @@ function GradingSetupPageForm() {
         draft.set("revision", String(savedResponse.workflow_revision));
         await postJSON("/tasks/" + taskId + "/collection", draft);
         client.removeQueries({queryKey: collectionDraft(taskId)});
-        await client.invalidateQueries({ queryKey: taskKeys.all });
+        void client.invalidateQueries({ queryKey: taskKeys.all, refetchType: "none" });
       }
       appliedServerKeyRef.current = gradingEditorVersion(savedResponse);
       initialSetupRef.current = serializeSetup(savedResponse.grading_setup ?? setup);
@@ -257,7 +257,10 @@ function GradingSetupPageForm() {
       setSyncNoticeKey(null);
       if (!await localDraft.clear({ setup, advancedOpen })) return;
       if (!localDraft.isCurrent()) return;
-      leave.discardAndLeave(() => navigate(collecting ? "/tasks/" + taskId + "/submissions/upload?mode=student" : "/tasks/" + taskId + "/grading/preflight"));
+      leave.discardAndLeave(() => {
+        navigate(collecting ? "/tasks/" + taskId + "/submissions/upload?mode=student" : "/tasks/" + taskId + "/grading/preflight");
+        if (collecting) void client.invalidateQueries({ queryKey: taskKeys.all });
+      });
     } catch (error) {
       setSaveFailure(error);
       const normalized = normalizeAPIError(error);

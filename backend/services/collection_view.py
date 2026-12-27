@@ -90,8 +90,7 @@ def workspace(task_id, owner_id, student_id=None):
             maximum = sum(float(q.max_score) for q in questions)
             cap = round(maximum * factor, 6)
             earned = round(sum(m["score"] or 0 for m in marks), 6) if marks else None
-            from backend.api.collections import batch_ready
-            rows.append(dict(batch_ready=batch_ready(head, member.submitted_at, time.time()),id=sid or member.email, name=(user.real_name or user.username) if user else "—",
+            rows.append(dict(id=sid or member.email, name=(user.real_name or user.username) if user else "—",
                 number=user.student_number if user and user.real_name else member.email,
                 uploaded=member.uploaded_at, submitted=member.submitted_at, revision=member.revision,
                 recognition=recognition.status if recognition else None, grading=run.status if run else None,

@@ -32,7 +32,7 @@ export function CollectionSetup({ task, student }: { task: Task; student: boolea
         <p className="mx-auto mt-6 max-w-xl text-sm leading-6">{zh ? "将作业码发给学生。学生登录学生端，输入作业码并确认课程后，即可查看题目和提交作答。" : "Share this code with students. They sign in, enter the code and confirm the class to view questions and submit work."}</p>
         <div className="my-6 flex flex-wrap justify-center gap-x-6 gap-y-2 border-y py-4 text-sm text-muted-foreground">
           <span>{collection.has_roster ? (zh ? "名单外标注旁听" : "Guests marked separately") : (zh ? "持码加入" : "Join by code")}</span>
-          <span>{collection.soft_due ? (zh ? "迟交起始 " : "Late from ") + dateTime(collection.soft_due, locale) + " × " + collection.late_factor : (zh ? "无迟交折扣" : "No late penalty")}</span>
+          <span>{collection.soft_due ? (zh ? "迟交起始 " : "Late from ") + dateTime(collection.soft_due, locale) + (zh ? " · 最高得分 " : " · Score cap ") + Number((collection.late_factor * 100).toFixed(2)) + "%" : (zh ? "不设迟交上限" : "No late penalty")}</span>
           <span>{collection.hard_due ? (zh ? "停止提交 " : "Closes ") + dateTime(collection.hard_due, locale) : (zh ? "不限提交时间" : "No closing time")}</span>
         </div>
         <Link className={action} to={root + "/submissions"}>{zh ? "查看提交情况" : "View submissions"}<ArrowRight size={16} /></Link>

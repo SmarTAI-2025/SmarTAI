@@ -191,32 +191,19 @@ def overview(task_id: str, current=Depends(require_teacher)):
         return domain_error_response(exc)
 
 
-def batch_ready(task, submitted, now):
-    if not submitted:
-        return False
-    if task["hard_due"] and now >= task["hard_due"]:
-        return True
-    if task["soft_due"]:
-        return now >= task["soft_due"] and submitted < task["soft_due"]
-    return not task["hard_due"]
-
-
 @router.post("/{task_id}/collection/grade")
-def grade_remaining(task_id: str, current=Depends(require_teacher)):
+def grade_remaining(task_id: str, revisions: dict[str, int], current=Depends(require_teacher)):
     from backend.api.student_work import start
     from backend.services.collection_view import workspace
     try:
         view = workspace(task_id, current.id)
-        now = time.time()
-        queued, blocked, waiting = [], [], []
+        queued, blocked = [], []
         for row in view["rows"]:
             if row["grading"] or not row["uploaded"]:
                 continue
             sid = row["id"]
-            if not batch_ready(view["task"], row["submitted"], now):
-                waiting.append(sid)
-                continue
-            if (row["review_until"] or 0) > now or row["recognition"] != "completed":
+            # Only lock work the teacher actually saw when confirming the batch.
+            if revisions.get(sid) != row["revision"] or row["recognition"] != "completed":
                 blocked.append(sid)
                 continue
             try:
@@ -228,7 +215,7 @@ def grade_remaining(task_id: str, current=Depends(require_teacher)):
                     blocked.append(sid)
                     continue
                 raise
-        return {"queued": queued, "blocked": blocked, "waiting": waiting}
+        return {"queued": queued, "blocked": blocked}
     except DomainError as exc:
         return domain_error_response(exc)
 
