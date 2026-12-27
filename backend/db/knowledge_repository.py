@@ -284,6 +284,10 @@ def set_task_documents(*, assignment_id: str, owner_id: str, document_ids: list[
         )
         if assignment is None:
             raise ValueError("Assignment not found")
+        from backend.db.models import TaskCollection
+        from backend.domain.errors import InvalidTransition
+        if session.get(TaskCollection, assignment_id):
+            raise InvalidTransition(code="collection_inputs_locked")
         unique_ids = list(dict.fromkeys(document_ids))
         if len(unique_ids) > 20:
             raise ValueError("An assignment can select at most 20 personal knowledge documents")

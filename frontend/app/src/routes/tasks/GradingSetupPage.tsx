@@ -1,4 +1,5 @@
-import { useQueryClient as useCollectionClient } from "@tanstack/react-query";
+import { effortLabels } from "@/components/models/ByokModelSelect";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { collectionDraft } from "@/components/tasks/CollectionSetup";
 import { postJSON } from "@/api/client";
 import { taskKeys } from "@/api/hooks/keys";
@@ -73,7 +74,9 @@ function GradingSetupPageForm() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const collecting = searchParams.get("for") === "collection";
-  const client = useCollectionClient();
+  const client = useQueryClient();
+  // Keep the reviewed roster in memory while the teacher configures grading.
+  useQuery({ queryKey: collectionDraft(taskId || ""), queryFn: skipToken });
   const { locale } = useI18n();
   const setupQuery = useGradingSetup(taskId);
   const byok = useByokConnections();
@@ -236,7 +239,17 @@ function GradingSetupPageForm() {
       setActionError(locale === "zh-CN" ? "请返回学生提交页面重新核对名单和截止时间。" : "Return to student submissions and check the roster again.");
       return;
     }
-    if (collecting && !window.confirm(selectedExperts.map(model => (model.display_name || model.model) + (locale === "zh-CN" ? " · 推理强度 " : " · Reasoning ") + (model.reasoning_effort || (locale === "zh-CN" ? "默认" : "Default"))).join("\n") + "\n\n" + (locale === "zh-CN" ? "确认全班使用此批改配置并生成作业码？发码后题目、评分依据、模型、推理强度和反馈设置将锁定，所有批改使用你的额度。" : "Use these settings for the class and create a code? Questions, grading basis, models, reasoning and feedback settings will lock. Grading uses your quota."))) return;
+    if (collecting) {
+      const zh = locale === "zh-CN";
+      const models = selectedExperts.map(model => {
+        const effort = model.reasoning_effort ? effortLabels[model.reasoning_effort][zh ? 0 : 1] : (zh ? "默认" : "Default");
+        return (model.display_name || model.model) + (zh ? " · 推理强度 " : " · Reasoning ") + effort;
+      });
+      const notice = zh
+        ? "确认全班使用此批改配置并生成作业码？发码后题目、评分依据、模型、推理强度和反馈设置将锁定，所有批改使用你的额度。"
+        : "Use these settings for the class and create a code? Questions, grading basis, models, reasoning and feedback settings will lock. Grading uses your quota.";
+      if (!window.confirm(models.join("\n") + "\n\n" + notice)) return;
+    }
     setSavingServerKey(serverKey);
     try {
       const savedResponse = await saveSetup.mutateAsync({
@@ -265,6 +278,10 @@ function GradingSetupPageForm() {
       setSaveFailure(error);
       const normalized = normalizeAPIError(error);
       const code = getAPIErrorCode(normalized) ?? "";
+      if (collecting && code === "invalid_deadlines") {
+        setActionError(locale === "zh-CN" ? "提交时间已过或顺序有误。请返回上一步调整时间，名单会保留。" : "Return to the previous step to adjust deadlines. Your roster is kept.");
+        return;
+      }
       if (isWorkflowRevisionConflictCode(code)) {
         preserveSyncNoticeRef.current = true;
         setSyncNoticeKey("staleReloaded");

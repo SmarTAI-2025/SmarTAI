@@ -84,11 +84,16 @@ def select_route(*, config, minimums=None, rejected_ids=frozenset(), deferred=No
                            minimums=minimums, rejected_ids=rejected_ids, scope=scope)
         # One Key gets one position in the rotation even if it publishes
         # multiple upstream presets under the same name.
+        from backend.services.collection_basis import locked_route, route_signature
+        required = locked_route(session, config.shared_model_id)
         candidates = {}
         for key, offer, connection in active_offers(session, **eligibility):
+            if required and route_signature(offer, connection, effort) != required:
+                continue
             candidates.setdefault(key.id, (key, offer, connection))
         if not candidates:
-            if active_offers(session, include_pending=True, **eligibility):
+            if any(not required or route_signature(offer, connection, effort) == required
+                   for _, offer, connection in active_offers(session, include_pending=True, **eligibility)):
                 raise ModelQuotaError("shared_pool_budget_pending")
             if rejected_ids:
                 raise ModelQuotaError("provider_quota_exceeded")

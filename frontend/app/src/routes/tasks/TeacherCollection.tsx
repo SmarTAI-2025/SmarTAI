@@ -1,3 +1,4 @@
+import { effortLabels } from "@/components/models/ByokModelSelect";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowRight, LoaderCircle } from "lucide-react";
 import { useState } from "react";
@@ -67,7 +68,7 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
         <h2 className="text-lg font-semibold">{zh ? "全班批改配置已锁定" : "Class grading settings locked"}</h2>
         {saved?.selected_provider_ids.map(id => {
           const expert = setup.data?.available_experts.find(m => m.provider_id === id);
-          return <p key={id}>{expert?.display_name || expert?.model || id} · {zh ? "推理强度" : "Reasoning"} {expert?.reasoning_effort || (zh ? "默认" : "Default")}</p>;
+          return <p key={id}>{expert?.display_name || expert?.model || id} · {zh ? "推理强度" : "Reasoning"} {expert?.reasoning_effort ? effortLabels[expert.reasoning_effort][zh ? 0 : 1] : (zh ? "默认" : "Default")}</p>;
         })}
         <p className="text-sm text-muted-foreground">{zh ? "学生自行启动与教师统一启动使用相同的模型、题目、评分依据和参考资料。批改费用计入你的账号。" : "All grading uses the same settings, materials and your quota."}</p>
       </section> : <>
