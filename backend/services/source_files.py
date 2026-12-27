@@ -486,6 +486,21 @@ def _problem_from_workflow_source(
     )
 
 
+def _inline_original(operation, role: str) -> _ResolvedSource | None:
+    """Expose only the teacher's input, never generated material or a second stored file."""
+    if not operation or operation.operation_type != "problem_source" or role not in {"problem", "rubric"}:
+        return None
+    payload = operation.payload or {}
+    text = payload.get("text")
+    if (payload.get("role") != role or payload.get("source_kind") != "inline_text"
+            or not isinstance(text, str) or not text):
+        return None
+    data = text.encode("utf-8")
+    return _ResolvedSource(dict(file_id="inline-" + operation.id, source_id=operation.id,
+        display_name=role + ".txt", size_bytes=len(data), mime_type="text/plain",
+        status="available", preview_kind="text"), None, data)
+
+
 def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedSource:
     display_name = safe_display_name(selected.get("display_name") or "source")
     source_kind = selected.get("source_kind")
@@ -496,14 +511,10 @@ def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedS
                 operation = workflow_repository.get_operation(source_id, owner_id=owner_id)
             except DomainError:
                 return _ResolvedSource(_unavailable_descriptor(display_name=display_name, reason="not_persisted"), None)
-            payload = operation.payload or {}
-            if (operation.assignment_id == task_id and operation.operation_type == "problem_source"
-                    and payload.get("role") == selected["role"] and payload.get("source_kind") == "inline_text"
-                    and payload.get("text")):
-                data = payload["text"].encode("utf-8")
-                return _ResolvedSource(dict(file_id="inline-" + source_id, source_id=source_id,
-                    display_name=selected["role"] + ".txt", size_bytes=len(data), mime_type="text/plain",
-                    status="available", preview_kind="text"), None, data)
+            if operation.assignment_id == task_id and selected.get("source_attempt", operation.attempt) == operation.attempt:
+                inline = _inline_original(operation, selected["role"])
+                if inline:
+                    return inline
         return _ResolvedSource(_unavailable_descriptor(display_name=display_name, reason="not_persisted"), None)
     if source_kind == "library" and selected.get("source_id"):
         material = course_library_repository.get_material(selected.get("library_material_id"), owner_id)
@@ -568,7 +579,7 @@ def _resolve_material_sources(
 ) -> list[tuple[str, _ResolvedSource]]:
     if workflow.question_group_id:
         from backend.services.linked_question_originals import preview_materials
-        linked = preview_materials(storage, task_id, owner_id, file_id)
+        linked = preview_materials(storage, workflow, owner_id, file_id, allowed_roles)
         if linked is not None:
             return linked
     operation_id = workflow.extract_job_id

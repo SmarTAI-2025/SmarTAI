@@ -165,7 +165,8 @@ def test_visibility_upload_and_personal_grading(group, monkeypatch):
 
 
 @pytest.mark.parametrize("prepared_visible,original_visible", [(False, False), (True, False), (False, True), (True, True)])
-def test_public_materials_are_allowlisted(group, prepared_visible, original_visible):
+@pytest.mark.parametrize("reuse_materials", [False, True])
+def test_public_materials_are_allowlisted(group, prepared_visible, original_visible, reuse_materials):
     from backend.db.models import AssignmentQuestionRecord, TaskCollection
     from backend.storage import get_storage
     from backend.tests.test_task_source_files import _create_problem_selection
@@ -188,6 +189,12 @@ def test_public_materials_are_allowlisted(group, prepared_visible, original_visi
         question = session.scalar(select(AssignmentQuestionRecord).where(AssignmentQuestionRecord.assignment_id == task))
         question.reference_answer = "never expose this"
         question.test_cases = [{"input": "never expose this input", "output": "never expose this output"}]
+    if reuse_materials:
+        from backend.tests.test_linked_questions import reuse
+        workflows.update_operation(original.job.id, owner_id=owner, expected_attempt=1, status="done")
+        workflows.update_workflow(task, owner_id=owner, active_job_id=None, active_operation=None,
+                                  presentation_status="problems_ready")
+        reuse(owner, task)
     response = api.get(path)
     assert "never expose this" not in response.text
     public = response.json()["questions"][0]
@@ -255,3 +262,82 @@ def test_grading_model_change_rejected_without_locking_student(group, monkeypatc
     result = api.post(path + "/grade", json=dict(revision=row["revision"]))
     assert result.status_code == 409 and "collection_grading_basis_changed" in result.text
     assert not api.get(path).json()["rows"][0]["locked"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("replace", [False, True])
+async def test_linked_inline_rubric_visibility_and_lifetime(monkeypatch, legacy, replace):
+    from backend.services import source_files
+    from backend.storage import get_storage
+    from backend.tests.test_linked_questions import reuse
+    from backend.tests.test_source_cleanup import _finish_task_delete, _task_delete_worker
+    from backend.tests.test_task_source_files import _create_problem_selection
+
+    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda who: Registry())
+    monkeypatch.setattr(grading_input_security, "provider_configuration_fingerprint", lambda **kw: kw["owner_id"])
+    owner, first, _ = prepared()
+    storage = get_storage()
+    selected = _create_problem_selection(owner_id=owner, task_id=first, storage=storage)
+    text = "第 1 题：定义 6 分，解释 4 分。"
+    op, _ = workflows.create_operation(assignment_id=first, owner_id=owner, operation_type="problem_source",
+        input_hash="inline-rubric", initial_status="preparing",
+        payload={"role": "rubric", "source_kind": "inline_text", "text": text})
+    workflows.update_operation(op.id, owner_id=owner, expected_attempt=1, status="ready")
+    ref = dict(role="rubric", source_kind="inline_text", source_operation_id=op.id, source_attempt=op.attempt)
+    workflows.update_operation(selected.job.id, owner_id=owner, expected_attempt=1, status="done",
+                               payload={"source_refs": [selected.ref, ref]})
+    workflows.update_workflow(first, owner_id=owner, active_job_id=None, active_operation=None,
+                              presentation_status="problems_ready")
+    with session_scope() as session:
+        session.add(UserRecord(id="reader", username="reader", role="student", email="reader@example.edu",
+            password_hash="disabled", real_name="reader", student_number="1"))
+    api = client("reader", "student")
+    key = "inline-" + op.id
+
+    def enroll(task, visible):
+        setup = workflows.get_workflow(first, owner_id=owner).grading_setup
+        workflow = workflows.update_workflow(task, owner_id=owner, grading_setup=setup)
+        result = publish(task, owner, workflow.workflow_revision, "teacher-route", [], show_rubric=visible)
+        assert api.post(root + "/join", json={"code": result["code"]}).is_success
+
+    def check(task, visible):
+        teacher = source_files.read_source_file_content(task_id=task, owner_id=owner, storage=storage, file_id=key)
+        assert teacher.content == text.encode() and teacher.display_name == "rubric.txt"
+        path = root + "/" + task
+        assert not api.get(path).json()["questions"][0]["criterion"]
+        files = api.get(path + "/files").json()
+        assert [f["file_id"] for f in files] == [selected.stored.id] + ([key] if visible else [])
+        result = api.get(path + "/files/" + key + "?as_text=true")
+        assert result.status_code == (200 if visible else 404)
+        if visible:
+            assert result.content == teacher.content
+
+    if not replace:
+        enroll(first, True)
+        check(first, True)
+    second = reuse(owner, first)
+    enroll(second, False)
+    third = reuse(owner, second)
+    enroll(third, True)
+    if legacy:
+        link = workflows.QuestionOriginalLink
+        with session_scope() as session:
+            for row in session.scalars(select(link).where(link.source_id == op.id)):
+                row.source_id, row.unavailable_reason = None, "not_persisted"
+    if replace:
+        from backend.tests.test_linked_questions import publish as replace_material
+        replace_material(owner, first, "problem_extraction")
+        with pytest.raises(source_files.SourcePreviewNotFound):
+            source_files.read_source_file_content(task_id=first, owner_id=owner, storage=storage, file_id=key)
+    else:
+        check(first, True)
+    check(second, False)
+    check(third, True)
+    for task in (first, second, third):
+        task_facade.delete_task(task_id=task, owner_id=owner)
+        await _finish_task_delete(_task_delete_worker(), task)
+        with session_scope() as session:
+            assert (session.get(workflows.WorkflowOperationRecord, op.id) is None) == (task == third)
+        if task != third:
+            check(third, True)

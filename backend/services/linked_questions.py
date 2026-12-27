@@ -149,8 +149,9 @@ def before_input_publication(session, task_id, owner_id, stage, keep=(), *, work
     # become read-only when this task starts recognizing student answers.
     fresh = PreparedQuestionGroup(id=uuid.uuid4().hex, owner_id=owner_id, locked=False)
     session.add(fresh)
+    released = release_originals(session, task_id, owner_id, reason="replaced", keep=keep)
     current.question_group_id = fresh.id
-    return release_originals(session, task_id, owner_id, reason="replaced", keep=keep)
+    return released
 
 
 def require_editable(workflow):
