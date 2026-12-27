@@ -499,7 +499,8 @@ function QuestionPreparationDetailPageForm() {
   );
 }
 
-function QuestionPackageCard({ problem, index, total, previous, next, readOnly, saving, confirming, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
+export function QuestionPackageCard({ publicView = false, problem, index, total, previous, next, readOnly, saving, confirming, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
+  publicView?: boolean;
   problem: ProblemInfo;
   index: number;
   total: number;
@@ -531,7 +532,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-xl font-bold text-foreground">{tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)}</h2>
             {shownType !== undefined && <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-muted-foreground dark:bg-slate-800">{questionTypeLabel(shownType, locale)}</span>}
-            <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", problem.max_score_review_status === "confirmed" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/35" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/35")}>{tx(locale, `满分 ${formatScore(problem.max_score ?? 10)} 分`, `${formatScore(problem.max_score ?? 10)} points max`)}</span>
+          {!publicView && <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", problem.max_score_review_status === "confirmed" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/35" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/35")}>{tx(locale, `满分 ${formatScore(problem.max_score ?? 10)} 分`, `${formatScore(problem.max_score ?? 10)} points max`)}</span>}
             {problem.question_structure?.subparts.length ? <span className="rounded-full bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:bg-violet-950/30 dark:text-violet-300">{tx(locale, `含 ${problem.question_structure.subparts.length} 个小问 · ${problem.question_structure.subparts.map((part) => part.label).join(" ")}`, `${problem.question_structure.subparts.length} subparts · ${problem.question_structure.subparts.map((part) => part.label).join(" ")}`)}</span> : null}
             {risks.length ? <span tabIndex={0} title={risks.map(issue => issue.label).join("；")} className={cn("cursor-help rounded-full px-2.5 py-1 text-xs font-semibold", risks.some(issue => issue.severity === "blocking") ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-800")}>{tx(locale, `${risks.length} 项待确认`, `${risks.length} to confirm`)}</span> : null}
           </div>
@@ -541,7 +542,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} resolved={questionReviewResolved(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />
+          {!publicView && <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} resolved={questionReviewResolved(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />}
           <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} />
         </div>
       </header>
@@ -554,12 +555,12 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
         </div>
         <EditableTextField fieldKey={`${problem.q_id}:stem`} label={tx(locale, "题目", "Question")} value={problem.stem} problem={problem} field="stem" readOnly={readOnly} saving={saving} stemSave={fieldSave("stem")} submittingStem={submittingField === "stem"} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
 
-        <div className="grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
-          <EditableTextField fieldKey={`${problem.q_id}:answer`} label={tx(locale, "标答 / 解题步骤", "Reference Answer / Solution Steps")} value={problem.reference_answer ?? ""} problem={problem} field="reference_answer" stemSave={fieldSave("reference_answer")} submittingStem={submittingField === "reference_answer"} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
+        <div className={publicView ? "" : "grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0"}>
+          {!publicView && <EditableTextField fieldKey={`${problem.q_id}:answer`} label={tx(locale, "标答 / 解题步骤", "Reference Answer / Solution Steps")} value={problem.reference_answer ?? ""} problem={problem} field="reference_answer" stemSave={fieldSave("reference_answer")} submittingStem={submittingField === "reference_answer"} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />}
           <EditableScoringField fieldKey={`${problem.q_id}:scoring`} problem={problem} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveScoring} />
         </div>
 
-        {programming ? (
+        {programming && !publicView ? (
           <section className="bg-slate-50/45 px-5 py-5 dark:bg-slate-950/15 sm:px-6">
             <h3 className="text-[15px] font-bold text-foreground">{tx(locale, "编程题校验", "Programming Validation")}</h3>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">{tx(locale, "按成熟 OJ 习惯查看公开样例、隐藏测试、输入、期望输出与解释。", "Review examples and hidden tests with explicit input, expected output, and explanation.")}</p>

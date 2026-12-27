@@ -90,7 +90,14 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
     questions = await run_in_threadpool(assignment_repository.get_questions_by_assignment, assignment_id=assignment_id)
     if not questions:
         raise ValidationError("Assignment has no questions")
-    problems = _problem_store(questions)
+    def problem_store(items):
+        problems = _problem_store(items)
+        if original:
+            for problem in problems.values():
+                problem.pop("test_cases", None)
+        return problems
+
+    problems = problem_store(questions)
     route = recognition_route or StageProviderRoute(route_id=provider.provider_id, kind="llm", provider=provider)
     await run_in_threadpool(submission_repository.create_submission, assignment_id, student_id=student_id)
     if lease:
@@ -198,6 +205,7 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                     await reporter.set_current_step("recognizing_submission_source", message="Reading submitted work")
                     result = await read_question_source(owner_id=teacher_id, task_id=assignment_id,
                         content=item.content, filename=item.filename, content_type=item.content_type,
+                        **({"model_owner_id": actor_id} if original else {}),
                         route=route, registry=registry, stored_file_id=stored.id, purpose="submissions",
                         reporter=reporter, binding=binding)
                     if len(raw_sources) == 1:
@@ -237,7 +245,7 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                     await checkpoint("submission_candidate_ready", candidate_id=candidate.id, single_source_checked=True)
             current_questions = await run_in_threadpool(assignment_repository.get_questions_by_assignment,
                                                          assignment_id=assignment_id)
-            if _digest(_problem_store(current_questions)) != _digest(problems):
+            if _digest(problem_store(current_questions)) != _digest(problems):
                 raise ValidationError("Questions changed during recognition.", code="recognition_plan_changed")
             await reporter.set_current_step("publishing_submission", message="Saving recognized answers")
             return await run_in_threadpool(submission_upload_repository.publish_revision,

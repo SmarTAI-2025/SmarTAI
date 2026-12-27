@@ -51,11 +51,12 @@ export function isSourcePreviewCatalogMismatch(error: unknown): boolean {
 export async function loadSourcePreviewFile(
   taskId: string,
   descriptor: SourceFileDescriptor,
+  student = false,
 ): Promise<Blob> {
   if (!descriptor.file_id || descriptor.status !== "available") {
     throw new SourcePreviewResponseError("source_preview_unavailable");
   }
-  const path = `/tasks/${encodeURIComponent(taskId)}/source-files/${encodeURIComponent(descriptor.file_id)}/content`;
+  const path = student ? "/tasks/student-work/" + encodeURIComponent(taskId) + "/files/" + encodeURIComponent(descriptor.file_id) : `/tasks/${encodeURIComponent(taskId)}/source-files/${encodeURIComponent(descriptor.file_id)}/content`;
   const text = descriptor.preview_kind === "text";
   const blob = await getBlob(text ? `${path}?as_text=true` : path);
   if (text && descriptor.mime_type === "text/plain" && blob.type.split(";")[0].trim().toLowerCase() === "text/plain") {

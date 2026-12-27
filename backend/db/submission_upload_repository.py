@@ -86,7 +86,7 @@ def publish_revision(*, operation, student_id, answers, expected_questions):
             member = session.scalar(select(CollectionMember).where(
                 CollectionMember.assignment_id == row.assignment_id, CollectionMember.student_id == student_id,
                 CollectionMember.recognition_id == row.id).with_for_update())
-            if member is None or member.submitted_at:
+            if member is None or member.run_id:
                 raise NotFound("member")
             member.revision += 1
         row.status = "completed"

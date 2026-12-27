@@ -1052,7 +1052,7 @@ function AnswerAssignmentField({ scope, value, options, locale, readOnly, saving
   </section>;
 }
 
-function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, next, dirty, saving, savingContent, confirming, assignmentDirty, locked, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl, showUnmatchedSourceAdvice }: {
+export function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, next, dirty, saving, savingContent, confirming, assignmentDirty, locked, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl, showUnmatchedSourceAdvice }: {
   assignmentControl?: ReactNode;
   showUnmatchedSourceAdvice: boolean;
   question: SubmissionQuestion;

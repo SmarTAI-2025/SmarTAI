@@ -1,4 +1,6 @@
 """Role projections of the same membership, answer revisions and reviews."""
+import time
+
 from sqlalchemy import select
 
 from backend.db import assignment_repository, grading_repository, submission_repository, workflow_repository
@@ -19,10 +21,17 @@ def metadata(session, collection):
         raise NotFound("task")
     workflow = session.get(workflow_repository.AssignmentWorkflowRecord, task.id)
     return dict(id=task.id, name=task.name, teacher=owner.username, semester=workflow.semester_id,
-        course=session.get(CourseRecord, task.course_id).name,
+        course_name=session.get(CourseRecord, task.course_id).name,
         tags=list(session.scalars(select(TagRecord.name).join(AssignmentTagRecord).where(
             AssignmentTagRecord.assignment_id == task.id, TagRecord.owner_id == owner.id))),
         **task_facade.collection_fields(collection))
+
+
+def locked(collection, member):
+    now = time.time()
+    return bool(member.run_id or (collection.hard_due and now >= collection.hard_due) or (
+        collection.soft_due and now >= collection.soft_due and member.uploaded_at
+        and member.uploaded_at < collection.soft_due))
 
 
 def multiplier(collection, member):
@@ -31,7 +40,7 @@ def multiplier(collection, member):
     return 1
 
 
-def results(run, factor):
+def results(run, factor, personal):
     if not run or run.status not in {"completed", "partial_failed"}:
         return []
     output = []
@@ -39,9 +48,13 @@ def results(run, factor):
         if item.student_id != run.collection_student:
             continue
         reviewed = task_facade._serialize_correction(item)
-        output.append(dict(q_id=item.q_id, comment=item.effective_comment, review_status=reviewed["review_status"],
-            score=round((item.effective_score or 0) * factor, 6),
-            max_score=round(item.ai_max_score * factor, 6), requires_human_review=item.requires_review))
+        if personal:
+            reviewed.update(steps=[], expert_results=[], logs=None, hits=None)
+            reviewed.pop("result_id", None)
+        for key in ("score", "max_score", "teacher_score", "provisional_score"):
+            if reviewed.get(key) is not None:
+                reviewed[key] = round(reviewed[key] * factor, 6)
+        output.append(reviewed)
     return output
 
 
@@ -78,7 +91,9 @@ def workspace(task_id, owner_id, student_id=None):
                 number=user.student_number if user and user.real_name else member.email,
                 uploaded=member.uploaded_at, submitted=member.submitted_at, revision=member.revision,
                 recognition=recognition.status if recognition else None, grading=run.status if run else None,
-                answers=student.get("stu_ans", []), results=results(run, factor), factor=factor,
+                locked=locked(collection, member), guest=bool(collection.has_roster and not member.on_roster),
+                answers=student.get("stu_ans", []) if recognition and recognition.status == "completed" else [],
+                results=results(run, factor, bool(student_id)), factor=factor,
                 original_id=member.original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")

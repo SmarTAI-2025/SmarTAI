@@ -136,7 +136,7 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
   { path: "/forgot-password/check-email", element: routeElement(<PasswordResetCheckEmailPage />) },
   { path: "/reset-password", element: routeElement(<ResetPasswordPage />) },
   { path: "/student/login", element: routeElement(<LoginPage key="student" student />) },
-  { path: "/student", element: <RequireWorkspaceSession student>{routeElement(<StudentHome />)}</RequireWorkspaceSession> },
+  { path: "/student", element: <RequireWorkspaceSession student><DraftLeaveProvider>{routeElement(<StudentHome />)}</DraftLeaveProvider></RequireWorkspaceSession> },
   {
     errorElement: <RouteRecoveryPage />,
     element: (

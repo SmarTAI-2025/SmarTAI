@@ -669,7 +669,8 @@ function StudentNavigation({ className, locale, current, previous, next, onSelec
   );
 }
 
-function ReviewQuestionCard({ taskId, active, locale, student, question, correction, primaryProviderId, draft, previous, next, dirty, saving, submitting, scoreError, saveError, onDraftChange, onSave, onConfirm, onNavigate }: {
+export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, student, question, correction, primaryProviderId, draft, previous, next, dirty, saving, submitting, scoreError, saveError, onDraftChange, onSave, onConfirm, onNavigate }: {
+  readOnly?: boolean;
   taskId: string;
   active: boolean;
   locale: Locale;
@@ -716,7 +717,7 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} resolved={Boolean(correction && !dirty && correctionReviewResolved(correction))} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={submitting && !dirty} disabled={!correction || saving || dirty} onClick={onConfirm} />
+          {!readOnly && <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} resolved={Boolean(correction && !dirty && correctionReviewResolved(correction))} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={submitting && !dirty} disabled={!correction || saving || dirty} onClick={onConfirm} />}
           <QuestionButtons locale={locale} previous={previous} next={next} onSelect={onNavigate} />
         </div>
       </header>
@@ -803,7 +804,7 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
                     onChange={(event) => onDraftChange({ score: event.target.value })}
                     inputMode="decimal"
                     aria-invalid={Boolean(scoreError)}
-                    disabled={!correction || saving}
+                    disabled={!correction || saving || readOnly}
                     className="w-[58px] bg-transparent px-2 text-right text-sm font-semibold text-foreground outline-none disabled:opacity-50"
                     aria-label={tx(locale, `${question.label} 最终得分`, `${question.label} final score`)}
                   />
@@ -820,13 +821,13 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
                 onChange={(event) => onDraftChange({ comment: event.target.value })}
                 rows={5}
                 maxLength={4000}
-                disabled={!correction || saving}
+                disabled={!correction || saving || readOnly}
                 placeholder={tx(locale, "记录改分依据，或补充给学生的反馈。", "Explain an override or add feedback for the student.")}
                 className="min-h-[126px] resize-y rounded-[8px] border bg-card px-3 py-2.5 text-sm leading-6 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-50"
               />
             </label>
             {dirty && <div className="mt-3 flex justify-end">
-              <ReviewSaveButton locale={locale} dirty={dirty} pending={submitting} disabled={!correction || saving} onClick={onSave} />
+              <ReviewSaveButton locale={locale} dirty={dirty} pending={submitting} disabled={!correction || saving || readOnly} onClick={onSave} />
             </div>}
             {saveError ? <p className="mt-3 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700" role="alert">{saveError}</p> : null}
           </section>

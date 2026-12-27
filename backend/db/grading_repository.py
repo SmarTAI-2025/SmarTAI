@@ -306,11 +306,14 @@ def create_run_bundle(
                 CollectionMember.student_id == student_id).with_for_update())
             if not member or member.revision != input_manifest["member_revision"] or member.run_id:
                 raise VersionConflict(code="stale_revision")
-            if collection.hard_due is not None and time.time() >= collection.hard_due:
-                raise InvalidTransition(code="deadline_passed")
+            from backend.db.workflow_repository import WorkflowOperationRecord
+            if not member.submitted_at or not member.recognition_id or session.get(
+                    WorkflowOperationRecord, member.recognition_id).status != "completed":
+                raise InvalidTransition(code="submission_not_ready")
             current = session.scalar(select(SubmissionRecord.current_revision_id).where(
                 SubmissionRecord.assignment_id == assignment_id, SubmissionRecord.student_id == student_id))
-            if current != revision_ids[0] or workflow.grading_setup != setup:
+            if current != revision_ids[0] or input_manifest["model_owner"] not in {teacher_id, student_id} or (
+                    input_manifest["model_owner"] == teacher_id and workflow.grading_setup != setup):
                 raise VersionConflict(code="grading_inputs_changed")
         elif workflow_expected_revision is not None:
             if workflow is None:
@@ -369,7 +372,7 @@ def create_run_bundle(
             claimed = session.execute(update(CollectionMember).where(
                 CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
                 CollectionMember.run_id.is_(None), CollectionMember.revision == input_manifest["member_revision"],
-            ).values(run_id=run_id, submitted_at=time.time(), revision=CollectionMember.revision + 1))
+            ).values(run_id=run_id, revision=CollectionMember.revision + 1))
             if claimed.rowcount != 1:
                 raise VersionConflict(code="stale_revision")
             workflow.updated_at = now
@@ -493,6 +496,7 @@ def bind_grading_request(*, assignment_id: str, teacher_id: str, request_id: str
             request_id=request_id, request_revision=request_revision,
         )
         active = session.scalar(select(GradingRunRecord).where(
+            GradingRunRecord.collection_student == "",
             GradingRunRecord.assignment_id == assignment_id,
             GradingRunRecord.teacher_id == teacher_id,
             GradingRunRecord.status.in_(["queued", "running"]),

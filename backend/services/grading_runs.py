@@ -342,7 +342,17 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         if run.execution_attempts > MAX_EXECUTION_ATTEMPTS:
             raise DomainError(grading_repository.GRADING_INTERRUPTED, code=grading_repository.GRADING_INTERRUPTED)
         heartbeat_task = asyncio.create_task(_heartbeat())
-        run_registry = registry or _registry_for(run.teacher_id)
+        manifest = (frozen_setup.input_manifest or {}) if frozen_setup else {}
+        model_owner = manifest.get("model_owner", run.teacher_id)
+        if model_owner != run.teacher_id:
+            from backend.services.task_facade import _registry_for_owner
+            with session_scope() as session:
+                user = session.get(UserRecord, model_owner)
+                if not user or not user.is_active or user.role != "student" or model_owner != manifest.get("collection_student"):
+                    raise NotFound("student")
+            run_registry = _registry_for_owner(model_owner)
+        else:
+            run_registry = registry or _registry_for(run.teacher_id)
         grading_setup = None
 
         # A normalized caller that does not use the Figma façade has no setup
@@ -365,7 +375,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             ).get("provider_configuration_fingerprint")
             if not frozen_provider_fingerprint or (
                 provider_configuration_fingerprint(
-                    owner_id=run.teacher_id,
+                    owner_id=model_owner,
                     selected_provider_ids=grading_setup.selected_provider_ids,
                 )
                 != frozen_provider_fingerprint
