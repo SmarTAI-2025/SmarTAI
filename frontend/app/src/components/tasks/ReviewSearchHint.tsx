@@ -12,7 +12,7 @@ export function ReviewSearchHint() {
     <span>{label}</span>
     <span className="flex items-center gap-1.5 font-medium text-foreground/70">
       <Keyboard aria-hidden="true" className="h-3.5 w-3.5" />
-      {t("answerReviewKeyboardHint")}
+      {t(personal ? "studentReviewKeyboardHint" : "answerReviewKeyboardHint")}
     </span>
   </div>;
 }

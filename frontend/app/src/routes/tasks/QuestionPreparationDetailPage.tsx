@@ -331,7 +331,9 @@ function QuestionPreparationDetailPageForm() {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">{collection ? tx(locale, "查看题目资料", "View Question Materials") : tx(locale, "审核题目资料", "Review Question Materials")}</h1>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">{tx(locale, "连续浏览每道题的题干、标答和评分标准；只有编程题显示测试样例。", "Review each question, reference answer, and rubric together. Test cases appear only for programming questions.")}</p>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">{collection?.student
+            ? tx(locale, "逐题查看题目和分值。教师公开的评分标准也会显示在这里。", "View each question, its point value, and any scoring criteria your teacher has shared.")
+            : tx(locale, "连续浏览每道题的题干、标答和评分标准；只有编程题显示测试样例。", "Review each question, reference answer, and rubric together. Test cases appear only for programming questions.")}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="text-xs text-muted-foreground">{taskQuery.data?.name ?? ""}</span>
@@ -395,7 +397,7 @@ function QuestionPreparationDetailPageForm() {
       <div className="min-w-0">
       <TaskQueryBar className="mt-6" filter={smartFilter} taskId={taskId} locale={locale}
         label={tx(locale, "Ask SmarTAI：题目资料", "Ask SmarTAI: question materials")}
-        placeholder={tx(locale, "找出缺少标答的题目", "Find questions missing reference answers")} />
+        placeholder={collection?.student ? t("studentQuestionSearch") : tx(locale, "找出缺少标答的题目", "Find questions missing reference answers")} />
 
       {readOnly ? <p className="mt-4 rounded-[8px] border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200">
         {collection ? tx(locale, "题目资料仅供查看。点击“查看原文件”可对照教师公开的资料。", "Open the original to compare the materials your teacher shared.") : linkedLocked

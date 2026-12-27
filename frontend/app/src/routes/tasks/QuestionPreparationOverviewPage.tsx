@@ -59,7 +59,7 @@ export function QuestionPreparationOverviewPage() {
   const [countError, setCountError] = useState(false);
   const [nextBlockers, setNextBlockers] = useState<ReviewBlocker[]>([]);
   const [searchParams, setSearchParams] = useSearchParams();
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   // Progress polls /state independently. Revalidate detail before its cached
   // running status can send the completed task straight back to progress.
   const stemSaves = useQuestionStemSaves(taskId ?? "", taskQuery.data?.workflow_revision, taskQuery.data?.status === "problems_ready");
@@ -157,7 +157,7 @@ export function QuestionPreparationOverviewPage() {
 
         <TaskQueryBar className="mt-4" filter={smartFilter} taskId={taskId} locale={locale}
           label={tx(locale, "Ask SmarTAI：题目资料", "Ask SmarTAI: question materials")}
-          placeholder={tx(locale, "按满分升序，或找出缺少标答的题目", "Sort by maximum score, or find missing reference answers")} />
+          placeholder={collection?.student ? t("studentQuestionSearch") : tx(locale, "按满分升序，或找出缺少标答的题目", "Sort by maximum score, or find missing reference answers")} />
 
         {failure ? <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50/40 p-4 text-sm">
         <p>{tx(locale, `已确认 ${failure.completed} 道题；请核对第 ${failure.problem.number || "—"} 题。`, `${failure.completed} questions confirmed. Review question ${failure.problem.number || "—"}.`)}</p>
