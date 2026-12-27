@@ -2,10 +2,10 @@ import { CopyCode } from "./CopyCode";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, FileSpreadsheet, FolderUp, UsersRound } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { getAPIErrorCode, postJSON } from "@/api/client";
 import { useStageProviders } from "@/api/hooks";
-import { taskKeys } from "@/api/hooks/keys";
+export const collectionDraft = (id: string) => ["collection-preview", id] as const;
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { Button } from "@/components/ui/Button";
@@ -13,7 +13,7 @@ import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { enabledStageProviders } from "@/lib/modelPresentation";
-import type { Task, TaskCollection } from "@/types";
+import type { Task } from "@/types";
 
 export function CollectionSetup({ task, student }: { task: Task; student: boolean }) {
   const { locale, t } = useI18n();
@@ -41,7 +41,7 @@ export function CollectionSetup({ task, student }: { task: Task; student: boolea
         <div className="mt-7 grid gap-5 sm:grid-cols-2">
           {([false, true] as const).map(self => {
             const Icon = self ? UsersRound : FolderUp;
-            return <Link key={String(self)} to={self && !task.grading_setup_configured ? root + "/grading-setup?for=collection" : "?mode=" + (self ? "student" : "teacher")}
+            return <Link key={String(self)} to={"?mode=" + (self ? "student" : "teacher")}
               className="group flex min-h-64 flex-col items-center justify-center rounded-xl border bg-card px-6 py-10 text-center transition hover:border-primary hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring sm:min-h-80">
               <span className="grid size-20 place-items-center rounded-2xl bg-primary/10 text-primary"><Icon size={42} strokeWidth={1.6} /></span>
               <span className="mt-6 flex items-center gap-2 text-xl font-semibold">{self ? (zh ? "学生自行提交" : "Students submit") : (zh ? "教师统一上传" : "Teacher uploads")}<ArrowRight size={18} className="text-primary transition-transform group-hover:translate-x-1" /></span>
@@ -65,6 +65,7 @@ function PublishForm({ task }: { task: Task }) {
   const zh = locale === "zh-CN";
   const [prepared, showPrepared] = useState(false);
   const [rubric, showRubric] = useState(false);
+  const navigate = useNavigate();
   const [soft, setSoft] = useState("");
   const [hard, setHard] = useState("");
   const [factor, setFactor] = useState("0.8");
@@ -75,7 +76,7 @@ function PublishForm({ task }: { task: Task }) {
   const experts = enabledStageProviders(models.data, "recognition");
   const client = useQueryClient();
   const root = "/tasks/" + task.task_id;
-  const publish = useMutation({
+  const preview = useMutation({
     mutationFn: () => {
       const data = new FormData();
       data.set("revision", String(task.workflow_revision));
@@ -88,21 +89,31 @@ function PublishForm({ task }: { task: Task }) {
       }
       if (hard) data.set("hard_due", String(Date.parse(hard) / 1000));
       if (file) data.set("roster", file);
-      return postJSON<TaskCollection>(root + "/collection", data);
-    },
-    onSuccess: (collection) => {
-      client.setQueryData(taskKeys.detail(task.task_id), { ...task, collection });
-      void client.invalidateQueries({ queryKey: taskKeys.all });
+      return postJSON<{ emails: string[] }>(root + "/collection/preview", data).then(result => ({ ...result, data }));
     },
   });
-  const code = getAPIErrorCode(publish.error);
+  const code = getAPIErrorCode(preview.error);
   const issue = code === "invalid_email_roster" || code === "submission_roster_too_large"
     ? (zh ? "请检查名单大小、邮箱列和每一行的邮箱格式。" : "Check the file size, email column and each address.")
     : code === "invalid_deadlines" ? (zh ? "请填写将来的时间，迟交起始须早于停止提交时间。" : "Choose future times. The late period must start before submissions close.")
-    : (zh ? "未能生成作业码。请检查题目、评分细则和模型设置，刷新后再试。" : "Check questions, rubrics and model settings. Refresh and try again.");
-  return <form onSubmit={e => { e.preventDefault(); if (!publish.isPending) publish.mutate(); }} className="grid gap-5">
+    : (zh ? "未能读取名单。请检查题目、评分细则和模型设置，刷新后再试。" : "Check questions, rubrics and model settings. Refresh and try again.");
+  if (preview.data) {
+    const emails = preview.data.emails;
+    return <section className="grid gap-5 rounded-xl border bg-card p-6">
+      <h2 className="text-xl font-semibold">{zh ? "核对学生名单" : "Review roster"} · {emails.length}</h2>
+      {!emails.length ? <p className="text-sm">{zh ? "未导入名单，持码加入的学生均正常显示。" : "No roster. All students with the code are included."}</p> :
+        <div className="max-h-72 overflow-auto rounded-lg border"><table className="w-full text-left text-sm"><thead className="bg-muted"><tr><th className="p-3">#</th><th>{zh ? "学生注册邮箱" : "Student email"}</th></tr></thead>
+          <tbody>{emails.map((email, i) => <tr key={email} className="border-t"><td className="p-3">{i+1}</td><td>{email}</td></tr>)}</tbody>
+        </table></div>}
+      <p className="text-sm text-muted-foreground">{zh ? "下一步选择全班统一使用的批改模型和反馈设置。确认后才会生成作业码。" : "Choose grading and feedback settings for the whole class before creating a code."}</p>
+      <div className="flex flex-wrap justify-between gap-2"><Button variant="secondary" onClick={() => preview.reset()}>{zh ? "返回修改" : "Edit"}</Button>
+        <Button onClick={() => { client.setQueryData(collectionDraft(task.task_id), preview.data.data); navigate(root + "/grading-setup?for=collection"); }}>
+          {zh ? "下一步，配置批改" : "Configure grading"}<ArrowRight size={16}/></Button></div>
+    </section>;
+  }
+  return <form onSubmit={e => { e.preventDefault(); if (!preview.isPending) preview.mutate(); }} className="grid gap-5">
     <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{zh ? "学生自行提交" : "Student submissions"}</h2>
-      <Link className="text-sm font-semibold text-primary" to={root + "/grading-setup?for=collection"}>{zh ? "设置批改模型" : "Grading settings"}</Link></div>
+      </div>
     <StageProviderSelect allowByok onApplyingChange={setApplying} id="collect-provider" placeholder={zh ? "请选择推荐模型" : "Choose a recommendation"} label={zh ? "推荐作答识别模型" : "Recognition model"}
       hint={zh ? "学生用自己的可用模型识别作答。图片与扫描件需要支持图片输入。" : "Students choose from their own models. Scans need image support."}
       experts={experts} value={provider} onChange={setProvider} locale={locale} />
@@ -133,8 +144,8 @@ function PublishForm({ task }: { task: Task }) {
     </label>
     {file && <Button variant="ghost" className="justify-self-end" onClick={() => setFile(undefined)}>{zh ? "移除名单" : "Remove roster"}</Button>}
     <p className="text-sm leading-6 text-muted-foreground">{zh ? "生成作业码后将锁定题目与评分细则。学生识别作答使用自己的模型和额度。批改使用你指定的模型，计入你的额度。" : "Creating a code locks questions and rubrics. Students pay for recognition. Grading uses your selected models and quota."}</p>
-    {publish.isError && <p role="alert" className="text-sm text-danger">{issue}</p>}
+    {preview.isError && <p role="alert" className="text-sm text-danger">{issue}</p>}
     <div className="flex items-center justify-between"><Link className="text-sm text-muted-foreground" to={root + "/submissions/upload"}>{zh ? "返回选择" : "Back"}</Link>
-      <Button type="submit" className="h-11 px-6" disabled={!task.grading_setup_configured || !provider || applying || publish.isPending}>{zh ? "生成作业码" : "Generate code"}<ArrowRight size={16} /></Button></div>
+      <Button type="submit" className="h-11 px-6" disabled={!provider || applying || preview.isPending}>{zh ? "核对名单与设置" : "Review roster"}<ArrowRight size={16} /></Button></div>
   </form>;
 }

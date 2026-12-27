@@ -22,7 +22,7 @@ export const base = "/tasks/student-work/";
 export interface Head extends TaskCollection { id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
 export interface Row {
   id: string; name: string; number: string; uploaded?: number; submitted?: number; revision: number;
-  recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
+  recognition?: string; grading?: string; original_id?: string; batch_ready: boolean; guest: boolean; locked: boolean; factor: number; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
   answers: StudentAnswerInfo[]; results: Correction[];
 }
 export interface Work { task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }
@@ -31,7 +31,7 @@ export function asResults(work: Work): TaskResultResponse {
   return { status: "completed", task_id: work.task.id,
     problem_data: Object.fromEntries(work.questions.map(q => [q.q_id, q])),
     student_data: Object.fromEntries(work.rows.map(r => [r.id, { stu_id: r.id, stu_name: r.name, stu_ans: r.answers }])),
-    results: work.rows.filter(r => r.results.length).map(r => ({ student_id: r.id, student_name: r.name, corrections: r.results })),
+    results: work.rows.filter(r => r.results.length).map(r => ({ student_id: r.id, student_name: r.name, total_cap: r.cap, corrections: r.results })),
   };
 }
 

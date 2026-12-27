@@ -84,9 +84,10 @@ export function useTaskState(taskId?: string, options: { refetchInterval?: numbe
   });
 }
 
-export function useTaskResult(taskId?: string, options: { enabled?: boolean } = {}) {
+export function useTaskResult(taskId?: string, options: { enabled?: boolean; live?: boolean } = {}) {
   return useQuery({
     queryKey: taskKeys.result(taskId ?? ""),
+    refetchInterval: options.live ? 3000 : false,
     queryFn: () => tasksApi.getTaskResult(taskId as string),
     enabled: Boolean(taskId) && (options.enabled ?? true),
   });

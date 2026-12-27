@@ -67,13 +67,13 @@ export function FinalResultsWorkspacePage() {
   const location = useLocation();
   const taskQuery = useTask(taskId, { refetchOnMount: "always" });
   const task = taskQuery.data;
-  const resultWorkspaceReady = Boolean(task && RESULT_WORKSPACE_STATUSES.has(task.status));
-  const resultQuery = useTaskResult(taskId, { enabled: resultWorkspaceReady });
+  const resultWorkspaceReady = Boolean(task && (task.collection || RESULT_WORKSPACE_STATUSES.has(task.status)));
+  const resultQuery = useTaskResult(taskId, { enabled: resultWorkspaceReady, ...(task?.collection ? { live: true } : {}) });
   const finalizationQuery = useTaskFinalization(taskId, { enabled: resultWorkspaceReady });
   const section = sectionFromPath(location.pathname);
-  const provisional = task?.status === "graded";
+  const provisional = !!task?.collection || task?.status === "graded";
   const waitingForFreshTaskStatus = Boolean(
-    task && taskQuery.isFetching && !RESULT_WORKSPACE_STATUSES.has(task.status),
+    task && taskQuery.isFetching && !task.collection && !RESULT_WORKSPACE_STATUSES.has(task.status),
   );
 
   if (!taskId) return <Navigate replace to="/history" />;
@@ -81,7 +81,7 @@ export function FinalResultsWorkspacePage() {
     return <WorkspaceState locale={locale} loading />;
   }
   if (!taskQuery.isError && task?.status === "grading") return <Navigate replace to={`/tasks/${taskId}/grading/progress`} />;
-  if (taskId && task && !taskQuery.isError && !RESULT_WORKSPACE_STATUSES.has(task.status)) {
+  if (taskId && task && !taskQuery.isError && !task.collection && !RESULT_WORKSPACE_STATUSES.has(task.status)) {
     return <Navigate replace to={getTaskDestination(task)} />;
   }
 
@@ -102,7 +102,7 @@ export function FinalResultsWorkspacePage() {
   const root = `/tasks/${encodeURIComponent(taskId)}/results`;
   const finalization = finalizationQuery.data;
   const result = resultQuery.data;
-  if (section !== "reports" && finalization.remaining_review_count > 0) {
+  if (!task.collection && section !== "reports" && finalization.remaining_review_count > 0) {
     return <Navigate replace to={`/tasks/${encodeURIComponent(taskId)}/review`} />;
   }
   const disagreementCount = result?.results?.reduce((count, student) => count + student.corrections.filter(
@@ -127,7 +127,8 @@ export function FinalResultsWorkspacePage() {
 
       <NewTaskStepper currentStep={7} />
 
-      <ResultStateBanner locale={locale} taskId={taskId} finalization={finalization} provisional={provisional} />
+      {task.collection ? <p className="my-4 text-sm text-muted-foreground">{locale === "zh-CN" ? "仅统计已有批改结果的学生。迟交上限只影响总分，不改变单题得分。" : "Only graded students are included. Late limits apply to totals only."}</p> :
+        <ResultStateBanner locale={locale} taskId={taskId} finalization={finalization} provisional={provisional} />}
       {disagreementCount > 0 && (
         <Link
           to={`/tasks/${encodeURIComponent(taskId)}/review`}

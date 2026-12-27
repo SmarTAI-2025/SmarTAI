@@ -6398,6 +6398,17 @@ def _inherited_primary_models(manifest: dict) -> dict[tuple[str, str], str]:
 
 
 def task_results(*, task_id: str, owner_id: str) -> dict:
+    from backend.db.models import TaskCollection
+    with session_scope() as session:
+        personal = session.get(TaskCollection, task_id) is not None
+    if personal:
+        from backend.services.collection_view import workspace
+        view = workspace(task_id, owner_id)
+        return dict(task_id=task_id, status="completed",
+            problem_data={q["q_id"]: q for q in view["questions"]},
+            student_data={r["id"]: dict(stu_id=r["id"], stu_name=r["name"], stu_ans=r["answers"]) for r in view["rows"]},
+            results=[dict(student_id=r["id"], student_name=r["name"] + ("(旁听)" if r["guest"] else ""),
+                corrections=r["results"], total_cap=r["cap"]) for r in view["rows"] if r["results"]])
     from backend.services.programming_judge_results import programming_overview
     from backend.services.math_final_feedback import final_result_feedback
     task = get_task(task_id=task_id, owner_id=owner_id, full=True)
@@ -7599,7 +7610,15 @@ def update_correction_review(
 ) -> dict:
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
-    candidate = _current_grading_run(workflow, runs)
+    from backend.db.models import CollectionMember, TaskCollection
+    def selected_run(session, state, available):
+        if not session.get(TaskCollection, task_id):
+            return _current_grading_run(state, available)
+        run_id = session.scalar(select(CollectionMember.run_id).where(
+            CollectionMember.assignment_id == task_id, CollectionMember.student_id == display_student_id))
+        return next((item for item in available if item.id == run_id), None)
+    with session_scope() as session:
+        candidate = selected_run(session, workflow, runs)
     if candidate is None:
         raise NotFound("grading_run")
 
@@ -7629,7 +7648,7 @@ def update_correction_review(
             GradingRunRecord.assignment_id == task_id,
             GradingRunRecord.teacher_id == owner_id,
         ).order_by(GradingRunRecord.created_at)).all()
-        current = _current_grading_run(workflow_row, runs)
+        current = selected_run(session, workflow_row, runs)
         if current is None or current.id != target_run.id:
             raise VersionConflict("workflow_revision_conflict")
         if workflow_row.active_job_id:

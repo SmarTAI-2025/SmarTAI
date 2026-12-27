@@ -7,6 +7,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { Providers } from "@/providers/Providers";
 import { WorkflowTimeoutsProvider } from "@/providers/WorkflowTimeouts";
 import { RequireWorkspaceSession } from "@/components/auth/RequireTeacherSession";
+const CollectionRoute = React.lazy(() => import("@/routes/tasks/TeacherCollection").then(m => ({ default: m.CollectionRoute })));
 const StudentHome = React.lazy(() => import("@/routes/StudentHome"));
 import { RouteRecoveryPage } from "@/routes/RouteRecoveryPage";
 import "@/styles/globals.css";
@@ -155,8 +156,8 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
       { path: "tasks/:taskId/upload/problems", element: routeElement(<AddProblemsPage />) },
       { path: "tasks/:taskId/submissions/upload", element: routeElement(<AddSubmissionsPage />) },
       { path: "tasks/:taskId/submissions/progress", element: routeElement(<SubmissionRecognitionProgressPage />) },
-      { path: "tasks/:taskId/submissions", element: routeElement(<SubmissionReviewOverviewPage />) },
-      { path: "tasks/:taskId/students/:studentId", element: routeElement(<StudentAnswerReviewPage />) },
+      { path: "tasks/:taskId/submissions", element: routeElement(<CollectionRoute step={4}><SubmissionReviewOverviewPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/students/:studentId", element: routeElement(<CollectionRoute step={4}><StudentAnswerReviewPage /></CollectionRoute>) },
       { path: "tasks/:taskId/problems/progress", element: routeElement(<ProblemRecognitionProgressPage />) },
       { path: "tasks/:taskId/questions", element: routeElement(<QuestionPreparationOverviewPage />) },
       { path: "tasks/:taskId/questions/import", element: routeElement(<QuestionMaterialImportPage />) },
@@ -166,11 +167,11 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
       { path: "tasks/:taskId/questions/ai-complete/*", element: routeElement(<NotFoundPage />) },
       { path: "tasks/:taskId/questions/:questionId", element: <Navigate to="content" replace /> },
       { path: "tasks/:taskId/questions/:questionId/:section", element: routeElement(<QuestionPreparationDetailPage />) },
-      { path: "tasks/:taskId/grading-setup", element: routeElement(<GradingSetupPage />) },
-      { path: "tasks/:taskId/grading/preflight", element: routeElement(<GradingPreflightPage />) },
-      { path: "tasks/:taskId/grading/progress", element: routeElement(<GradingProgressPage />) },
-      { path: "tasks/:taskId/review", element: routeElement(<ReviewOverviewPage />) },
-      { path: "tasks/:taskId/review/:studentId/:questionId", element: routeElement(<ReviewDetailPage />) },
+      { path: "tasks/:taskId/grading-setup", element: routeElement(<CollectionRoute step={5}><GradingSetupPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/grading/preflight", element: routeElement(<CollectionRoute step={5}><GradingPreflightPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/grading/progress", element: routeElement(<CollectionRoute step={6}><GradingProgressPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/review", element: routeElement(<CollectionRoute step={6}><ReviewOverviewPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/review/:studentId/:questionId", element: routeElement(<CollectionRoute step={6}><ReviewDetailPage /></CollectionRoute>) },
       { path: "tasks/:taskId/results", element: routeElement(<FinalResultsWorkspacePage />) },
       { path: "tasks/:taskId/results/questions", element: routeElement(<FinalResultsWorkspacePage />) },
       { path: "tasks/:taskId/results/students", element: routeElement(<FinalResultsWorkspacePage />) },
