@@ -31,7 +31,7 @@ export function CollectionSetup({ task, student }: { task: Task; student: boolea
         <CopyCode code={collection.code} />
         <p className="mx-auto mt-6 max-w-xl text-sm leading-6">{zh ? "将作业码发给学生。学生登录学生端，输入作业码并确认课程后，即可查看题目和提交作答。" : "Share this code with students. They sign in, enter the code and confirm the class to view questions and submit work."}</p>
         <div className="my-6 flex flex-wrap justify-center gap-x-6 gap-y-2 border-y py-4 text-sm text-muted-foreground">
-          <span>{collection.roster_only ? (zh ? "仅名单内邮箱" : "Roster only") : (zh ? "持码加入" : "Join by code")}</span>
+          <span>{collection.has_roster ? (zh ? "名单外标注旁听" : "Guests marked separately") : (zh ? "持码加入" : "Join by code")}</span>
           <span>{collection.soft_due ? (zh ? "迟交起始 " : "Late from ") + dateTime(collection.soft_due, locale) + " × " + collection.late_factor : (zh ? "无迟交折扣" : "No late penalty")}</span>
           <span>{collection.hard_due ? (zh ? "停止提交 " : "Closes ") + dateTime(collection.hard_due, locale) : (zh ? "不限提交时间" : "No closing time")}</span>
         </div>
@@ -46,7 +46,7 @@ export function CollectionSetup({ task, student }: { task: Task; student: boolea
               <span className="grid size-20 place-items-center rounded-2xl bg-primary/10 text-primary"><Icon size={42} strokeWidth={1.6} /></span>
               <span className="mt-6 flex items-center gap-2 text-xl font-semibold">{self ? (zh ? "学生自行提交" : "Students submit") : (zh ? "教师统一上传" : "Teacher uploads")}<ArrowRight size={18} className="text-primary transition-transform group-hover:translate-x-1" /></span>
               <span className="mt-3 max-w-[280px] text-sm leading-6 text-muted-foreground">{self
-                ? (zh ? "生成作业码，学生各自上传、校对作答，提交后逐份批改。" : "Students upload and check their own work. Grading starts on submission.")
+                ? (zh ? "生成作业码，学生各自上传、校对作答，可以自己启动批改。" : "Students upload and check their own work. They can request grading individually.")
                 : (zh ? "上传已收齐的作答文件，由你统一校对和批改。" : "Upload collected files, review the recognized answers and grade the batch.")}</span>
             </Link>;
           })}
@@ -117,12 +117,12 @@ function PublishForm({ task }: { task: Task }) {
     <label className="flex cursor-pointer flex-wrap items-center gap-4 rounded-xl border border-dashed bg-card p-6 hover:border-primary focus-within:ring-2">
       <FileSpreadsheet size={26} className="text-primary" />
       <span className="min-w-0 flex-1"><span className="block break-all font-semibold">{file?.name ?? (zh ? "导入学生名单" : "Import roster")}</span>
-        <span className="mt-1 block text-xs leading-5 text-muted-foreground">{zh ? "Excel (.xlsx) 或 CSV，首行列名为“邮箱”，每行一个学生注册邮箱。导入后仅名单内邮箱可加入。" : "Excel (.xlsx) or CSV with an Email column. Importing limits access to the listed student emails."}</span></span>
+        <span className="mt-1 block text-xs leading-5 text-muted-foreground">{zh ? "Excel (.xlsx) 或 CSV，首行列名为“邮箱”，每行一个学生注册邮箱。名单仅用于统计，名单外持码提交者标注为“旁听”。" : "Excel (.xlsx) or CSV with an Email column. Anyone with the code can join. Students outside the list are marked as guests."}</span></span>
       <input type="file" className="sr-only" accept=".xlsx,.csv" onChange={e => setFile(e.target.files?.[0])} />
       <span className="text-sm font-medium text-primary">{zh ? "选择文件" : "Choose file"}</span>
     </label>
     {file && <Button variant="ghost" className="justify-self-end" onClick={() => setFile(undefined)}>{zh ? "移除名单" : "Remove roster"}</Button>}
-    <p className="text-sm leading-6 text-muted-foreground">{zh ? "生成作业码后将锁定题目与评分细则。学生使用本任务的识别和批改模型，费用计入你的账号。" : "Creating a code locks questions and rubrics. Recognition and grading use your task models and account."}</p>
+    <p className="text-sm leading-6 text-muted-foreground">{zh ? "生成作业码后将锁定题目与评分细则。学生自行识别和批改使用各自的模型与额度。" : "Creating a code locks questions and rubrics. Students use their own models and quotas when recognizing and grading their work."}</p>
     {publish.isError && <p role="alert" className="text-sm text-danger">{issue}</p>}
     <div className="flex items-center justify-between"><Link className="text-sm text-muted-foreground" to={root + "/submissions/upload"}>{zh ? "返回选择" : "Back"}</Link>
       <Button type="submit" className="h-11 px-6" disabled={!task.grading_setup_configured || !provider || applying || publish.isPending}>{zh ? "生成作业码" : "Generate code"}<ArrowRight size={16} /></Button></div>
