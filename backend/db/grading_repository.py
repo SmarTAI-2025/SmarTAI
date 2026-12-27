@@ -312,8 +312,7 @@ def create_run_bundle(
                 raise InvalidTransition(code="submission_not_ready")
             current = session.scalar(select(SubmissionRecord.current_revision_id).where(
                 SubmissionRecord.assignment_id == assignment_id, SubmissionRecord.student_id == student_id))
-            if current != revision_ids[0] or input_manifest["model_owner"] not in {teacher_id, student_id} or (
-                    input_manifest["model_owner"] == teacher_id and workflow.grading_setup != setup):
+            if current != revision_ids[0] or workflow.grading_setup != setup:
                 raise VersionConflict(code="grading_inputs_changed")
         elif workflow_expected_revision is not None:
             if workflow is None:

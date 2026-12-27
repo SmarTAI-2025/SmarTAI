@@ -121,6 +121,18 @@ async def retrieve(
 
 
 async def retrieve_for_grading(query, k=5, *, scope=None, provider=None, reporter=None):
+    from backend.services.grading_checkpoints import current_checkpoints
+    checkpoints = current_checkpoints()
+    manifest = getattr(checkpoints, "manifest", {}) or {}
+    async def load():
+        return await _retrieve_for_grading(query, k, scope=scope, provider=provider, reporter=reporter)
+    if scope and manifest.get("collection_task") and manifest.get("knowledge_content_versions"):
+        from backend.services.collection_basis import shared_retrieval
+        return await shared_retrieval(manifest, query, k, scope, load)
+    return await load()
+
+
+async def _retrieve_for_grading(query, k=5, *, scope=None, provider=None, reporter=None):
     """Reuse the already frozen grading route for query-only expansion.
 
 No knowledge selection means no extra call. Source text and student answers

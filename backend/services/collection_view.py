@@ -27,8 +27,10 @@ def metadata(session, collection):
         **task_facade.collection_fields(collection))
 
 
-def locked(collection, member):
+def locked(collection, member, editing=False):
     now = time.time()
+    if editing and not member.run_id and member.review_until and now < member.review_until:
+        return False
     return bool(member.run_id or (collection.hard_due and now >= collection.hard_due) or (
         collection.soft_due and now >= collection.soft_due and member.uploaded_at
         and member.uploaded_at < collection.soft_due))
@@ -40,7 +42,7 @@ def multiplier(collection, member):
     return 1
 
 
-def results(run, factor, personal):
+def results(run, personal):
     if not run or run.status not in {"completed", "partial_failed"}:
         return []
     output = []
@@ -51,9 +53,6 @@ def results(run, factor, personal):
         if personal:
             reviewed.update(steps=[], expert_results=[], logs=None, hits=None)
             reviewed.pop("result_id", None)
-        for key in ("score", "max_score", "teacher_score", "provisional_score"):
-            if reviewed.get(key) is not None:
-                reviewed[key] = round(reviewed[key] * factor, 6)
         output.append(reviewed)
     return output
 
@@ -87,23 +86,30 @@ def workspace(task_id, owner_id, student_id=None):
             factor = multiplier(collection, member)
             if run and (run.collection_student != sid or run.assignment_id != task_id):
                 raise NotFound("run")
+            marks = results(run, bool(student_id))
+            maximum = sum(float(q.max_score) for q in questions)
+            cap = round(maximum * factor, 6)
+            earned = round(sum(m["score"] or 0 for m in marks), 6) if marks else None
             rows.append(dict(id=sid or member.email, name=(user.real_name or user.username) if user else "—",
                 number=user.student_number if user and user.real_name else member.email,
                 uploaded=member.uploaded_at, submitted=member.submitted_at, revision=member.revision,
                 recognition=recognition.status if recognition else None, grading=run.status if run else None,
                 locked=locked(collection, member), guest=bool(collection.has_roster and not member.on_roster),
                 answers=student.get("stu_ans", []) if recognition and recognition.status == "completed" else [],
-                results=results(run, factor, bool(student_id)), factor=factor,
+                results=marks, factor=factor, cap=cap, raw_total=earned,
+                total=min(earned, cap) if earned is not None else None, review_until=member.review_until,
+                can_edit=not locked(collection, member, editing=True),
                 original_id=member.original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")
     return dict(task=head, revision=workflow.workflow_revision, rows=rows,
-        questions=[dict(q_id=q.q_id, number=q.number, type=q.type, stem=q.stem, criterion=q.criterion,
+        questions=[dict(q_id=q.q_id, number=q.number, type=q.type, stem=q.stem,
+                        criterion=q.criterion if not student_id or head["show_prepared_rubric"] else "",
                         max_score=float(q.max_score)) for q in questions])
 
 
 def materials(task_id, owner_id, student_id):
     _, docs, originals = source_files._resolve_current_sources(task_id=task_id, owner_id=owner_id,
         storage=get_storage(), student_id=student_id)
-    return [dict(item.descriptor, role=role) for role, item in docs if item.stored] + [
+    return [dict(item.descriptor, role=role) for role, item in docs if item.stored or item.descriptor.get("file_id")] + [
         dict(item.descriptor, role="submission") for item in originals]

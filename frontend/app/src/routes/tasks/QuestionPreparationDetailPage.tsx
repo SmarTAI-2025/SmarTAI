@@ -557,7 +557,7 @@ export function QuestionPackageCard({ publicView = false, problem, index, total,
 
         <div className={publicView ? "" : "grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0"}>
           {!publicView && <EditableTextField fieldKey={`${problem.q_id}:answer`} label={tx(locale, "标答 / 解题步骤", "Reference Answer / Solution Steps")} value={problem.reference_answer ?? ""} problem={problem} field="reference_answer" stemSave={fieldSave("reference_answer")} submittingStem={submittingField === "reference_answer"} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />}
-          <EditableScoringField fieldKey={`${problem.q_id}:scoring`} problem={problem} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveScoring} />
+          {(!publicView || problem.criterion) && <EditableScoringField fieldKey={`${problem.q_id}:scoring`} problem={problem} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveScoring} />}
         </div>
 
         {programming && !publicView ? (

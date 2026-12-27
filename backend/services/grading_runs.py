@@ -342,17 +342,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         if run.execution_attempts > MAX_EXECUTION_ATTEMPTS:
             raise DomainError(grading_repository.GRADING_INTERRUPTED, code=grading_repository.GRADING_INTERRUPTED)
         heartbeat_task = asyncio.create_task(_heartbeat())
-        manifest = (frozen_setup.input_manifest or {}) if frozen_setup else {}
-        model_owner = manifest.get("model_owner", run.teacher_id)
-        if model_owner != run.teacher_id:
-            from backend.services.task_facade import _registry_for_owner
-            with session_scope() as session:
-                user = session.get(UserRecord, model_owner)
-                if not user or not user.is_active or user.role != "student" or model_owner != manifest.get("collection_student"):
-                    raise NotFound("student")
-            run_registry = _registry_for_owner(model_owner)
-        else:
-            run_registry = registry or _registry_for(run.teacher_id)
+        run_registry = registry or _registry_for(run.teacher_id)
         grading_setup = None
 
         # A normalized caller that does not use the Figma façade has no setup
@@ -375,7 +365,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
             ).get("provider_configuration_fingerprint")
             if not frozen_provider_fingerprint or (
                 provider_configuration_fingerprint(
-                    owner_id=model_owner,
+                    owner_id=run.teacher_id,
                     selected_provider_ids=grading_setup.selected_provider_ids,
                 )
                 != frozen_provider_fingerprint
@@ -404,6 +394,9 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         questions = _questions_for_run(
             assignment_id=run.assignment_id, frozen_setup=frozen_setup,
         )
+        if frozen_setup and (frozen_setup.input_manifest or {}).get("collection_student"):
+            from backend.services.collection_basis import require_basis
+            require_basis(run.assignment_id, frozen_setup.setup, questions, frozen_setup.input_manifest)
         from backend.services.math_grading_context import ensure_run_math_version
         ensure_run_math_version(
             run_id=run_id, worker_id=worker_id, questions=questions, frozen_setup=frozen_setup,

@@ -6005,7 +6005,7 @@ def start_task_grading(
     request_id: str | None = None,
     retry_scope: str = "full_batch",
     retry_provider_id: str | None = None,
-    collection_student: str | None = None, member_revision: int | None = None, personal_setup: TaskGradingSetup | None = None,
+    collection_student: str | None = None, member_revision: int | None = None,
 ) -> dict:
     if retry_provider_id is not None and retry_scope != "failed_only":
         raise ValidationError("A retry model requires failed-only grading.", code="grading_retry_unavailable")
@@ -6100,12 +6100,12 @@ def start_task_grading(
         answer.id for revision in revisions for answer in revision.answers
     ])
     try:
-        setup = personal_setup or TaskGradingSetup.model_validate(workflow.grading_setup)
+        setup = TaskGradingSetup.model_validate(workflow.grading_setup)
     except PydanticValidationError as exc:
         raise ValidationError(
             "grading_setup_invalid", code="grading_setup_invalid"
         ) from exc
-    run_setup = setup.model_dump(mode="json") if personal_setup else workflow.grading_setup
+    run_setup = workflow.grading_setup
     if retry_provider_id is not None:
         registry = _registry_for_owner(owner_id)
         try:
@@ -6152,7 +6152,7 @@ def start_task_grading(
         "knowledge_document_ids": knowledge_ids,
         "knowledge_content_versions": knowledge_versions,
         "provider_configuration_fingerprint": provider_configuration_fingerprint(
-            owner_id=collection_student if personal_setup else owner_id,
+            owner_id=owner_id,
             selected_provider_ids=setup.selected_provider_ids,
         ),
         "student_presentations": [
@@ -6324,8 +6324,10 @@ def start_task_grading(
     # replays still bind to the original run above; failed-only retries reuse
     # valid scores, and legacy callers retain fingerprint-based reuse.
     if collection_student:
-        input_manifest.update(collection_student=collection_student, member_revision=member_revision,
-            model_owner=collection_student if personal_setup else owner_id)
+        from backend.services.collection_basis import require_basis
+        require_basis(task_id, run_setup, questions, input_manifest)
+        input_manifest.update(collection_student=collection_student, collection_task=task_id, member_revision=member_revision,
+            questions=[dict(id=q.id, q_id=q.q_id, type=q.type, version=q.version) for q in questions])
     input_manifest.update(
         grading_request_id=request_id,
         grading_request_revision=expected_workflow_revision,
@@ -7193,13 +7195,14 @@ def update_student_answer(
                 CollectionMember.assignment_id == task_id, CollectionMember.student_id == collection_student,
             ).with_for_update())
             from backend.services.collection_view import locked
-            if not member or locked(collection, member) or not member.recognition_id or session.get(
+            if not member or locked(collection, member, editing=True) or not member.recognition_id or session.get(
                     workflow_repository.WorkflowOperationRecord, member.recognition_id).status != "completed":
                 raise InvalidTransition(code="submission_locked")
             if member.revision != expected_revision:
                 raise VersionConflict(code="stale_revision")
             member.revision += 1
-            member.submitted_at = now
+            if not member.review_until:
+                member.submitted_at = now
         presentation = session.scalar(
             select(workflow_repository.AssignmentStudentPresentationRecord).where(
                 workflow_repository.AssignmentStudentPresentationRecord.assignment_id

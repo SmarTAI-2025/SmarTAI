@@ -95,6 +95,7 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
         if original:
             for problem in problems.values():
                 problem.pop("test_cases", None)
+                problem.pop("criterion", None)
         return problems
 
     problems = problem_store(questions)

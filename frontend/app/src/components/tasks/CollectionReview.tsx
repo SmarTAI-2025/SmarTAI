@@ -22,7 +22,7 @@ export const base = "/tasks/student-work/";
 export interface Head extends TaskCollection { id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
 export interface Row {
   id: string; name: string; number: string; uploaded?: number; submitted?: number; revision: number;
-  recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number;
+  recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
   answers: StudentAnswerInfo[]; results: Correction[];
 }
 export interface Work { task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }
@@ -111,7 +111,7 @@ export function CollectionReview({ work, student, grading, refresh }: {
       <div className="flex flex-wrap items-center gap-3">
         <Link className="flex items-center gap-2 text-sm font-semibold text-primary" to={href()}><ArrowLeft size={16}/>{zh ? "返回总览" : "Overview"}</Link>
         <strong>{label(current)}</strong><span className="text-sm text-muted-foreground">{current.number}</span>
-        {current.factor !== 1 && <span className="text-sm text-amber-700">{zh ? "迟交倍率" : "Late multiplier"} × {current.factor}</span>}
+        {current.factor !== 1 && <span className="text-sm text-amber-700">{zh ? "迟交总分上限倍率" : "Late multiplier"} × {current.factor}</span>}
       </div>
       <Files task={work.task.id} student={student} row={current} />
       <Detail key={[current.id, question.q_id, grading].join("/")} work={work} row={current} question={question}
@@ -126,11 +126,13 @@ export function CollectionReview({ work, student, grading, refresh }: {
         <th className="px-4 py-4">{zh ? "姓名" : "Name"}</th><th className="px-3">{zh ? "学号 / 邮箱" : "ID / email"}</th>
         <th className="px-3"><button type="button" className="inline-flex items-center gap-1" onClick={() => sort(direction === 1 ? -1 : 1)}>
           {grading ? (zh ? "批改状态" : "Grading") : (zh ? "提交状态" : "Submission")}<ArrowUpDown size={14}/></button></th>
+        {grading && <th className="px-3">{zh ? "总分 / 上限" : "Total / cap"}</th>}
         {work.questions.map(q => <th className="min-w-14 px-1 text-center" key={q.q_id}>{q.number}</th>)}
       </tr></thead>
       <tbody>{rows.map(row => <tr key={row.id} className="border-t hover:bg-muted/30">
         <td className="px-4 py-4 font-medium">{label(row)}</td><td className="px-3 text-muted-foreground">{row.number}</td>
         <td className="px-3 text-xs font-semibold">{status(row, grading, zh)}{row.factor !== 1 && " × " + row.factor}</td>
+        {grading && <td className="px-3 font-semibold">{row.total ?? "—"} / {row.cap}</td>}
         {work.questions.map(q => {
           const result = row.results.find(a => a.q_id === q.q_id);
           const answer = row.answers.find(a => a.q_id === q.q_id);
@@ -188,7 +190,7 @@ function Detail({ work, row, question, grading, student, refresh, navigate }: {
   }
   const questions = work.questions.map(q => ({ id: q.q_id, label: q.number, stem: q.stem, type: q.type }));
   const index = questions.findIndex(q => q.id === qid);
-  const readonly = !student || row.locked;
+  const readonly = !student || !row.can_edit;
   return <AnswerReviewCard question={questions[index]} answer={answer} previous={questions[index-1]} next={questions[index+1]}
     draft={{ content: draft?.content ?? answer?.content ?? "" }} dirty={!!draft && draft.content !== answer?.content}
     editing={!!draft && !readonly} saving={save.isPending} savingContent={!!draft && save.isPending} confirming={!draft && save.isPending}

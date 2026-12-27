@@ -101,6 +101,7 @@ class SourceFileContent:
 class _ResolvedSource:
     descriptor: dict
     stored: file_repository.StoredFile | None
+    inline: bytes | None = None
 
 
 def _raise_if_source_not_available(stored: file_repository.StoredFile) -> None:
@@ -489,12 +490,18 @@ def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedS
     display_name = safe_display_name(selected.get("display_name") or "source")
     source_kind = selected.get("source_kind")
     if source_kind == "inline_text":
-        return _ResolvedSource(
-            descriptor=_unavailable_descriptor(
-                display_name=display_name, reason="not_persisted"
-            ),
-            stored=None,
-        )
+        source_id = selected.get("source_operation_id")
+        if source_id and selected.get("role") in {"problem", "rubric"}:
+            operation = workflow_repository.get_operation(source_id, owner_id=owner_id)
+            payload = operation.payload or {}
+            if (operation.assignment_id == task_id and operation.operation_type == "problem_source"
+                    and payload.get("role") == selected["role"] and payload.get("source_kind") == "inline_text"
+                    and payload.get("text")):
+                data = payload["text"].encode("utf-8")
+                return _ResolvedSource(dict(file_id="inline-" + source_id, source_id=source_id,
+                    display_name=selected["role"] + ".txt", size_bytes=len(data), mime_type="text/plain",
+                    status="available", preview_kind="text"), None, data)
+        return _ResolvedSource(_unavailable_descriptor(display_name=display_name, reason="not_persisted"), None)
     if source_kind == "library" and selected.get("source_id"):
         material = course_library_repository.get_material(selected.get("library_material_id"), owner_id)
         clone = file_repository.get_file(file_id=selected.get("stored_file_id"), owner_id=owner_id)
@@ -587,7 +594,7 @@ def _resolve_material_sources(
         for ref in refs or []:
             if not isinstance(ref, dict) or ref.get("role") not in {"problem", "reference_answer", "rubric", "programming_tests"}:
                 continue
-            if file_id and ref.get("stored_file_id") != file_id:
+            if file_id and ref.get("stored_file_id") != file_id and "inline-" + str(ref.get("source_operation_id")) != file_id:
                 continue
             try:
                 original = _preparation_original(storage=storage, task_id=task_id, owner_id=owner_id, selected=ref)
@@ -712,7 +719,14 @@ def _resolve_current_sources(
         query = query.where(StoredFileRecord.id == file_id)
     if student_id:
         query = query.where(CollectionMember.student_id == student_id)
-        materials = [(role, item) for role, item in materials if role in {"problem", "rubric"}]
+        from backend.db.models import TaskCollection
+        with session_scope() as session:
+            collection = session.get(TaskCollection, task_id)
+            if not collection or not session.scalar(select(CollectionMember.joined_at).where(
+                    CollectionMember.assignment_id == task_id, CollectionMember.student_id == student_id)):
+                raise SourcePreviewNotFound("Source preview not found.")
+            materials = [(role, item) for role, item in materials if role == "problem" or (
+                role == "rubric" and collection.show_rubric)]
     with session_scope() as session:
         originals = [file_repository._record_to_dto(row) for row in session.scalars(query)]
     personal = [_descriptor_for_stored(storage=storage, task_id=task_id,
@@ -836,6 +850,10 @@ def read_source_file_content(
     _workflow, materials, submissions = _resolve_current_sources(
         task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id, student_id=student_id
     )
+    for _, item in materials:
+        if item.inline is not None and item.descriptor.get("file_id") == file_id:
+            return SourceFileContent(content=item.inline, mime_type="text/plain; charset=utf-8" if as_text else "text/plain",
+                                     display_name=item.descriptor["display_name"])
     candidates = [item for _, item in materials] + submissions
     selected = next(
         (

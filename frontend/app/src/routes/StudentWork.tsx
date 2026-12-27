@@ -124,7 +124,7 @@ function Upload({ work, refresh }: { work: Work; refresh: () => Promise<unknown>
   return <div className="mx-auto grid w-full max-w-4xl gap-4">
     <div className={panel}>
       <h2 className="text-lg font-semibold">{zh ? "上传学生作答" : "Upload your work"}</h2>
-      <p className="text-sm leading-6 text-muted-foreground">{zh ? "上传后立即识别，使用你的模型和额度。锁定前可重新上传或修改识别文字。重新上传会替换当前作答，重新识别会再次计费。开始批改后不能再改。" : "Recognition uses your own quota. Before locking, you can edit or replace the file. A replacement starts a new paid recognition. Grading locks your answers."}</p>
+      <p className="text-sm leading-6 text-muted-foreground">{zh ? "上传后立即识别，使用你的模型和额度。锁定前可重新上传或修改识别文字。重新上传会替换当前作答，重新识别会再次计费。开始批改后不能再改。迟交开始前已交的作答到时锁定，其他作答在停止提交时锁定。" : "Recognition uses your own quota. Before locking, you can edit or replace the file. A replacement starts a new paid recognition. Grading locks your answers."}</p>
       {row.locked ? <p>{zh ? "作答已锁定，不能再换文件。" : "Uploads are locked."}</p> :
         <label className="grid min-h-56 cursor-pointer place-content-center justify-items-center gap-4 rounded-[10px] border-2 border-dashed bg-muted/30 p-6 text-center hover:border-primary focus-within:ring-2"
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); choose(e.dataTransfer.files[0]); }}>
@@ -174,10 +174,11 @@ function PersonalWork({ task }: { task: string }) {
       {!params.has("row") && <div className="flex flex-wrap items-center gap-3 text-sm">
         <strong>{status(row, grading, zh)}</strong>
         {(grading ? row.grading === "running" || row.grading === "queued" : row.recognition === "running" || row.recognition === "pending") && <LoaderCircle className="animate-spin" size={16}/>}
-        {!grading && row.locked && <span>{zh ? "作答已锁定" : "Locked"}</span>}
+        {row.can_edit && row.review_until && <span>{zh ? "教师授权仅限校对至 " : "Corrections allowed until "}{dateTime(row.review_until, zh ? "zh-CN" : "en-US")}</span>}
+        {!grading && !row.can_edit && <span>{zh ? "作答已锁定" : "Locked"}</span>}
         {!grading && !row.locked && <Link className={back} to={url(task, "upload")}>{zh ? "重新上传" : "Replace file"}</Link>}
         {!grading && !row.grading && !!row.answers.length && <Button className="ml-auto" disabled={blocked || grade.isPending} onClick={() => {
-          if (window.confirm(zh ? "确认作答无误并开始批改？开始后无法再修改或换文件。" : "Start grading? Your answers will be locked.")) grade.mutate(row.revision);
+          if (window.confirm(zh ? "确认作答无误并开始批改？使用教师指定模型与教师额度。开始后无法再修改或换文件。" : "Start grading? Your answers will be locked.")) grade.mutate(row.revision);
         }}><CheckCircle2 size={16}/>{zh ? "确认并开始批改" : "Confirm and grade"}</Button>}
       </div>}
       {!grading && (grade.isError || blocked) && <p role="alert" className="text-sm text-danger">{blocked

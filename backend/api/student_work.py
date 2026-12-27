@@ -3,19 +3,18 @@ import hashlib
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
-from backend.api.tasks import _domain, _validate_grading_setup, source_response
+from backend.api.tasks import _domain, source_response
 from backend.auth import require_student
 from backend.db import file_repository, source_storage_repository as quota, workflow_repository as workflows
 from backend.db.models import (AssignmentRecord, CollectionMember, StoredFileRecord, TaskCollection, UserRecord)
 from backend.db.session import session_scope
 from backend.domain.errors import InvalidTransition, NotFound, SourceStorageQuotaExceeded, ValidationError, VersionConflict
 from backend.llm.registry import get_scoped_expert_registry
-from backend.models import TaskGradingSetup
 from backend.services import collection_view, source_files, submission_uploads, task_facade
 from backend.services.stage_provider_routing import resolve_stage_provider_route, stage_provider_configuration_fingerprint
 from backend.services.upload_contract import UploadContractError, validate_submission_upload
@@ -38,10 +37,6 @@ class Answer(Version):
     content: str = Field(max_length=200_000)
 
 
-class Grade(Version):
-    provider_id: str = Field(max_length=240, min_length=1)
-
-
 def _lookup(code, current, join=False):
     with session_scope() as session:
         if join:
@@ -52,6 +47,8 @@ def _lookup(code, current, join=False):
             raise NotFound("task")
         info = collection_view.metadata(session, collection)
         if join:
+            if not session.get(UserRecord, current.id).real_name:
+                raise InvalidTransition(code="real_name_required")
             key = (collection.assignment_id, current.email.lower())
             member = session.get(CollectionMember, key, with_for_update=True)
             if not member:
@@ -234,22 +231,16 @@ def answer(task_id: str, q_id: str, request: Answer, current=Depends(require_stu
         collection_student=current.id))
 
 
-def start(task_id, owner, sid, revision, setup=None):
+def start(task_id, owner, sid, revision):
     workflow = workflows.get_live_workflow(task_id, owner_id=owner)
     return task_facade.start_task_grading(task_id=task_id, owner_id=owner,
         expected_workflow_revision=workflow.workflow_revision, request_id=f"personal-{sid}-{revision}",
-        collection_student=sid, member_revision=revision, personal_setup=setup)
+        collection_student=sid, member_revision=revision)
 
 
 @router.post("/{task_id}/grade")
-def grade(task_id: str, request: Grade, current=Depends(require_student), registry=Depends(get_scoped_expert_registry)):
+def grade(task_id: str, request: Version, current=Depends(require_student)):
     def begin():
-        owner = _owner(task_id, current)
-        setup = TaskGradingSetup(primary_provider_id=request.provider_id, selected_provider_ids=[request.provider_id],
-            knowledge_scope="none", feedback_language=workflows.get_live_workflow(task_id, owner_id=owner).initial_content_language or "zh")
-        _validate_grading_setup(setup, registry, current.id)
-        if not registry.is_shared(request.provider_id):
-            raise InvalidTransition(code="shared_pool_required")
-        start(task_id, owner, current.id, request.revision, setup)
+        start(task_id, _owner(task_id, current), current.id, request.revision)
         return {"status": "queued"}
     return _domain(begin)
