@@ -365,7 +365,7 @@ export interface TaskCollection {
   soft_due: number | null;
   hard_due: number | null;
   late_factor: number;
-  roster_only: boolean;
+  has_roster: boolean;
 }
 
 export interface TaskLite {

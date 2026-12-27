@@ -70,7 +70,7 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
         record = TaskCollection(assignment_id=task_id, published_at=now,
             code="".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(12)),
             soft_due=soft_due, hard_due=hard_due, late_factor=late_factor if soft_due else 1,
-            roster_only=bool(emails))
+            has_roster=bool(emails))
         session.add(record)
         workflow.submission_recognition_provider_id = recognition_provider_id
         workflow.workflow_revision += 1
@@ -78,7 +78,7 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
         assignment.status = "published"
         assignment.published_at = now
         session.flush()
-        session.add_all(CollectionMember(assignment_id=task_id, email=email) for email in emails)
+        session.add_all(CollectionMember(assignment_id=task_id, email=email, on_roster=True) for email in emails)
         return collection_fields(record)
 
 

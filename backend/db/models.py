@@ -533,7 +533,7 @@ class TaskCollection(Base):
     soft_due: Mapped[int | None] = mapped_column(BigInteger)
     hard_due: Mapped[int | None] = mapped_column(BigInteger)
     late_factor: Mapped[float] = mapped_column(Float)
-    roster_only: Mapped[bool] = mapped_column(Boolean)
+    has_roster: Mapped[bool] = mapped_column(Boolean)
     published_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
@@ -543,6 +543,7 @@ class CollectionMember(Base):
     assignment_id: Mapped[str] = mapped_column(ForeignKey("task_collections.assignment_id", ondelete="CASCADE"), primary_key=True)
     email: Mapped[str] = mapped_column(String(320), primary_key=True)
     student_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    on_roster: Mapped[bool] = mapped_column(Boolean, default=False)
     joined_at: Mapped[float | None] = mapped_column(Float)
     uploaded_at: Mapped[float | None] = mapped_column(Float)
     submitted_at: Mapped[float | None] = mapped_column(Float)
