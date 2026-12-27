@@ -563,7 +563,8 @@ def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedS
 
 
 def _resolve_material_sources(
-    *, storage: StorageBackend, task_id: str, owner_id: str, workflow, file_id: str | None = None
+    *, storage: StorageBackend, task_id: str, owner_id: str, workflow, file_id: str | None = None,
+    allowed_roles: set[str] | None = None,
 ) -> list[tuple[str, _ResolvedSource]]:
     if workflow.question_group_id:
         from backend.services.linked_question_originals import preview_materials
@@ -596,6 +597,8 @@ def _resolve_material_sources(
         materials = []
         for ref in refs or []:
             if not isinstance(ref, dict) or ref.get("role") not in {"problem", "reference_answer", "rubric", "programming_tests"}:
+                continue
+            if allowed_roles is not None and ref["role"] not in allowed_roles:
                 continue
             if file_id and ref.get("stored_file_id") != file_id and "inline-" + str(ref.get("source_operation_id")) != file_id:
                 continue
@@ -709,9 +712,7 @@ def _resolve_current_sources(
         )
     except DomainError:
         raise SourcePreviewNotFound("Source preview not found.") from None
-    materials = _resolve_material_sources(
-        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, file_id=file_id
-    )
+    roles = None
     from backend.db.models import CollectionMember, StoredFileRecord
     from backend.db.session import session_scope
     from sqlalchemy import select
@@ -728,8 +729,12 @@ def _resolve_current_sources(
             if not collection or not session.scalar(select(CollectionMember.joined_at).where(
                     CollectionMember.assignment_id == task_id, CollectionMember.student_id == student_id)):
                 raise SourcePreviewNotFound("Source preview not found.")
-            materials = [(role, item) for role, item in materials if role == "problem" or (
-                role == "rubric" and collection.show_rubric)]
+            roles = {"problem", "rubric"} if collection.show_rubric else {"problem"}
+    materials = _resolve_material_sources(
+        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, file_id=file_id, allowed_roles=roles
+    )
+    if roles is not None:
+        materials = [(role, item) for role, item in materials if role in roles]
     with session_scope() as session:
         originals = [file_repository._record_to_dto(row) for row in session.scalars(query)]
     personal = [_descriptor_for_stored(storage=storage, task_id=task_id,
