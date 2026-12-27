@@ -492,7 +492,10 @@ def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedS
     if source_kind == "inline_text":
         source_id = selected.get("source_operation_id")
         if source_id and selected.get("role") in {"problem", "rubric"}:
-            operation = workflow_repository.get_operation(source_id, owner_id=owner_id)
+            try:
+                operation = workflow_repository.get_operation(source_id, owner_id=owner_id)
+            except DomainError:
+                return _ResolvedSource(_unavailable_descriptor(display_name=display_name, reason="not_persisted"), None)
             payload = operation.payload or {}
             if (operation.assignment_id == task_id and operation.operation_type == "problem_source"
                     and payload.get("role") == selected["role"] and payload.get("source_kind") == "inline_text"
