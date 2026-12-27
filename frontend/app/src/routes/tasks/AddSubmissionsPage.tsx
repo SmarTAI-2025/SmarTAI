@@ -1,3 +1,5 @@
+import { CollectionSetup } from "@/components/tasks/CollectionSetup";
+import { useSearchParams } from "react-router-dom";
 import { checkClassZip, CLASS_ZIP_UPLOAD_LIMIT } from "@/lib/classZip";
 import { enabledStageProviders } from "@/lib/modelPresentation";
 import { userFacingError } from "@/lib/taskActionGuards";
@@ -61,6 +63,7 @@ export function AddSubmissionsPage() {
 function AddSubmissionsLoader() {
   const { taskId } = useParams();
   const { locale } = useI18n();
+  const [params] = useSearchParams();
   const hydrated = useRef(false);
   const taskQuery = useTask(taskId, { refetchOnMount: "always" });
   const inputQuery = useWorkflowInput(taskId, "submissions", Boolean(taskQuery.data?.parse_job_id));
@@ -69,6 +72,11 @@ function AddSubmissionsLoader() {
     if (taskQuery.isLoading || (taskQuery.isFetching && !taskQuery.isFetchedAfterMount) || inputQuery.isLoading || (inputQuery.isFetching && !inputQuery.isFetchedAfterMount)) return <div role="status"><LoaderCircle className="animate-spin" /></div>;
     if (inputQuery.isError) return <RecoverableActionState locale={locale} info={classifyRecoverableError(inputQuery.error, { locale })} workflowRecovery={{ retry: { label: locale === "zh-CN" ? "重新读取配置" : "Reload settings", onClick: () => void inputQuery.refetch() }, configurationHref: `/tasks/${taskId}/edit` }} />;
     hydrated.current = true;
+  }
+  const task = taskQuery.data;
+  if (task && hasTaskReachedStep(task, 3) && (task.collection ||
+      (!task.parse_job_id && !task.student_count && !task.grading_job_id && params.get("mode") !== "teacher"))) {
+    return <CollectionSetup task={task} student={params.get("mode") === "student"} />;
   }
   return <AddSubmissionsForm key={taskId} taskQuery={taskQuery} submittedInput={inputQuery.data?.input} />;
 }

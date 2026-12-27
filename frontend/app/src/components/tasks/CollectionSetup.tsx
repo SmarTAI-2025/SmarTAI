@@ -1,0 +1,130 @@
+import { CopyCode } from "./CopyCode";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, FileSpreadsheet, FolderUp, UsersRound } from "lucide-react";
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { getAPIErrorCode, postJSON } from "@/api/client";
+import { useStageProviders } from "@/api/hooks";
+import { taskKeys } from "@/api/hooks/keys";
+import { StageProviderSelect } from "@/components/models/StageProviderSelect";
+import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
+import { Button } from "@/components/ui/Button";
+import { Field } from "@/components/ui/Field";
+import { Input } from "@/components/ui/Input";
+import { useI18n } from "@/i18n/I18nProvider";
+import { enabledStageProviders } from "@/lib/modelPresentation";
+import type { Task, TaskCollection } from "@/types";
+
+export function CollectionSetup({ task, student }: { task: Task; student: boolean }) {
+  const { locale, t } = useI18n();
+  const zh = locale === "zh-CN";
+  const root = "/tasks/" + task.task_id;
+  const collection = task.collection;
+  const action = "inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground hover:opacity-90";
+  return <div className="w-full max-w-[1300px]">
+    <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em]">{t("submissionUploadTitle")}</h1>
+    <NewTaskStepper currentStep={3} />
+    <div className="mx-auto mt-[45px] max-w-[900px]">
+      {collection ? <section className="rounded-xl border bg-card px-5 py-10 text-center">
+        <h2 className="font-semibold text-muted-foreground">{zh ? "作业码" : "Submission code"}</h2>
+        <p className="my-5 select-all font-mono text-[clamp(1.375rem,4.6vw,3.5rem)] font-bold tracking-[0.08em] text-primary">{collection.code}</p>
+        <CopyCode code={collection.code} />
+        <p className="mx-auto mt-6 max-w-xl text-sm leading-6">{zh ? "将作业码发给学生。学生登录学生端，输入作业码并确认课程后，即可查看题目和提交作答。" : "Share this code with students. They sign in, enter the code and confirm the class to view questions and submit work."}</p>
+        <div className="my-6 flex flex-wrap justify-center gap-x-6 gap-y-2 border-y py-4 text-sm text-muted-foreground">
+          <span>{collection.roster_only ? (zh ? "仅名单内邮箱" : "Roster only") : (zh ? "持码加入" : "Join by code")}</span>
+          <span>{collection.soft_due ? (zh ? "迟交起始 " : "Late from ") + dateTime(collection.soft_due, locale) + " × " + collection.late_factor : (zh ? "无迟交折扣" : "No late penalty")}</span>
+          <span>{collection.hard_due ? (zh ? "停止提交 " : "Closes ") + dateTime(collection.hard_due, locale) : (zh ? "不限提交时间" : "No closing time")}</span>
+        </div>
+        <Link className={action} to={root + "/submissions"}>{zh ? "查看提交情况" : "View submissions"}<ArrowRight size={16} /></Link>
+      </section> : !student ? <>
+        <h2 className="text-center text-xl font-semibold">{zh ? "如何收集学生作答？" : "How will you collect student work?"}</h2>
+        <div className="mt-7 grid gap-5 sm:grid-cols-2">
+          {([false, true] as const).map(self => {
+            const Icon = self ? UsersRound : FolderUp;
+            return <Link key={String(self)} to={self && !task.grading_setup_configured ? root + "/grading-setup?for=collection" : "?mode=" + (self ? "student" : "teacher")}
+              className="group flex min-h-64 flex-col items-center justify-center rounded-xl border bg-card px-6 py-10 text-center transition hover:border-primary hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring sm:min-h-80">
+              <span className="grid size-20 place-items-center rounded-2xl bg-primary/10 text-primary"><Icon size={42} strokeWidth={1.6} /></span>
+              <span className="mt-6 flex items-center gap-2 text-xl font-semibold">{self ? (zh ? "学生自行提交" : "Students submit") : (zh ? "教师统一上传" : "Teacher uploads")}<ArrowRight size={18} className="text-primary transition-transform group-hover:translate-x-1" /></span>
+              <span className="mt-3 max-w-[280px] text-sm leading-6 text-muted-foreground">{self
+                ? (zh ? "生成作业码，学生各自上传、校对作答，提交后逐份批改。" : "Students upload and check their own work. Grading starts on submission.")
+                : (zh ? "上传已收齐的作答文件，由你统一校对和批改。" : "Upload collected files, review the recognized answers and grade the batch.")}</span>
+            </Link>;
+          })}
+        </div>
+      </> : <PublishForm task={task} />}
+    </div>
+  </div>;
+}
+
+export function dateTime(seconds: number, locale: string) {
+  return new Date(seconds * 1000).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function PublishForm({ task }: { task: Task }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh-CN";
+  const [soft, setSoft] = useState("");
+  const [hard, setHard] = useState("");
+  const [factor, setFactor] = useState("0.8");
+  const [file, setFile] = useState<File>();
+  const [provider, setProvider] = useState("");
+  const [applying, setApplying] = useState(false);
+  const models = useStageProviders();
+  const experts = enabledStageProviders(models.data, "recognition");
+  const client = useQueryClient();
+  const root = "/tasks/" + task.task_id;
+  const publish = useMutation({
+    mutationFn: () => {
+      const data = new FormData();
+      data.set("revision", String(task.workflow_revision));
+      data.set("recognition_provider_id", provider);
+      if (soft) {
+        data.set("soft_due", String(Date.parse(soft) / 1000));
+        data.set("late_factor", factor);
+      }
+      if (hard) data.set("hard_due", String(Date.parse(hard) / 1000));
+      if (file) data.set("roster", file);
+      return postJSON<TaskCollection>(root + "/collection", data);
+    },
+    onSuccess: (collection) => {
+      client.setQueryData(taskKeys.detail(task.task_id), { ...task, collection });
+      void client.invalidateQueries({ queryKey: taskKeys.all });
+    },
+  });
+  const code = getAPIErrorCode(publish.error);
+  const issue = code === "invalid_email_roster" || code === "submission_roster_too_large"
+    ? (zh ? "请检查名单大小、邮箱列和每一行的邮箱格式。" : "Check the file size, email column and each address.")
+    : code === "invalid_deadlines" ? (zh ? "请填写将来的时间，迟交起始须早于停止提交时间。" : "Choose future times. The late period must start before submissions close.")
+    : (zh ? "未能生成作业码。请检查题目、评分细则和模型设置，刷新后再试。" : "Check questions, rubrics and model settings. Refresh and try again.");
+  return <form onSubmit={e => { e.preventDefault(); if (!publish.isPending) publish.mutate(); }} className="grid gap-5">
+    <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{zh ? "学生自行提交" : "Student submissions"}</h2>
+      <Link className="text-sm font-semibold text-primary" to={root + "/grading-setup?for=collection"}>{zh ? "设置批改模型" : "Grading settings"}</Link></div>
+    <StageProviderSelect allowByok onApplyingChange={setApplying} id="collect-provider" label={zh ? "作答识别模型" : "Recognition model"}
+      hint={zh ? "学生上传后自动识别。图片与扫描件需要支持图片输入。" : "Recognition starts after upload. Scans need image support."}
+      experts={experts} value={provider} onChange={setProvider} locale={locale} />
+    <section className="grid gap-5 rounded-xl border bg-card p-6">
+      <div><h3 className="font-semibold">{zh ? "提交时间" : "Submission times"}</h3>
+        <p className="mt-1 text-xs text-muted-foreground">{zh ? "留空即不限制。当前时区 " : "Leave blank for no limit. Time zone "}{Intl.DateTimeFormat().resolvedOptions().timeZone}</p></div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label={zh ? "迟交开始时间" : "Late period starts"}><Input type="datetime-local" step={60} value={soft} onChange={e => setSoft(e.target.value)} /></Field>
+        <Field label={zh ? "停止提交时间" : "Submissions close"}><Input type="datetime-local" step={60} value={hard} onChange={e => setHard(e.target.value)} /></Field>
+      </div>
+      {soft && <Field label={zh ? "迟交折扣倍率（0 到 1）" : "Late multiplier (0 to 1)"}>
+        <div className="flex items-center gap-4"><input className="flex-1 accent-primary" type="range" step="0.01" min="0" max="1" value={factor} onChange={e => setFactor(e.target.value)} />
+          <Input className="w-24" type="number" required step="any" min="0" max="1" value={factor} onChange={e => setFactor(e.target.value)} /></div>
+      </Field>}
+    </section>
+    <label className="flex cursor-pointer flex-wrap items-center gap-4 rounded-xl border border-dashed bg-card p-6 hover:border-primary focus-within:ring-2">
+      <FileSpreadsheet size={26} className="text-primary" />
+      <span className="min-w-0 flex-1"><span className="block break-all font-semibold">{file?.name ?? (zh ? "导入学生名单" : "Import roster")}</span>
+        <span className="mt-1 block text-xs leading-5 text-muted-foreground">{zh ? "Excel (.xlsx) 或 CSV，首行列名为“邮箱”，每行一个学生注册邮箱。导入后仅名单内邮箱可加入。" : "Excel (.xlsx) or CSV with an Email column. Importing limits access to the listed student emails."}</span></span>
+      <input type="file" className="sr-only" accept=".xlsx,.csv" onChange={e => setFile(e.target.files?.[0])} />
+      <span className="text-sm font-medium text-primary">{zh ? "选择文件" : "Choose file"}</span>
+    </label>
+    {file && <Button variant="ghost" className="justify-self-end" onClick={() => setFile(undefined)}>{zh ? "移除名单" : "Remove roster"}</Button>}
+    <p className="text-sm leading-6 text-muted-foreground">{zh ? "生成作业码后将锁定题目与评分细则。学生使用本任务的识别和批改模型，费用计入你的账号。" : "Creating a code locks questions and rubrics. Recognition and grading use your task models and account."}</p>
+    {publish.isError && <p role="alert" className="text-sm text-danger">{issue}</p>}
+    <div className="flex items-center justify-between"><Link className="text-sm text-muted-foreground" to={root + "/submissions/upload"}>{zh ? "返回选择" : "Back"}</Link>
+      <Button type="submit" className="h-11 px-6" disabled={!task.grading_setup_configured || !provider || applying || publish.isPending}>{zh ? "生成作业码" : "Generate code"}<ArrowRight size={16} /></Button></div>
+  </form>;
+}

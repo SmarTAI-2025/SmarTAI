@@ -59,6 +59,12 @@ from backend.storage.object import S3Storage
 from backend.tests.test_task_finalization_contract import _prepared_task
 
 
+@pytest.fixture(autouse=True)
+def legacy_cleanup_generation(monkeypatch):
+    """Exercise collectors, leases and retries for legacy operations."""
+    monkeypatch.setattr(source_storage_repository, "RETAIN_TASK_ORIGINALS", False)
+
+
 async def _drain(worker: WorkflowWorker) -> None:
     for _ in range(500):
         if worker.in_flight_count == 0:

@@ -1,3 +1,5 @@
+import { CopyCode } from "@/components/tasks/CopyCode";
+import { COLLECTION_COLUMNS } from "@/components/history/historyPresentation";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -251,7 +253,8 @@ function DashboardTaskTable({
   errorMessage: string | null;
   onRetry: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const showCodes = tasks.some(task => task.collection);
   const isDesktop = useMediaQuery("(min-width: 1280px)");
 
   const needsMetadata = tasks.some(task => task.course_id || task.tag_ids?.length);
@@ -265,7 +268,7 @@ function DashboardTaskTable({
         role="table"
         aria-label={t("dashboardAttentionTasks")}
         aria-busy={isLoading}
-        className={cn("w-full overflow-hidden rounded-[8px] border text-left [overflow-wrap:anywhere]", TASK_LIST_COLUMNS)}
+        className={cn("w-full overflow-hidden rounded-[8px] border text-left [overflow-wrap:anywhere]", showCodes ? COLLECTION_COLUMNS : TASK_LIST_COLUMNS)}
       >
         <div
           role="row"
@@ -273,6 +276,7 @@ function DashboardTaskTable({
         >
           {DASHBOARD_TASK_HEADINGS.map(key => <div key={key} role="columnheader"
             className={key === "historyColumnStage" || key === "historyColumnActions" ? "text-center" : "px-3"}>{t(key)}</div>)}
+        {showCodes && <div role="columnheader" className="hidden text-center md:block">{locale === "zh-CN" ? "作业码" : "Code"}</div>}
         </div>
         <div role="rowgroup" className="col-span-full grid min-h-55 grid-cols-subgrid bg-card">
           {isLoading ? <DesktopLoadingRows label={t("loading")} /> : null}
@@ -293,7 +297,7 @@ function DashboardTaskTable({
             />
           ) : null}
           {!isLoading && !errorMessage
-            ? tasks.map((task) => <DesktopTaskRow key={task.task_id} task={task} courseTags={courseTags(task)} deletion={deletion} />)
+            ? tasks.map((task) => <DesktopTaskRow showCodes={showCodes} key={task.task_id} task={task} courseTags={courseTags(task)} deletion={deletion} />)
             : null}
           {!isLoading && !errorMessage && tasks.length > 0
             ? Array.from({ length: Math.max(0, 5 - tasks.length) }, (_, index) => (
@@ -354,7 +358,7 @@ function useDashboardTask(listedTask: TaskLite) {
   return selectTaskSnapshot(listedTask, data);
 }
 
-function DesktopTaskRow({ task: listedTask, courseTags, deletion }: DashboardTaskProps) {
+function DesktopTaskRow({ task: listedTask, courseTags, deletion, showCodes }: DashboardTaskProps & { showCodes: boolean }) {
   const { locale, t } = useI18n();
   const task = useDashboardTask(listedTask);
   const isProcessing = isTaskProcessing(task.status);
@@ -403,6 +407,7 @@ function DesktopTaskRow({ task: listedTask, courseTags, deletion }: DashboardTas
         </Link>
       </div>
       <div role="cell" className="flex justify-center"><TaskListActions task={task} deletion={deletion} /></div>
+      {showCodes && <div role="cell" className="hidden text-center md:block">{task.collection && <CopyCode code={task.collection.code} compact />}</div>}
     </div>
   );
 }
@@ -429,6 +434,7 @@ function MobileTaskCard({ task: listedTask, courseTags, deletion }: DashboardTas
           <span className="font-medium text-primary">{t(ACTION_KEYS[task.status])}</span>
         </div>
       </Link>
+      {task.collection && <CopyCode compact code={task.collection.code} />}
       <div className="absolute bottom-4 right-4"><TaskListActions task={task} deletion={deletion} /></div>
     </article>
   );

@@ -1,3 +1,5 @@
+import { CopyCode } from "@/components/tasks/CopyCode";
+import { COLLECTION_COLUMNS } from "@/components/history/historyPresentation";
 import { SortableTableHead } from "@/components/ui/SortableTableHead";
 import { TaskListActions, type TaskListDeletion } from "./TaskListActions";
 import { taskCourseAndTags, TASK_LIST_COLUMNS } from "./historyPresentation";
@@ -42,11 +44,12 @@ export function HistoryTaskTable({
   onFilter,
   onRetry,
 }: HistoryTaskTableProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const showCodes = tasks.some(task => task.collection);
   return (
     <section aria-label={t("historyTableRegion")} className="w-full">
       <div className="overflow-visible pb-2 md:overflow-x-auto">
-        <div role="table" aria-label={t("historyTableRegion")} aria-busy={isLoading} className={cn("min-w-0 text-left [overflow-wrap:anywhere]", TASK_LIST_COLUMNS)}>
+        <div role="table" aria-label={t("historyTableRegion")} aria-busy={isLoading} className={cn("min-w-0 text-left [overflow-wrap:anywhere]", showCodes ? COLLECTION_COLUMNS : TASK_LIST_COLUMNS)}>
           <div role="row" className="col-span-full grid grid-cols-subgrid min-h-[42px] items-center px-px text-[13px] font-semibold leading-4 text-muted-foreground">
             <SortableTableHead as="div" className="px-[14px]"
               direction={sort === "name_asc" ? "asc" : sort === "name_desc" ? "desc" : null}
@@ -66,7 +69,8 @@ export function HistoryTaskTable({
               onSort={() => onFilter({ sort: sort === "updated_asc" ? "updated_desc" : "updated_asc" })}>{t("historyColumnUpdated")}</SortableTableHead>
             <div role="columnheader" className="hidden px-[14px] md:block">{t("historyColumnNext")}</div>
             <div role="columnheader" className="text-center">{t("historyColumnActions")}</div>
-          </div>
+          {showCodes && <div role="columnheader" className="hidden text-center md:block">{locale === "zh-CN" ? "作业码" : "Code"}</div>}
+        </div>
 
           <div role="rowgroup" className="col-span-full grid grid-cols-subgrid overflow-visible rounded-[8px] border bg-card">
             {isLoading ? <HistoryLoadingRows /> : null}
@@ -87,7 +91,7 @@ export function HistoryTaskTable({
               />
             ) : null}
             {!isLoading && !errorMessage ? tasks.map((task) => (
-              <HistoryTaskRow
+              <HistoryTaskRow showCodes={showCodes}
                 key={task.task_id}
                 task={task}
                 courses={courses}
@@ -103,11 +107,13 @@ export function HistoryTaskTable({
 }
 
 function HistoryTaskRow({
+  showCodes,
   task,
   courses,
   tags,
   deletion,
 }: {
+  showCodes: boolean;
   task: TaskLite;
   courses: HistoryCourseFacet[];
   tags: TaskTag[];
@@ -130,7 +136,7 @@ function HistoryTaskRow({
             {task.name}
           </Link>
           {task.needs_attention ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" title={t("historyNeedsAttention")} /> : null}
-        </div>
+        {task.collection && <span className="md:hidden"><CopyCode compact code={task.collection.code} /></span>}</div>
         <div className="mt-1 hidden min-w-0 items-center gap-1 overflow-visible md:flex">
           {task.semester_id ? (
             <span title={formatSemesterLabel(task.semester_id, t)} className="max-w-full rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 outline-none hover:border-primary/30 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -184,6 +190,7 @@ function HistoryTaskRow({
       <div role="cell" className="flex justify-center">
         <TaskListActions task={task} deletion={deletion} />
       </div>
+      {showCodes && <div role="cell" className="hidden text-center md:block">{task.collection && <CopyCode code={task.collection.code} compact />}</div>}
     </div>
   );
 }

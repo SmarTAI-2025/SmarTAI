@@ -81,7 +81,7 @@ function renderPage(taskId = "task-1", owner = "submission-teacher") {
     { path: "/tasks/:taskId/submissions/upload", element: <AddSubmissionsPage /> },
     { path: "/tasks/:taskId/submissions/progress", element: <div>progress page</div> },
     { path: "/settings/byok", element: <div>BYOK</div> },
-  ] }], { initialEntries: [`/tasks/${taskId}/submissions/upload`] });
+  ] }], { initialEntries: [`/tasks/${taskId}/submissions/upload?mode=teacher`] });
   return { ...render(<PageDraftSession ownerId={owner}><RouterProvider router={router} /></PageDraftSession>), router };
 }
 
@@ -806,7 +806,7 @@ it("keeps unsubmitted local files through task navigation but clears after a nor
   const { container, router } = renderPage("task-a");
   fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["answer"], "local-answer.txt")] } });
   await saveDraft();
-  await act(async () => { await router.navigate("/tasks/task-b/submissions/upload"); });
+  await act(async () => { await router.navigate("/tasks/task-b/submissions/upload?mode=teacher"); });
   expect(screen.queryByText("local-answer.txt")).not.toBeInTheDocument();
   await act(async () => { await router.navigate(-1); });
   await waitFor(() => expect(screen.getByText("local-answer.txt")).toBeInTheDocument());

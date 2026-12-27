@@ -434,6 +434,11 @@ def delete_task(*, task_id: str, owner_id: str) -> dict[str, Any]:
     return response
 
 
+def collection_fields(record):
+    return {"code": record.code, "soft_due": record.soft_due, "hard_due": record.hard_due,
+            "late_factor": record.late_factor, "roster_only": record.roster_only}
+
+
 def list_tasks(*, owner_id: str) -> dict[str, dict]:
     with session_scope() as session:
         assignments = session.scalars(
@@ -561,6 +566,11 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         "created_at": assignment.created_at,
         "updated_at": max(assignment.updated_at, workflow.updated_at),
     }
+    from backend.db.models import TaskCollection
+    with session_scope() as session:
+        collection = session.get(TaskCollection, task_id)
+        if collection:
+            payload["collection"] = collection_fields(collection)
     if full:
         math_plans = _math_plans_for_projection(
             latest_run.id if latest_run else None, questions,

@@ -84,3 +84,75 @@ def parse_roster(body: bytes, *, filename: str = "roster.csv") -> list[dict[str,
     if not items:
         raise ValidationError(code="submission_roster_empty")
     return items
+
+_EMAIL_HEADERS = {"email", "e-mail", "邮箱", "注册邮箱", "学生邮箱", "学校邮箱", "电子邮箱"}
+
+
+def _xlsx_rows(body):
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+
+    with ZipFile(io.BytesIO(body)) as archive:
+        if len(archive.infolist()) > 256 or sum(i.file_size for i in archive.infolist()) > 12 * 1024 ** 2:
+            raise ValueError("Workbook too large")
+
+        def xml(name):
+            raw = archive.read(name)
+            if b"<!DOCTYPE" in raw.upper() or b"\x00" in raw:
+                raise ValueError("Invalid XML")
+            return ET.fromstring(raw)
+
+        def text(item):
+            return "".join(t.text or "" for t in item.iterfind(".//{*}t"))
+
+        shared = [text(item) for item in xml("xl/sharedStrings.xml")] if "xl/sharedStrings.xml" in archive.namelist() else []
+        for row in xml("xl/worksheets/sheet1.xml").iterfind(".//{*}row"):
+            result = {}
+            for cell in row.findall("{*}c"):
+                col = cell.get("r", "").rstrip("0123456789")
+                value = cell.findtext("{*}v", "")
+                if cell.get("t") == "s":
+                    value = shared[int(value)]
+                elif cell.get("t") == "inlineStr":
+                    value = text(cell)
+                result[col] = value
+            yield result
+
+
+def parse_email_roster(body: bytes, filename: str) -> list[str]:
+    """Use only the email column. Never persist the teacher's spreadsheet."""
+    from backend.services.email_registration import normalize_email
+    from xml.etree.ElementTree import ParseError
+    from zipfile import BadZipFile
+
+    try:
+        suffix = PurePath(filename).suffix.lower()
+        if suffix == ".csv":
+            try:
+                text = body.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = body.decode("gbk")
+            rows = (dict(enumerate(row)) for row in csv.reader(io.StringIO(text, newline=""), strict=True))
+        elif suffix == ".xlsx":
+            rows = _xlsx_rows(body)
+        else:
+            raise ValueError
+        rows = (row for row in rows if any(v.strip() for v in row.values()))
+        header = next(rows, {})
+        columns = [key for key, label in header.items() if label.strip().lower() in _EMAIL_HEADERS]
+        if not columns and len(header) == 1:
+            from itertools import chain
+            columns = list(header)
+            rows = chain([header], rows)
+        if len(columns) != 1:
+            raise ValueError
+        emails = set()
+        for row in rows:
+            emails.add(normalize_email(row[columns[0]]))
+            if len(emails) > 10000:
+                raise ValueError
+        if not emails:
+            raise ValueError
+        return sorted(emails)
+    except (KeyError, IndexError, ValueError, RuntimeError, BadZipFile, ParseError, csv.Error, OSError) as exc:
+        raise ValidationError(code="invalid_email_roster") from exc

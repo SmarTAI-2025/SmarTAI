@@ -18,9 +18,9 @@ import time
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
-    Boolean,
     Float,
     ForeignKey,
     Index,
@@ -524,6 +524,32 @@ class AssignmentRecord(Base):
             name="ck_assignments_status",
         ),
     )
+
+
+class TaskCollection(Base):
+    __tablename__ = "task_collections"
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), primary_key=True)
+    code: Mapped[str] = mapped_column(String(16), unique=True)
+    soft_due: Mapped[int | None] = mapped_column(BigInteger)
+    hard_due: Mapped[int | None] = mapped_column(BigInteger)
+    late_factor: Mapped[float] = mapped_column(Float)
+    roster_only: Mapped[bool] = mapped_column(Boolean)
+    published_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class CollectionMember(Base):
+    """One membership per task. Answers, scores and originals stay in their existing tables."""
+    __tablename__ = "collection_members"
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("task_collections.assignment_id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), primary_key=True)
+    student_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    joined_at: Mapped[float | None] = mapped_column(Float)
+    uploaded_at: Mapped[float | None] = mapped_column(Float)
+    submitted_at: Mapped[float | None] = mapped_column(Float)
+    original_id: Mapped[str | None] = mapped_column(ForeignKey("stored_files.id", ondelete="SET NULL"))
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("grading_runs.id", ondelete="SET NULL"))
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    __table_args__ = (UniqueConstraint("assignment_id", "student_id", name="uq_collection_member"),)
 
 
 class AssignmentQuestionRecord(Base):
