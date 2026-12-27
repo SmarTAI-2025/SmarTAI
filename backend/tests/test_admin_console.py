@@ -28,7 +28,7 @@ def _invite_user(client: TestClient, token: str, role: str, username: str) -> st
         password_hash=hash_password("user-pass"),
         invite_code=invite.json()["invite_code"],
     )
-    login = client.post("/auth/login", json={"username": username, "password": "user-pass"})
+    login = client.post("/auth/login", json={"username": username, "account_type": role, "password": "user-pass"})
     assert login.status_code == 200
     return login.json()["user"]["id"]
 

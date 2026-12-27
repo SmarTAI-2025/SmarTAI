@@ -47,7 +47,7 @@ def _register_via_invite(client: TestClient, *, code: str, username: str, role: 
         password_hash=hash_password("secret-pass"),
         invite_code=code,
     )
-    response = client.post("/auth/login", json={"username": username, "password": "secret-pass"})
+    response = client.post("/auth/login", json={"username": username, "account_type": role, "password": "secret-pass"})
     assert response.status_code == 200, response.text
     return response
 
@@ -87,14 +87,14 @@ def test_admin_can_activate_and_deactivate_user():
     assert resp.json()["is_active"] is False
 
     # Deactivated user can no longer login
-    login = client.post("/auth/login", json={"username": "stu_one", "password": "secret-pass"})
+    login = client.post("/auth/login", json={"username": "stu_one", "account_type": "student", "password": "secret-pass"})
     assert login.status_code == 401
 
     # Reactivate
     react = client.patch(f"/admin/users/{stu_id}/active", headers={"Authorization": f"Bearer {token}"}, json={"is_active": True})
     assert react.status_code == 200
     assert react.json()["is_active"] is True
-    assert client.post("/auth/login", json={"username": "stu_one", "password": "secret-pass"}).status_code == 200
+    assert client.post("/auth/login", json={"username": "stu_one", "account_type": "student", "password": "secret-pass"}).status_code == 200
 
 
 def test_admin_can_block_login_without_deleting_owned_course():
