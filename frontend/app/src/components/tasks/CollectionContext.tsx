@@ -34,6 +34,7 @@ interface Options {
   student: boolean;
   step: "questions" | "upload" | "answers" | "results";
   refresh: () => Promise<unknown>;
+  summary?: ReactNode;
   actions?: ReactNode;
   notice?: ReactNode;
   next: { label: string; href?: string; disabled?: boolean; onClick?: () => void };
@@ -68,14 +69,15 @@ function useProjection({ work, student, step, refresh, ...slots }: Options) {
   const { task, result } = useMemo(() => {
     const name = (r: Row) => r.name + (r.guest && !student ? (zh ? "(旁听)" : " (guest)") : "");
     const task: Task = {
-      task_id: taskId, name: work.task.name, owner_id: "", status: "graded",
+      task_id: taskId, name: work.task.name, owner_id: "",
+      status: "graded",
       workflow_revision: student ? work.rows[0].revision : work.revision,
       problem_count: work.questions.length, student_count: work.rows.length,
       created_at: 0, updated_at: 0, kb_docs: {}, kb_doc_count: 0,
       collection: work.task,
       problem_data: Object.fromEntries(work.questions.map(q => [q.q_id, q])),
       student_data: Object.fromEntries(work.rows.filter(r => !rowId || r.answers.length).map(r => [r.id, {
-        stu_id: r.id, stu_name: name(r), stu_ans: r.answers, source_id: r.original_id ? "student-" + r.id : undefined,
+        stu_id: r.id, stu_name: name(r), stu_ans: r.answers, identity_status: "matched", source_id: r.original_id ? "student-" + r.id : undefined,
       }])),
     };
     const result: TaskResultResponse = {
