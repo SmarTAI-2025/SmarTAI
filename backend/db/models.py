@@ -44,8 +44,10 @@ class UserRecord(Base):
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
-    email: Mapped[str | None] = mapped_column(String(320), unique=True, nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(128), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    real_name: Mapped[str | None] = mapped_column(String(128))
+    student_number: Mapped[str | None] = mapped_column(String(128))
     # teacher | student | admin. Checked in SQL so a buggy insert cannot store
     # an unknown role even if the application layer skips validation.
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="teacher")
@@ -62,6 +64,8 @@ class UserRecord(Base):
     auth_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
 
     __table_args__ = (
+        Index("ix_users_username", "role", "username", unique=True),
+        Index("ix_users_email", "role", "email", unique=True),
         CheckConstraint(
             "role IN ('teacher', 'student', 'admin')", name="ck_users_role"
         ),
@@ -133,6 +137,7 @@ class EmailVerificationRequestRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_type: Mapped[str] = mapped_column(String(16), nullable=False, default="teacher", server_default="teacher")
     normalized_username: Mapped[str] = mapped_column(String(128), nullable=False)
     normalized_email: Mapped[str] = mapped_column(String(320), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)

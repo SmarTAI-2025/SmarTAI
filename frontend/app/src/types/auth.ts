@@ -10,12 +10,13 @@ export interface User {
   created_at: number;
 }
 
-export type LoginRequest = { password: string } & (
+export type LoginRequest = { password: string; account_type?: "student" | "teacher" } & (
   | { login_type?: "username"; username: string; email?: never }
   | { login_type: "email"; email: string; username?: never }
 );
 
 export interface EmailRegistrationRequest {
+  account_type?: "student" | "teacher";
   username: string;
   email: string;
   password: string;
@@ -30,11 +31,13 @@ export interface EmailRegistrationResponse {
 }
 
 export interface EmailRegistrationVerifyResponse {
+  account_type?: "student" | "teacher";
   status: "registered" | "already_verified";
   request_id?: string;
 }
 
 export interface PasswordResetRequest {
+  account_type?: "student" | "teacher";
   email: string;
 }
 
@@ -45,6 +48,7 @@ export interface PasswordResetRequestResponse {
 }
 
 export interface PasswordResetConfirmResponse {
+  account_type?: "student" | "teacher";
   status: "password_reset";
 }
 

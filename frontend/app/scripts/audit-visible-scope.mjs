@@ -57,14 +57,8 @@ const visibleTextRules = [
   },
   {
     id: "visible-assignment-publishing",
-    description: "Do not show assignment publishing or LMS assignment flows.",
+    description: "Do not show an external gradebook or LMS assignment flows.",
     pattern: /作业发布|发布作业|学生提交入口|学生成绩页|\bassignments?\b|\bgradebook\b/i,
-    allowHiddenDisclaimer: true,
-  },
-  {
-    id: "visible-student-workspace",
-    description: "Do not show a student workspace beyond the unavailable notice.",
-    pattern: /学生端工作台|学生端入口|学生端 Dashboard|student (?:dashboard|workspace|portal)/i,
     allowHiddenDisclaimer: true,
   },
   {
@@ -156,6 +150,8 @@ function isCommentOnlyLine(line) {
 }
 
 function isAllowedVisibleText(relativePath, line, rule) {
+  if (rule.id === "visible-assignment-publishing" && /\bassignments?\b/i.test(line)
+      && ["src/routes/LoginPage.tsx", "src/routes/StudentHome.tsx"].includes(relativePath)) return true;
   if (relativePath === "src/routes/StudentUnavailablePage.tsx" && line.includes(allowedStudentUnavailableText)) {
     return true;
   }
@@ -373,9 +369,7 @@ function auditRouter(content) {
     }
 
     if (segments.includes("student") || segments.includes("students")) {
-      const hasAllowedStudentRoute = /\{\s*path\s*:\s*(["'`])\/student\1\s*,\s*element\s*:\s*<StudentUnavailablePage\s*\/>\s*\}/s.test(
-        content,
-      );
+      const hasAllowedStudentRoute = ["/student", "/student/login"].includes(routePath);
       // This nested task route is a teacher-only review surface protected by
       // RequireTeacherSession, not a student portal or student workspace.
       const isTeacherTaskReviewRoute = [
@@ -383,13 +377,13 @@ function auditRouter(content) {
         "tasks/:taskId/results/students",
         "tasks/:taskId/results/students/:studentId",
       ].includes(routePath);
-      if ((routePath !== "/student" || !hasAllowedStudentRoute) && !isTeacherTaskReviewRoute) {
+      if (!hasAllowedStudentRoute && !isTeacherTaskReviewRoute) {
         findings.push({
           type: "route",
           file: "src/main.tsx",
           line,
-          rule: "student-route-must-be-unavailable",
-          message: "Student routes are only allowed for the unavailable notice page.",
+          rule: "unexpected-student-route",
+          message: "Only the dedicated student sign-in and assignment workspace are public.",
           excerpt: `path: "${routePath}"`,
         });
       }

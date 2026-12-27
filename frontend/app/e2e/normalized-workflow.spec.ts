@@ -17,7 +17,7 @@ async function loginAs(
   await page.goto(target);
 }
 
-test("production router keeps the Figma teacher surface and normalized workspaces dormant", async ({ page }) => {
+test("production router opens the role-scoped workspaces and keeps retired routes dormant", async ({ page }) => {
   await loginAs(page, "teacher", "e2e-teacher");
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.getByRole("heading", { name: "Workspace" })).toBeVisible({ timeout: 15000 });
@@ -25,7 +25,7 @@ test("production router keeps the Figma teacher surface and normalized workspace
   await loginAs(page, "student", "e2e-student", "/student");
   await expect(page).toHaveURL(/\/student/);
   await expect(
-    page.getByRole("heading", { name: "Student workspace is not available yet" }),
+    page.getByRole("heading", { name: "My assignments" }),
   ).toBeVisible({ timeout: 15000 });
 
   await loginAs(page, "admin", "e2e-admin", "/admin");

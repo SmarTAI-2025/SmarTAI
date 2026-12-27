@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localizedAuthError } from "@/lib/authErrors";
 
-export function LoginPage({ admin = false }: { admin?: boolean }) {
+export function LoginPage({ admin = false, student = false }: { admin?: boolean; student?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -31,7 +31,7 @@ export function LoginPage({ admin = false }: { admin?: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
-  const inputProtection = useDraftProtection({ scope: "credential:LoginPage", value: { username, email, password }, baseline: { username: "", email: "", password: "" }, secret: true, onRestore: (draft) => { setUsername(draft.username); setEmail(draft.email); setPassword(draft.password); } });
+  const inputProtection = useDraftProtection({ scope: student ? "credential:StudentLoginPage" : "credential:LoginPage", value: { username, email, password }, baseline: { username: "", email: "", password: "" }, secret: true, onRestore: (draft) => { setUsername(draft.username); setEmail(draft.email); setPassword(draft.password); } });
   const [stateErrorDismissed, setStateErrorDismissed] = useState(false);
   const stateError = getAuthStateError(location.state);
   const visibleError =
@@ -55,11 +55,13 @@ export function LoginPage({ admin = false }: { admin?: boolean }) {
 
     submitting.current = true;
     try {
-      const user = await login.mutateAsync(loginType === "email"
-        ? { login_type: "email", email: identity, password }
-        : { username: identity, password });
+      const user = await login.mutateAsync({
+        ...(student && { account_type: "student" }),
+        ...(loginType === "email" ? { login_type: "email", email: identity } : { username: identity }),
+        password,
+      });
 
-      if ((admin && user.role !== "admin") || (user.role !== "teacher" && user.role !== "admin")) {
+      if (student ? user.role !== "student" : (admin && user.role !== "admin") || (user.role !== "teacher" && user.role !== "admin")) {
         clearAuthToken();
         queryClient.clear();
         setPassword("");
@@ -89,7 +91,7 @@ export function LoginPage({ admin = false }: { admin?: boolean }) {
         predicate: (query) => query.queryKey[0] !== authKeys.me[0],
       });
       await inputProtection.clear();
-      navigate(safeReturnPath(location.state), { replace: true });
+      navigate(student ? "/student" : safeReturnPath(location.state), { replace: true });
     } catch (error) {
       setPassword("");
       setFormError(admin && normalizeAPIError(error).status === 403
@@ -109,19 +111,23 @@ export function LoginPage({ admin = false }: { admin?: boolean }) {
           </span>
           <div>
             <p className="text-xs font-semibold text-primary">
-              {admin ? "管理员登录" : zh ? "教师端" : "Teacher workspace"}
+              {admin ? "管理员登录" : student ? (zh ? "学生端" : "Student") : zh ? "教师端" : "Teacher workspace"}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {admin ? "账号管理 · 运行监控 · 操作审计" : zh ? "题目 · 作答 · 复核 · 分析" : "Questions · Submissions · Review · Insights"}
+              {admin ? "账号管理 · 运行监控 · 操作审计" : student ? (zh ? "查看题目 · 提交作答 · 查看反馈" : "Questions · Submissions · Feedback") : zh ? "题目 · 作答 · 复核 · 分析" : "Questions · Submissions · Review · Insights"}
             </p>
           </div>
+          {!admin && <Link className="ml-auto shrink-0 rounded-md border px-3 py-2 text-sm font-medium text-primary hover:bg-muted"
+            to={student ? "/login" : "/student/login"}>
+            {student ? (zh ? "教师登录" : "Teacher sign-in") : (zh ? "学生登录" : "Student sign-in")}
+          </Link>}
         </div>
 
         <h1 className="mt-5 text-[27px] font-semibold tracking-[-0.025em]">
-          {admin ? "SmarTAI 管理端" : zh ? "SmarTAI 智能批改工作台" : "SmarTAI Intelligent Grading Workspace"}
+          {admin ? "SmarTAI 管理端" : student ? (zh ? "SmarTAI 学生作业" : "SmarTAI Assignments") : zh ? "SmarTAI 智能批改工作台" : "SmarTAI Intelligent Grading Workspace"}
         </h1>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          {admin ? "登录后处理必要的账号管理，查看平台运行与使用情况。" : zh
+          {admin ? "登录后处理必要的账号管理，查看平台运行与使用情况。" : student ? (zh ? "使用学生账号登录，输入老师提供的作业码。" : "Sign in as a student and enter the code from your teacher.") : zh
             ? "登录后继续处理批改任务、教师复核与结果分析。"
             : "Sign in to continue grading tasks, teacher review, and results analysis."}
         </p>
@@ -176,7 +182,7 @@ export function LoginPage({ admin = false }: { admin?: boolean }) {
             />
           </Field>
           <div className="-mt-1 text-right text-sm">
-            <Link className="font-semibold text-primary hover:underline" to="/forgot-password">
+            <Link className="font-semibold text-primary hover:underline" to={student ? "/forgot-password?as=student" : "/forgot-password"}>
               {zh ? "忘记密码" : "Forgot password"}
             </Link>
           </div>
@@ -191,7 +197,7 @@ export function LoginPage({ admin = false }: { admin?: boolean }) {
           {zh ? "还没有账号？" : "Need an account?"}{" "}
           <Link
             className="font-semibold text-primary outline-none hover:underline focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
-            to="/register"
+            to={student ? "/register?as=student" : "/register"}
           >
             {zh ? "邮箱验证注册" : "Register with email verification"}
           </Link>

@@ -55,19 +55,20 @@ def _is_loopback_host(hostname: str) -> bool:
         return False
 
 
-def verification_message(username: str, token: str) -> tuple[str, str, str]:
+def verification_message(username: str, token: str, account_type: str = "teacher") -> tuple[str, str, str]:
+    role = "学生" if account_type == "student" else "教师"
     link = f"{_frontend_origin()}/register/verify#token={token}"
     html_username = escape(username)
-    subject = "确认 SmarTAI 教师账号"
+    subject = f"确认 SmarTAI {role}账号"
     text = (
-        f"你好，{username}\n\n请尽快点击下面的链接确认 SmarTAI 教师账号，"
+        f"你好，{username}\n\n请尽快点击下面的链接确认 SmarTAI {role}账号，"
         "打开页面后仍需再次点击确认：\n"
         f"{link}\n\n如果不是你本人操作，可以忽略此邮件。"
     )
     html = (
-        f"<p>你好，{html_username}</p><p>请尽快点击下面的按钮确认 SmarTAI 教师账号，"
+        f"<p>你好，{html_username}</p><p>请尽快点击下面的按钮确认 SmarTAI {role}账号，"
         "打开页面后仍需再次点击确认。</p>"
-        f'<p><a href="{escape(link, quote=True)}">确认教师账号</a></p>'
+        f'<p><a href="{escape(link, quote=True)}">确认{role}账号</a></p>'
         f"<p>纯文本链接：{escape(link)}</p><p>如果不是你本人操作，可以忽略此邮件。</p>"
     )
     return subject, text, html

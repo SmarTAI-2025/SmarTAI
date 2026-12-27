@@ -6,7 +6,8 @@ import { AppShell } from "@/components/layout/AppShell";
 import { useI18n } from "@/i18n/I18nProvider";
 import { Providers } from "@/providers/Providers";
 import { WorkflowTimeoutsProvider } from "@/providers/WorkflowTimeouts";
-import { StudentUnavailablePage } from "@/routes/StudentUnavailablePage";
+import { RequireWorkspaceSession } from "@/components/auth/RequireTeacherSession";
+const StudentHome = React.lazy(() => import("@/routes/StudentHome"));
 import { RouteRecoveryPage } from "@/routes/RouteRecoveryPage";
 import "@/styles/globals.css";
 
@@ -134,7 +135,8 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
   { path: "/forgot-password", element: routeElement(<ForgotPasswordPage />) },
   { path: "/forgot-password/check-email", element: routeElement(<PasswordResetCheckEmailPage />) },
   { path: "/reset-password", element: routeElement(<ResetPasswordPage />) },
-  { path: "/student", element: <StudentUnavailablePage /> },
+  { path: "/student/login", element: routeElement(<LoginPage key="student" student />) },
+  { path: "/student", element: <RequireWorkspaceSession student>{routeElement(<StudentHome />)}</RequireWorkspaceSession> },
   {
     errorElement: <RouteRecoveryPage />,
     element: (

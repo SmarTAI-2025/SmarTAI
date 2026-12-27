@@ -126,6 +126,7 @@ def process_one_closure(*, raise_errors: bool = False, frontier_only: bool = Fal
                     if session.get(BlockedRegistrationEmailRecord, email) is None:
                         session.add(BlockedRegistrationEmailRecord(normalized_email=email, created_at=time.time()))
                 session.execute(delete(EmailVerificationRequestRecord).where(
+                    EmailVerificationRequestRecord.account_type == user.role,
                     (EmailVerificationRequestRecord.normalized_username == user.username)
                     | (EmailVerificationRequestRecord.normalized_email == email)))
                 if email:

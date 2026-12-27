@@ -11,7 +11,7 @@ from fastapi.routing import APIRoute
 from fastapi.security.utils import get_authorization_scheme_param
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from backend.auth import get_current_user, get_task_user, get_frontier_cleanup_user, hash_password, verify_password, request_session_scope, decode_token
+from backend.auth import require_student, get_current_user, get_task_user, get_frontier_cleanup_user, hash_password, verify_password, request_session_scope, decode_token
 from backend.config import settings
 from backend.db.auth_repository import (
     authenticate_and_create_session,
@@ -78,9 +78,12 @@ router = APIRouter(
 )
 
 
-class LoginRequest(BaseModel):
+class AccountRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    account_type: Literal["teacher", "student"] = "teacher"
 
+
+class LoginRequest(AccountRequest):
     login_type: Literal["username", "email"] = "username"
     username: str | None = Field(default=None, min_length=1, max_length=128)
     email: str | None = Field(default=None, min_length=3, max_length=320)
@@ -102,8 +105,7 @@ class LoginRequest(BaseModel):
         return self
 
 
-class UsernameCheckRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class UsernameCheckRequest(AccountRequest):
     username: str = Field(min_length=3, max_length=64)
 
     @field_validator("username", mode="before")
@@ -112,8 +114,7 @@ class UsernameCheckRequest(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
-class EmailRegistrationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class EmailRegistrationRequest(AccountRequest):
 
     username: str = Field(min_length=3, max_length=64)
     email: str = Field(min_length=3, max_length=320)
@@ -136,8 +137,7 @@ class EmailRegistrationVerifyRequest(BaseModel):
     token: str = Field(min_length=1, max_length=512)
 
 
-class PasswordResetRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class PasswordResetRequest(AccountRequest):
     email: str = Field(min_length=3, max_length=320)
 
 
@@ -191,6 +191,7 @@ def request_email_registration(req: EmailRegistrationRequest, request: Request):
         return request_registration(
             username=req.username,
             email=req.email,
+            account_type=req.account_type,
             password=req.password,
             invite_code=req.invite_code,
             source_ip=request.client.host if request.client else None,
@@ -205,7 +206,7 @@ def check_registration_username(req: UsernameCheckRequest, request: Request, res
     try:
         check_username_rate_limit(request.client.host if request.client else None)
         response.headers["Cache-Control"] = "no-store"
-        return {"available": username_available(req.username)}
+        return {"available": username_available(req.username, req.account_type)}
     except RegistrationError as exc:
         raise _registration_error(exc) from exc
 
@@ -247,6 +248,7 @@ def request_password_reset_email(
     try:
         return request_password_reset(
             email=req.email,
+            account_type=req.account_type,
             source_ip=request.client.host if request.client else None,
             sender=get_email_sender(),
             delivery_scheduler=background_tasks.add_task,
@@ -272,6 +274,7 @@ def login(req: LoginRequest, response: Response, request: Request):
         req.password,
         settings.refresh_session_days,
         login_type=req.login_type,
+        account_type=req.account_type,
         session_scope=request_session_scope(request),
     )
     if authenticated is None:
@@ -417,3 +420,29 @@ def change_password(req: PasswordChangeRequest, response: Response, request: Req
                     result="success", created_at=now))
     _delete_refresh_cookie(response, request)
     return {"status": "password_changed", "sign_in_required": True}
+
+class StudentIdentity(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    real_name: str = Field(min_length=1, max_length=128)
+    student_number: str = Field(min_length=1, max_length=128)
+
+
+@router.get("/student-identity")
+def student_identity(current: User = Depends(require_student)):
+    with session_scope() as session:
+        row = session.get(UserRecord, current.id)
+        return {"real_name": row.real_name, "student_number": row.student_number}
+
+
+@router.put("/student-identity")
+def confirm_student_identity(req: StudentIdentity, current: User = Depends(require_student)):
+    from sqlalchemy import update
+
+    with session_scope() as session:
+        claimed = session.execute(update(UserRecord).where(
+            UserRecord.id == current.id, UserRecord.role == "student",
+            UserRecord.real_name.is_(None), UserRecord.student_number.is_(None),
+        ).values(**req.model_dump()))
+        if claimed.rowcount != 1:
+            raise HTTPException(409, detail={"code": "student_identity_locked"})
+    return req.model_dump()

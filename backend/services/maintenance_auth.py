@@ -27,7 +27,7 @@ def verify_maintenance_password(scope, password):
 def authenticate_operator(scope, username, password):
     from backend.services.admin_reset import ResetError
     with Session(scope.engine) as session:
-        row = session.scalar(select(UserRecord).where(UserRecord.username == username))
+        row = session.scalar(select(UserRecord).where(UserRecord.username == username, UserRecord.role == "admin"))
         if row is None or row.role != "admin" or not row.is_active or not verify_password(password, row.password_hash):
             raise ResetError("reset_administrator_authentication_required")
         return row.id
