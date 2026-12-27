@@ -248,6 +248,7 @@ def create_run_bundle(
     )
     from sqlalchemy.exc import IntegrityError
 
+    student_id = (input_manifest or {}).get("collection_student")
     run_id = _new_run_id()
     now = time.time()
     with session_scope() as session:
@@ -295,7 +296,23 @@ def create_run_bundle(
         )
         if assignment is None:
             raise NotFound("assignment")
-        if workflow_expected_revision is not None:
+        from backend.db.models import CollectionMember, TaskCollection
+        collection = session.get(TaskCollection, assignment_id)
+        if collection or student_id:
+            if not collection or not student_id or len(revision_ids) != 1 or not workflow:
+                raise InvalidTransition(code="collection_inputs_locked")
+            member = session.scalar(select(CollectionMember).where(
+                CollectionMember.assignment_id == assignment_id,
+                CollectionMember.student_id == student_id).with_for_update())
+            if not member or member.revision != input_manifest["member_revision"] or member.run_id:
+                raise VersionConflict(code="stale_revision")
+            if collection.hard_due is not None and time.time() >= collection.hard_due:
+                raise InvalidTransition(code="deadline_passed")
+            current = session.scalar(select(SubmissionRecord.current_revision_id).where(
+                SubmissionRecord.assignment_id == assignment_id, SubmissionRecord.student_id == student_id))
+            if current != revision_ids[0] or workflow.grading_setup != setup:
+                raise VersionConflict(code="grading_inputs_changed")
+        elif workflow_expected_revision is not None:
             if workflow is None:
                 raise NotFound("workflow")
             if workflow.workflow_revision != workflow_expected_revision:
@@ -327,7 +344,7 @@ def create_run_bundle(
                 raise VersionConflict("workflow_revision_conflict", code="workflow_revision_conflict")
 
         record = GradingRunRecord(
-            id=run_id,
+            id=run_id, collection_student=student_id or "",
             assignment_id=assignment_id,
             teacher_id=teacher_id,
             status=education.GradingRunStatus.QUEUED.value,
@@ -347,6 +364,15 @@ def create_run_bundle(
             session.flush()
         except IntegrityError as exc:  # pragma: no cover - dialect-specific
             raise DuplicateActiveRun("active_run_exists") from exc
+
+        if student_id:
+            claimed = session.execute(update(CollectionMember).where(
+                CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
+                CollectionMember.run_id.is_(None), CollectionMember.revision == input_manifest["member_revision"],
+            ).values(run_id=run_id, submitted_at=time.time(), revision=CollectionMember.revision + 1))
+            if claimed.rowcount != 1:
+                raise VersionConflict(code="stale_revision")
+            workflow.updated_at = now
 
         for revision_id in revision_ids:
             revision = session.get(SubmissionRevisionRecord, revision_id)

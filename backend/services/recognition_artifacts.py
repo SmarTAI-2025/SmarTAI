@@ -150,6 +150,32 @@ def _active_source(source, identity, binding, owner_id):
     original = _original_file(source, binding, owner_id)
     if original is None:
         return False
+    if original.kind == "student_original" and binding.link == "submission_revision":
+        from sqlalchemy import select
+        from backend.db.models import CollectionMember
+        from backend.db.session import session_scope
+        task_id, student_id = revision_context(binding.business_id, owner_id)
+        with session_scope() as session:
+            if session.scalar(select(CollectionMember.original_id).where(
+                    CollectionMember.assignment_id == task_id, CollectionMember.student_id == student_id,
+                    CollectionMember.original_id == original.id)) is None:
+                raise RecognitionError("recognition_source_mismatch")
+        if original.sha256 != source.input_sha256:
+            # For an archive, verify the member against the single saved container.
+            from backend.tools.file_processing import ARCHIVE_EXTENSIONS, extract_raw_files_from_archive
+            from backend.storage import get_storage
+            import hashlib
+            if not original.original_name.lower().endswith(ARCHIVE_EXTENSIONS):
+                raise RecognitionError("recognition_source_mismatch")
+            with get_storage().open(original.storage_key) as stream:
+                data = stream.read(original.size_bytes + 1)
+            if hashlib.sha256(data).hexdigest() != original.sha256 or not any(
+                    part.filename == source.original_name and part.content and
+                    hashlib.sha256(part.content).hexdigest() == source.input_sha256
+                    for part in extract_raw_files_from_archive(data, original.original_name,
+                        content_type=original.content_type, owner_id=student_id)):
+                raise RecognitionError("recognition_source_mismatch")
+        return original.availability_status == "available"
     if (not _matches_binding(original, binding)
             or original.sha256 != source.input_sha256 or original.content_type != source.content_type):
         raise RecognitionError("recognition_source_mismatch") from None

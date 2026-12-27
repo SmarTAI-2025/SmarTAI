@@ -163,7 +163,7 @@ def _supports_text_preview(stored: file_repository.StoredFile) -> bool:
     extension = PurePosixPath(stored.original_name).suffix.lower()
     if stored.kind == "problem_source" or stored.knowledge_document_id is not None:
         return extension in DOCUMENT_TEXT_EXTENSIONS or extension in {".json", ".csv"}
-    return (stored.kind in {"submission", "submission_source", "submission_archive_member"}
+    return (stored.kind in {"student_original", "submission", "submission_source", "submission_archive_member"}
             and PurePosixPath(stored.original_name).suffix.lower() in SUBMISSION_TEXT_EXTENSIONS)
 
 
@@ -689,7 +689,8 @@ def _resolve_submission_sources(
 
 
 def _resolve_current_sources(
-    *, task_id: str, owner_id: str, storage: StorageBackend, file_id: str | None = None
+    *, task_id: str, owner_id: str, storage: StorageBackend, file_id: str | None = None,
+    student_id: str | None = None
 ) -> tuple[object, list[tuple[str, _ResolvedSource]], list[_ResolvedSource]]:
     try:
         assignment_repository.get_assignment(task_id, actor_id=owner_id)
@@ -701,13 +702,30 @@ def _resolve_current_sources(
     materials = _resolve_material_sources(
         storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, file_id=file_id
     )
+    from backend.db.models import CollectionMember, StoredFileRecord
+    from backend.db.session import session_scope
+    from sqlalchemy import select
+    query = select(StoredFileRecord).join(CollectionMember, CollectionMember.original_id == StoredFileRecord.id).where(
+        CollectionMember.assignment_id == task_id, CollectionMember.student_id == StoredFileRecord.owner_id,
+        StoredFileRecord.kind == "student_original")
+    if file_id:
+        query = query.where(StoredFileRecord.id == file_id)
+    if student_id:
+        query = query.where(CollectionMember.student_id == student_id)
+        materials = [(role, item) for role, item in materials if role in {"problem", "rubric"}]
+    with session_scope() as session:
+        originals = [file_repository._record_to_dto(row) for row in session.scalars(query)]
+    personal = [_descriptor_for_stored(storage=storage, task_id=task_id,
+        source_id="student-" + stored.owner_id, stored=stored) for stored in originals]
+    if student_id:
+        return workflow, materials, personal
     submissions = _resolve_submission_sources(
         storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, requested_id=file_id
     )
     for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
         submissions.append(_descriptor_for_stored(storage=storage, task_id=task_id,
             source_id=f"revision-{stored.submission_revision_id}-{stored.id}", stored=stored))
-    return workflow, materials, submissions
+    return workflow, materials, submissions + personal
 
 
 def describe_source_files(
@@ -812,10 +830,11 @@ def _read_current_content(
 
 
 def read_source_file_content(
-    *, task_id: str, file_id: str, owner_id: str, storage: StorageBackend, as_text: bool = False
+    *, task_id: str, file_id: str, owner_id: str, storage: StorageBackend, as_text: bool = False,
+    student_id: str | None = None
 ) -> SourceFileContent:
     _workflow, materials, submissions = _resolve_current_sources(
-        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id
+        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id, student_id=student_id
     )
     candidates = [item for _, item in materials] + submissions
     selected = next(
@@ -853,7 +872,7 @@ def read_source_file_content(
     )
     # A deletion or revision replacement during object I/O revokes this preview.
     _, current_materials, current_submissions = _resolve_current_sources(
-        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id)
+        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id, student_id=student_id)
     current_candidates = [item for _, item in current_materials] + current_submissions
     if not any(item.stored is not None and item.stored.id == file_id
                and item.descriptor.get("status") == "available" for item in current_candidates):

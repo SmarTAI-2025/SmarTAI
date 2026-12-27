@@ -82,6 +82,12 @@ def _require_open_assignment(
             CourseEnrollmentRecord.student_id == student_id,
         )
     )
+    from backend.db.models import CollectionMember, TaskCollection
+    if session.get(TaskCollection, assignment_id):
+        enrolled = session.scalar(select(CollectionMember).where(
+            CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
+            CollectionMember.joined_at.is_not(None), CollectionMember.uploaded_at.is_not(None),
+            CollectionMember.submitted_at.is_(None)))
     if enrolled is None:
         raise Forbidden("not_enrolled")
     if assignment.status != education.AssignmentStatus.PUBLISHED.value:

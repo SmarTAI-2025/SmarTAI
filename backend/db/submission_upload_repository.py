@@ -81,6 +81,14 @@ def publish_revision(*, operation, student_id, answers, expected_questions):
             ))
         submission.current_revision_id = revision_id
         submission.updated_at = now
+        if row.operation_type == "student_recognition":
+            from backend.db.models import CollectionMember
+            member = session.scalar(select(CollectionMember).where(
+                CollectionMember.assignment_id == row.assignment_id, CollectionMember.student_id == student_id,
+                CollectionMember.recognition_id == row.id).with_for_update())
+            if member is None or member.submitted_at:
+                raise NotFound("member")
+            member.revision += 1
         row.status = "completed"
         row.completed_at = now
         row.updated_at = now

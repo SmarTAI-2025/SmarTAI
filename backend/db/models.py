@@ -550,6 +550,7 @@ class CollectionMember(Base):
     joined_at: Mapped[float | None] = mapped_column(Float)
     uploaded_at: Mapped[float | None] = mapped_column(Float)
     submitted_at: Mapped[float | None] = mapped_column(Float)
+    recognition_id: Mapped[str | None] = mapped_column(String(64))
     original_id: Mapped[str | None] = mapped_column(ForeignKey("stored_files.id", ondelete="SET NULL"))
     run_id: Mapped[str | None] = mapped_column(ForeignKey("grading_runs.id", ondelete="SET NULL"))
     revision: Mapped[int] = mapped_column(Integer, default=0)
@@ -724,6 +725,8 @@ class GradingRunRecord(Base):
     teacher_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # Empty for ordinary class batches. Personal runs freeze just this student.
+    collection_student: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
     # queued -> running -> completed | partial_failed | failed | cancelled.
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
     # Durable lease: only the worker that claimed the row may write terminal
@@ -760,7 +763,7 @@ class GradingRunRecord(Base):
         # named unique index so the constraint is visible to tooling and tests.
         Index(
             "ux_grading_runs_active_per_assignment",
-            "assignment_id",
+            "assignment_id", "collection_student",
             unique=True,
             sqlite_where=text(
                 "status IN ('queued', 'running')"
