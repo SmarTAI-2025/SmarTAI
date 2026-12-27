@@ -14,19 +14,20 @@ const labels: Record<BusinessConfigKey, string> = {
   shared_pool_weekly_limit_cents: "每人共享额度（美元）",
   shared_pool_quota_period: "额度重置周期",
   history_query_llm_daily_limit: "任务 Ask 每日模型调用次数",
+  registration_invite_mode: "注册邀请码（教师和学生同步生效）",
   allowed_email_domains: "允许注册的邮箱域名",
   email_verification_expiry_seconds: "验证与重置链接有效期（秒）",
   email_verification_resend_seconds: "重发冷却（秒）",
   email_verification_hourly_email_limit: "每邮箱每小时上限",
   email_verification_hourly_ip_limit: "每 IP 每小时上限",
-  unfinished_source_quota_bytes: "未完成任务原件配额（字节）",
+  unfinished_source_quota_bytes: "任务原件配额（字节）",
   knowledge_storage_quota_bytes: "个人知识资料配额（字节）",
 };
 const sources = { user_override: "该用户覆盖", global_override: "全局覆盖", settings: "部署设置", default: "代码默认" };
 const sharedKeys: BusinessConfigKey[] = ["shared_pool_weekly_limit_cents", "shared_pool_quota_period", "shared_pool_valid_through"];
 const storageKeys: BusinessConfigKey[] = ["unfinished_source_quota_bytes", "knowledge_storage_quota_bytes"];
 const groups: Array<{ title: string; hint: string; keys: BusinessConfigKey[] }> = [
-  { title: "注册规则", hint: "仅影响后续注册；待验证申请在完成验证时按当时规则检查。已有账号保持可用。", keys: ["allowed_email_domains"] },
+  { title: "注册规则", hint: "关闭邀请码后仍需验证学校邮箱。已发送的验证链接按验证时的设置检查，已有账号不受影响。", keys: ["registration_invite_mode", "allowed_email_domains"] },
   { title: "邮件发送限制", hint: "注册、重发与找回密码使用相同设置。保存后按新限制检查后续请求，沿用已有计数。有效期仅适用于新签发的链接。", keys: ["email_verification_expiry_seconds", "email_verification_resend_seconds", "email_verification_hourly_email_limit", "email_verification_hourly_ip_limit"] },
   { title: "用户存储配额", hint: "两项配额分别按账户累计。单次上传的大小限制见教师上传页面。512 MiB = 536870912 字节。0 表示禁止新增占用；降低配额不删除已有数据，超过额度时仍可释放空间。", keys: storageKeys },
 ];
@@ -36,6 +37,7 @@ function initialDraft(config: BusinessConfiguration): Draft {
   return Object.fromEntries(Object.entries(config.fields).map(([key, field]) => [key, { inherit: field.override === null, text: inputValue(key, field.override ?? field.effective) }]));
 }
 function displayValue(key: BusinessConfigKey, value: string | number) {
+  if (key === "registration_invite_mode") return value === "open" ? "无需邀请码" : "需要一次性邀请码";
   if (key === "shared_pool_quota_period") return `${sharedQuotaPeriod(value).resetZh} 重置`;
   if (key === "shared_pool_valid_through") return value || "长期有效";
   if (key === "allowed_email_domains") return value === "" ? "全部拒绝" : value === "*" ? "允许全部域名" : String(value);
@@ -85,7 +87,7 @@ export function ConfigEditor({ initial, reload, onDirty, sharedOnly = false }: {
     for (const key of changedKeys) {
       const item = draft[key]!, bounds = snapshot.fields[key]!.bounds;
       if (item.inherit) changes[key] = null;
-      else if (key === "allowed_email_domains" || key === "shared_pool_valid_through" || key === "shared_pool_quota_period") changes[key] = item.text;
+      else if (key === "registration_invite_mode" || key === "allowed_email_domains" || key === "shared_pool_valid_through" || key === "shared_pool_quota_period") changes[key] = item.text;
       else if (key === "shared_pool_weekly_limit_cents") {
         const cents = Math.round(Number(item.text) * 100);
         if (!/^\d+(?:\.\d{1,2})?$/.test(item.text) || !Number.isSafeInteger(cents) || (bounds && (cents < bounds[0] || cents > bounds[1]))) {
@@ -145,17 +147,19 @@ export function ConfigEditor({ initial, reload, onDirty, sharedOnly = false }: {
       {group.keys.filter(key => snapshot.fields[key]).map(key => {
         const field = snapshot.fields[key]!, effective = effectiveSnapshot.fields[key] ?? field, item = draft[key]!;
         const usage = effectiveSnapshot.usage?.[key];
-        const isPeriod = key === "shared_pool_quota_period";
+        const isChoice = key === "shared_pool_quota_period" || key === "registration_invite_mode";
         const isAmount = key === "shared_pool_weekly_limit_cents";
         const isDate = key === "shared_pool_valid_through";
         const resetPending = item.inherit && field.override !== null;
         const inputClass = "h-10 w-full rounded-md border bg-background px-3 font-normal disabled:bg-muted";
         return <div key={key} className="space-y-2 border-t pt-4">
           <label className="grid gap-2 text-sm font-medium"><span>{labels[key]}</span>
-            {isPeriod ? <select className={inputClass} value={item.inherit ? "" : item.text} disabled={busy}
+            {isChoice ? <select className={inputClass} value={item.inherit ? "" : item.text} disabled={busy}
               onChange={e => change(key, { inherit: e.target.value === "", text: e.target.value || inputValue(key, field.effective) })}>
               <option value="">{inheritanceLabel}</option>
-              {Object.entries(sharedQuotaPeriods).map(([period, rule]) => <option key={period} value={period}>{rule.resetZh} 重置</option>)}
+              {key === "registration_invite_mode"
+                ? <><option value="required">需要一次性邀请码</option><option value="open">无需邀请码</option></>
+                : Object.entries(sharedQuotaPeriods).map(([period, rule]) => <option key={period} value={period}>{rule.resetZh} 重置</option>)}
             </select> : <input type={isDate ? "date" : "text"} className={inputClass}
               value={resetPending ? "" : item.text} placeholder={resetPending ? `保存后${inheritanceLabel}` : undefined}
               disabled={busy} inputMode={isDate || key === "allowed_email_domains" ? undefined : isAmount ? "decimal" : "numeric"}
@@ -165,7 +169,7 @@ export function ConfigEditor({ initial, reload, onDirty, sharedOnly = false }: {
           <p className="break-words text-sm text-muted-foreground">当前生效：{displayValue(key, effective.effective)} · 来源：{sources[effective.source]}</p>
           {usage && <p className="text-sm">已占用 {usage.used_bytes.toLocaleString()} 字节（含预留 {usage.reserved_bytes.toLocaleString()} 字节）{usage.used_bytes > usage.limit_bytes ? "，已超过当前配额，新增占用将被拒绝。" : "。"}</p>}
           {field.bounds && <p className="text-xs text-muted-foreground">允许范围：{inputValue(key, field.bounds[0])}–{inputValue(key, field.bounds[1])}。{isAmount && "0 表示停用此额度。"}</p>}
-          {!isPeriod && <div className="flex flex-wrap items-center gap-2">
+          {!isChoice && <div className="flex flex-wrap items-center gap-2">
             <Button disabled={busy} variant="secondary" onClick={() => change(key, { inherit: !item.inherit, text: inputValue(key, field.effective) })}>{item.inherit ? "固定当前值" : "恢复继承"}</Button>
             <span className="text-xs text-muted-foreground">{resetPending ? `保存后${inheritanceLabel}` : item.inherit ? "直接编辑即可设置覆盖值" : "保存后使用此覆盖值"}</span>
           </div>}

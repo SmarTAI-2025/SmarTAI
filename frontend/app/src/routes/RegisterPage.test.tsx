@@ -2,12 +2,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { APIError } from "@/api/client";
+import { APIError, getJSON } from "@/api/client";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import * as draftProtection from "@/hooks/useDraftProtection";
 import { createPendingRegistrationFlow, PENDING_REGISTRATION_STORAGE_KEY, savePendingRegistrationFlow } from "@/lib/registrationFlow";
 import { RegisterPage } from "@/routes/RegisterPage";
 
+vi.mock("@/api/client", async original => ({ ...await original<typeof import("@/api/client")>(), getJSON: vi.fn() }));
 vi.mock("@/api/hooks", () => ({ useRequestRegistration: vi.fn() }));
 vi.mock("@/api/auth", () => ({ checkRegistrationUsername: vi.fn() }));
 
@@ -46,6 +47,7 @@ function fillRegistration() {
 describe("RegisterPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(getJSON).mockResolvedValue({ invite_required: true });
     vi.mocked(checkRegistrationUsername).mockResolvedValue(true);
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
     HTMLDialogElement.prototype.close = function () {
@@ -62,6 +64,15 @@ describe("RegisterPage", () => {
   });
 
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it("keeps email verification and hides invitations in both roles under open registration", async () => {
+    vi.mocked(getJSON).mockResolvedValue({ invite_required: false });
+    renderPage();
+    await waitFor(() => expect(screen.queryByLabelText("邀请码")).toBeNull());
+    fireEvent.click(screen.getByText("学生"));
+    expect(screen.queryByLabelText("邀请码")).toBeNull();
+    expect(screen.getByText("发送验证链接")).toBeVisible();
+  });
 
   it.each([
     ["zh-CN", "学校邮箱", "申请开通", /学校邮箱暂未开放？请用该邮箱\s*申请开通\s*。/],

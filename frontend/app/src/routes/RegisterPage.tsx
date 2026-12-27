@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { Link, useNavigate } from "react-router-dom";
 import { useRequestRegistration } from "@/api/hooks";
 import { checkRegistrationUsername } from "@/api/auth";
-import { getAPIErrorCode } from "@/api/client";
+import { getAPIErrorCode, getJSON } from "@/api/client";
 import { RegistrationDomainDialog } from "@/components/auth/RegistrationDomainDialog";
 import { AuthFlowHeader } from "@/components/auth/AuthFlowHeader";
 import { AuthCard, AuthError, AuthFrame, AuthPasswordInput } from "@/components/auth/AuthFrame";
@@ -33,6 +33,14 @@ export function RegisterPage() {
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [inviteRequired, setInviteRequired] = useState(true);
+  useEffect(() => {
+    const abort = new AbortController();
+    void getJSON<{ invite_required: boolean }>("/auth/registration-policy", { signal: abort.signal })
+      .then(policy => { if (!abort.signal.aborted) setInviteRequired(policy.invite_required !== false); })
+      .catch(() => {}); // Keep the verification requirement if the policy is unavailable.
+    return () => abort.abort();
+  }, []);
   const [formError, setFormError] = useState<string | null>(null);
   const inputProtection = useDraftProtection({ scope: "credential:RegisterPage", value: { username, email, password, confirmation }, baseline: { username: "", email: "", password: "", confirmation: "" }, secret: true, onRestore: (draft) => { setUsername(draft.username); setEmail(draft.email); setPassword(draft.password); setConfirmation(draft.confirmation); } });
   const [domainRejected, setDomainRejected] = useState(false);
@@ -86,7 +94,7 @@ export function RegisterPage() {
       setFormError(validationError);
       return;
     }
-    if (!inviteCode.trim()) {
+    if (inviteRequired && !inviteCode.trim()) {
       setFormError(zh ? "请输入邀请码。" : "Enter an invitation code.");
       return;
     }
@@ -100,7 +108,7 @@ export function RegisterPage() {
         username: normalizedUsername,
         email: normalizedEmail,
         password,
-        invite_code: inviteCode.trim(),
+        invite_code: inviteRequired ? inviteCode.trim() : "",
         ...(student && { account_type: "student" }),
       });
       if (!active.current) return;
@@ -123,6 +131,7 @@ export function RegisterPage() {
       setPassword("");
       setConfirmation("");
       const code = getAPIErrorCode(error);
+      if (code === "registration_invite_required") setInviteRequired(true);
       if (code === "registration_email_domain_not_allowed") {
         setDomainRejected(true);
       } else {
@@ -220,7 +229,7 @@ export function RegisterPage() {
               {zh ? "。" : " from that address."}
             </p>
           </div>
-          <Field label={zh ? "邀请码" : "Invitation code"}>
+          {inviteRequired && <Field label={zh ? "邀请码" : "Invitation code"}>
             <Input
               aria-label={zh ? "邀请码" : "Invitation code"}
               className="h-11 w-full"
@@ -233,7 +242,7 @@ export function RegisterPage() {
               value={inviteCode}
               onChange={(event) => setInviteCode(event.target.value)}
             />
-          </Field>
+          </Field>}
           <div className="grid gap-3.5 sm:grid-cols-2">
             <Field label={zh ? "设置密码" : "Password"}>
               <AuthPasswordInput

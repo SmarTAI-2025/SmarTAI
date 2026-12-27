@@ -22,6 +22,7 @@ vi.mock("@/api/adminBusinessConfig", async importOriginal => ({
 const globalConfig: BusinessConfiguration = {
   scope: "global", owner_id: null, version: 0, global_version: 0,
   fields: {
+    registration_invite_mode: { effective: "required", override: null, source: "default", bounds: null },
     allowed_email_domains: { effective: "example.edu", override: null, source: "settings", bounds: null },
     email_verification_resend_seconds: { effective: 60, override: null, source: "default", bounds: [1, 3600] },
     email_verification_hourly_email_limit: { effective: 5, override: null, source: "default", bounds: [1, 100] },
@@ -100,12 +101,13 @@ it("edits all inherited business fields directly and saves one explicit set of c
   mount();
   await screen.findByRole("heading", { name: "注册规则" });
   const entries = [
+    ["注册邀请码（教师和学生同步生效）", "open"],
     ["允许注册的邮箱域名", "edu.cn,edu,raffles-university.edu.my"],
     ["验证与重置链接有效期（秒）", "900"],
     ["重发冷却（秒）", "30"],
     ["每邮箱每小时上限", "8"],
     ["每 IP 每小时上限", "25"],
-    ["未完成任务原件配额（字节）", "600000000"],
+    ["任务原件配额（字节）", "600000000"],
     ["个人知识资料配额（字节）", "700000000"],
     ["每人共享额度（美元）", "6.25"],
     ["额度重置周期", "monthly"],
@@ -122,6 +124,7 @@ it("edits all inherited business fields directly and saves one explicit set of c
   expect(await screen.findByText("配置已保存，后续请求使用新设置。")).toBeInTheDocument();
   expect(saveBusinessConfig).toHaveBeenCalledTimes(1);
   expect(vi.mocked(saveBusinessConfig).mock.calls[0][0].changes).toEqual({
+    registration_invite_mode: "open",
     allowed_email_domains: "edu.cn,edu,raffles-university.edu.my",
     email_verification_expiry_seconds: 900,
     email_verification_resend_seconds: 30,
@@ -149,13 +152,13 @@ it("refreshes inherited user values immediately while preserving their unsaved e
   mount("/admin/business-config?userId=teacher");
   const userForm = await screen.findByRole("form", { name: "用户配额表单" });
   const globalForm = screen.getByRole("form", { name: "全局配置表单" });
-  const user = await edit("未完成任务原件配额（字节）", "12", userForm);
+  const user = await edit("任务原件配额（字节）", "12", userForm);
   await user.type(within(userForm).getByLabelText("修改原因"), "本地草稿");
   await edit("个人知识资料配额（字节）", "500000000", globalForm);
   await user.type(within(globalForm).getByLabelText("修改原因"), "全局上限");
   await user.click(within(globalForm).getByRole("button", { name: "保存全局配置" }));
   expect(await within(userForm).findByText(/500,000,000 字节.*来源：全局覆盖/)).toBeInTheDocument();
-  expect(within(userForm).getByLabelText("未完成任务原件配额（字节）")).toHaveValue("12");
+  expect(within(userForm).getByLabelText("任务原件配额（字节）")).toHaveValue("12");
   expect(within(userForm).getByRole("button", { name: "保存用户配额" })).toBeDisabled();
 });
 
@@ -184,12 +187,12 @@ it("rejects empty numeric fields instead of treating them as inheritance or zero
 it("preserves edits after uncertain failure and reuses the same request key", async () => {
   vi.mocked(saveBusinessConfig).mockRejectedValueOnce(new Error("private database details")).mockResolvedValue(updated(globalConfig, "unfinished_source_quota_bytes", 0));
   mount(); await screen.findByRole("heading", { name: "注册规则" });
-  const user = await edit("未完成任务原件配额（字节）", "0");
+  const user = await edit("任务原件配额（字节）", "0");
   await user.type(screen.getByLabelText("修改原因"), "暂停新增占用");
   await user.click(screen.getByRole("button", { name: "保存全局配置" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法确认是否保存");
   expect(screen.queryByText("private database details")).not.toBeInTheDocument();
-  expect(screen.getByLabelText("未完成任务原件配额（字节）")).toHaveValue("0");
+  expect(screen.getByLabelText("任务原件配额（字节）")).toHaveValue("0");
   await user.click(screen.getByRole("button", { name: "保存全局配置" }));
   await screen.findByText("配置已保存，后续请求使用新设置。");
   expect(vi.mocked(saveBusinessConfig).mock.calls[0][1]).toBe(vi.mocked(saveBusinessConfig).mock.calls[1][1]);
@@ -215,7 +218,7 @@ it("opens a directly selected user and restores inheritance using null", async (
   mount("/admin/business-config?userId=teacher");
   const form = await screen.findByRole("form", { name: "用户配额表单" });
   expect(within(form).getByText(/已超过当前配额/)).toBeInTheDocument();
-  const input = within(form).getByLabelText("未完成任务原件配额（字节）");
+  const input = within(form).getByLabelText("任务原件配额（字节）");
   const user = userEvent.setup();
   await user.click(within(input.closest("label")!.parentElement!).getByRole("button", { name: "恢复继承" }));
   expect(screen.getByLabelText("选择用户")).toBeDisabled();
