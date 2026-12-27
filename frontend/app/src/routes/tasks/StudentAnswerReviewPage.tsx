@@ -1052,7 +1052,7 @@ function AnswerAssignmentField({ scope, value, options, locale, readOnly, saving
   </section>;
 }
 
-export function AnswerReviewCard({ question, answer, draft, sourceFilename, previous, next, dirty, saving, savingContent, confirming, assignmentDirty, locked, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl, showUnmatchedSourceAdvice }: {
+export function AnswerReviewCard({ perspective, question, answer, draft, sourceFilename, previous, next, dirty, saving, savingContent, confirming, assignmentDirty, locked, saveError, editing, readOnly, onDraftChange, onSave, onEdit, onCancel, onConfirm, onNavigate, locale, t, assignmentControl, showUnmatchedSourceAdvice }: {
   assignmentControl?: ReactNode;
   showUnmatchedSourceAdvice: boolean;
   question: SubmissionQuestion;
@@ -1069,6 +1069,7 @@ export function AnswerReviewCard({ question, answer, draft, sourceFilename, prev
   locked: boolean;
   saveError?: string;
   editing: boolean;
+  perspective?: "student" | "teacher";
   readOnly: boolean;
   onDraftChange: (patch: Partial<AnswerDraft>) => void;
   onSave: () => void;
@@ -1095,12 +1096,14 @@ export function AnswerReviewCard({ question, answer, draft, sourceFilename, prev
             {!answer ? <AnswerStateBadge state={state} answer={answer} locale={locale} t={t} /> : null}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <p className="text-[11px] text-muted-foreground">{tx(locale, "题目与学生作答在同一卡片内连续校对；题目只读。", "Review the read-only question and student response together in this card.")}</p>
+            <p className="text-[11px] text-muted-foreground">{perspective === "teacher" ? tx(locale, "学生负责校对作答，你可以查看原件。", "Students review their own work. You can view the original.")
+              : perspective === "student" ? (readOnly ? tx(locale, "作答已锁定。", "Your work is locked.") : tx(locale, "请对照原件核对识别结果。", "Check recognition against your original."))
+              : tx(locale, "题目与学生作答在同一卡片内连续校对；题目只读。", "Review the read-only question and student response together in this card.")}</p>
             <ReviewIssueNotes issues={answerReviewNotes(answer, locale)} />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          {answer ? <ReviewConfirmButton title={tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} locale={locale} confirmed={state === "reviewed" && !dirty} resolved={answerReviewResolved(answer) && !dirty && !assignmentDirty} blocked={answerReviewAttention(answer) === "blocking"} busy={confirming} disabled={locked || dirty || assignmentDirty} onClick={onConfirm} /> : null}
+          {answer && !(perspective && readOnly) ? <ReviewConfirmButton title={tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} locale={locale} confirmed={state === "reviewed" && !dirty} resolved={answerReviewResolved(answer) && !dirty && !assignmentDirty} blocked={answerReviewAttention(answer) === "blocking"} busy={confirming} disabled={locked || dirty || assignmentDirty} onClick={onConfirm} /> : null}
           <Button type="button" variant="secondary" className="h-9 px-3" aria-label={t("answerReviewPreviousQuestion")} disabled={!previous} onClick={() => previous && onNavigate(previous.id)}>
             <ArrowUp aria-hidden="true" className="h-4 w-4" />{tx(locale, "上一题", "Previous")}
           </Button>
@@ -1122,7 +1125,7 @@ export function AnswerReviewCard({ question, answer, draft, sourceFilename, prev
         <section id={`answer-save-${question.id}`} className="mt-5">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <h3 className="text-sm font-semibold text-foreground">{t("answerReviewRecognizedTextTitle")}</h3>
+              <h3 className="text-sm font-semibold text-foreground">{perspective === "student" ? tx(locale, "我的作答", "My answer") : t("answerReviewRecognizedTextTitle")}</h3>
               {!readOnly && <p className="mt-1 text-[11px] text-muted-foreground">
                 {tx(locale, editing ? "编辑作答原文，保存后可查看排版效果。" : "可编辑原文以修正识别结果。", editing ? "Edit the original answer text and save to view the formatted response." : "Edit the original answer text to correct the transcription.")}
               </p>}
