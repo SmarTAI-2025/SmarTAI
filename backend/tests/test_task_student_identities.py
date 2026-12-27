@@ -153,7 +153,8 @@ def test_upgrade_preserves_existing_work_and_only_removes_safe_placeholders(tmp_
     command.downgrade(config, "0026_image_capability")
     assert _business_snapshot(engine, columns) == before
     with session_scope() as session:
-        restored = session.get(UserRecord, removable)
+        restored = session.execute(select(UserRecord.is_active, UserRecord.password_hash)
+            .where(UserRecord.id == removable)).one()
         assert restored.is_active is False
         assert restored.password_hash == "!disabled-imported-account"
     command.upgrade(config, "head")
