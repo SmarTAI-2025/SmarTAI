@@ -63,6 +63,8 @@ export function dateTime(seconds: number, locale: string) {
 function PublishForm({ task }: { task: Task }) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
+  const [answer, showAnswer] = useState(false);
+  const [rubric, showRubric] = useState(false);
   const [soft, setSoft] = useState("");
   const [hard, setHard] = useState("");
   const [factor, setFactor] = useState("0.8");
@@ -78,6 +80,8 @@ function PublishForm({ task }: { task: Task }) {
       const data = new FormData();
       data.set("revision", String(task.workflow_revision));
       data.set("recognition_provider_id", provider);
+      data.set("show_answer", String(answer));
+      data.set("show_rubric", String(rubric));
       if (soft) {
         data.set("soft_due", String(Date.parse(soft) / 1000));
         data.set("late_factor", factor);
@@ -99,8 +103,8 @@ function PublishForm({ task }: { task: Task }) {
   return <form onSubmit={e => { e.preventDefault(); if (!publish.isPending) publish.mutate(); }} className="grid gap-5">
     <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{zh ? "学生自行提交" : "Student submissions"}</h2>
       <Link className="text-sm font-semibold text-primary" to={root + "/grading-setup?for=collection"}>{zh ? "设置批改模型" : "Grading settings"}</Link></div>
-    <StageProviderSelect allowByok onApplyingChange={setApplying} id="collect-provider" label={zh ? "作答识别模型" : "Recognition model"}
-      hint={zh ? "学生上传后自动识别。图片与扫描件需要支持图片输入。" : "Recognition starts after upload. Scans need image support."}
+    <StageProviderSelect allowByok onApplyingChange={setApplying} id="collect-provider" label={zh ? "推荐作答识别模型" : "Recognition model"}
+      hint={zh ? "学生用自己的可用模型识别作答。图片与扫描件需要支持图片输入。" : "Students choose from their own models. Scans need image support."}
       experts={experts} value={provider} onChange={setProvider} locale={locale} />
     <section className="grid gap-5 rounded-xl border bg-card p-6">
       <div><h3 className="font-semibold">{zh ? "提交时间" : "Submission times"}</h3>
@@ -114,6 +118,12 @@ function PublishForm({ task }: { task: Task }) {
           <Input className="w-24" type="number" required step="any" min="0" max="1" value={factor} onChange={e => setFactor(e.target.value)} /></div>
       </Field>}
     </section>
+    <fieldset className="grid gap-3 rounded-xl border bg-card p-6 text-sm">
+      <h3 className="font-semibold">{zh ? "学生可见资料" : "Materials visible to students"}</h3>
+      <p className="text-xs text-muted-foreground">{zh ? "题目及题目原件始终可见。请先检查文件内容，防止夹带标答。测试用例和内部备注不公开。" : "Questions and their originals are visible. Check them for embedded answers. Tests and internal notes stay private."}</p>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={answer} onChange={e => showAnswer(e.target.checked)} />{zh ? "公开 AI 整理后的标答" : "Show prepared reference answers"}</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={rubric} onChange={e => showRubric(e.target.checked)} />{zh ? "公开教师提交的评分标准文字或文件" : "Show original rubric text or files"}</label>
+    </fieldset>
     <label className="flex cursor-pointer flex-wrap items-center gap-4 rounded-xl border border-dashed bg-card p-6 hover:border-primary focus-within:ring-2">
       <FileSpreadsheet size={26} className="text-primary" />
       <span className="min-w-0 flex-1"><span className="block break-all font-semibold">{file?.name ?? (zh ? "导入学生名单" : "Import roster")}</span>
@@ -122,7 +132,7 @@ function PublishForm({ task }: { task: Task }) {
       <span className="text-sm font-medium text-primary">{zh ? "选择文件" : "Choose file"}</span>
     </label>
     {file && <Button variant="ghost" className="justify-self-end" onClick={() => setFile(undefined)}>{zh ? "移除名单" : "Remove roster"}</Button>}
-    <p className="text-sm leading-6 text-muted-foreground">{zh ? "生成作业码后将锁定题目与评分细则。学生自行识别和批改使用各自的模型与额度。" : "Creating a code locks questions and rubrics. Students use their own models and quotas when recognizing and grading their work."}</p>
+    <p className="text-sm leading-6 text-muted-foreground">{zh ? "生成作业码后将锁定题目与评分细则。学生识别作答使用自己的模型和额度。批改使用你指定的模型，计入你的额度。" : "Creating a code locks questions and rubrics. Students pay for recognition. Grading uses your selected models and quota."}</p>
     {publish.isError && <p role="alert" className="text-sm text-danger">{issue}</p>}
     <div className="flex items-center justify-between"><Link className="text-sm text-muted-foreground" to={root + "/submissions/upload"}>{zh ? "返回选择" : "Back"}</Link>
       <Button type="submit" className="h-11 px-6" disabled={!task.grading_setup_configured || !provider || applying || publish.isPending}>{zh ? "生成作业码" : "Generate code"}<ArrowRight size={16} /></Button></div>
