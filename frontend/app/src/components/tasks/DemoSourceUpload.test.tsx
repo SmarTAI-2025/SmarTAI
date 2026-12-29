@@ -11,7 +11,7 @@ import { preflightProblemSource, startQuestionPreparation } from '@/api/problemS
 import { fixtureFile } from '@/lib/frontierFixtures';
 import { useWorkflowInput } from '@/api/workflowInputs';
 import { beginFrontierSession, setFrontierExitPending } from '@/lib/frontierSession';
-const state = vi.hoisted(() => ({ locale: 'en-US' }));
+const state = vi.hoisted(() => ({ locale: 'en-US', language: 'en' as string | null }));
 vi.mock('@/api/hooks', () => ({ useTask: vi.fn() }));
 vi.mock('@/api/tasks', () => ({ getTask: vi.fn(), parseSubmissions: vi.fn() }));
 vi.mock('@/api/gradingSetup', () => ({ getGradingSetup: vi.fn() }));
@@ -20,7 +20,7 @@ vi.mock('@/api/workflowInputs', () => ({ useWorkflowInput: vi.fn() }));
 vi.mock('@/lib/frontierFixtures', async original => ({ ...await original<object>(), fixtureFile: vi.fn() }));
 vi.mock('@/i18n/I18nProvider', () => ({ useI18n: () => ({ locale: state.locale }) }));
 vi.mock('@/components/new-task/NewTaskStepper', () => ({ NewTaskStepper: () => null }));
-vi.mock('@/hooks/useTaskContentLanguage', () => ({ useTaskContentLanguage: () => ({ language: 'en', error: null, retry: vi.fn() }) }));
+vi.mock('@/hooks/useTaskContentLanguage', () => ({ useTaskContentLanguage: () => ({ language: state.language, error: null, retry: vi.fn() }) }));
 function mount(stage: 'questions' | 'submissions') {
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of [taskKeys.detail('demo'), taskKeys.state('demo')]) {
@@ -34,7 +34,7 @@ function mount(stage: 'questions' | 'submissions') {
 }
 describe('fixed Demo uploads', () => {
   beforeEach(() => {
-    vi.clearAllMocks(); state.locale = 'en-US';
+    vi.clearAllMocks(); state.locale = 'en-US'; state.language = 'en';
     beginFrontierSession('synthetic-token', 'synthetic-owner'); setFrontierExitPending(false);
     vi.mocked(useTask).mockReturnValue({ data: { status: 'problems_ready', workflow_revision: 7, problem_count: 4, student_count: 0 } } as any);
     vi.mocked(getTask).mockResolvedValue({ workflow_revision: 7 } as any);
@@ -66,6 +66,17 @@ describe('fixed Demo uploads', () => {
     vi.mocked(useTask).mockReturnValue({ data: { status: 'submissions_ready', problem_count: 4, student_count: 4 } } as any);
     mount('submissions'); fireEvent.click(screen.getByRole('button', { name: 'Review Submissions' }));
     await screen.findByText('Submission review'); expect(parseSubmissions).not.toHaveBeenCalled(); expect(fixtureFile).not.toHaveBeenCalled();
+  });
+  it.each(['questions', 'submissions'] as const)('opens a paused %s run without starting over or waiting for defaults', async stage => {
+    state.language = null;
+    const task = stage === 'questions' ? { status: 'problems_paused', extract_job_id: 'run' }
+      : { status: 'submissions_paused', parse_job_id: 'run', problem_count: 4 };
+    vi.mocked(useTask).mockReturnValue({ data: { ...task, last_failed_job_id: 'run' } } as any);
+    mount(stage);
+    fireEvent.click(screen.getByRole('button', { name: 'View recognition and recovery' }));
+    await screen.findByText('Recognition progress');
+    expect(fixtureFile).not.toHaveBeenCalled();
+    expect(getGradingSetup).not.toHaveBeenCalled();
   });
   it('shows the submitted generation language when returning to prepared questions', () => {
     vi.mocked(useTask).mockReturnValue({ data: { status: 'problems_ready', problem_count: 4, extract_job_id: 'prepared' } } as any);

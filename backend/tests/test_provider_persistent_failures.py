@@ -90,6 +90,38 @@ async def test_three_rejections_stop_only_unsent_calls_without_retry(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("statuses,count", [([403, 200, 403, 200], 4), ([403, 403, 403, 200], 3)])
+async def test_question_chunks_use_the_run_configuration_threshold(monkeypatch, scheduler, statuses, count):
+    import json
+    from backend.agents.ingest_agent import extract_problems
+    from backend.llm.providers import SafeRelayProvider
+    from backend.models import ProviderConfig
+
+    chunks = [letter * 20 for letter in "ABCD"]
+    monkeypatch.setattr(settings, "source_chunk_chars", 20)
+    monkeypatch.setattr(settings, "source_chunk_overlap_chars", 0)
+    sent = []
+
+    async def handle(request):
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        sent.append(next(chunk for chunk in chunks if chunk in prompt))
+        status = statuses[len(sent) - 1]
+        if status != 200:
+            return httpx.Response(status, json={"error": {"message": "denied"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"problems":[]}'}, "finish_reason": "stop"}]})
+
+    provider = SafeRelayProvider(ProviderConfig(provider_type="deepseek", model="fixture", api_key="fake",
+                                               base_url="https://relay.example/v1"))
+    store = {"original": {"number": "1"}}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        provider._safe_async_client = client
+        with pytest.raises(llm.PermanentLLMError, match="provider_permission_denied"):
+            await run_controlled("extract", lambda: False, extract_problems("".join(chunks), provider, store))
+    assert sent == chunks[:count]
+    assert store == {"original": {"number": "1"}}
+
+
+@pytest.mark.asyncio
 async def test_success_or_different_failure_breaks_configuration_streak(monkeypatch, scheduler):
     replies = iter([403, 403, 200, 403, 403, 400, 403, 403, 200])
     sends = []
@@ -204,6 +236,61 @@ async def test_single_pdf_uses_run_threshold_and_preserves_other_pages(monkeypat
     assert [unit.page_numbers[0] for unit in result.units] == attempted
     assert result.failed_pages == failed
     assert result.unprocessed_pages == unprocessed
+
+
+@pytest.mark.asyncio
+async def test_locator_rejection_preserves_independently_identified_pages(monkeypatch, scheduler):
+    from backend.agents.recognition_agent import RecognitionWorkflowReadV1
+    from backend.recognition.models import RecognitionPolicyV1
+    from backend.skills.recognition_reader import LLMRecognitionEngine
+    from backend.tests.test_recognition_agent import pdf, read
+
+    sent = []
+    async def invoke(_):
+        sent.append(1)
+        if len(sent) == 1:
+            return httpx.Response(403, json={"error": {"message": "denied"}})
+        return SimpleNamespace(content="Q1. Known source.")
+
+    async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        engine = LLMRecognitionEngine(provider, route_id="owner-route", fingerprint="frozen")
+        data = pdf(["Q1. Known source.", None])
+        result = await run_controlled("locator", lambda: False, read(
+            data, engine, scope="targets", targets=["Q1", "Q2"], policy=RecognitionPolicyV1(force_visual=True)))
+    assert len(sent) == 2 and result.unlocated_targets == ["Q2"]
+    assert result.locator_calls[0].result.parse_status == "error"
+    assert [unit.page_numbers for unit in result.read_batch.units] == [[1]]
+    assert RecognitionWorkflowReadV1.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pages,rejections,expected", [
+    (2, {1}, [2]),          # Initial read rejected, other page still needs a recheck.
+    (2, {3}, [1, 2]),       # First recheck rejected.
+    (4, {5, 6, 7}, [1, 2, 3]),  # Third rejection blocks the remaining recheck.
+])
+async def test_pdf_rechecks_share_the_initial_read_threshold(tmp_path, monkeypatch, scheduler, pages, rejections, expected):
+    from backend.skills.recognition_reader import LLMRecognitionEngine
+    from backend.tests.test_recognition_durable_runs import run, runner
+    from backend.tests.test_recognition_response_deadlines import new_policy
+
+    sent = []
+    async def invoke(_):
+        sent.append(len(sent) + 1)
+        if sent[-1] in rejections:
+            return httpx.Response(403, json={"error": {"message": "denied"}})
+        return SimpleNamespace(content="[unclear]" if len(sent) <= pages else
+                               '{"decision":"replace","text":"visible","source_evidence":"visible ink"}')
+
+    async with provider_for("relay_openai_chat_completions", invoke, monkeypatch) as provider:
+        engine = LLMRecognitionEngine(provider, route_id="owner-route", fingerprint="frozen")
+        service, request, data, _ = runner(tmp_path, pdf=True, pages=pages)
+        request = new_policy(request, engine)
+        first = await run_controlled("pdf-recheck", lambda: False, run(service, request, data, engine))
+        restored = await run(service, request, None, engine)
+    assert len(sent) == first.current_usage.total_calls == pages + len(expected)
+    assert restored.current_usage.total_calls == 0 and restored.assembly == first.assembly
+    assert [call.result.context.page_number for call in restored.assembly.repair_execution.calls] == expected
 
 
 @pytest.mark.asyncio

@@ -41,19 +41,21 @@ export function DemoSourceUpload({ stage }: { stage: "questions" | "submissions"
   const progress = `/tasks/${taskId}/${questions ? "problems" : "submissions"}/progress`;
   const task = query.data;
   const submittedInput = useWorkflowInput(taskId, "problems", questions && Boolean(task?.extract_job_id));
-  const running = task?.status === (questions ? "extracting_problems" : "parsing_submissions");
+  const inProgress = task?.status === (questions ? "extracting_problems" : "parsing_submissions")
+    || task?.status === (questions ? "problems_paused" : "submissions_paused");
   const ready = Boolean(questions ? task?.problem_count : task?.student_count);
   const sourceFailed = task?.status === "error" && Boolean(task.last_failed_job_id)
     && task.last_failed_job_id === (questions ? task.extract_job_id : task.parse_job_id);
-  const label = running || sourceFailed ? tx("查看识别进度与恢复", "View recognition and recovery") : ready
+  const existingDestination = inProgress || sourceFailed ? progress : ready ? destination : null;
+  const needsInput = !existingDestination && (questions ? !contentLanguage.language : !task?.problem_count);
+  const label = inProgress || sourceFailed ? tx("查看识别进度与恢复", "View recognition and recovery") : ready
     ? tx(questions ? "审核题目资料" : "进入校对作答", questions ? "Review Question Materials" : "Review Submissions")
     : tx(questions ? "开始准备题目" : "开始识别作答", questions ? "Prepare Questions" : "Recognize Submissions");
 
   async function start() {
     if (!taskId || !task || inFlight.current || isFrontierExitPending()) return;
-    if (questions && !contentLanguage.language) return;
-    if (running || sourceFailed) { navigate(progress); return; }
-    if (ready) { navigate(destination); return; }
+    if (existingDestination) { navigate(existingDestination); return; }
+    if (needsInput) return;
     const generation = getFrontierGeneration();
     const current = () => alive.current && generation === getFrontierGeneration() && !isFrontierExitPending();
     async function step<T>(operation: () => Promise<T>) {
@@ -101,10 +103,10 @@ export function DemoSourceUpload({ stage }: { stage: "questions" | "submissions"
     </section>
     {error || query.error ? <RecoverableActionState locale={locale} className="mx-auto mt-4 max-w-[900px]" info={classifyRecoverableError(error ?? query.error, { locale, taskId })} primaryAction={{ label: tx("重试", "Retry"), onClick: () => error ? void start() : void query.refetch(), busy }} /> : null}
     <div className="mx-auto mt-6 flex max-w-[900px] flex-wrap justify-end gap-3">
-      {questions && contentLanguage.language ? <GenerationLanguageSelect value={submittedInput.data?.input?.generation_language ?? generationLanguage ?? contentLanguage.language} onChange={setGenerationLanguage} disabled={busy || running || ready || sourceFailed} /> : null}
+      {questions && contentLanguage.language ? <GenerationLanguageSelect value={submittedInput.data?.input?.generation_language ?? generationLanguage ?? contentLanguage.language} onChange={setGenerationLanguage} disabled={busy || !!existingDestination} /> : null}
       {contentLanguage.error ? <button type="button" onClick={contentLanguage.retry}>{tx("重试语言设置", "Retry language settings")}</button> : null}
       <Link className="rounded-lg border px-4 py-2" to={`/tasks/${taskId}/${questions ? "edit" : "questions"}`}>{tx(questions ? "查看任务信息" : "查看题目资料", questions ? "View Task Details" : "View Questions")}</Link>
-      <button type="button" onClick={() => void start()} disabled={busy || !task || (questions && !contentLanguage.language) || (!questions && !task.problem_count)} className="flex items-center gap-2 rounded-lg bg-primary px-5 py-2 text-primary-foreground disabled:opacity-50">{busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : null}{label}</button>
+      <button type="button" onClick={() => void start()} disabled={busy || !task || needsInput} className="flex items-center gap-2 rounded-lg bg-primary px-5 py-2 text-primary-foreground disabled:opacity-50">{busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : null}{label}</button>
     </div>
   </div>;
 }

@@ -137,9 +137,11 @@ def test_add_questions_reorder_publish_flow():
     assert [q["q_id"] for q in listed] == ["q1", "q2"]
 
     # Reorder so q2 comes first.
-    c.post(f"/assignments/{a['id']}/questions/reorder", headers=_headers(tok), json={"ordered_q_ids": ["q2", "q1"]})
+    reordered = c.post(f"/assignments/{a['id']}/questions/reorder", headers=_headers(tok), json={"ordered_q_ids": ["q2", "q1"]})
+    assert reordered.status_code == 200
     listed = c.get(f"/assignments/{a['id']}/questions", headers=_headers(tok)).json()
     assert [q["q_id"] for q in listed] == ["q2", "q1"]
+    assert reordered.json() == listed
 
     # Publish with the correct version.
     pub = c.post(f"/assignments/{a['id']}/publish", headers=_headers(tok), json={"expected_version": 1})

@@ -115,6 +115,36 @@ async def test_manually_paused_question_preparation_can_continue_with_saved_sour
 
 
 @pytest.mark.asyncio
+async def test_question_restart_owns_status_and_progress_after_an_old_grading_failure():
+    from backend.db import grading_repository
+
+    owner, task = _seed_task()
+    old, _ = workflow_repository.create_operation(
+        assignment_id=task, owner_id=owner, operation_type="submission_recognition", input_hash="a" * 64,
+    )
+    workflow_repository.update_operation(old.id, owner_id=owner, expected_attempt=old.attempt,
+                                         status="done", progress={"job_id": old.id, "phase": "done"})
+    run = grading_repository.create_run(task, teacher_id=owner, total_submissions=0)
+    grading_repository.claim_lease(run.id, worker_id="worker", lease_seconds=60)
+    grading_repository.mark_failed(run.id, worker_id="worker", error_message="provider_timeout")
+    workflow_repository.update_workflow(task, owner_id=owner, bump_revision=False,
+        presentation_status="error", grading_job_id=run.id, last_failed_job_id=run.id, parse_job_id=old.id)
+    assert task_facade.get_task(task_id=task, owner_id=owner)["error"] == "provider_timeout"
+    _, queued, _ = await _queue_question_preparation(owner, task)
+    state = await task_facade.async_task_state(task_id=task, owner_id=owner)
+    assert state["status"] == "extracting_problems" and state["error"] is None
+    assert state["active_job_id"] == queued["job_id"] and not state["needs_attention"]
+    assert task_facade.task_results(task_id=task, owner_id=owner) == {"status": "extracting_problems", "task_id": task}
+    task_facade._fail_operation(task, owner, queued["job_id"], 1, "question_targets_incomplete",
+        operation_progress={"phase": "error", "error_detail": "question_targets_incomplete"})
+    state = await task_facade.async_task_state(task_id=task, owner_id=owner)
+    assert state["last_failed_job_id"] == queued["job_id"] == state["progress"]["job_id"]
+    assert state["error"] == "question_targets_incomplete"
+    assert task_facade.task_results(task_id=task, owner_id=owner).get("error") != "provider_timeout"
+    assert grading_repository.get_run(run.id, actor_id=owner).error_message == "provider_timeout"
+
+
+@pytest.mark.asyncio
 async def test_changed_model_retry_keeps_verified_question_units(monkeypatch):
     owner, task = _seed_task()
     _, response, _ = await _queue_question_preparation(owner, task, source_text="1. First.\n2. Second.")

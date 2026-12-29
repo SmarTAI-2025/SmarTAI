@@ -168,9 +168,12 @@ def admit_model_call(owner_id: str, estimated_input_tokens: int) -> None:
         owner = session.get(UserRecord, owner_id)
         if not active_demo_user(owner, now):
             raise SharedPoolLimitError("shared_pool_disabled")
-        if (row.requests + 1 > settings.frontier_demo_daily_request_limit
-                or row.estimated_input_tokens + estimated_input_tokens > settings.frontier_demo_daily_estimated_token_limit):
+        remaining = settings.frontier_demo_daily_estimated_token_limit - row.estimated_input_tokens
+        if row.requests >= settings.frontier_demo_daily_request_limit or remaining <= 0:
             raise SharedPoolLimitError("shared_pool_daily_limit_reached")
+        if estimated_input_tokens > remaining:
+            # A smaller request may still fit the remaining allowance.
+            raise SharedPoolLimitError("shared_pool_request_too_large")
         row.requests += 1
         row.estimated_input_tokens += estimated_input_tokens
         session.commit()

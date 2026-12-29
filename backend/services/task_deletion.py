@@ -57,6 +57,7 @@ async def run_task_deletion(operation) -> None:
 
     storage = get_storage()
     deleted = 0
+    failed_file_id = None
     while True:
         claim = await run_in_threadpool(
             task_deletion_repository.claim_next_task_file,
@@ -66,6 +67,7 @@ async def run_task_deletion(operation) -> None:
             attempt=operation.attempt,
             worker_id=operation.worker_id,
             lease_token=str(operation.lease_token),
+            after_file_id=failed_file_id,
         )
         if claim.status == "empty":
             break
@@ -96,17 +98,21 @@ async def run_task_deletion(operation) -> None:
             deleted=storage_deleted,
         )
         if result == "failed":
-            await _retry(
-                operation,
-                code="task_storage_delete_failed",
-                state="retrying",
-                deleted=deleted,
-                failed_file_id=claim.file_id,
-                pending_reservations=preparation.pending_reservations,
-            )
-            return
+            # Failed rows stay pending. Move past them only for this pass.
+            failed_file_id = claim.file_id
         if result == "deleted":
             deleted += 1
+
+    if failed_file_id is not None:
+        await _retry(
+            operation,
+            code="task_storage_delete_failed",
+            state="retrying",
+            deleted=deleted,
+            failed_file_id=failed_file_id,
+            pending_reservations=preparation.pending_reservations,
+        )
+        return
 
     # Reconcile exact assignment/revision prefixes as a final safety net for a
     # process crash after storage.save but before metadata publication.
@@ -120,9 +126,13 @@ async def run_task_deletion(operation) -> None:
         lease_token=str(operation.lease_token),
     )
     prefix_keys: list[str] = []
-    try:
-        for prefix in prefixes:
+    prefix_cleanup_failed = False
+    for prefix in prefixes:
+        try:
             prefix_keys.extend(await run_in_threadpool(storage.list_keys, prefix))
+        except Exception:
+            prefix_cleanup_failed = True
+    try:
         if prefix_keys:
             from backend.services.linked_question_originals import foreign_storage_keys
             protected = await run_in_threadpool(foreign_storage_keys, operation.assignment_id, prefix_keys)
@@ -132,7 +142,12 @@ async def run_task_deletion(operation) -> None:
                 await run_in_threadpool(storage.delete, key)
             except StorageObjectNotFound:
                 pass
+            except Exception:
+                prefix_cleanup_failed = True
     except Exception:
+        # Without a verified ownership check, no key may be removed.
+        prefix_cleanup_failed = True
+    if prefix_cleanup_failed:
         await _retry(
             operation,
             code="task_storage_delete_failed",

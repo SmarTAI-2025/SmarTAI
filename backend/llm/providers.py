@@ -1265,7 +1265,7 @@ def _transport_error_code(exc: BaseException) -> str:
         seen.add(id(current))
         if isinstance(current, ssl.SSLError) and not isinstance(current, (ssl.SSLWantReadError, ssl.SSLWantWriteError)):
             return "provider_endpoint_tls_failed"
-        current = current.__cause__ or current.__context__
+        current = current.__cause__
     return "provider_unreachable"
 
 
@@ -1451,7 +1451,7 @@ class SafeRelayProvider(BaseProvider):
                 usage = payload.get("usageMetadata", {})
                 input_tokens = usage.get("promptTokenCount")
                 output_tokens = usage.get("candidatesTokenCount")
-        except (KeyError, IndexError, TypeError) as exc:
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ProviderRequestError("provider_response_invalid") from exc
         if not isinstance(content, str):
             raise ProviderRequestError("provider_response_invalid")

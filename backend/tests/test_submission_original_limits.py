@@ -272,10 +272,10 @@ async def test_submission_images_decode_at_boundary_by_role(ext, format):
 @pytest.mark.parametrize("teacher", [True, False])
 async def test_individual_routes_enforce_bytes_before_parsing(monkeypatch, teacher):
     endpoint = submissions.teacher_upload if teacher else submissions.submit_upload
-    handler = AsyncMock(return_value="saved")
+    handler = AsyncMock(return_value=SimpleNamespace(id="saved"))
     monkeypatch.setattr(submissions.submission_service,
         "teacher_import_file_with_ocr" if teacher else "submit_student_file_with_ocr", handler)
-    monkeypatch.setattr(submissions, "_serialize_revision", lambda result: result)
+    monkeypatch.setattr(submissions, "_serialize_revision", lambda result: result.id)
     monkeypatch.setattr(submissions, "track_usage_event", lambda **kwargs: None)
     args = dict(current=SimpleNamespace(id="T" if teacher else "S", role="teacher" if teacher else "student"),
                 assignment_id="task", registry=_Registry())

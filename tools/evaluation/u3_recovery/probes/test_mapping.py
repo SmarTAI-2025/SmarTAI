@@ -17,10 +17,10 @@ from backend.domain.errors import InvalidTransition
 from backend.services import task_facade
 from backend.services.task_execution import stop_task_run
 from backend.tests.test_incremental_question_preparation import row, persisted, setup
-from backend.tests.test_incremental_question_materials import material_setup, parsed_material
+from backend.tests.test_incremental_question_materials import material_setup, parsed_material, read_unit
 from backend.tests.test_cross_page_teacher_sources import pdf_pipeline
 from backend.tests.test_question_preparation_recovery import _RecoveryRegistry
-from mapping_oracle import LITERAL, STEMS, assert_ambiguous_projection, assert_original_questions_unchanged
+from mapping_oracle import LITERAL, STEMS, assert_original_questions_unchanged
 
 SAMPLES = Path(__file__).resolve().parents[1] / 'samples'
 EVIDENCE = Path(os.environ['SMARTAI_U3_EVIDENCE'])
@@ -115,8 +115,7 @@ async def test_ambiguous_number_material_remains_visible_as_unresolved_after_man
     monkeypatch.setattr(inc, 'generate_missing_question_materials', forbidden)
     await pipeline.run()
     saved_op, saved = persisted(owner, operation)
-    material_units = {key: data for key, data in pipeline.units.items() if key.startswith('material:')}
-    material_token = next(data['q1']['material_provenance']['criterion']['source_token'] for data in material_units.values())
+    material_token = next(draft.source_token for draft, _, _ in pipeline.sources if draft.role == 'rubric')
     workflow = workflow_repository.get_workflow(task, owner_id=owner)
     stop_task_run(task_id=task, owner_id=owner, job_id=operation.operation_id, expected_revision=workflow.workflow_revision)
     workflow = workflow_repository.get_workflow(task, owner_id=owner)
@@ -124,7 +123,9 @@ async def test_ambiguous_number_material_remains_visible_as_unresolved_after_man
         api.ManualQuestionPreparationRequest(expected_workflow_revision=workflow.workflow_revision), current=SimpleNamespace(id=owner))
     published = task_facade.get_task(task_id=task, owner_id=owner)['problem_data']
     readiness = task_facade.grading_readiness(task_id=task, owner_id=owner)
-    manual_gate = 'question_manual_completion_required'
+    refs = workflow_repository.get_operation(operation.operation_id, owner_id=owner).checkpoint['incremental_unit_artifacts']
+    material_units = {key: read_unit(owner, operation, file_id) for key, file_id in refs.items() if key.startswith('material:')}
+    manual_gate = 'question_review_blocked'
     try:
         queued = task_facade.queue_task_submission_parsing(task_id=task, owner_id=owner,
             filename='SYNTHETIC001_Example.txt', content=b'Question 7: Synthetic student work.',
@@ -142,12 +143,22 @@ async def test_ambiguous_number_material_remains_visible_as_unresolved_after_man
         'submission_upload_accepted_status': upload_status if upload_status == 'started' else None,
         'submission_upload_outcome': upload_status,
     })
-    assert_original_questions_unchanged(saved, material_token)
-    assert_original_questions_unchanged(published, material_token)
-    assert literal in json.dumps(material_units, ensure_ascii=False), 'The source unit itself must be retained'
+    # The question inventory comes from the problem source. Unassigned material
+    # stays in its source artifact, with a review issue on each possible target.
+    material, = [item for unit in material_units.values() for item in unit.values()]
+    assert material['criterion'] == literal
+    provenance = material['material_provenance']['criterion']
+    assert provenance['source_token'] == material_token and provenance['authority'] == 'uploaded_material'
+    assert provenance['scope'] == 'question' and provenance['review_status'] == 'pending'
+    for rows in (saved, published):
+        assert_original_questions_unchanged(rows, material_token)
+        assert len(rows) == len(STEMS)
+        for item in rows.values():
+            issue, = [i for i in item['preparation_issues'] if i['code'] == 'ambiguous_question_match']
+            assert issue['field'] == 'rubric' and issue['status'] == 'open'
+            assert issue['q_id'] == item['q_id'] and material_token in issue['source_ids']
+            assert issue['severity'] == 'blocking'
     forbidden.assert_not_awaited()
-    assert_ambiguous_projection(published, material_token)
-    # This fixture's recovered material row has no stem and requires manual completion.
     assert manual_gate in readiness['blocking_issues']
     assert upload_status == manual_gate
 

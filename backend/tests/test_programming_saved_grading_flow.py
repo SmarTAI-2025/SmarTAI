@@ -81,7 +81,7 @@ async def test_failed_student_retries_with_class_tests_and_fresh_execution(monke
         assert code == same_code
         observed.append(tuple((case.function_args, case.expected_return) for case in cases))
         if len(observed) == 2:
-            raise IsolatedRunnerUnavailable("synthetic runner outage")
+            raise IsolatedRunnerUnavailable()
         rows = []
         for case in cases:
             a, b = case.function_args
@@ -130,6 +130,7 @@ async def test_failed_student_retries_with_class_tests_and_fresh_execution(monke
     first_results = grading_repository.list_results_for_run(first)
     success, = [row for row in first_results if row.ai_score is not None]
     failed, = [row for row in first_results if row.ai_score is None]
+    assert failed.ai_expert_results[0]["error_kind"] == "programming_execution_unavailable"
 
     if basis == "edited":
         question, = assignment_repository.get_questions_by_assignment(task)
@@ -161,6 +162,14 @@ async def test_failed_student_retries_with_class_tests_and_fresh_execution(monke
     executions = grading_repository.list_events(retry, actor_id=owner, messages=(programming_runs.COMPLETED,))
     new, = executions
     assert new["payload"]["value"]["identity"]["student"] == failed.student_id
+    # Both the inherited success and the newly executed retry retain their
+    # own case details, even though only the question basis is reusable work.
+    for result in final.values():
+        detail = task_facade.task_programming_cases(task_id=task, result_id=result.id,
+                                                    owner_id=owner, include_hidden=True)["programming_judge"]
+        assert detail is not None
+        assert detail["evidence_id"] == result.ai_expert_results[0]["programming_evidence"]["evidence_id"]
+        assert [case["verdict"] for case in detail["cases"]] == ["AC"]
 
 
 def exercise_saved_grading_flow(monkeypatch, *, io_mode, native_filename=None):

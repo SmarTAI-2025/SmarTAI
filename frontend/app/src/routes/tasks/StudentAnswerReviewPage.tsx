@@ -232,6 +232,8 @@ function StudentAnswerReviewForm() {
   const identityDirty = identityOpen && (identityId !== (student?.stu_id ?? "") || identityName !== (student?.stu_name ?? ""));
   const isDirty = dirtyQuestionIds.size > 0 || assignmentDirtyIds.size > 0 || identityDirty;
   const pendingAnswers = questions.filter((question) => answerNeedsConfirmation(answers.get(question.id)));
+  const confirmableAnswers = pendingAnswers.filter(question => !answerReviewBlocked(answers.get(question.id)));
+  const hasBlockedAnswers = student?.stu_ans.some(answerReviewBlocked);
   const identityBlocked = Boolean(student && studentIdentityReviewBlocked(student, taskQuery.data?.submission_sources));
   const duplicateIdentity = Boolean(student && duplicateIdentityReview(student, taskQuery.data?.submission_sources));
   const pendingIdentity = student?.identity_status === "needs_review" || identityBlocked;
@@ -429,10 +431,15 @@ function StudentAnswerReviewForm() {
     }
   }
 
+  function answerHref(questionId: string) {
+    return collection?.detail(student?.stu_id, questionId)
+      ?? `${studentPath(taskId ?? "", student?.stu_id ?? "")}?question=${encodeURIComponent(questionId)}`;
+  }
+
   function showAssignmentConflicts(updatedAnswers: StudentAnswerInfo[], targetQId: string, answerId?: string) {
     setBlocked(updatedAnswers.filter(other => other.q_id === targetQId && other.answer_id !== answerId).map(other => ({
       label: `${other.number} · ${tx(locale, "同一题号有多份作答，请更正题号", "Multiple answers use this question; correct the question number")}`,
-      href: `${studentPath(taskId ?? "", student?.stu_id ?? "")}?question=${encodeURIComponent(other.answer_id ?? other.q_id)}`,
+      href: answerHref(other.answer_id ?? other.q_id),
     })));
   }
 
@@ -442,7 +449,7 @@ function StudentAnswerReviewForm() {
     if (answerReviewBlocked(answer) && !confirmBlank) {
       setBlocked(answerReviewNotes(answer, locale, true).filter(note => note.severity === "blocking").map(note => ({
         label: `${tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} · ${note.label}`,
-        href: `${studentPath(taskId ?? "", student?.stu_id ?? "")}?question=${encodeURIComponent(question.id)}`,
+        href: answerHref(question.id),
       })));
       return;
     }
@@ -476,7 +483,7 @@ function StudentAnswerReviewForm() {
   }
 
   async function confirmAllAnswers() {
-    const issues = submissionConfirmationBlockers(taskQuery.data, locale, student?.stu_id);
+    const issues = submissionConfirmationBlockers(taskQuery.data, locale, student?.stu_id, "student");
     if (issues.length) { setBlocked(issues); return; }
     if (!taskId || !student || !taskQuery.data || mutationLock.current) return;
     if (identityDirty) {
@@ -490,7 +497,7 @@ function StudentAnswerReviewForm() {
       return;
     }
     mutationLock.current = true;
-    const pendingReviews: Array<SubmissionQuestion | null> = [...(pendingIdentity && !collection ? [null] : []), ...pendingAnswers];
+    const pendingReviews: Array<SubmissionQuestion | null> = [...(pendingIdentity && !collection ? [null] : []), ...confirmableAnswers];
     setBatchTotal(pendingReviews.length);
     setBatchProgress(0);
     setBatchMessage(null);
@@ -501,6 +508,10 @@ function StudentAnswerReviewForm() {
       setBatchProgress);
       if (collection) await collection.refresh();
       if (!mounted.current || !identityDraft.isCurrent()) return;
+      if (hasBlockedAnswers && !result.error) {
+        setBlocked(submissionConfirmationBlockers(taskQuery.data, locale, student.stu_id, "all", collection?.detail));
+        return;
+      }
       setBatchMessage(result.error
         ? tx(locale, `已确认 ${result.completed} 项，剩余 ${result.remaining} 项未确认。`, `Confirmed ${result.completed}; ${result.remaining} remain. `) + answerErrorMessage(result.error, t)
         : collection ? tx(locale, "已确认全部作答。", "All answers confirmed.") : tx(locale, "本学生身份与已有作答均已确认。", "This student's identity and existing responses are confirmed."));
@@ -609,7 +620,7 @@ function StudentAnswerReviewForm() {
     const action = pendingAnswer.action === "save" ? tx(locale, "正在保存作答", "Saving answer")
       : pendingAnswer.action === "reassign" ? tx(locale, "正在保存作答归属题号", "Saving the assigned question") : tx(locale, "正在确认作答", "Confirming answer");
     pendingSaves.push({ label: `${student.stu_name || student.stu_id} · ${tx(locale, `第 ${number} 题`, `Question ${number}`)} · ${action}`,
-      href: `/tasks/${encodeURIComponent(taskId)}/students/${encodeURIComponent(student.stu_id)}?question=${encodeURIComponent(pendingAnswer.id)}#${encodeURIComponent(section)}` });
+      href: `${answerHref(pendingAnswer.id)}#${encodeURIComponent(section)}` });
   } else if (batchStatus) {
     pendingSaves.push({ href: "#answer-confirm-progress", label: batchStatus });
   } else if (identityAction || identityMutation.isPending) {
@@ -654,7 +665,7 @@ function StudentAnswerReviewForm() {
         <PageState
           title={t("answerReviewNotFound")}
           description={t("answerReviewNotFoundDescription")}
-          href={`/tasks/${encodeURIComponent(taskId)}/submissions`}
+          href={collection?.overview ?? `/tasks/${encodeURIComponent(taskId)}/submissions`}
           action={t("answerReviewBackMatrix")}
         />
       ) : (
@@ -895,7 +906,7 @@ function StudentAnswerReviewForm() {
 
           {batchStatus && <p id="answer-confirm-progress" role="status" className="mt-3 text-sm">{batchStatus}</p>}
           <ReviewStageActions className="mb-8 mt-6"
-            confirmation={(!collection || !readOnly) && !student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
+            confirmation={(!collection || !readOnly) && (!hasBlockedAnswers || confirmableAnswers.length > 0) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
             back={{ href: backHref, label: t("answerReviewBackOverview") }}
             next={collection ? { ...collection.next, disabled: collection.next.disabled || mutationBusy || !!dirtyQuestionIds.size } : { label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
               const issues = submissionReviewBlockers(taskQuery.data, locale);

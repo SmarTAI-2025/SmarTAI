@@ -68,6 +68,21 @@ describe("Current task Ask SmarTAI", () => {
     expect(screen.getByText("批改暂停")).toBeVisible();
   });
 
+  it("routes a refreshed failure using the job IDs from the same workflow snapshot", async () => {
+    const task: TaskLite = { task_id: "active", name: "Active batch", status: "extracting_problems", workflow_revision: 3,
+      owner_id: "teacher", problem_count: 0, student_count: 0, kb_docs: {}, kb_doc_count: 0,
+      created_at: 1, updated_at: 1, extract_job_id: "questions" };
+    mocks.interpret.mockResolvedValue({ ...interpretation, execution: {
+      recognized: true, kind: "tasks", explanation: "", data: { columns: [], rows: [] },
+      selection: { kind: "tasks", ids: [task.task_id] }, tasks: [task], chart: null,
+    } });
+    mocks.state.mockResolvedValue({ ...task, status: "error", workflow_revision: 4,
+      parse_job_id: "responses", last_failed_job_id: "responses", progress_percent: 55 });
+    mount(); ask();
+    expect(await screen.findByText("55%")).toBeVisible();
+    expect(screen.getByRole("link", { name: task.name })).toHaveAttribute("href", "/tasks/active/submissions/progress");
+  });
+
   it("opens saved drafts directly and navigates all three tabs by keyboard without losing grading filters", () => {
     mount("/history?view=drafts&sort=name_asc");
     const drafts = screen.getByRole("tab", { name: "暂存草稿" });

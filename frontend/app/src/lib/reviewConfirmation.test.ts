@@ -397,6 +397,14 @@ describe("review hard failures", () => {
     expect(answerReviewNextBlocked({ ...repaired, review_status: "confirmed" })).toBe(false);
   });
 
+  it("uses the active review route for a remaining blocked answer", () => {
+    const answer = { q_id: "q1", answer_id: "a1", number: "1", content: "", flag: ["recognition_manual_pending"] };
+    const task = { task_id: "T1", student_data: { s1: { stu_id: "s1", stu_name: "Sample", stu_ans: [answer] } } } as unknown as Task;
+    const detail = (row: string, id: string) => `?row=${row}&question=${id}`;
+    expect(submissionConfirmationBlockers(task, "en-US", "s1", "all", detail)[0].href).toBe("?row=s1&question=a1");
+    expect(submissionConfirmationBlockers(task, "en-US")[0].href).toBe("/tasks/T1/students/s1?question=a1");
+  });
+
   it("keeps the legacy very-low-confidence marker optional", () => {
     const answer = { q_id: "q1", number: "1", type: "concept", content: "Visible work", flag: ["recognition_very_low_confidence"] };
     expect(answerReviewBlocked(answer)).toBe(false);

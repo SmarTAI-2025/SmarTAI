@@ -15,7 +15,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from backend.agents.recognition_agent import RecognitionWorkflowReadV1
 from backend.domain.errors import RecognitionError
-from backend.recognition.executor import ImageDetailPageV1
+from backend.recognition.executor import ImageDetailPageV1, LOCAL_IMAGE_FAILURES, LOCAL_PDF_FAILURES
 from backend.recognition.models import (
     Code, EvidenceModel, NormalizedRegionV1, RecognitionCandidateV1,
     RecognitionCoverageV1, RecognitionDocumentV1, RecognitionPageV1,
@@ -58,17 +58,23 @@ def only_optional_formula_regions_pending(assembly):
     if (not batch or not doc or assembly.safe_error_code or assembly.raw.locator_halted
             or (assembly.repair_execution and assembly.repair_execution.stop_codes)
             or not doc.coverage.complete or not doc.final_markdown.strip() or not batch.unprocessed_regions
-            or batch.failed_pages or batch.unprocessed_pages or any(_failed(unit) for unit in batch.units)
+            or batch.unprocessed_pages or any(_failed(unit) for unit in batch.units)
             or any(record.storage_error for record in [*assembly.raw.locator_provenance, *batch.provenance])):
         return False
     stops = set(assembly.raw.stop_codes + batch.stop_codes)
-    if stops != {"provider_vision_not_supported"}:
+    local = LOCAL_PDF_FAILURES if batch.plan.source_kind == "pdf" else LOCAL_IMAGE_FAILURES
+    if not stops or stops - {"provider_vision_not_supported", *local}:
         return False
     decisions = {item.page_number: item for item in batch.plan.decisions}
     readable = {u.page_numbers[0] for u in batch.units if len(u.page_numbers) == 1
                 and u.region == NormalizedRegionV1() and u.candidate.text.strip() and not u.submission_may_exist}
+    if set(batch.failed_pages) - {region.page_number for region in batch.unprocessed_regions}:
+        return False
     return all(region.page_number in readable and region.page_number in decisions
-               and region.region in decisions[region.page_number].math_regions for region in batch.unprocessed_regions)
+               and region.region != NormalizedRegionV1()
+               and (region.region in decisions[region.page_number].math_regions
+                    or "scan_formula_crosscheck" in decisions[region.page_number].reason_codes)
+               for region in batch.unprocessed_regions)
 
 
 def retained_formula_panel_failures(assembly):

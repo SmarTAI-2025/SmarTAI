@@ -8,6 +8,9 @@ import { KnowledgeBasePage } from "./KnowledgeBasePage";
 
 const mocks = vi.hoisted(() => ({
   locale: "zh-CN",
+  failedList: "",
+  reloadMaterials: vi.fn(),
+  reloadGroups: vi.fn(),
   uploadCourseMaterial: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
@@ -39,18 +42,19 @@ vi.mock("@/api/hooks/byok", () => ({
 }));
 vi.mock("@/api/hooks", () => ({
   useCourseMaterials: () => ({
-    isSuccess: true,
-    data: { items: [], summary: { materials: 0, groups: 0, referenced: 0 } },
+    isSuccess: mocks.failedList !== "materials",
+    data: { items: mocks.failedList === "groups"
+      ? [{ material_id: "doc", filename: "notes.pdf", labels: [], category: "textbook", updated_at: 1 }] : [] },
     isLoading: false,
-    isError: false,
-    refetch: vi.fn(),
+    isError: mocks.failedList === "materials",
+    refetch: mocks.reloadMaterials,
   }),
   useCourseMaterialGroups: () => ({
-    isSuccess: true,
-    data: { items: [] },
+    isSuccess: mocks.failedList !== "groups",
+    data: { items: mocks.failedList === "materials" ? [{ group_id: "g", name: "Course A", material_count: 1 }] : [] },
     isLoading: false,
-    isError: false,
-    refetch: vi.fn(),
+    isError: mocks.failedList === "groups",
+    refetch: mocks.reloadGroups,
   }),
   useCourses: () => ({ data: [] }),
   useStageProviders: () => ({ data: stageProviders, isError: false }),
@@ -66,9 +70,6 @@ vi.mock("@/api/hooks", () => ({
   useDeleteCourseMaterial: () => ({ isPending: false, mutateAsync: vi.fn() }),
 }));
 
-vi.mock("@/components/knowledge-base/CourseLibraryTable", () => ({
-  CourseLibraryTable: () => <div data-testid="course-library-table" />,
-}));
 vi.mock("@/components/knowledge-base/KnowledgeSearchPanel", () => ({ KnowledgeSearchPanel: () => null }));
 
 vi.mock("@/i18n/I18nProvider", () => ({
@@ -80,6 +81,37 @@ vi.mock("sonner", () => ({
 }));
 
 describe("KnowledgeBasePage storage quota", () => {
+  it.each([
+    ["groups", "zh-CN", "notes.pdf", "分组", "重新加载"],
+    ["materials", "en-US", "Course A", "materials", "Retry"],
+  ])("keeps the other list usable when %s fail", async (failed, locale, row, reason, retry) => {
+    mocks.failedList = failed;
+    mocks.locale = locale;
+    try {
+      render(<MemoryRouter><KnowledgeBasePage /></MemoryRouter>);
+      expect(screen.getByText(row)).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent(reason);
+      await userEvent.click(screen.getByRole("button", { name: retry }));
+      expect(mocks.reloadMaterials).toHaveBeenCalledTimes(Number(failed === "materials"));
+      expect(mocks.reloadGroups).toHaveBeenCalledTimes(Number(failed === "groups"));
+    } finally {
+      mocks.failedList = "";
+      mocks.locale = "zh-CN";
+    }
+  });
+  it("can clear a group filter even if the group list becomes unavailable", async () => {
+    mocks.failedList = "materials";
+    try {
+      const page = () => <MemoryRouter><KnowledgeBasePage /></MemoryRouter>;
+      const view = render(page());
+      await userEvent.click(screen.getByRole("button", { name: "Course A" }));
+      mocks.failedList = "groups";
+      view.rerender(page());
+      await userEvent.click(screen.getByRole("button", { name: "清除分组筛选" }));
+      expect(screen.getByText("notes.pdf")).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent("资料分组");
+    } finally { mocks.failedList = ""; }
+  });
   it.each(["library-group:missing", "library-material:missing"])("localizes an unavailable draft target (%s)", async scope => {
     mocks.locale = "en-US";
     try {

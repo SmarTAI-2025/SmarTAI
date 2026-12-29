@@ -16,7 +16,7 @@ from typing import Any, Literal
 from collections import Counter
 from copy import deepcopy
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, ValidationError as SchemaError
 from starlette.concurrency import run_in_threadpool
 
 from backend.services.submission_work_budget import local_slot, create_work_task, gather_work
@@ -1480,7 +1480,21 @@ class IncrementalQuestionPreparation:
                             issue["details"]["reason"] = "incomplete_question_text"
                         row.setdefault("preparation_issues", []).append(issue)
                     items.append(row)
-                saved = _merge_extraction_retry(saved, _rows(items), full_response=error is None,
+                try:
+                    validated = _rows(items)
+                except SchemaError:
+                    # A malformed major number or subpart structure must not
+                    # discard independently valid questions in the same reply.
+                    valid = []
+                    for item in items:
+                        try:
+                            _rows([item])
+                        except SchemaError:
+                            continue
+                        valid.append(item)
+                    validated = _rows(valid)
+                    error = PartialQuestionExtractionError(validated)
+                saved = _merge_extraction_retry(saved, validated, full_response=error is None,
                                                source_text=text, verified_numbers=verified)
                 actual = {normalize_question_number(row.get(field))
                           for row in saved.values() if str(row.get("stem") or "").strip()
@@ -1897,7 +1911,7 @@ class IncrementalQuestionPreparation:
             await self._write_combined_view(changes)
             await self._checkpoint(**changes)
 
-    async def freeze_supplied_rules(self, packages):
+    async def freeze_supplied_rules(self, packages, *, collect_failures=None):
         """Interpret adopted teacher material separately; never write a teacher text field."""
         from backend.services.math_grading_context import uses_math_grading
         from backend.services.rubric_drafts import compile_parts_draft
@@ -1914,12 +1928,12 @@ class IncrementalQuestionPreparation:
             return packages
 
         work = iter(pending)
-        fatal_failures = []
+        failures = []
 
         async def compile_next():
-            # A teacher-rule conflict is local to its question. Continue the
-            # other questions; provider/infrastructure failures still stop work.
-            while not fatal_failures:
+            # Let the shared provider admission gate reject confirmed common
+            # limits. A bad response to one rule says nothing about the next.
+            while True:
                 entry = next(work, None)
                 if entry is None:
                     return
@@ -1928,11 +1942,6 @@ class IncrementalQuestionPreparation:
                 await self.begin(key)
                 try:
                     draft = await compile_parts_draft(row, self.provider, grading_setup={"feedback_language": self.language, "follow_through_strictness": self.policy.follow_through_strictness})
-                    self.repair_feedback.pop(key, None)
-                    # The source and field units own their independent issues.
-                    # The successful interpretation supersedes its former review draft.
-                    await self.finish(key, _rows([{**row, "rubric_draft": draft.model_dump(mode="json"),
-                                                   "preparation_issues": []}]))
                 except (asyncio.CancelledError, LeaseLost):
                     raise
                 except Exception as exc:
@@ -1941,7 +1950,7 @@ class IncrementalQuestionPreparation:
                     reviewable = (isinstance(exc, ValidationError) and exc.code == "invalid_structured_rubric"
                                   and not provider_submission_is_uncertain(exc))
                     if not reviewable:
-                        fatal_failures.append(exc)
+                        failures.append(exc)
                     rows = None
                     if reviewable and extraction:
                         from backend.services.rubric_review import review_issue
@@ -1950,6 +1959,12 @@ class IncrementalQuestionPreparation:
                               if not (issue.get("details") or {}).get("rubric_review_draft")],
                             review_issue(row["q_id"], extraction)]}])
                     await self.finish(key, rows, error=exc)
+                else:
+                    # A failed checkpoint must propagate, not be attributed to
+                    # interpreting the teacher's rule.
+                    self.repair_feedback.pop(key, None)
+                    await self.finish(key, _rows([{**row, "rubric_draft": draft.model_dump(mode="json"),
+                                                   "preparation_issues": []}]))
 
         workers = [create_work_task(compile_next()) for _ in range(min(self.concurrency, len(pending)))]
         try:
@@ -1959,8 +1974,15 @@ class IncrementalQuestionPreparation:
                 if not worker.done():
                     worker.cancel()
             await gather_work(*workers, return_exceptions=True)
-        if fatal_failures:
-            raise fatal_failures[0]
+        if collect_failures is not None:
+            collect_failures.extend(failures)
+        elif failures:
+            if any(provider_submission_is_uncertain(exc) or getattr(exc, "code", None) == "provider_submit_uncertain"
+                   for exc in failures):
+                raise RuntimeError("provider_submit_uncertain")
+            if len({classify_background_error(exc, "problem_extraction_failed") for exc in failures}) > 1:
+                raise ValidationError("Multiple rules could not be prepared.", code="question_preparation_incomplete")
+            raise failures[0]
         # Publish source and per-question review findings together. A rejected
         # candidate stays blocked for grading until the teacher corrects it.
         await self._finalize_view()
@@ -1998,30 +2020,49 @@ class IncrementalQuestionPreparation:
                     break
                 awaited.update(pending)
                 await gather_work(*pending)
-            if self.operation.checkpoint_data.get("incremental_inflight_units"):
-                raise RuntimeError("provider_submit_uncertain")
             # Exhausted per-question material candidates go to the existing
             # review gate with successful siblings and usable partial content.
             # Source and unknown-submission failures keep their retry path.
+            blocking_failures = []
             for key, failure in self.failures.items():
                 unfinished = (getattr(failure, "details", None) or {}).get("unfinished_targets")
                 if not (key.startswith("generation:") and isinstance(failure, ValidationError)
                         and failure.code == "provider_response_invalid" and unfinished
                         and not failure.details.get("required_tests_missing")):
-                    raise failure
-            await self.reporter.set_stage_progress("detecting_conflicts", total_steps=8, completed_steps=6)
-            self.latest = self.project()
-            if not self.latest:
-                raise ValidationError("No questions were extracted.", code="problem_extraction_failed")
+                    blocking_failures.append(failure)
             # A source-linked material awaiting assignment is a complete review
             # item. Its deliberately empty stem is not a failed extraction.
-            if any(
+            source_incomplete = any(
                 any(issue.get("code") == "recognition_partial" for issue in row["preparation_issues"])
                 or (not str(row.get("stem") or "").strip() and not any(
                     issue.get("code") == "ambiguous_question_match" and issue.get("field") == "source"
                     for issue in row["preparation_issues"]))
                 for row in self.latest.values()
-            ):
+            )
+            # A failed run never reaches the normal pre-publication rule
+            # compiler. Checkpoint complete siblings now, under the same lease
+            # and admission limits, without compiling missing or disputed input.
+            if blocking_failures or source_incomplete or self.operation.checkpoint_data.get("incremental_inflight_units"):
+                ready = {q_id: row for q_id, row in self.latest.items()
+                         if row.get("stem") and row.get("criterion") and row.get("reference_answer")
+                         and (self.policy.mode != "per_question" or row.get("max_score_source"))
+                         and not any(issue.get("severity") == "blocking" or issue.get("code") == "recognition_partial"
+                                     for issue in row.get("preparation_issues", []))}
+                await self.freeze_supplied_rules(ready, collect_failures=blocking_failures)
+            if self.operation.checkpoint_data.get("incremental_inflight_units"):
+                raise RuntimeError("provider_submit_uncertain")
+            if blocking_failures:
+                codes = {classify_background_error(exc, "problem_extraction_failed") for exc in blocking_failures}
+                if "provider_submit_uncertain" in codes:
+                    raise RuntimeError("provider_submit_uncertain")
+                if len(codes) > 1:
+                    raise ValidationError("Multiple preparation steps failed.", code="question_preparation_incomplete")
+                raise blocking_failures[0]
+            await self.reporter.set_stage_progress("detecting_conflicts", total_steps=8, completed_steps=6)
+            self.latest = self.project()
+            if not self.latest:
+                raise ValidationError("No questions were extracted.", code="problem_extraction_failed")
+            if source_incomplete:
                 raise ValidationError("Some question text is incomplete.", code="question_source_incomplete")
             await self.reporter.set_stage_progress("committing_question_packages", total_steps=8, completed_steps=7)
             await self._finalize_view()

@@ -303,7 +303,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                 # calls a provider: an interrupted paid call is not reversible.
                 reclaimed = await run_in_threadpool(grading_repository.claim_lease,
                     run_id=run_id, worker_id=worker_id,
-                    lease_seconds=settings.grading_lease_seconds, allow_owned=False,
+                    lease_seconds=settings.grading_lease_seconds, allow_owned=False, expired_only=True,
                 )
                 cancel_replaced_local(run_id, previous)
                 from backend.services.workflow_deadlines import policy

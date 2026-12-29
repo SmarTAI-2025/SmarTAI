@@ -243,6 +243,7 @@ class ExpertRegistry:
         self._legacy_shared_ids: set[str] = set()
         self._lock = Lock()
         self._shared_owner_id = shared_owner_id
+        self._require_saved_default = False
         self._frontier_demo = bool(frontier_demo and settings.frontier_demo_enabled)
         seed_shared = bool(
             seed_from_settings and (settings.shared_pool_enabled or self._frontier_demo)
@@ -629,7 +630,7 @@ class ExpertRegistry:
 
     def pick_default(self) -> Optional[BaseProvider]:
         """Prefer an owner configuration; otherwise use the platform default."""
-        if self._frontier_demo:
+        if self._frontier_demo or self._require_saved_default:
             default = self.pick_default_id()
             return self.get(default) if default else None
         available = self.list_available()
@@ -646,6 +647,13 @@ class ExpertRegistry:
         from a provider object's descriptive ``provider_id``.  API contracts
         and frozen grading setup must store the registry key.
         """
+        if self._require_saved_default:
+            # Partial credential loading must never redirect an implicit call
+            # to a different key or to the shared pool.
+            from backend.db.provider_repository import get_default_provider_id
+            saved = get_default_provider_id(self._shared_owner_id)
+            with self._lock:
+                return saved if saved in self._providers and self._is_text_available_unlocked(saved) else None
         with self._lock:
             if self._frontier_demo:
                 return next((pid for pid in self._configs
@@ -867,6 +875,9 @@ def _build_scoped_registry(current) -> ExpertRegistry:
         # Platform presets coexist with owner records; source is per entry.
         registry = ExpertRegistry(
             shared_owner_id=owner_id,
+        )
+        registry._require_saved_default = any(
+            item.selection_error == "provider_credentials_unavailable" for item in stored_configs
         )
         for stored in stored_configs:
             registry.register(

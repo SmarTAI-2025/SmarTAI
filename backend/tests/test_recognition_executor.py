@@ -182,6 +182,30 @@ async def test_failed_call_stops_remaining_pages_without_replay(error, code, unc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code", [
+    "provider_overloaded", "provider_response_invalid", "provider_unreachable",
+    "shared_pool_request_too_large", "provider_endpoint_response_too_large", "ocr_file_too_large",
+    "ocr_input_invalid", "provider_task_failed", "provider_request_failed",
+])
+async def test_settled_local_page_failure_keeps_other_planned_reads(code):
+    data = pdf()
+    engine = FakeEngine(error=RecognitionError(code))
+    recognize = engine.recognize
+
+    async def first_bad(request):
+        if engine.requests:
+            engine.error = None
+        return await recognize(request)
+
+    engine.recognize = first_bad
+    result = await read_pdf_plan(data, **await setup(data, engine))
+    assert len(engine.requests) == 3
+    assert result.failed_pages == [1] and not result.unprocessed_pages
+    assert [unit.page_numbers for unit in result.units] == [[1], [2], [3]]
+    assert result.units[0].candidate.safe_error_code == code
+
+
+@pytest.mark.asyncio
 async def test_call_timeout_is_uncertain_and_capacity_is_released():
     data = pdf(2)
     engine = FakeEngine(wait=10)

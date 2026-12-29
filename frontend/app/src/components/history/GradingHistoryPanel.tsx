@@ -1,6 +1,7 @@
 import { userFacingError } from "@/lib/taskActionGuards";
 import { compareValues } from "@/lib/sortValues";
 import { isTaskPaused, isTaskProcessing } from "@/lib/taskFlow";
+import { selectTaskSnapshot } from "@/lib/taskPresentation";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { taskKeys } from "@/api/hooks/keys";
 import { getTaskState, listTasks } from "@/api/tasks";
@@ -98,18 +99,14 @@ export function GradingHistoryPanel({ dashboard = false, deletion }: { dashboard
     queries: activeSelectedTasks.map(task => ({
       queryKey: taskKeys.state(task.task_id),
       queryFn: () => getTaskState(task.task_id),
-      refetchInterval: (query: { state: { data?: TaskLite } }) => query.state.data && !isTaskProcessing(query.state.data.status) ? false as const : 3_000,
+      refetchInterval: (query: { state: { data?: TaskLite } }) =>
+        query.state.data && !isTaskProcessing(selectTaskSnapshot(task, query.state.data).status) ? false as const : 3_000,
     })),
     combine: results => results.map(result => result.data),
   });
   const liveSelectedTasks = useMemo(() => {
     const statesById = new Map(liveStates.flatMap(state => state ? [[state.task_id, state] as const] : []));
-    return selectedTasks?.map(task => {
-      const state = statesById.get(task.task_id);
-      return state ? { ...task, status: state.status,
-        progress_percent: state.progress_percent === undefined ? task.progress_percent : state.progress_percent,
-        eta_seconds: state.eta_seconds === undefined ? task.eta_seconds : state.eta_seconds } : task;
-    });
+    return selectedTasks?.map(task => selectTaskSnapshot(task, statesById.get(task.task_id)));
   }, [selectedTasks, liveStates]);
   const orderedTasks = useMemo(() => {
     if (!liveSelectedTasks || !manualSort) return liveSelectedTasks;

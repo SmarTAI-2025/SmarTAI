@@ -388,6 +388,23 @@ def test_global_model_budget_is_shared_by_all_demo_owners_and_guards_vision(enab
         assert row.estimated_input_tokens > 0
 
 
+def test_large_demo_request_does_not_imply_the_next_small_request_is_over_quota(enabled, monkeypatch):
+    demo = issue(enabled)
+    provider = registries._build_scoped_registry(get_user_store()[demo["user"]["id"]]).pick_default()
+    monkeypatch.setattr(settings, "frontier_demo_daily_estimated_token_limit", 2)
+    small = [HumanMessage(content="x")]
+    asyncio.run(provider.ainvoke(small))
+    with pytest.raises(registries.SharedPoolLimitError, match="shared_pool_request_too_large"):
+        asyncio.run(provider.ainvoke_vision("synthetic", [object()]))
+    asyncio.run(provider.ainvoke(small))
+    with pytest.raises(registries.SharedPoolLimitError, match="shared_pool_daily_limit_reached"):
+        asyncio.run(provider.ainvoke(small))
+    assert provider._provider.calls == 2
+    with session_scope() as db:
+        row = db.scalar(select(FrontierDemoDailyUsageRecord))
+        assert row.requests == row.estimated_input_tokens == 2
+
+
 def test_model_budget_kill_switch_and_input_estimate_are_checked_before_dispatch(enabled, monkeypatch):
     demo = issue(enabled)
     provider = registries._build_scoped_registry(get_user_store()[demo["user"]["id"]]).pick_default()
