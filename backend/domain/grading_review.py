@@ -5,6 +5,7 @@ The frontend queue is checked against the same contract cases in CI.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from backend.domain.confidence_policy import confidence_needs_attention, confidence_value
@@ -21,6 +22,10 @@ def expert_disagreement_signal(scores: list[float], maximum: float) -> tuple[flo
     normalized_std = (sum((value - mean) ** 2 for value in scores) / len(scores)) ** .5 / maximum
     # Avoid flagging an exact 12% boundary due to floating-point noise.
     return normalized_std, normalized_std > EXPERT_DISAGREEMENT_THRESHOLD + math.ulp(1.0)
+
+
+def question_label_key(value: str) -> list[int | str]:
+    return [int(part) if part.isdecimal() else part.casefold() for part in re.split(r"(\d+)", value)]
 
 
 def number(value: Any) -> float | None:

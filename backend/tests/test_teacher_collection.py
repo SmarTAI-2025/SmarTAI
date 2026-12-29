@@ -212,6 +212,7 @@ def test_grace_only_for_blocked_work_keeps_time_and_cannot_replace_file(group, m
 
 def test_teacher_refresh_keeps_queries_bounded_and_respects_individual_caps(group, monkeypatch):
     from sqlalchemy import event
+    from backend.analytics.ask_workspace import load_snapshot
     from backend.db.models import UserRecord
     from backend.services import collection_view
 
@@ -258,6 +259,12 @@ def test_teacher_refresh_keeps_queries_bounded_and_respects_individual_caps(grou
     assert queries <= baseline + 2, (baseline, queries)
     results = client(owner).get(f"/tasks/{task}/result").json()["results"]
     assert {r["student_id"]: r["student_number"] for r in results} == {f"pupil{i}": str(i) for i in range(6)}
+    snapshot = load_snapshot(task, owner)
+    people = {r["student_id"]: r for r in snapshot.tables["students"]}
+    for row in rows:
+        person = people[row["id"]]
+        assert person["student_name"] == "Pupil(旁听)" and person["student_number"] == row["number"]
+        assert person["total_score"] == row["total"]
     student = client("pupil2", "student").get(root + "/" + task).json()
     only, = student["rows"]
     assert only["id"] == "pupil2" and only["total"] == 8

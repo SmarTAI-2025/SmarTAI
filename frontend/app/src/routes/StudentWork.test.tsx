@@ -162,6 +162,17 @@ it.each([
   expect(vi.mocked(getJSON).mock.calls.every(([path]) => path.startsWith("/tasks/student-work/"))).toBe(true);
 });
 
+it("explains a grading configuration change without asking the student to resubmit", async () => {
+  vi.mocked(postJSON).mockRejectedValueOnce(new APIError(409, "conflict", { detail: { code: "collection_grading_basis_changed" } }));
+  openWork("answers", [], { locked: false, can_edit: true, grading: null, results: [] }, {}, true);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  fireEvent.click(await screen.findByRole("button", { name: "确认并开始批改" }));
+  confirm.mockRestore();
+  expect(await screen.findByText(/批改已暂停.*请联系教师/)).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("作答校对总览");
+  expect(postJSON).toHaveBeenCalledTimes(1);
+});
+
 it.each([false, true])("uses only the teacher-authorized grading action (self grading %s)", async allow => {
   const row = { locked: false, can_edit: true, grading: null as string | null, confirmed: false, results: [] };
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);

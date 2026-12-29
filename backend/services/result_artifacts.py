@@ -16,7 +16,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping
 
-from backend.domain.grading_review import review_state
+from backend.domain.grading_review import question_label_key, review_state
 
 
 ARTIFACT_SCHEMA_VERSION = 2
@@ -367,7 +367,7 @@ def _problems(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(value, Mapping):
         return []
     problems = [dict(item) for item in value.values() if isinstance(item, Mapping)]
-    return sorted(problems, key=lambda item: _natural_key(_problem_label(item)))
+    return sorted(problems, key=lambda item: question_label_key(_problem_label(item)))
 
 
 def _effective_score(correction: Mapping[str, Any]) -> float:
@@ -416,10 +416,6 @@ def _median(values: List[float]) -> float | None:
 def _problem_label(problem: Mapping[str, Any]) -> str:
     number = _string(problem.get("number"))
     return f"Q{number}" if number else (_string(problem.get("q_id")) or "Question")
-
-
-def _natural_key(value: str) -> List[Any]:
-    return [int(part) if part.isdecimal() else part.casefold() for part in re.split(r"(\d+)", value)]
 
 
 def _timestamp(value: Any) -> str:

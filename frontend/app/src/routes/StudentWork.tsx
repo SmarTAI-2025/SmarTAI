@@ -209,7 +209,9 @@ function PersonalWork({ task }: { task: string }) {
         ? row.can_edit
           ? (zh ? "请先打开标红的题目，对照原件修正作答并保存。" : "Open each red question, check your original and save your corrections.")
           : (zh ? "作答已锁定。请联系教师授权限时校对，再处理标红的题目。" : "Contact your teacher for time to correct the marked answers.")
-        : (zh ? "操作未完成，请核对最新作答后重试，或联系教师。" : "Check your latest answers and try again, or contact your teacher.")}</p>}
+        : getAPIErrorCode(submit.error) === "collection_grading_basis_changed"
+          ? (zh ? "批改已暂停。模型或评分依据发生变化，请联系教师。你的作答已保留。" : "Grading is paused because the model or grading materials changed. Your answers are saved. Contact your teacher.")
+          : (zh ? "操作未完成，请核对最新作答后重试，或联系教师。" : "Check your latest answers and try again, or contact your teacher.")}</p>}
   </>;
   return <CollectionProvider work={work} student step={step} next={next} refresh={query.refetch}
     actions={!grading && !row.locked && <Link className={back} to={url(task, "upload")}>{zh ? "重新上传" : "Replace file"}</Link>}

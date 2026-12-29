@@ -6472,10 +6472,15 @@ def task_results(*, task_id: str, owner_id: str) -> dict:
     if personal:
         from backend.services.collection_view import workspace
         view = workspace(task_id, owner_id)
+        students = {
+            r["id"]: dict(stu_id=r["id"], stu_name=r["name"] + ("(旁听)" if r["guest"] else ""),
+                          student_number=r["number"], stu_ans=r["answers"])
+            for r in view["rows"]
+        }
         return dict(task_id=task_id, status="completed",
             problem_data={q["q_id"]: q for q in view["questions"]},
-            student_data={r["id"]: dict(stu_id=r["id"], stu_name=r["name"], stu_ans=r["answers"]) for r in view["rows"]},
-            results=[dict(student_id=r["id"], student_name=r["name"] + ("(旁听)" if r["guest"] else ""),
+            student_data=students,
+            results=[dict(student_id=r["id"], student_name=students[r["id"]]["stu_name"],
                 student_number=r["number"], corrections=r["results"], total_cap=r["cap"])
                 for r in view["rows"] if r["results"]])
     from backend.services.programming_judge_results import programming_overview
