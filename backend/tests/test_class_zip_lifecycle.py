@@ -201,7 +201,7 @@ async def test_mixed_member_failures_are_order_independent_and_retry_each_file(m
 
 
 @pytest.mark.asyncio
-async def test_only_eighth_retried_after_delete_then_preview_grade_and_release(monkeypatch):
+async def test_only_eighth_retried_after_delete_then_preview_grade_and_retain(monkeypatch):
     case = teacher(monkeypatch, fail=8)
     data, total = archive(12)
     storage = get_storage()
@@ -239,13 +239,13 @@ async def test_only_eighth_retried_after_delete_then_preview_grade_and_release(m
     first = manifest["members"]["0"]
     preview = source_files.read_source_file_content(**args, file_id=first["id"], storage=storage, as_text=True)
     assert b"StudentCode1." in preview.content and set(reads) == {first["key"]}
-    await grade_and_clean(case, monkeypatch)
-    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == 0
-    assert not any(storage.exists(f.storage_key) for f in files.values())
-    assert not workflow_inputs.submission_inputs(**args)["input"]["available"]
+    await grade_and_retain(case, monkeypatch)
+    assert tasks.get_source_storage_usage(case.user)["used_bytes"] == total
+    assert all(storage.exists(f.storage_key) for f in files.values() if f.id != container.id)
+    assert workflow_inputs.submission_inputs(**args)["input"]["available"]
 
 
-async def grade_and_clean(case, monkeypatch):
+async def grade_and_retain(case, monkeypatch):
     from backend.db.provider_repository import upsert_provider_config
     from backend.models import ProviderConfig, TaskGradingSetup
     from backend.services import grading_runs
@@ -266,7 +266,7 @@ async def grade_and_clean(case, monkeypatch):
     assert len(batch["student_store"]) == len(case.calls)
     worker = _worker()
     try:
-        assert await worker.poll_once()
+        assert not await worker.poll_once()
         await _drain(worker)
     finally:
         await worker.shutdown()
@@ -728,13 +728,13 @@ async def test_rollback_keeps_reservation_until_failed_object_delete_is_retried(
 
 
 @pytest.mark.asyncio
-async def test_grading_cleanup_may_finish_before_temporary_delete(monkeypatch):
+async def test_grading_retains_members_even_when_temporary_delete_is_pending(monkeypatch):
     case = teacher(monkeypatch)
-    data, _ = archive()
+    data, total = archive()
     await run(case, (await submit(case, data))["job_id"])
-    await grade_and_clean(case, monkeypatch)
+    await grade_and_retain(case, monkeypatch)
     usage = tasks.get_source_storage_usage(case.user)
-    assert usage["used_bytes"] == 0 and usage["temporary_zip_cleanup_bytes"] == len(data)
+    assert usage["used_bytes"] == total and usage["temporary_zip_cleanup_bytes"] == len(data)
     await retire()
-    assert not any(get_storage().exists(f.storage_key) for f in originals(case).values())
+    assert all(get_storage().exists(f.storage_key) == (f.source_quota_bytes > 0) for f in originals(case).values())
     assert tasks.get_source_storage_usage(case.user)["temporary_zip_cleanup_bytes"] == 0
