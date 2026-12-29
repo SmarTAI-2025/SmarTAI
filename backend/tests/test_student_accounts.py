@@ -12,6 +12,7 @@ class Mailbox:
     def send(self, email, subject, body, html):
         self.token = body.split("#token=")[1].split()[0]
         self.subject = subject
+        self.body = body
 
 
 def test_same_identity_independent_sessions_password_reset_and_one_time_profile(monkeypatch):
@@ -25,6 +26,7 @@ def test_same_identity_independent_sessions_password_reset_and_one_time_profile(
     register("teacher", teacher)
     register("student", student)
     assert "学生" in student.subject and "教师" in teacher.subject
+    assert "/register/verify?as=student#token=" in student.body
     assert verify_registration(student.token)["account_type"] == "student"
     assert verify_registration(teacher.token)["status"] == "registered"
     for role in ("teacher", "student"):
@@ -55,6 +57,7 @@ def test_same_identity_independent_sessions_password_reset_and_one_time_profile(
     assert client.put(url, headers=st, json={**data, "student_number": "002"}).status_code == 409
     assert client.get(url, headers=st).json() == data
     request_password_reset(email=common["email"], account_type="student", source_ip=None, sender=student)
+    assert "/reset-password?as=student#token=" in student.body
     confirm_password_reset(student.token, "new-student-password")
     assert login("student", "new-student-password").status_code == 200
     assert login("teacher", "teacher-password").status_code == 200

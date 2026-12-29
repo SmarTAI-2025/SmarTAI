@@ -672,6 +672,9 @@ describe("ExpertsPage editable vendor Base URL", () => {
     expect(refreshConnection).toHaveBeenCalledWith("First key");
     expect(await card.findByRole("alert")).toHaveTextContent("操作失败，请检查连接后重试。");
     expect(screen.getAllByRole("alert")).toHaveLength(1);
+    refreshConnection.mockRejectedValueOnce(new APIError(422, "private failure", { detail: { code: "provider_credentials_unavailable" } }));
+    await user.click(card.getByRole("button", { name: "刷新" }));
+    expect(await card.findByRole("alert")).toHaveTextContent("请重新保存密钥");
     await user.click(card.getByRole("button", { name: "刷新" }));
     expect(card.queryByRole("alert")).toBeNull();
   });

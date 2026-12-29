@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { answerReviewNextBlocked } from "@/lib/reviewConfirmation";
+import { Link, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n/I18nProvider";
 import { SortableTableHead, directionFor, type ColumnSort } from "@/components/ui/SortableTableHead";
 import type { JobProgress, Correction, ProblemInfo, StudentAnswerInfo, Task, TaskCollection, TaskResultResponse } from "@/types";
@@ -14,10 +15,18 @@ export interface Row {
 }
 export interface Work { progress?: (JobProgress & { progress_percent?: number | null; eta_seconds?: number | null }) | null; task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }
 
+export function canGrantRecognition(row: Row) {
+  return row.locked && !row.grading && !!row.original_id && row.recognition === "failed";
+}
+
+export const canRetryRecognition = (row: Row) => canGrantRecognition(row) && row.can_edit;
+
 export function status(row: Row, grading: boolean, zh: boolean) {
   if (!row.uploaded) return zh ? "未提交" : "Not submitted";
+  if (canGrantRecognition(row)) return zh ? "识别失败 · 授权" : "Failed · Allow retry";
   if (row.recognition === "failed") return zh ? "识别失败" : "Recognition failed";
   if (!row.answers.length) return zh ? "识别中" : "Recognizing";
+  if (!row.grading && row.answers.some(answerReviewNextBlocked)) return zh ? "需校对" : "Review needed";
   if (row.needs_confirmation) return zh ? "待确认提交" : "Awaiting confirmation";
   if (!grading && row.confirmed) return zh ? "已确认提交" : "Submitted";
   if (grading) {
@@ -54,7 +63,7 @@ function useProjection({ work, student, step, refresh, ...slots }: Options) {
   const rows = useMemo(() => new Map(work.rows.map(r => [r.id, r])), [work.rows]);
   const row = rowId ? rows.get(rowId) : undefined;
   const overviewParams = new URLSearchParams(params);
-  for (const key of ["row", "focus", "question", "questionFilter"]) overviewParams.delete(key);
+  for (const key of ["row", "focus", "question", "questionFilter", "retry"]) overviewParams.delete(key);
   const overview = "?" + overviewParams;
   const detail = (id?: string, q?: string | null) => {
     const next = new URLSearchParams(overview);
@@ -118,5 +127,11 @@ export function CollectionHeading({ sort, onSort, layout }: { layout: { statusWi
 export function CollectionStatus({ id }: { id: string }) {
   const collection = useCollection();
   if (!collection || collection.student) return null;
-  return <td className="whitespace-nowrap px-3 text-xs font-semibold">{collection.state(id)}</td>;
+  const row = collection.rows.get(id);
+  const label = collection.state(id);
+  return <td className="whitespace-nowrap px-3 text-xs font-semibold">
+    {row && canGrantRecognition(row)
+      ? <Link className="text-primary underline" to={"?" + new URLSearchParams({ retry: id })}>{label}</Link>
+      : label}
+  </td>;
 }

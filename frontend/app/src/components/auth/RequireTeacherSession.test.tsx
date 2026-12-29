@@ -90,6 +90,15 @@ describe("RequireTeacherSession cookie restore", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Your session expired. Sign in again.");
   });
 
+  it("explains which account can access a teacher page", async () => {
+    vi.mocked(useCurrentUser).mockReturnValue({
+      data: { ...teacher, role: "student" }, isLoading: false, isError: false,
+    } as ReturnType<typeof useCurrentUser>);
+    renderGuard();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in with a teacher account to access this page.");
+    expect(screen.queryByText("Teacher workspace")).not.toBeInTheDocument();
+  });
+
   it("waits for refresh-cookie recovery when no local access token exists", () => {
     (useCurrentUser as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
       data: undefined,

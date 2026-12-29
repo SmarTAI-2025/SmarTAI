@@ -9,6 +9,7 @@ import { useCurrentUser } from "@/api/hooks";
 import { AuthCard, AuthFrame } from "@/components/auth/AuthFrame";
 import { useI18n } from "@/i18n/I18nProvider";
 import { useSessionExpired } from "@/lib/sessionExpiry";
+import { workspaceLoginPrompt } from "@/lib/authNavigation";
 import { SessionRestoreError } from "./SessionRestoreError";
 import { PageDraftSession } from "@/hooks/usePageDraft";
 import { useSessionActivity } from "@/hooks/useSessionActivity";
@@ -65,11 +66,7 @@ export function RequireWorkspaceSession({ children, student = false }: { childre
   if (!student && currentUser.data.role !== "teacher" && currentUser.data.role !== "admin") {
     return (
       <ResetSessionAndRedirect
-        message={
-          zh
-            ? "当前 React 前端仅开放教师端流程，请使用教师账号登录。"
-            : "This workspace is currently available to teachers only. Sign in with a teacher account."
-        }
+        message={workspaceLoginPrompt(false, locale)}
         returnTo={returnTo}
       />
     );

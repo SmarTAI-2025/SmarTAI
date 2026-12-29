@@ -414,7 +414,7 @@ def _deliver_password_reset(
                     raise ValueError("Private administrator origin is required")
                 subject, text_body, html_body = password_reset_message(username, raw_token, origin=origin)
             else:
-                subject, text_body, html_body = password_reset_message(username, raw_token)
+                subject, text_body, html_body = password_reset_message(username, raw_token, account_type=account_type)
             if account_type == "student":
                 subject = "[学生 Student] " + subject
             sender.send(normalized_email, subject, text_body, html_body)

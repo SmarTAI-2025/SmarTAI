@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
-import { getJSON, postJSON, putJSON } from "@/api/client";
+import { APIError, getJSON, postJSON, putJSON } from "@/api/client";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { StudentWork } from "./StudentWork";
 
@@ -207,4 +207,93 @@ it("edits the Markdown and LaTeX source of a formatted answer", async () => {
   expect(document.querySelector(".katex .mfrac")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "修改" }));
   expect(screen.getByDisplayValue(content)).toBeVisible();
+});
+
+it("keeps unsaved edits through a temporary polling failure, but drops them when access ends", async () => {
+  const client = openWork("answers&row=self", [], { locked: false, can_edit: true, grading: null, results: [] });
+  fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+  fireEvent.change(screen.getByDisplayValue("return sorted(a)"), { target: { value: "unsaved" } });
+  const refresh = (status: number) => {
+    vi.mocked(getJSON).mockRejectedValueOnce(new APIError(status, "offline"));
+    return client.invalidateQueries({ queryKey: ["student-work", "example"] });
+  };
+  await refresh(503);
+  expect(await screen.findByText(/暂时无法刷新/)).toBeVisible();
+  expect(screen.getByDisplayValue("unsaved")).toBeVisible();
+  await client.invalidateQueries({ queryKey: ["student-work", "example"] });
+  await waitFor(() => expect(screen.queryByText(/暂时无法刷新/)).toBeNull());
+  expect(screen.getByDisplayValue("unsaved")).toBeVisible();
+  await refresh(404);
+  expect(await screen.findByText(/作业已不可用/)).toBeVisible();
+  expect(screen.queryByDisplayValue("unsaved")).toBeNull();
+});
+
+it("retries the work list and distinguishes lookup outages from a missing code", async () => {
+  vi.mocked(getJSON).mockRejectedValueOnce(new APIError(503, "offline")).mockResolvedValue([{ id: "1", name: "课程作业" }]);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <I18nProvider><MemoryRouter initialEntries={["/student"]}><StudentWork /></MemoryRouter></I18nProvider>
+  </QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "重试" }));
+  expect(await screen.findByText("课程作业")).toBeVisible();
+  vi.mocked(postJSON).mockRejectedValueOnce(new APIError(503, "offline")).mockRejectedValueOnce(new APIError(404, "missing"));
+  fireEvent.change(screen.getByLabelText("输入作业码"), { target: { value: "ABC123" } });
+  fireEvent.click(screen.getByText("识别作业码"));
+  expect(await screen.findByText(/暂时无法识别作业码/)).toBeVisible();
+  fireEvent.click(screen.getByText("识别作业码"));
+  expect(await screen.findByText(/没有找到作业/)).toBeVisible();
+});
+
+it("allows completing a model switch and clears the file-specific error on replacement", async () => {
+  openWork("upload", [], { locked: false, uploaded: 0, grading: null }, {
+    "/experts/stage-options": [{ enabled: true, provider_id: "preset", model: "Reader", provider_type: "openai" }],
+    "/experts/connections": [{ id: "key", display_name: "自带连接", models: [] }],
+  });
+  const upload = await screen.findByRole("button", { name: "上传并识别" });
+  const choose = (name: string) => fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(["text"], name)] } });
+  choose("wrong.pdf");
+  await waitFor(() => expect(upload).toBeEnabled());
+  const mode = screen.getByRole("combobox", { name: /选择方式/ });
+  fireEvent.change(mode, { target: { value: "key" } });
+  expect(upload).toBeDisabled();
+  expect(screen.getByRole("combobox", { name: /密钥名称/ })).toBeEnabled();
+  fireEvent.change(mode, { target: { value: "preset" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /配置名称/ }), { target: { value: "preset" } });
+  await waitFor(() => expect(upload).toBeEnabled());
+  vi.mocked(postJSON).mockRejectedValueOnce(new APIError(422, "bad file", { detail: { code: "submission_source_content_type_mismatch" } }));
+  fireEvent.click(upload);
+  expect(await screen.findByText(/文件内容与扩展名不符/)).toBeVisible();
+  choose("fixed.txt");
+  expect(screen.queryByText(/文件内容与扩展名不符/)).toBeNull();
+});
+
+it("does not offer recognition after the student removes a locked original", async () => {
+  openWork("answers", [], { can_edit: true, recognition: "failed", grading: null, answers: [], results: [], original_id: null });
+  expect(await screen.findByText(/原件已清理/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "重新识别原件" })).toBeNull();
+  expect(screen.getByRole("button", { name: "返回我的作业" })).toBeEnabled();
+});
+
+it("retries a locked original only after acknowledging potential extra charges", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+  const row = { can_edit: true, recognition: "failed", grading: null, answers: [], results: [],
+    original_id: "owned", review_until: Math.floor(Date.now() / 1000) + 600 };
+  openWork("upload", [], row, {
+    "/experts/stage-options": [{ enabled: true, provider_id: "reader", model: "Reader", provider_type: "openai" }],
+    "/experts/connections": [],
+  });
+  expect(await screen.findByText(/原提交时间不变/)).toBeVisible();
+  expect(document.querySelector('input[type="file"]:enabled')).toBeNull();
+  const retry = screen.getByRole("button", { name: "重新识别原件" });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("再次计费"));
+  expect(postJSON).not.toHaveBeenCalled();
+  vi.mocked(postJSON).mockImplementationOnce(async () => { row.recognition = "pending"; return {}; });
+  fireEvent.click(retry);
+  await waitFor(() => expect(postJSON).toHaveBeenCalledTimes(1));
+  confirm.mockRestore();
+  const [url, form] = vi.mocked(postJSON).mock.calls[0];
+  expect(url).toBe("/tasks/student-work/example/retry-recognition");
+  expect(Object.fromEntries(form as FormData)).toEqual({ provider_id: "reader", revision: "2", acknowledge_cost: "true" });
+  expect((await screen.findAllByRole("progressbar")).length).toBeGreaterThan(0);
 });

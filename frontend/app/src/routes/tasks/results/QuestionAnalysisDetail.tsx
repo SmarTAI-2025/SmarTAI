@@ -13,6 +13,7 @@ import {
   formatPercent,
   formatScore,
   type QuestionEntry,
+  studentNumber,
   type QuestionSummary,
   type ResultsModel,
 } from "@/components/tasks/resultsModel";
@@ -297,7 +298,7 @@ function StudentPreview({ locale, taskId, question, entry }: { locale: Locale; t
   return (
     <div className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1.4fr)_100px_100px_120px_auto] sm:items-center">
       <div className="min-w-0">
-        <strong className="block truncate text-[12px] text-foreground">{entry.student.name} · {entry.student.id}</strong>
+        <strong className="block truncate text-[12px] text-foreground">{entry.student.name} · {studentNumber(entry.student)}</strong>
         <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{entry.correction.teacher_comment || entry.correction.comment || tx(locale, "暂无评语", "No feedback")}</span>
       </div>
       <span className="text-[11px] font-semibold text-primary">{formatScore(score, entry.correction.max_score)} / {String(entry.correction.max_score)} · {formatPercent(percent)}</span>

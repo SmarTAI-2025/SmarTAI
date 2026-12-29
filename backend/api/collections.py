@@ -4,7 +4,7 @@ from __future__ import annotations
 import secrets
 import time
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from sqlalchemy import select
 
 from backend.api.errors import domain_error_response
@@ -215,22 +215,38 @@ def collection_programming_cases(task_id: str, result_id: str, current=Depends(r
 
 @router.post("/{task_id}/collection/grade")
 def grade_remaining(task_id: str, revisions: dict[str, int], current=Depends(require_teacher)):
+    return _grade_collection(task_id, revisions, current.id, retry_failed=False)
+
+
+@router.post("/{task_id}/collection/retry")
+def retry_failed_grading(task_id: str, revisions: dict[str, int], acknowledge_cost: bool = Body(),
+                         current=Depends(require_teacher)):
+    if not acknowledge_cost:
+        return domain_error_response(InvalidTransition(code="retry_cost_confirmation_required"))
+    return _grade_collection(task_id, revisions, current.id, retry_failed=True)
+
+
+def _grade_collection(task_id, revisions, owner, *, retry_failed):
     from backend.api.student_work import start
     from backend.services.collection_view import workspace
     try:
-        view = workspace(task_id, current.id)
+        view = workspace(task_id, owner)
         queued, blocked = [], []
         for row in view["rows"]:
-            if row["grading"] or not row["uploaded"]:
-                continue
             sid = row["id"]
+            if retry_failed:
+                if sid not in revisions or row["grading"] not in {"failed", "partial_failed"}:
+                    continue
+            elif row["grading"] or not row["uploaded"]:
+                continue
             # Only lock work the teacher actually saw when confirming the batch.
             if row["needs_confirmation"] or revisions.get(sid) != row["revision"] or row["recognition"] != "completed":
                 blocked.append(sid)
                 continue
             try:
-                start(task_id, current.id, sid, row["revision"])
-                queued.append(sid)
+                result = start(task_id, owner, sid, row["revision"], retry_failed=retry_failed)
+                if result["status"] != "already_done":
+                    queued.append(sid)
             except DomainError as exc:
                 if exc.code in {"submission_recognition_blocked", "submission_not_ready", "stale_revision",
                                 "answers_required", "grading_request_conflict"}:
@@ -245,14 +261,12 @@ def grade_remaining(task_id: str, revisions: dict[str, int], current=Depends(req
 @router.post("/{task_id}/collection/{student_id}/review")
 def allow_correction(task_id: str, student_id: str, until: int = Form(), revision: int = Form(),
                      current=Depends(require_teacher)):
-    from backend.services.collection_view import locked
+    from backend.services.collection_view import failed_original, locked
     from backend.services.task_facade import grading_readiness
     try:
         if until % 60 or until <= time.time() or until > 253402300740:
             raise HTTPException(422, detail={"code": "invalid_deadlines"})
         readiness = grading_readiness(task_id=task_id, owner_id=current.id, collection_student=student_id)
-        if "submission_recognition_blocked" not in readiness["blocking_issues"]:
-            raise InvalidTransition(code="no_required_review")
         with session_scope() as session:
             workflows._lock_live_assignment(session, assignment_id=task_id, owner_id=current.id)
             member = session.scalar(select(CollectionMember).where(CollectionMember.assignment_id == task_id,
@@ -260,6 +274,11 @@ def allow_correction(task_id: str, student_id: str, until: int = Form(), revisio
             collection = session.get(TaskCollection, task_id)
             if not collection or not member or member.run_id or not locked(collection, member) or member.revision != revision:
                 raise InvalidTransition(code="submission_locked")
+            operation = session.get(workflows.WorkflowOperationRecord, member.recognition_id) if member.recognition_id else None
+            if not (operation and operation.status == "completed"
+                    and "submission_recognition_blocked" in readiness["blocking_issues"]
+                    or failed_original(session, member)):
+                raise InvalidTransition(code="no_required_review")
             member.review_until = until
             member.revision += 1
             return {"review_until": until}

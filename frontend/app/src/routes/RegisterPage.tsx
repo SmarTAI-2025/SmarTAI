@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { formatCooldown, rateLimitDelay, useRetryCooldown } from "@/hooks/useRetryCooldown";
 import { localizedRegistrationRequestError } from "@/lib/authErrors";
+import { accountLinks, useStudentEntry } from "@/lib/authNavigation";
 import { SUPPORT_EMAIL } from "@/lib/supportContact";
 import { createPendingRegistrationFlow, getPendingRegistrationFlowRequestId, savePendingRegistrationFlow } from "@/lib/registrationFlow";
 
@@ -23,7 +24,8 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
-  const [student, setStudent] = useState(() => new URLSearchParams(window.location.search).get("as") === "student");
+  const [student, setStudent] = useState(useStudentEntry());
+  const links = accountLinks(student);
   const requestRegistration = useRequestRegistration();
   const cooldown = useRetryCooldown();
   const submitting = useRef(false);
@@ -123,7 +125,7 @@ export function RegisterPage() {
       const pendingRequestId = getPendingRegistrationFlowRequestId();
       await inputProtection.clear();
       if (!active.current || getPendingRegistrationFlowRequestId() !== pendingRequestId) return;
-      navigate("/register/check-email", { replace: true });
+      navigate(links.registerCheckEmail, { replace: true });
     } catch (error) {
       if (!active.current) return;
       requestRegistration.reset();
@@ -170,6 +172,8 @@ export function RegisterPage() {
                     checkedUsername.current = "";
                     setUsernameCheck("idle");
                     setFormError(null);
+                    // The same form stays open. Changing roles must not trigger its draft-leave dialog.
+                    window.history.replaceState(window.history.state, "", accountLinks(asStudent).register);
                     setStudent(asStudent);
                   }} />
                 {asStudent ? (zh ? "学生" : "Student") : (zh ? "教师" : "Teacher")}
@@ -287,7 +291,7 @@ export function RegisterPage() {
 
         <div className="mt-5 border-t pt-5 text-center text-sm text-muted-foreground">
           {zh ? "已有账号？" : "Already have an account?"}{" "}
-          <Link className="font-semibold text-primary hover:underline" to={student ? "/student/login" : "/login"}>
+          <Link className="font-semibold text-primary hover:underline" to={links.login}>
             {zh ? "返回登录" : "Back to sign in"}
           </Link>
         </div>

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BadgeCheck, UserRound } from "lucide-react";
 import { useRef, useState } from "react";
-import { getJSON, putJSON } from "@/api/client";
+import { getAPIErrorCode, getJSON, putJSON } from "@/api/client";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
@@ -82,7 +82,11 @@ export function StudentIdentity({ onConfirmClass, joining }: { onConfirmClass?: 
           <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} required />
           {zh ? "我已核对，知道保存后不能修改" : "I understand that saving is permanent"}
         </label>}
-        {!locked && save.isError && <p role="alert" className="text-sm text-danger">{zh ? "未能保存，请检查填写内容后重试。" : "Check both fields and try again."}</p>}
+        {!locked && save.isError && <p role="alert" className="text-sm text-danger">
+          {getAPIErrorCode(save.error) === "account_read_only"
+            ? (zh ? "账号当前为只读，无法保存实名信息。请联系管理员。" : "Your account is read-only. Contact an administrator to save your identity details.")
+            : (zh ? "未能保存，请检查填写内容后重试。" : "Check both fields and try again.")}
+        </p>}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={close}>{zh ? "关闭" : "Close"}</Button>
           {!locked && <Button type="submit" disabled={!confirmed || save.isPending}>{zh ? "确认保存" : "Confirm and save"}</Button>}

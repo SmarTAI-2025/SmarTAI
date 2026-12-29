@@ -25,6 +25,7 @@ const HARD_FAILURE_REASONS = new Set([
 
 export interface StudentSummary {
   id: string;
+  number?: string;
   name: string;
   corrections: Correction[];
   answers: StudentAnswerInfo[];
@@ -35,6 +36,11 @@ export interface StudentSummary {
   avgConfidence: number | null;
   lowConfidenceCount: number;
   reviewCount: number;
+}
+
+// A student number is a display value. Duplicate numbers must not merge records or routes.
+export function studentNumber(student: StudentSummary) {
+  return student.number || student.id;
 }
 
 export interface ReviewScoreSourceSummary {
@@ -95,9 +101,9 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse, stud
   );
 
   if (studentOrder === "id") {
-    students.sort((a, b) => compareStudentIds(a.id, b.id));
+    students.sort((a, b) => compareStudentIds(studentNumber(a), studentNumber(b)));
   } else {
-    students.sort((a, b) => compareStudentNames(a.name, b.name) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+    students.sort((a, b) => compareStudentNames(a.name, b.name) || studentNumber(a).localeCompare(studentNumber(b), undefined, { numeric: true }));
   }
 
   const qIds = new Set(problems.map((problem) => problem.q_id));
@@ -561,6 +567,7 @@ function buildStudentSummary(
 
   return {
     id: result.student_id,
+    number: result.student_number,
     name: String(result.student_name || submission?.stu_name || result.student_id),
     corrections,
     answers,

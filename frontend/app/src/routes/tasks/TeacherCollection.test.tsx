@@ -24,6 +24,9 @@ vi.mock("@/api/client", async importOriginal => ({
         { ...row, name: "乙", id: "b", uploaded: null, answers: [] },
         { ...row, name: "庚", id: "g", recognition: "running", answers: [] },
         { ...row, name: "丙", id: "c", grading: "running" },
+        { ...row, name: "辛", id: "h", revision: 4, grading: "failed" },
+        { ...row, name: "壬", id: "i", revision: 5, grading: "partial_failed", results: [{ q_id: "q1", score: null, max_score: 10 }] },
+        { ...row, name: "癸", id: "j", grading: "partial_failed", results: [{ q_id: "q1", score: null, teacher_score: 0, max_score: 10 }] },
         { ...row, name: "丁", id: "d", answers: [{ q_id: "q1", content: "", flag: ["recognition_failed"] }] },
         { ...row, name: "戊", id: "e", grading: "completed", results: [{ q_id: "q1", score: 8, max_score: 10 }] },
       ],
@@ -67,5 +70,19 @@ it("lets the teacher grade ready work before closing, excluding missing, blocked
   expect(send).not.toHaveBeenCalled();
   fireEvent.click(start);
   await waitFor(() => expect(send).toHaveBeenCalledWith("/tasks/sample/collection/grade", { a: 3 }));
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("retries only failed grades, bound to the displayed revisions and explicit cost confirmation", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  send.mockClear().mockResolvedValue({ queued: ["h", "i"], blocked: [] });
+  openMatrix(6);
+  const retry = await screen.findByRole("button", { name: "重试失败项" });
+  fireEvent.click(retry);
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/费用|计费/));
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  await waitFor(() => expect(send).toHaveBeenCalledWith("/tasks/sample/collection/retry",
+    { revisions: { h: 4, i: 5 }, acknowledge_cost: true }));
   expect(send).toHaveBeenCalledTimes(1);
 });

@@ -94,14 +94,31 @@ export function useTaskResult(taskId?: string, options: { enabled?: boolean; liv
   });
 }
 
-export function useTaskFinalization(taskId?: string, options: { enabled?: boolean } = {}) {
+export function useTaskFinalization(taskId?: string, options: { enabled?: boolean; live?: boolean } = {}) {
+  const queryClient = useQueryClient();
+  const queryKey = taskKeys.finalization(taskId ?? "");
   return useQuery({
-    queryKey: taskKeys.finalization(taskId ?? ""),
-    queryFn: () => tasksApi.getTaskFinalization(taskId as string),
+    queryKey,
+    queryFn: async () => {
+      const latest = await tasksApi.getTaskFinalization(taskId as string);
+      const previous = queryClient.getQueryData<TaskFinalizationResponse>(queryKey);
+      if (options.live && taskId && previous) {
+        // Downloads poll the summary. Fetch the index and score details only when their inputs change.
+        if (previous.final_result_version !== latest.final_result_version
+          || previous.available_result_versions !== latest.available_result_versions
+          || previous.final_result_dirty !== latest.final_result_dirty) {
+          void queryClient.invalidateQueries({ queryKey: taskKeys.artifacts(taskId) });
+        }
+        if (previous.collection_ready_count !== latest.collection_ready_count) {
+          void queryClient.invalidateQueries({ queryKey: taskKeys.result(taskId), exact: true });
+        }
+      }
+      return latest;
+    },
     enabled: Boolean(taskId) && (options.enabled ?? true),
     refetchInterval: (query) => {
       const status = query.state.data?.source_cleanup?.status;
-      return status === "pending" || status === "retrying" ? 3_000 : false;
+      return options.live || status === "pending" || status === "retrying" ? 3_000 : false;
     },
   });
 }

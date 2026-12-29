@@ -911,3 +911,27 @@ async def test_stem_retry_keeps_source_verified_progress_after_a_shorter_reply(m
 ])
 def test_source_backed_stem_respects_literal_bounds(old, new, source, expected):
     assert inc._source_backed_stem(old, new, source, "1") == expected
+
+
+@pytest.mark.asyncio
+async def test_major_question_jobs_do_not_share_the_source_calls(monkeypatch):
+    from backend.tests.part_rubric_fixtures import freeze_reply
+    from backend.tools.structured_llm import llm_attempt_budget, _attempt_budget
+
+    _, _, _, pipeline = await setup(monkeypatch)
+    rows = inc._rows([row(str(i), reference_answer="A verified derivation.") for i in (1, 2, 3)])
+    await pipeline.finish("extract:" + pipeline.sources[0][0].source_token + ":0:a", rows)
+    calls = []
+
+    async def generate(data, targets, *args, **kwargs):
+        scope = _attempt_budget.get()
+        calls.append(scope.used)
+        scope.used += 1
+        return freeze_reply(data["q1"], [generated(t["target"], "A valid rule.") for t in targets])
+
+    monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
+    with llm_attempt_budget(independent=True):
+        _attempt_budget.get().used = 2
+        await pipeline.schedule_ready()
+        await inc.gather_work(*list(pipeline.jobs.values()))
+    assert calls == [0, 0, 0]

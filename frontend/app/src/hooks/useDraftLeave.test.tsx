@@ -266,3 +266,25 @@ it("repeated blocked route clicks keep the first destination and resume only onc
   expect(router.state.errors).toBeNull();
   expect(router.state.location.search).toBe("");
 });
+
+it("deletes a page draft without reopening untouched fields or repeating its notice", async () => {
+  const restored = vi.fn();
+  function Answer({ scope }: { scope: string }) {
+    const [value, setValue] = useState({ text: "" });
+    useDraftProtection({ scope, value, baseline: { text: "" }, version: "1",
+      onRestore: next => { restored(scope); setValue(next); } });
+    return <input aria-label={scope} value={value.text} onChange={e => setValue({ text: e.target.value })} />;
+  }
+  render(<PageDraftSession ownerId="student"><DraftLeaveProvider>
+    <Answer scope="q1" /><Answer scope="q2" /><Answer scope="q3" /><DraftActions />
+  </DraftLeaveProvider></PageDraftSession>);
+  await ready();
+  for (const name of ["q1", "q2"]) fireEvent.change(screen.getByLabelText(name), { target: { value: "correction" } });
+  await save();
+  vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: "删除本页草稿" }));
+  await waitFor(() => expect(screen.getByLabelText("q2")).toHaveValue(""));
+  await waitFor(() => expect(screen.getByLabelText("q1")).toHaveValue(""));
+  expect(restored).not.toHaveBeenCalledWith("q3");
+  expect(screen.getAllByText("已删除本页本地草稿。")).toHaveLength(1);
+});

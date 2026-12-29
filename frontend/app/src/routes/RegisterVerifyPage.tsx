@@ -10,6 +10,7 @@ import { InlineNotice } from "@/components/ui/InlineNotice";
 import { useI18n } from "@/i18n/I18nProvider";
 import { formatCooldown, rateLimitDelay, useRetryCooldown } from "@/hooks/useRetryCooldown";
 import { useEmailLinkSessionKey } from "@/hooks/useEmailLinkSessionKey";
+import { accountLinks, useStudentEntry } from "@/lib/authNavigation";
 import {
   localizedRegistrationVerifyError,
   registrationLinkFailure,
@@ -26,7 +27,8 @@ export function RegisterVerifyPage() {
 
 function RegisterVerifySession() {
   const location = useLocation();
-  const [student, setStudent] = useState(false);
+  const [student, setStudent] = useState(useStudentEntry());
+  const links = accountLinks(student);
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
@@ -109,7 +111,7 @@ function RegisterVerifySession() {
         steps={steps}
         stepsLabel={zh ? "注册进度" : "Registration progress"}
         actionLabel={zh ? "前往登录" : "Continue to sign in"}
-        onAction={() => navigate(student ? "/student/login" : "/login", { replace: true })}
+        onAction={() => navigate(links.login, { replace: true })}
       />
     );
   }
@@ -125,7 +127,7 @@ function RegisterVerifySession() {
         steps={steps}
         stepsLabel={zh ? "注册进度" : "Registration progress"}
         actionLabel={zh ? "重新注册" : "Start again"}
-        onAction={() => navigate("/register", { replace: true })}
+        onAction={() => navigate(links.register, { replace: true })}
       />
     );
   }
@@ -142,9 +144,9 @@ function RegisterVerifySession() {
         steps={steps}
         stepsLabel={zh ? "注册进度" : "Registration progress"}
         actionLabel={zh ? "前往登录" : "Continue to sign in"}
-        onAction={() => navigate(student ? "/student/login" : "/login", { replace: true })}
+        onAction={() => navigate(links.login, { replace: true })}
         secondaryLabel={zh ? "重新注册" : "Start again"}
-        onSecondary={() => navigate("/register", { replace: true })}
+        onSecondary={() => navigate(links.register, { replace: true })}
       />
     );
   }
@@ -161,7 +163,7 @@ function RegisterVerifySession() {
         steps={steps}
         stepsLabel={zh ? "注册进度" : "Registration progress"}
         actionLabel={zh ? "重新注册" : "Start again"}
-        onAction={() => navigate("/register", { replace: true })}
+        onAction={() => navigate(links.register, { replace: true })}
       />
     );
   }

@@ -27,7 +27,7 @@ from backend.recognition.planner import PageObservationV1, RecognitionPlanV1
 from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, can_continue_reading, region_budget_key, run_initial_read
 from backend.tools.pdf_evidence import (
     ImagePreparedMetadata,
-    PdfDetailPage, PdfDetailResult, PdfExportResult, PdfPagesRequest,
+    PdfDetailPage, PdfDetailResult, PdfExportResult, PdfPagesRequest, pdf_layout_options,
     PdfRenderResult, decode_pdf_payload, read_pdf_evidence, recognition_page_render,
 )
 
@@ -319,7 +319,7 @@ checks here do not replace the caller's storage ACL and operation lease.
     try:
         if detail_decisions:
             result = await pdf_read(PdfPagesRequest(pages=[page.page_number for page in detail_decisions],
-                                                    inspect_knowledge_layout=plan.purpose == "knowledge"))
+                                                    **pdf_layout_options(plan.purpose)))
             if not isinstance(result, PdfDetailResult) or result.total_pages != plan.total_pages:
                 raise RecognitionError("recognition_plan_changed")
             detail_pages = result.pages

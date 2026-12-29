@@ -1,4 +1,4 @@
-import { studentUrl, useCollection } from "@/components/tasks/CollectionContext";
+import { canRetryRecognition, studentUrl, useCollection } from "@/components/tasks/CollectionContext";
 import { taskWorkspacePath } from "@/lib/frontierSession";
 import {
   AlertCircle,
@@ -247,11 +247,17 @@ export function StudentRecognitionProgress() {
   const navigate = useNavigate();
   const row = work.rows[0];
   if (["failed", "cancelled", "error"].includes(row.recognition ?? "")) {
+    const retry = canRetryRecognition(row);
+    const zh = locale === "zh-CN";
     return <ProgressPageFrame title={t("submissionProgressFailedTitle")}>
       <RecoveryState title={t("submissionProgressFailedTitle")}
-        description={row.locked ? (locale === "zh-CN" ? "作答已锁定，请联系教师。" : "Your work is locked. Contact your teacher.") : t("submissionProgressFailedDescription")}
-        primaryLabel={row.locked ? (locale === "zh-CN" ? "返回我的作业" : "Back to my work") : t("submissionProgressChooseAgain")}
-        onPrimary={() => navigate(row.locked ? "/student" : studentUrl(taskId, "upload"))}
+        description={retry
+          ? (zh ? "教师已授权重新识别原件。请先选择模型并确认费用，提交时间不变。" : "Your teacher allowed a retry. Choose a model and confirm the cost. Submission time stays unchanged.")
+          : row.locked && !row.original_id
+          ? (zh ? "原件已清理，无法重新识别。请联系教师。" : "The original has been removed. Recognition cannot be retried. Contact your teacher.")
+          : row.locked ? (zh ? "作答已锁定，请联系教师申请重新识别原件。" : "Your work is locked. Ask your teacher to allow a retry.") : t("submissionProgressFailedDescription")}
+        primaryLabel={retry ? (zh ? "重新识别原件" : "Recognize original again") : row.locked ? (zh ? "返回我的作业" : "Back to my work") : t("submissionProgressChooseAgain")}
+        onPrimary={() => navigate(row.locked && !retry ? "/student" : studentUrl(taskId, "upload"))}
         secondaryLabel={t("submissionProgressRefresh")} onSecondary={() => void refresh()} />
     </ProgressPageFrame>;
   }

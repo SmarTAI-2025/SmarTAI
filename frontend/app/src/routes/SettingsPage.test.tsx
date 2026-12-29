@@ -1,17 +1,20 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { SourceStorageUsage } from "@/types/sourcePreview";
+import { APIError } from "@/api/client";
 import { SettingsPage } from "./SettingsPage";
 
 const mocks = vi.hoisted(() => ({
   getJSON: vi.fn(),
+  deleteJSON: vi.fn(),
+  putJSON: vi.fn(),
   getSourceStorageUsage: vi.fn(),
   useCurrentUser: vi.fn(),
 }));
 
-vi.mock("@/api/client", async actual => ({ ...await actual<typeof import("@/api/client")>(), getJSON: mocks.getJSON }));
+vi.mock("@/api/client", async actual => ({ ...await actual<typeof import("@/api/client")>(), getJSON: mocks.getJSON, putJSON: mocks.putJSON, deleteJSON: mocks.deleteJSON }));
 vi.mock("@/components/ModelQuotaCard", () => ({ ModelQuotaCard: () => <div>共享模型周额度</div> }));
 
 vi.mock("@/api/tasks", () => ({
@@ -62,6 +65,49 @@ describe("SettingsPage task-original storage", () => {
       data: { id: "teacher-1", username: "teacher", email: "teacher@example.test", role: "teacher" },
       isLoading: false,
     });
+  });
+
+  function dialogControls() {
+    const dialog = document.querySelector("dialog")!;
+    dialog.showModal = () => dialog.setAttribute("open", "");
+    dialog.close = () => { dialog.removeAttribute("open"); fireEvent(dialog, new Event("close")); };
+    return within(dialog);
+  }
+
+  it("uses consistent units and clears a recognition warning when reopening originals", async () => {
+    const usage = { ...retryingUsage, used_bytes: 17 };
+    mocks.getSourceStorageUsage.mockResolvedValue(usage);
+    mocks.getJSON.mockResolvedValue({ usage, files: [{ id: "one", name: "demo.txt", bytes: 17 }] });
+    mocks.deleteJSON.mockRejectedValue(new APIError(409, "", { detail: { code: "submission_in_progress" } }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      renderPage();
+      const open = await screen.findByRole("button", { name: "管理原件" });
+      const panel = dialogControls();
+      fireEvent.click(open);
+      fireEvent.click(await panel.findByRole("button", { name: "清理" }));
+      expect(await panel.findByRole("alert")).toHaveTextContent("识别");
+      expect(panel.getByText("17 B / 512.0 MB")).toBeVisible();
+      fireEvent.click(panel.getByRole("button", { name: "关闭" }));
+      fireEvent.click(open);
+      expect(panel.queryByRole("alert")).toBeNull();
+    } finally { confirm.mockRestore(); }
+  });
+
+  it("explains read-only access instead of asking a student to correct valid details", async () => {
+    mocks.useCurrentUser.mockReturnValue({ data: { id: "student-1", role: "student" } });
+    mocks.getJSON.mockResolvedValue({ real_name: null, student_number: null });
+    mocks.putJSON.mockRejectedValue(new APIError(403, "", { detail: { code: "account_read_only" } }));
+    renderPage();
+    const open = await screen.findByRole("button", { name: "填写实名" });
+    await waitFor(() => expect(open).toBeEnabled());
+    const panel = dialogControls();
+    fireEvent.click(open);
+    fireEvent.change(panel.getByLabelText("姓名"), { target: { value: "同学甲" } });
+    fireEvent.change(panel.getByLabelText("学号"), { target: { value: "00123" } });
+    fireEvent.click(panel.getByRole("checkbox"));
+    fireEvent.click(panel.getByText("确认保存"));
+    expect(await panel.findByRole("alert")).toHaveTextContent("只读");
   });
 
   it("shows owner-scoped usage and automatic retry without a cleanup action", async () => {

@@ -53,6 +53,11 @@ const STATUS_PRIORITY: Record<TaskStatus, number> = {
 
 type MetricTone = "primary" | "warning" | "accent" | "neutral";
 
+function TaskActionLabel({ task }: { task: TaskLite }) {
+  const { locale, t } = useI18n();
+  return task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status]);
+}
+
 interface DashboardCounts {
   processing: number;
   action: number;
@@ -403,7 +408,7 @@ function DesktopTaskRow({ task: listedTask, courseTags, deletion, showCodes }: D
           to={getTaskDestination(task)}
           className="block font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status])}
+          <TaskActionLabel task={task} />
         </Link>
       </div>
       <TaskActionCells task={task} deletion={deletion} showCodes={showCodes}/>
@@ -430,7 +435,7 @@ function MobileTaskCard({ task: listedTask, courseTags, deletion }: DashboardTas
         </div>
         <div className="flex min-h-8 items-center justify-between gap-3 pr-[76px] text-xs text-muted-foreground">
           <span>{t("dashboardColumnProgress")}{t("dashboardLabelSeparator")}{progressValue}</span>
-          <span className="font-medium text-primary">{task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status])}</span>
+          <span className="font-medium text-primary"><TaskActionLabel task={task} /></span>
         </div>
       </Link>
       {task.collection && <CopyCode compact code={task.collection.code} />}
@@ -520,7 +525,7 @@ function DashboardInsight({
             to={primaryTask ? getTaskDestination(primaryTask) : "/tasks/new"}
             className="inline-flex h-7 items-center rounded-full bg-blue-100 px-4 text-[12px] font-semibold text-blue-700 outline-none transition-colors hover:bg-blue-200 focus-visible:ring-2 focus-visible:ring-ring dark:bg-blue-950 dark:text-blue-200"
           >
-            {primaryTask ? t(ACTION_KEYS[primaryTask.status]) : t("dashboardCreateFirstTask")}
+            {primaryTask ? <TaskActionLabel task={primaryTask} /> : t("dashboardCreateFirstTask")}
           </Link>
         )}
 

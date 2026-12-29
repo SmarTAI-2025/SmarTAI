@@ -55,9 +55,15 @@ def _is_loopback_host(hostname: str) -> bool:
         return False
 
 
+def _account_link(path: str, token: str, account_type: str, origin: str | None = None) -> str:
+    # Only a navigation hint for expired links. The token identifies the account.
+    query = "?as=student" if account_type == "student" else ""
+    return f"{_frontend_origin(origin)}{path}{query}#token={token}"
+
+
 def verification_message(username: str, token: str, account_type: str = "teacher") -> tuple[str, str, str]:
     role = "学生" if account_type == "student" else "教师"
-    link = f"{_frontend_origin()}/register/verify#token={token}"
+    link = _account_link("/register/verify", token, account_type)
     html_username = escape(username)
     subject = f"确认 SmarTAI {role}账号"
     text = (
@@ -74,8 +80,10 @@ def verification_message(username: str, token: str, account_type: str = "teacher
     return subject, text, html
 
 
-def password_reset_message(username: str, token: str, *, origin: str | None = None) -> tuple[str, str, str]:
-    link = f"{_frontend_origin(origin)}/reset-password#token={token}"
+def password_reset_message(
+    username: str, token: str, *, origin: str | None = None, account_type: str = "teacher",
+) -> tuple[str, str, str]:
+    link = _account_link("/reset-password", token, account_type, origin)
     html_username = escape(username)
     subject = "SmarTAI 密码重置"
     text = (

@@ -145,7 +145,7 @@ export function SettingsPage() {
                   />
                 </div>
                 {sourceUsage.used_bytes >= sourceUsage.limit_bytes && <p role="alert" className="text-sm text-danger">{tx(locale, "空间已满，请清理原件后再上传。", "Storage is full. Remove originals before uploading.")}</p>}
-                <OriginalStorage />
+                <OriginalStorage formatBytes={formatBytes} />
                 {Boolean(sourceUsage.temporary_zip_cleanup_bytes) && (
                   <p className="mt-3 text-[11px] leading-4 text-muted-foreground">
                     {tx(locale,

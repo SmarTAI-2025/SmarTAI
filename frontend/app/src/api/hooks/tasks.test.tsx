@@ -13,6 +13,8 @@ import type {
 import { taskKeys } from "./keys";
 import {
   useTask,
+  useTaskFinalization,
+  useTaskResultArtifacts,
   useUpdateStudentAnswer,
   useGenerateTaskResultArtifacts,
   useRetrySubmissionRecognition,
@@ -22,6 +24,8 @@ import {
 
 vi.mock("@/api/tasks", () => ({
   getTask: vi.fn(),
+  getTaskFinalization: vi.fn(),
+  getTaskResultArtifacts: vi.fn(),
   updateStudentAnswer: vi.fn(),
   generateTaskResultArtifacts: vi.fn(),
   startGrading: vi.fn(),
@@ -33,6 +37,45 @@ const tasksApi = await import("@/api/tasks");
 
 describe("task report and review cache", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("polls collection report readiness and refreshes the index only on report changes", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      const taskId = "collection";
+      const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+      let current = { task_id: taskId, collection_ready_count: 0, final_result_version: 0,
+        available_result_versions: 0, final_result_dirty: false } as TaskFinalizationResponse;
+      vi.mocked(tasksApi.getTaskFinalization).mockImplementation(async () => current);
+      vi.mocked(tasksApi.getTaskResultArtifacts).mockImplementation(async () => ({
+        task_id: taskId, current_result_version: current.final_result_version, versions: [], analysis_status: "not_generated",
+      }));
+      const { result, rerender, unmount } = renderHook((live: boolean) => ({
+        summary: useTaskFinalization(taskId, { live }),
+        index: useTaskResultArtifacts(taskId),
+      }), { wrapper, initialProps: true });
+      const advance = async (changes: Partial<TaskFinalizationResponse>) => {
+        current = { ...current, ...changes };
+        await act(async () => { await vi.advanceTimersByTimeAsync(3_050); });
+      };
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      await advance({ collection_ready_count: 1 });
+      expect(result.current.summary.data?.collection_ready_count).toBe(1);
+      expect(tasksApi.getTaskResultArtifacts).toHaveBeenCalledTimes(1);
+      await advance({ final_result_version: 2, available_result_versions: 2 });
+      expect(result.current.index.data?.current_result_version).toBe(2);
+      await advance({ collection_ready_count: 2, final_result_dirty: true });
+      await advance({ available_result_versions: 1 });
+      await advance({});
+      expect(tasksApi.getTaskResultArtifacts).toHaveBeenCalledTimes(4);
+      rerender(false);
+      await advance({ collection_ready_count: 3 });
+      expect(tasksApi.getTaskFinalization).toHaveBeenCalledTimes(6);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps a newer grading confirmation when an earlier save arrives late", async () => {
     const client = new QueryClient();

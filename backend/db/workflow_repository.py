@@ -1032,6 +1032,27 @@ def fail_timed_out_operation(operation_id: str, *, owner_id: str, expected_attem
             workflow.updated_at = now
         return True
 
+def save_report(session, workflow, grading_run_id, version, manifest, released_at):
+    """Persist one deterministic report under the caller's workflow lock."""
+    artifact = ResultArtifactManifestRecord(
+        id=_new_id("artifact"), assignment_id=workflow.assignment_id,
+        grading_run_id=grading_run_id, owner_id=workflow.owner_id,
+        result_version=version,
+        result_fingerprint=manifest["result_fingerprint"],
+        manifest=manifest, generated_at=manifest["generated_at"],
+    )
+    session.add(artifact)
+    workflow.final_result_version = version
+    workflow.final_result_updated_at = released_at
+    workflow.analysis_status = "ready"
+    workflow.analysis_result_version = version
+    workflow.analysis_generated_at = artifact.generated_at
+    workflow.analysis_error_code = None
+    workflow.workflow_revision += 1
+    workflow.updated_at = artifact.generated_at
+    return artifact
+
+
 def generate_result_artifacts_atomic(
     *,
     assignment_id: str,
@@ -1174,28 +1195,13 @@ def generate_result_artifacts_atomic(
         if (not manifest.get("files") or manifest.get("result_version") != version
                 or manifest.get("schema_version") != artifact_schema_version):
             raise ValidationError("A report must contain generated files.")
-        artifact = ResultArtifactManifestRecord(
-            id=_new_id("artifact"), assignment_id=assignment_id,
-            grading_run_id=grading_run_id, owner_id=owner_id,
-            result_version=version,
-            result_fingerprint=manifest["result_fingerprint"],
-            manifest=manifest, generated_at=manifest["generated_at"],
-        )
-        session.add(artifact)
+        artifact = save_report(session, workflow, grading_run_id, version, manifest, released_at)
         run.released_at = released_at
         workflow.presentation_status = "finalized"
         workflow.grading_job_id = grading_run_id
-        workflow.final_result_version = version
-        workflow.final_result_updated_at = released_at
-        workflow.analysis_status = "ready"
-        workflow.analysis_result_version = version
-        workflow.analysis_generated_at = artifact.generated_at
-        workflow.analysis_error_code = None
         workflow.active_operation = None
         workflow.active_job_id = None
         workflow.error_code = None
-        workflow.workflow_revision += 1
-        workflow.updated_at = now
         # Grading completion normally enqueues the run's immutable source
         # manifest as soon as the visual result becomes available. Report
         # generation repeats that exact manifest transactionally as an
@@ -1423,6 +1429,10 @@ def get_operation(operation_id: str, *, owner_id: str) -> WorkflowOperationRecor
         return _detach_operation(row)
 
 
+STUDENT_RECOGNITION_FAILURES = frozenset({"error", "failed", "cancelled"})
+STUDENT_RECOGNITION_TERMINAL = STUDENT_RECOGNITION_FAILURES | {"completed"}
+
+
 def student_recognition_in_progress(session, student_id, *, file_id=None):
     """Check under the user lock shared by upload, cleanup and account closure."""
     from backend.db.models import CollectionMember
@@ -1430,7 +1440,7 @@ def student_recognition_in_progress(session, student_id, *, file_id=None):
     query = select(WorkflowOperationRecord.id).join(
         CollectionMember, CollectionMember.recognition_id == WorkflowOperationRecord.id
     ).where(CollectionMember.student_id == student_id,
-            WorkflowOperationRecord.status.not_in(("failed", "completed", "cancelled")))
+            WorkflowOperationRecord.status.not_in(STUDENT_RECOGNITION_TERMINAL))
     if file_id is not None:
         query = query.where(CollectionMember.original_id == file_id)
     return session.scalar(query.limit(1)) is not None

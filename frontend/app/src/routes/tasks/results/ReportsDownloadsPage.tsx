@@ -68,6 +68,7 @@ export function ReportsDownloadsPage({
     fileCount: current?.files.length ?? 0,
   });
   const generating = generateMutation.isPending;
+  const eligible = finalization.collection_ready_count;
 
   const generate = async () => {
     setGenerateFailure(null);
@@ -136,7 +137,10 @@ export function ReportsDownloadsPage({
     <section className="rounded-[10px] border bg-card">
       <div className="p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div><h2 className="text-[20px] font-bold tracking-[-0.01em] text-foreground">{tx(locale, "最新报告", "Latest report")}</h2><p className="mt-1 text-[13px] text-muted-foreground">{tx(locale, "根据当前已保存的数据生成报告。", "Generate a report from the currently saved data.")}</p></div>
+          <div><h2 className="text-[20px] font-bold tracking-[-0.01em] text-foreground">{tx(locale, "最新报告", "Latest report")}</h2><p className="mt-1 text-[13px] text-muted-foreground">{eligible == null
+            ? tx(locale, "根据当前已保存的数据生成报告。", "Generate a report from the currently saved data.")
+            : tx(locale, `当前有 ${eligible} 份作答已批改并满足复核要求。新增成绩或修改分数后，可重新生成报告。`,
+              `${eligible} graded submissions meet review requirements. Regenerate after new grades or score changes.`)}</p></div>
           {ready ? <button type="button" disabled={downloading !== null} onClick={() => void download(current.version, "bundle", current.bundle_filename ?? "reports.zip")} className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-primary px-3.5 text-[11px] font-semibold text-primary-foreground disabled:opacity-50">{downloading === `${current.version}:bundle` ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Archive aria-hidden="true" className="h-4 w-4" />}{tx(locale, "下载全部 ZIP", "Download all ZIP")}</button> : null}
         </div>
 
@@ -150,7 +154,9 @@ export function ReportsDownloadsPage({
         {!ready ? (
           <div className="mt-4 flex flex-wrap items-center gap-3 rounded-[9px] border border-blue-100 bg-blue-50/60 px-4 py-4">
             <span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-primary"><PackageCheck aria-hidden="true" className="h-[18px] w-[18px]" /></span>
-            <div className="min-w-0 flex-1"><p className="text-[13px] font-bold text-foreground">{tx(locale, "最新报告尚未生成，请先生成再下载。", "No latest report yet. Generate it before downloading.")}</p><p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{tx(locale, "包含成绩表、学情报告和参考答案。", "Includes grades, a performance report, and reference answers.")}</p></div>
+            <div className="min-w-0 flex-1"><p className="text-[13px] font-bold text-foreground">{eligible === 0
+              ? tx(locale, "请先完成至少一份作答的批改，并处理需要复核的项目。", "Grade at least one submission and resolve required reviews first.")
+              : tx(locale, "最新报告尚未生成，请先生成再下载。", "No latest report yet. Generate it before downloading.")}</p><p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{tx(locale, "包含成绩表、学情报告和参考答案。", "Includes grades, a performance report, and reference answers.")}</p></div>
             {!finalization.ready_for_confirmation ? <Link to={`/tasks/${encodeURIComponent(taskId)}/review`} className="text-[11px] font-semibold text-primary hover:underline">{tx(locale, "返回复核", "Return to review")}</Link> : <button type="button" onClick={generate} disabled={generating} className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-primary px-3.5 text-[11px] font-semibold text-primary-foreground disabled:opacity-50">{generating ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : <RefreshCw aria-hidden="true" className="h-4 w-4" />}{generating ? tx(locale, "生成中…", "Generating…") : tx(locale, "生成本版文件", "Generate files")}</button>}
           </div>
         ) : (

@@ -180,6 +180,45 @@ def _store(session, task_id, sid, body, digest, name, content_type, key, storage
     return row
 
 
+def _recognition_fingerprint(current, provider_id, registry):
+    route = resolve_stage_provider_route(owner_id=current.id, registry=registry, requested_route_id=provider_id)
+    if not route.provider:
+        raise ValidationError(code="recognition_provider_not_enabled")
+    return stage_provider_configuration_fingerprint(owner_id=current.id, registry=registry, route=route)
+
+
+def _enqueue(session, owner, member, provider_id, fingerprint):
+    member.revision += 1
+    member.recognition_id = uuid.uuid4().hex
+    session.add(workflows.WorkflowOperationRecord(id=member.recognition_id, assignment_id=member.assignment_id,
+        owner_id=owner, operation_type="student_recognition", input_hash=member.recognition_id,
+        payload=dict(student_id=member.student_id, file_id=member.original_id, provider=provider_id, fingerprint=fingerprint)))
+    return {"revision": member.revision}
+
+
+@router.post("/{task_id}/retry-recognition", status_code=202)
+def retry_recognition(task_id: str, revision: int = Form(ge=0), acknowledge_cost: bool = Form(),
+                      provider_id: str = Form(min_length=1, max_length=240), current=Depends(require_student),
+                      registry=Depends(get_scoped_expert_registry)):
+    def retry():
+        if not acknowledge_cost:
+            raise InvalidTransition(code="retry_cost_confirmation_required")
+        fingerprint = _recognition_fingerprint(current, provider_id, registry)
+        with session_scope() as session:
+            quota._lock_quota_owner(session, current.id)
+            owner, member = _access(session, task_id, current, lock=True)
+            collection = session.get(TaskCollection, task_id)
+            if member.revision != revision:
+                raise VersionConflict(code="stale_revision")
+            if (not collection_view.locked(collection, member) or collection_view.locked(collection, member, editing=True)
+                    or not collection_view.failed_original(session, member)):
+                raise InvalidTransition(code="submission_locked")
+            # Consume this authorization once. Neither the file nor the submission time changes.
+            member.review_until = None
+            return _enqueue(session, owner, member, provider_id, fingerprint)
+    return _domain(retry)
+
+
 def _upload(task_id, current, file, revision, provider_id, registry):
     name = source_files.safe_display_name(file.filename or "")
     limit = submission_uploads.individual_upload_limit(name, current.id)
@@ -191,10 +230,7 @@ def _upload(task_id, current, file, revision, provider_id, registry):
         media = inspect_upload_content(body, name, file.content_type).content_type
     except (UploadContractError, ValueError) as exc:
         raise ValidationError(code=getattr(exc, "code", "invalid_upload")) from None
-    route = resolve_stage_provider_route(owner_id=current.id, registry=registry, requested_route_id=provider_id)
-    if not route.provider:
-        raise ValidationError(code="recognition_provider_not_enabled")
-    fingerprint = stage_provider_configuration_fingerprint(owner_id=current.id, registry=registry, route=route)
+    fingerprint = _recognition_fingerprint(current, provider_id, registry)
     digest = hashlib.sha256(body).hexdigest()
     key = "assignments/" + task_id + "/student-originals/" + uuid.uuid4().hex
     storage = get_storage()
@@ -210,19 +246,14 @@ def _upload(task_id, current, file, revision, provider_id, registry):
                 raise VersionConflict(code="stale_revision")
             if member.recognition_id:
                 previous = session.get(workflows.WorkflowOperationRecord, member.recognition_id)
-                if previous.status not in {"failed", "completed", "cancelled"}:
+                if previous.status not in workflows.STUDENT_RECOGNITION_TERMINAL:
                     raise InvalidTransition(code="workflow_busy")
             original = _store(session, task_id, current.id, body, digest, name, media, key, storage)
             if collection_view.locked(collection, member):
                 raise InvalidTransition(code="submission_locked")
             member.uploaded_at = member.submitted_at = time.time()
             member.original_id = original.id
-            member.revision += 1
-            member.recognition_id = uuid.uuid4().hex
-            session.add(workflows.WorkflowOperationRecord(id=member.recognition_id, assignment_id=task_id,
-                owner_id=owner, operation_type="student_recognition", input_hash=member.recognition_id,
-                payload=dict(student_id=current.id, file_id=original.id, provider=provider_id, fingerprint=fingerprint)))
-            return {"revision": member.revision}
+            return _enqueue(session, owner, member, provider_id, fingerprint)
     except Exception:
         if storage.exists(key):
             storage.delete(key)
@@ -299,10 +330,12 @@ def confirm(task_id: str, request: Version, current=Depends(require_student)):
     return _domain(submit)
 
 
-def start(task_id, owner, sid, revision):
+def start(task_id, owner, sid, revision, *, retry_failed=False):
     workflow = workflows.get_live_workflow(task_id, owner_id=owner)
+    intent = "retry" if retry_failed else "personal"
     return task_facade.start_task_grading(task_id=task_id, owner_id=owner,
-        expected_workflow_revision=workflow.workflow_revision, request_id=f"personal-{sid}-{revision}",
+        expected_workflow_revision=workflow.workflow_revision, request_id=f"{intent}-{sid}-{revision}",
+        retry_scope="failed_only" if retry_failed else "full_batch",
         collection_student=sid, member_revision=revision)
 
 

@@ -256,6 +256,8 @@ def test_teacher_refresh_keeps_queries_bounded_and_respects_individual_caps(grou
         assert row["total"] == (7 if i % 2 else 8)
         assert row["answers"][0]["content"] == "My solution"
     assert queries <= baseline + 2, (baseline, queries)
+    results = client(owner).get(f"/tasks/{task}/result").json()["results"]
+    assert {r["student_id"]: r["student_number"] for r in results} == {f"pupil{i}": str(i) for i in range(6)}
     student = client("pupil2", "student").get(root + "/" + task).json()
     only, = student["rows"]
     assert only["id"] == "pupil2" and only["total"] == 8
@@ -288,3 +290,118 @@ def test_concurrent_teacher_and_student_clicks_share_one_grade(group):
         assert member.run_id == run.id and member.revision == version + 1
     assert client(owner).post(teacher_path, json={"first": version}).json()["queued"] == []
     assert api.get(path).json()["rows"][0]["locked"]
+
+
+def test_only_teacher_retries_current_failed_run_and_keeps_student_locked(group, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from backend.db import grading_repository as grading
+    from backend.db.models import GradingRunRecord
+    from backend.services import grading_input_security
+
+    owner, task, _, _ = group
+    teacher = client(owner)
+    url = "/tasks/" + task + "/collection"
+    pupil, path = submitted(group, "first")
+
+    def row():
+        return pupil.get(path).json()["rows"][0]
+
+    def current():
+        with session_scope() as session:
+            return session.get(CollectionMember, (task, "first@example.edu")).run_id
+
+    def fail():
+        run = current()
+        grading.claim_lease(run, worker_id="test", lease_seconds=60)
+        grading.mark_failed(run, worker_id="test", error_message="provider_submit_uncertain")
+
+    before = row()
+    assert pupil.post(path + "/grade", json={"revision": before["revision"]}).is_success
+    fail()
+    body = {"revisions": {"first": row()["revision"]}, "acknowledge_cost": True}
+    assert pupil.post(url + "/retry", json=body).status_code == 403
+    assert teacher.post(url + "/retry", json=dict(body, acknowledge_cost=False)).status_code == 409
+    assert teacher.post(url + "/retry", json={"revisions": body["revisions"]}).status_code == 422
+    assert teacher.post(url + "/grade", json=body["revisions"]).json()["queued"] == []
+    with monkeypatch.context() as patch:
+        patch.setattr(grading_input_security, "provider_configuration_fingerprint", lambda **kw: "different")
+        assert teacher.post(url + "/retry", json=body).status_code == 409
+    gate = Barrier(3)
+
+    def retry(_):
+        gate.wait(timeout=10)
+        return client(owner).post(url + "/retry", json=body)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        replies = list(pool.map(retry, range(3)))
+    assert all(r.is_success or r.status_code == 409 for r in replies), [r.text for r in replies]
+    with session_scope() as session:
+        runs = session.scalars(select(GradingRunRecord).where(GradingRunRecord.assignment_id == task)).all()
+        assert sorted(r.status for r in runs) == ["failed", "queued"]
+    fail()
+    # A second tab's previous confirmation cannot retry a newer failure.
+    assert teacher.post(url + "/retry", json=body).json()["queued"] == []
+    failed = row()
+    assert failed["grading"] == "failed" and failed["locked"] and not failed["can_edit"]
+    assert upload(pupil, path, revision=failed["revision"]).status_code == 409
+    body["revisions"]["first"] = failed["revision"]
+    assert teacher.post(url + "/retry", json=body).json()["queued"] == ["first"]
+    finish((task, owner), current(), monkeypatch, failed=())
+    success = row()
+    assert success["total"] == 8 and success["submitted"] == before["submitted"]
+    body["revisions"]["first"] = success["revision"]
+    assert teacher.post(url + "/retry", json=body).json()["queued"] == []
+
+
+def test_partial_failure_reuses_other_grades_and_teacher_review(request, monkeypatch):
+    from backend.tests.rubric_fixtures import add_reviewed_question
+    from backend.tests import test_student_work
+    from backend.services import submission_uploads
+
+    prepared = test_student_work.prepared
+
+    def with_two_questions():
+        owner, task, revision = prepared()
+        criterion = "Award up to 10 points."
+        add_reviewed_question(task, teacher_id=owner, q_id="q2", order_index=1, number="2",
+            type="concept", stem="Second", criterion=criterion, max_score=10)
+        return owner, task, revision
+
+    monkeypatch.setattr(test_student_work, "prepared", with_two_questions)
+    group = request.getfixturevalue("group")
+    owner, task, _, _ = group
+    parse = submission_uploads.parse_student_answer_sources
+
+    async def recognize_two(*args, **kwargs):
+        items = await parse(*args, **kwargs)
+        items[0].student["stu_ans"].append({"q_id": "q2", "content": "Second solution"})
+        return items
+
+    monkeypatch.setattr(submission_uploads, "parse_student_answer_sources", recognize_two)
+    pupil, path = submitted(group, "first")
+    teacher = client(owner)
+    url = "/tasks/" + task + "/collection"
+
+    def finish_run(failed):
+        with session_scope() as session:
+            run = session.get(CollectionMember, (task, "first@example.edu")).run_id
+        return finish((task, owner), run, monkeypatch, failed=failed)
+
+    row = pupil.get(path).json()["rows"][0]
+    assert teacher.post(url + "/grade", json={"first": row["revision"]}).json()["queued"] == ["first"]
+    original = finish_run(("q2",))
+    workspace = teacher.get(url).json()
+    assert workspace["rows"][0]["grading"] == "partial_failed"
+    patch = {"teacher_score": 9, "teacher_comment": "Saved", "confirm": True,
+             "expected_workflow_revision": workspace["revision"]}
+    assert teacher.put("/tasks/" + task + "/reviews/first/q1", json=patch).is_success
+    version = {"first": workspace["rows"][0]["revision"]}
+    retried = teacher.post(url + "/retry", json={"revisions": version, "acknowledge_cost": True})
+    assert retried.is_success and retried.json()["queued"] == ["first"], retried.text
+    retry = finish_run(())
+    assert retry["question_ids_by_student"] == {"first": {"q2"}}
+    for key in ("student_store", "problem_store", "grading_setup"):
+        assert original[key] == retry[key]
+    restored = pupil.get(path).json()["rows"][0]
+    assert restored["total"] == 17 and restored["results"][0]["teacher_comment"] == "Saved"

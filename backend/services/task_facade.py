@@ -6071,7 +6071,7 @@ def start_task_grading(
     retry_provider_id: str | None = None,
     collection_student: str | None = None, member_revision: int | None = None,
 ) -> dict:
-    if retry_provider_id is not None and retry_scope != "failed_only":
+    if retry_provider_id is not None and (collection_student or retry_scope != "failed_only"):
         raise ValidationError("A retry model requires failed-only grading.", code="grading_retry_unavailable")
     workflow = workflow_repository.get_live_workflow(
         task_id, owner_id=owner_id
@@ -6126,6 +6126,8 @@ def start_task_grading(
         raise VersionConflict("workflow_revision_conflict")
     from backend.services.programming_runs import VERSION as programming_version, artifacts_for_retry, runtime_identity
     latest = runs[-1] if runs else None
+    if collection_student and retry_scope == "failed_only":
+        latest = grading_repository.failed_collection_run(task_id, owner_id, collection_student, member_revision)
     previous = workflow_repository.get_run_setup(latest.id) if latest and retry_scope == "failed_only" else None
     if retry_scope == "failed_only" and (previous is None or latest.status not in {"partial_failed", "failed", "completed", "cancelled"}):
         raise ValidationError("No failed grading run to retry.", code="grading_retry_unavailable")
@@ -6291,6 +6293,10 @@ def start_task_grading(
                 return _grading_request_response(task_id, cached)
             return {"status": "already_done", "task_id": task_id, "job_id": latest.id}
     if retry_scope == "failed_only":
+        if collection_student:
+            # Personal runs reference the locked question versions instead of copying their contents.
+            old = dict(old, questions=[q.model_dump(mode="json") for q in grading_runs._questions_for_run(
+                assignment_id=task_id, frozen_setup=previous)])
         old_questions = old.get("questions", [])
         # Older workers could publish a rubric draft during grading. The
         # original verified plan below remains authoritative for those runs.
@@ -6470,7 +6476,8 @@ def task_results(*, task_id: str, owner_id: str) -> dict:
             problem_data={q["q_id"]: q for q in view["questions"]},
             student_data={r["id"]: dict(stu_id=r["id"], stu_name=r["name"], stu_ans=r["answers"]) for r in view["rows"]},
             results=[dict(student_id=r["id"], student_name=r["name"] + ("(旁听)" if r["guest"] else ""),
-                corrections=r["results"], total_cap=r["cap"]) for r in view["rows"] if r["results"]])
+                student_number=r["number"], corrections=r["results"], total_cap=r["cap"])
+                for r in view["rows"] if r["results"]])
     from backend.services.programming_judge_results import programming_overview
     from backend.services.math_final_feedback import final_result_feedback
     task = get_task(task_id=task_id, owner_id=owner_id, full=True)
@@ -7805,10 +7812,13 @@ def _available_artifact_manifests(*, task_id: str, owner_id: str) -> list:
 
 
 def finalization(*, task_id: str, owner_id: str) -> dict:
+    from backend.services import collection_reports
     workflow = workflow_repository.get_live_workflow(
         task_id, owner_id=owner_id
     )
-    runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
+    reports = _available_artifact_manifests(task_id=task_id, owner_id=owner_id)
+    collection = collection_reports.status(task_id, owner_id, reports[0] if reports else None)
+    runs = [] if collection else grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
     run = _current_grading_run(workflow, runs)
     remaining = []
     required_review_count = 0
@@ -7835,13 +7845,15 @@ def finalization(*, task_id: str, owner_id: str) -> dict:
                     "confirmed": False,
                 })
     released = bool(run and run.released_at is not None)
-    status = "finalized" if released else _presentation_status(
-        workflow,
-        assignment_repository.get_questions_by_assignment(task_id),
-        submission_repository.list_submissions(task_id, actor_id=owner_id),
-        run,
-    )
-    reports = _available_artifact_manifests(task_id=task_id, owner_id=owner_id)
+    if collection:
+        status = "graded" if collection["collection_ready_count"] else workflow.presentation_status
+    else:
+        status = "finalized" if released else _presentation_status(
+            workflow,
+            assignment_repository.get_questions_by_assignment(task_id),
+            submission_repository.list_submissions(task_id, actor_id=owner_id),
+            run,
+        )
     has_analysis = any(record.result_version == workflow.analysis_result_version for record in reports)
     return {
         "task_id": task_id, "task_status": status,
@@ -7858,6 +7870,7 @@ def finalization(*, task_id: str, owner_id: str) -> dict:
         "analysis_generated_at": workflow.analysis_generated_at if has_analysis else None,
         "analysis_error": workflow.analysis_error_code if has_analysis else None,
         "available_result_versions": len(reports),
+        **(collection or {}),
         "source_cleanup": source_storage_repository.cleanup_summary(
             assignment_id=task_id, owner_id=owner_id
         ),
@@ -8009,6 +8022,19 @@ def result_snapshot(
 def generate_artifacts(
     *, task_id: str, owner_id: str, expected_revision: int
 ) -> dict:
+    from backend.services import collection_reports
+    created = collection_reports.generate(task_id, owner_id, expected_revision)
+    if created is None:
+        created = _generate_single_run(task_id, owner_id, expected_revision)
+    return {
+        "status": "ok" if created else "already_done",
+        "unchanged": not created,
+        **finalization(task_id=task_id, owner_id=owner_id),
+        "artifacts": artifact_index(task_id=task_id, owner_id=owner_id),
+    }
+
+
+def _generate_single_run(task_id, owner_id, expected_revision):
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
     run = _current_grading_run(workflow, runs)
@@ -8033,12 +8059,7 @@ def generate_artifacts(
         expected_revision=expected_revision, render_manifest=render_manifest,
         artifact_schema_version=ARTIFACT_SCHEMA_VERSION,
     )
-    return {
-        "status": "ok" if created else "already_done",
-        "unchanged": not created,
-        **finalization(task_id=task_id, owner_id=owner_id),
-        "artifacts": artifact_index(task_id=task_id, owner_id=owner_id),
-    }
+    return created
 
 
 def artifact_index(*, task_id: str, owner_id: str) -> dict:
@@ -8046,9 +8067,12 @@ def artifact_index(*, task_id: str, owner_id: str) -> dict:
         task_id, owner_id=owner_id
     )
     records = _available_artifact_manifests(task_id=task_id, owner_id=owner_id)
-    runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
-    current_run = _current_grading_run(workflow, runs)
-    final_result_dirty = _final_result_is_dirty(runs, current_run)
+    if records and "collection_rows" in records[0].manifest:
+        from backend.services import collection_reports
+        final_result_dirty = collection_reports.status(task_id, owner_id, records[0])["final_result_dirty"]
+    else:
+        runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
+        final_result_dirty = _final_result_is_dirty(runs, _current_grading_run(workflow, runs))
     current = max(workflow.final_result_version, 1 if records else 0)
     versions = [
         {
@@ -8120,10 +8144,14 @@ def artifact_bytes(
     )
     if not is_current_artifact_manifest(record.manifest) or not is_artifact_enabled(artifact_id):
         raise NotFound("artifact")
-    snapshot = result_snapshot(
-        task_id=task_id, owner_id=owner_id, result_version=version,
-        grading_run_id=record.grading_run_id,
-    )
+    if "collection_rows" in record.manifest:
+        from backend.services import collection_reports
+        snapshot = collection_reports.download(record)
+    else:
+        snapshot = result_snapshot(
+            task_id=task_id, owner_id=owner_id, result_version=version,
+            grading_run_id=record.grading_run_id,
+        )
     if snapshot["fingerprint"] != record.result_fingerprint:
         raise VersionConflict("artifact_source_changed")
     task_name = str(record.manifest.get("task_name") or "")

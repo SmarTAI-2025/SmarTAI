@@ -150,6 +150,15 @@ describe("FinalResultsWorkspacePage task-status refresh", () => {
     useTaskFinalizationMock.mockReturnValue({ data: { ...finalization, remaining_review_count: 1, ready_for_confirmation: false } });
     render(<TestTree path="/tasks/task-1/results/reports" />);
     expect(await screen.findByText("historical-reports-target")).toBeVisible();
+    expect(useTaskFinalizationMock).toHaveBeenLastCalledWith("task-1", { enabled: true });
+  });
+
+  it("polls only the report summary while viewing a collection's downloads", async () => {
+    useTaskMock.mockReturnValue({ data: { ...gradedTask, collection: {} } });
+    render(<TestTree path="/tasks/task-1/results/reports" />);
+    expect(await screen.findByText("historical-reports-target")).toBeVisible();
+    expect(useTaskFinalizationMock).toHaveBeenLastCalledWith("task-1", { enabled: true, live: true });
+    expect(useTaskResultMock).toHaveBeenLastCalledWith("task-1", { enabled: true });
   });
 
   it("keeps report downloads accessible when the score detail request fails", async () => {

@@ -205,6 +205,12 @@ def _write_deterministic_zip_member(
     archive.writestr(info, content)
 
 
+def _total_score(result, corrections):
+    total = sum(_effective_score(item) for item in corrections)
+    cap = result.get("total_cap")
+    return min(round(total, 6), cap) if cap is not None else total
+
+
 def _grades_csv(payload: Mapping[str, Any]) -> bytes:
     problems = _problems(payload)
     output = io.StringIO(newline="")
@@ -216,7 +222,7 @@ def _grades_csv(payload: Mapping[str, Any]) -> bytes:
     writer.writerow(header)
     for result in _results(payload):
         corrections = {_string(item.get("q_id")): item for item in _corrections(result)}
-        total_score = sum(_effective_score(item) for item in corrections.values())
+        total_score = _total_score(result, corrections.values())
         total_max = sum(_number(item.get("max_score")) for item in corrections.values())
         row: List[Any] = [
             _csv_safe(_string(result.get("student_id"))),
@@ -251,7 +257,7 @@ def _learning_report(
     all_rates: List[float] = []
     for student in students:
         corrections = _corrections(student)
-        score = sum(_effective_score(item) for item in corrections)
+        score = _total_score(student, corrections)
         maximum = sum(_number(item.get("max_score")) for item in corrections)
         rate = (score / maximum * 100) if maximum > 0 else None
         if rate is not None:
@@ -296,7 +302,7 @@ def _learning_report(
         lines.append(f"| {_problem_label(problem)} | {_string(problem.get('type')) or '—'} | {responses} | {_percent_text(sum(rates) / len(rates) if rates else None)} | {review_count} |")
     lines.extend(["", "## 学生成绩 / Student Scores", "", "| 学号 | 姓名 | 得分 | 得分率 |", "|---|---|---:|---:|"])
     for student, score, maximum, rate in student_rows:
-        lines.append(f"| {_string(student.get('student_id'))} | {_escape_markdown(_string(student.get('student_name')))} | {_format_number(score)} / {_format_number(maximum)} | {_percent_text(rate)} |")
+        lines.append(f"| {_escape_markdown(_string(student.get('student_id')))} | {_escape_markdown(_string(student.get('student_name')))} | {_format_number(score)} / {_format_number(maximum)} | {_percent_text(rate)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -370,6 +376,8 @@ def _effective_score(correction: Mapping[str, Any]) -> float:
 
 
 def _needs_review(correction: Mapping[str, Any]) -> bool:
+    if "review_at_export" in correction:
+        return correction["review_at_export"]
     return review_state(dict(correction))[0]
 
 

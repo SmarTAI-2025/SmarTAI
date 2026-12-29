@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from backend.db import assignment_repository, grading_repository, workflow_repository
 from backend.db.models import (AssignmentRecord, AssignmentTagRecord, CollectionMember, CourseRecord, GradeResultRecord,
-                               GradingRunRecord, SubmissionAnswerRecord, SubmissionRecord, TagRecord, TaskCollection, UserRecord)
+                               GradingRunRecord, SubmissionAnswerRecord, SubmissionRecord, StoredFileRecord, TagRecord, TaskCollection, UserRecord)
 from backend.db.session import session_scope
 from backend.domain.errors import NotFound
 from backend.services import source_files, task_facade
@@ -37,6 +37,27 @@ def locked(collection, member, editing=False):
     return bool(member.run_id or (collection.hard_due and now >= collection.hard_due) or (
         collection.soft_due and now >= collection.soft_due and member.uploaded_at
         and member.uploaded_at < collection.soft_due))
+
+
+def _available_original(member):
+    return ((StoredFileRecord.id == member.original_id)
+            & (StoredFileRecord.assignment_id == member.assignment_id)
+            & (StoredFileRecord.owner_id == member.student_id)
+            & (StoredFileRecord.kind == "student_original")
+            & (StoredFileRecord.availability_status == "available"))
+
+
+def failed_original(session, member):
+    """A deadline exception is bound to one failed attempt and the same student's live original."""
+    if not member.original_id or not member.recognition_id or member.run_id:
+        return False
+    operation = session.get(workflow_repository.WorkflowOperationRecord, member.recognition_id)
+    return bool(operation and operation.status in workflow_repository.STUDENT_RECOGNITION_FAILURES
+                and operation.operation_type == "student_recognition"
+                and operation.assignment_id == member.assignment_id
+                and operation.payload.get("file_id") == member.original_id
+                and operation.payload.get("student_id") == member.student_id
+                and session.scalar(select(StoredFileRecord.id).where(_available_original(member))))
 
 
 def late(collection, member):
@@ -152,13 +173,14 @@ def _personal_progress(recognition, run, owner_id, count):
 def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
-    query = select(CollectionMember, UserRecord, GradingRunRecord, workflow_repository.WorkflowOperationRecord).outerjoin(
+    query = select(CollectionMember, UserRecord, GradingRunRecord, workflow_repository.WorkflowOperationRecord,
+                   StoredFileRecord.id).outerjoin(
         UserRecord, (UserRecord.email == CollectionMember.email) & (UserRecord.role == "student")
         & (CollectionMember.student_id.is_(None) | (CollectionMember.student_id == UserRecord.id))
         & UserRecord.is_active.is_(True)).outerjoin(GradingRunRecord, GradingRunRecord.id == CollectionMember.run_id
         ).outerjoin(workflow_repository.WorkflowOperationRecord,
             workflow_repository.WorkflowOperationRecord.id == CollectionMember.recognition_id
-        ).where(CollectionMember.assignment_id == task_id)
+        ).outerjoin(StoredFileRecord, _available_original(CollectionMember)).where(CollectionMember.assignment_id == task_id)
     if student_id:
         query = query.where(CollectionMember.student_id == student_id, CollectionMember.joined_at.is_not(None))
     rows = []
@@ -176,7 +198,7 @@ def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
         # make this view stale, never authorize edits against an unseen revision.
         members = session.execute(query.order_by(CollectionMember.email)).all()
         ready, runs = [], []
-        for member, _, run, recognition in members:
+        for member, _, run, recognition, _ in members:
             if run and (run.collection_student != member.student_id or run.assignment_id != task_id
                         or run.teacher_id != owner_id):
                 raise NotFound("run")
@@ -192,7 +214,7 @@ def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
         # A late upload may still be editable, but the teacher can grade it immediately.
         cutoff = collection.soft_due or collection.hard_due
         require_confirmation = not collection.allow_student_grading and (not cutoff or time.time() < cutoff)
-        for member, user, run, recognition in members:
+        for member, user, run, recognition, original_id in members:
             sid = member.student_id
             is_late = late(collection, member)
             factor = collection.late_factor if is_late else 1
@@ -204,20 +226,22 @@ def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
             rows.append(dict(id=sid or member.email, name=(user.real_name or user.username) if user else "—",
                 number=user.student_number if user and user.real_name else member.email,
                 uploaded=member.uploaded_at, submitted=member.submitted_at, revision=member.revision,
-                recognition=recognition.status if recognition else None, grading=run.status if run else None,
+                recognition=("failed" if recognition and recognition.status in workflow_repository.STUDENT_RECOGNITION_FAILURES
+                             else recognition.status if recognition else None),
+                grading=run.status if run else None,
                 locked=locked(collection, member), guest=bool(collection.has_roster and not member.on_roster),
                 answers=answers.get(sid, []),
                 results=marks, late=is_late, factor=factor, cap=cap, raw_total=earned,
                 total=min(earned, cap) if earned is not None else None, review_until=member.review_until,
                 can_edit=can_edit, confirmed=confirmed,
                 needs_confirmation=require_confirmation and not confirmed and not run,
-                original_id=member.original_id))
+                original_id=original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")
     progress = None
     if student_id:
         # These records have been scoped to this assignment and member above.
-        _, _, run, recognition = members[0]
+        _, _, run, recognition, _ = members[0]
         progress = _personal_progress(recognition, run, owner_id, len(questions))
         if _live_claims is not None and run and run.status == "running":
             _live_claims[run.id] = (run.lease_owner, run.lease_expiry)

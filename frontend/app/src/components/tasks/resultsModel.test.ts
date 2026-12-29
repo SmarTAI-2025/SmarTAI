@@ -13,6 +13,7 @@ import {
   formatConfidence,
   reviewConfirmationScore,
   reviewReasonLabel,
+  studentNumber,
   summarizeReviewScoreSources,
   scoringRows,
   formatScoringRow,
@@ -89,6 +90,18 @@ function correction(patch: Partial<Correction> = {}): Correction {
 }
 
 describe("review score presentation", () => {
+  it("uses roster numbers for display and ordering, preserving distinct accounts and legacy IDs", () => {
+    const result = { task_id: "T", status: "completed" as const, results: [
+      { student_id: "a", student_number: "002", corrections: [] },
+      { student_id: "b", student_number: "001", corrections: [] },
+      { student_id: "c", student_number: "001", corrections: [] },
+      { student_id: "003", corrections: [] },
+    ] };
+    const { students } = buildResultsModel(undefined, result, "id");
+    expect(students.map(studentNumber)).toEqual(["001", "001", "002", "003"]);
+    expect(students.map(student => student.id)).toEqual(["b", "c", "a", "003"]);
+  });
+
   it("counts nonblank responses separately from grade rows and preserves zero scores", () => {
     const answer = (content: string) => ({ q_id: "q1", number: "1", type: "concept", flag: [], content });
     const result = { task_id: "T", status: "completed" as const, student_data: {

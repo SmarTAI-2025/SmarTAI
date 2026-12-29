@@ -2,6 +2,7 @@ import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { Loader2, MailQuestion } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { accountLinks, useStudentEntry } from "@/lib/authNavigation";
 import { useRequestPasswordReset } from "@/api/hooks";
 import { AuthCard, AuthError, AuthFrame } from "@/components/auth/AuthFrame";
 import { Button } from "@/components/ui/Button";
@@ -16,7 +17,8 @@ import {
 } from "@/lib/passwordResetRequestFlow";
 
 export function ForgotPasswordPage() {
-  const student = new URLSearchParams(window.location.search).get("as") === "student";
+  const student = useStudentEntry();
+  const links = accountLinks(student);
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
@@ -38,7 +40,7 @@ export function ForgotPasswordPage() {
       requestReset.reset();
       setEmail("");
       await inputProtection.clear();
-      navigate(student ? "/forgot-password/check-email?as=student" : "/forgot-password/check-email", { replace: true });
+      navigate(links.resetCheckEmail, { replace: true });
     } catch (error) {
       requestReset.reset();
       cooldown.start(rateLimitDelay(error, "password_reset_rate_limited"));
@@ -92,7 +94,7 @@ export function ForgotPasswordPage() {
           </Button>
         </form>
         <div className="mt-5 border-t pt-5 text-center text-sm">
-          <Link className="font-semibold text-primary hover:underline" to={student ? "/student/login" : "/login"}>
+          <Link className="font-semibold text-primary hover:underline" to={links.login}>
             {zh ? "返回登录" : "Back to sign in"}
           </Link>
         </div>

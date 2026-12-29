@@ -122,7 +122,7 @@ export function KnowledgeIngestionStatus({ documentId, status = "ready", ingesti
   if (frontier || !documentId || !summary?.id) return <span className="text-xs text-muted-foreground">{label}</span>;
   const hasIssues = active || paused || effectiveStatus === "partial" || effectiveStatus === "failed" || !!summary.failed_pages;
   if (!hasIssues) return <span className="text-xs text-muted-foreground">{label}{summary.total_pages ? ` · ${summary.processed_pages ?? 0}/${summary.total_pages}` : ""}</span>;
-  return <details className="min-w-[180px] text-xs" onToggle={(event) => { setExpanded(event.currentTarget.open); if (event.currentTarget.open && !coverage && !busy) void load(); }}>
+  return <details className="min-w-[180px] text-xs open:min-w-[240px]" onToggle={(event) => { setExpanded(event.currentTarget.open); if (event.currentTarget.open && !coverage && !busy) void load(); }}>
     <summary className="cursor-pointer break-words text-muted-foreground">{detailsLabel ?? label}
       {!detailsLabel && summary.total_pages ? ` · ${summary.processed_pages ?? 0}/${summary.total_pages}` : ""}
     </summary>

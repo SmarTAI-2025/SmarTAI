@@ -1802,7 +1802,9 @@ class IncrementalQuestionPreparation:
                 data["q1"]["teacher_subpart_points"] = {label: str(points) for label, points in allocation.subparts.items()} if allocation else {}
                 pending = list(targets)
                 feedback = self.repair_feedback.setdefault(key, {})
-                with llm_attempt_budget():
+                # A source repair may schedule multiple independent questions before
+                # its own attempt budget exits. Only retries of this question share it.
+                with llm_attempt_budget(independent=True):
                     for _, batch in material_generation_batches(data, pending):
                         try:
                             candidates = await generate_missing_question_materials(data, batch, 6, self.provider,

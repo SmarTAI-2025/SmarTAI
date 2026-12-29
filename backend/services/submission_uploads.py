@@ -13,7 +13,7 @@ from backend.agents.ingest_agent import SubmissionSourceInput, parse_student_ans
 from backend.db import assignment_repository, file_repository, submission_repository, workflow_repository
 from backend.db import submission_upload_repository
 from backend.domain.errors import (
-    DomainError, PdfEvidenceError, RecognitionError, SourceStorageIntegrityFailed,
+    DomainError, LeaseLost, PdfEvidenceError, RecognitionError, SourceStorageIntegrityFailed,
     SourceStorageQuotaExceeded, SourceStorageReservationConflict, SourceStorageWriteFailed, ValidationError,
 )
 from backend.domain.source_outcomes import submission_failure_code
@@ -149,7 +149,11 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
         async with asyncio.timeout(900):
             revision_id = await run_in_threadpool(submission_upload_repository.stage_revision,
                 operation=operation, student_id=student_id, source=source, filename=filename)
-            operation = await run_in_threadpool(workflow_repository.get_operation, operation.id, owner_id=teacher_id)
+            staged = await run_in_threadpool(workflow_repository.get_operation, operation.id, owner_id=teacher_id)
+            # Refresh the checkpoint without adopting another worker's claim.
+            if staged.lease_token != operation.lease_token or staged.attempt != operation.attempt:
+                raise LeaseLost("lease_lost")
+            operation = staged
             binding = RecognitionArtifactBindingV1(link="submission_revision", business_id=revision_id)
             fence = dict(fence_operation_id=operation.id, fence_operation_attempt=operation.attempt,
                          fence_lease_token=operation.lease_token)
@@ -295,8 +299,10 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                 operation=operation, student_id=student_id, answers=answers,
                 expected_questions=[(question.id, question.version) for question in questions])
     finally:
-        try:
-            await asyncio.shield(run_in_threadpool(workflow_repository.release_operation,
-                operation.id, owner_id=teacher_id, worker_id=worker_id, lease_token=operation.lease_token))
-        except DomainError:
-            pass
+        # The worker owns external leases until it records success or terminal failure.
+        if lease is None:
+            try:
+                await asyncio.shield(run_in_threadpool(workflow_repository.release_operation,
+                    operation.id, owner_id=teacher_id, worker_id=worker_id, lease_token=operation.lease_token))
+            except DomainError:
+                pass

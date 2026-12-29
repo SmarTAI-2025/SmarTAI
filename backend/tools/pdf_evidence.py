@@ -36,6 +36,11 @@ Region = tuple[float, float, float, float]
 PageNumber = Annotated[int, Field(strict=True, ge=1, le=10000)]
 
 
+def pdf_layout_options(purpose: str) -> dict[str, bool]:
+    """Indexing, localization and reading must agree about the same page."""
+    return {"detect_column_layout": purpose == "problems", "inspect_knowledge_layout": purpose == "knowledge"}
+
+
 class PdfIndexRequest(EvidenceModel):
     operation: Literal["index"] = "index"
     detect_column_layout: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
@@ -56,13 +61,14 @@ class PdfIndexRequest(EvidenceModel):
 class PdfPagesRequest(EvidenceModel):
     operation: Literal["detail", "export_pages"] = "detail"
     inspect_knowledge_layout: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    detect_column_layout: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     verify_program_text: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     pages: list[PageNumber] = Field(min_length=1, max_length=24)
 
     @model_validator(mode="after")
     def ordered_pages(self):
-        if self.inspect_knowledge_layout and (self.operation != "detail" or self.verify_program_text):
-            raise ValueError("Knowledge layout requires a separate detail read.")
+        if (self.inspect_knowledge_layout or self.detect_column_layout) and (self.operation != "detail" or self.verify_program_text):
+            raise ValueError("Layout inspection requires a separate detail read.")
         if self.verify_program_text and (self.operation != "detail" or len(self.pages) != 1):
             raise ValueError("Program text verification requires one detail page.")
         if self.pages != sorted(set(self.pages)):

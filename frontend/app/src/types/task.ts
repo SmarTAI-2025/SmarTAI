@@ -358,6 +358,7 @@ export interface Correction {
 export interface StudentResult {
   total_cap?: number;
   student_id: string;
+  student_number?: string;
   student_name?: string;
   corrections: Correction[];
   student_answers?: StudentAnswerInfo[];
@@ -506,6 +507,7 @@ export interface RequiredResultReview {
 }
 
 export interface TaskFinalizationResponse {
+  collection_ready_count?: number;
   status?: "ok" | "already_done";
   unchanged?: boolean;
   task_id: string;

@@ -7,8 +7,9 @@ import { getAPIErrorCode, getJSON, postJSON } from "@/api/client";
 import { useGradingSetup } from "@/api/hooks/gradingSetup";
 import { useTask } from "@/api/hooks/tasks";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
-import { CollectionProvider, type Work } from "@/components/tasks/CollectionContext";
+import { canGrantRecognition, CollectionProvider, type Work } from "@/components/tasks/CollectionContext";
 import { LiveReview } from "@/components/tasks/LiveReview";
+import { effectiveCorrectionScore } from "@/components/tasks/resultsModel";
 import { confirmationRule, gradingModeLabel } from "@/components/tasks/CollectionSetup";
 import { CopyCode } from "@/components/tasks/CopyCode";
 import { Button } from "@/components/ui/Button";
@@ -40,9 +41,13 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
   const setup = useGradingSetup(taskId);
   const refresh = () => work.refetch();
   const batch = useMutation({
-    mutationFn: (revisions: Record<string, number>) => postJSON<{queued:string[];blocked:string[]}>(path + "/grade", revisions),
+    mutationFn: ({ action, revisions }: { action: "grade" | "retry"; revisions: Record<string, number> }) =>
+      postJSON<{queued:string[];blocked:string[]}>(path + "/" + action,
+        action === "retry" ? { revisions, acknowledge_cost: true } : revisions),
     onSettled: refresh,
   });
+  const startBatch = (action: "grade" | "retry", rows: Work["rows"]) =>
+    batch.mutate({ action, revisions: Object.fromEntries(rows.map(r => [r.id, r.revision])) });
   const grant = useMutation({
     mutationFn: ({ id, revision }: {id: string; revision: number}) => {
       const body = new FormData();
@@ -56,7 +61,11 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
   if (!data) return <LoaderCircle className="animate-spin"/>;
   const grading = step !== 4;
   const row = data.rows.find(r => r.id === params.get("row"));
+  const retry = !row && data.rows.find(r => r.id === params.get("retry") && canGrantRecognition(r));
+  const target = retry || (row && !grading && !row.grading && row.locked && row.answers.some(answerReviewNextBlocked) ? row : undefined);
   const pending = data.rows.filter(r => r.uploaded && !r.grading);
+  const failed = data.rows.filter(r => r.grading === "failed" ||
+    (r.grading === "partial_failed" && r.results.some(item => effectiveCorrectionScore(item) === null)));
   const ready = pending.filter(r => !r.needs_confirmation && r.answers.length && !r.answers.some(answerReviewNextBlocked));
   const title = zh ? "批改配置" : "Grading settings";
   const saved = setup.data?.grading_setup;
@@ -68,8 +77,14 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
     actions={<><CopyCode code={data.task.code}/>{grading && <Button disabled={batch.isPending || ready.length === 0} onClick={() => {
             const message = zh ? "将锁定并批改 " + ready.length + " 份作答，使用你的模型额度。另有 " + (pending.length-ready.length) + " 份暂不符合批改条件，将跳过。已开始批改的不会重复计费。确认继续？"
               : "Lock and grade " + ready.length + " submissions using your quota? " + (pending.length-ready.length) + " are not ready and will be skipped.";
-            if (window.confirm(message)) batch.mutate(Object.fromEntries(ready.map(r => [r.id, r.revision])));
-          }}>{batch.isPending ? (zh ? "提交中…" : "Starting…") : (zh ? "批改剩余作答" : "Grade remaining work")}</Button>}</>}
+            if (window.confirm(message)) startBatch("grade", ready);
+          }}>{batch.isPending && batch.variables.action === "grade" ? (zh ? "提交中…" : "Starting…") : (zh ? "批改剩余作答" : "Grade remaining work")}</Button>}
+          {grading && failed.length > 0 && <Button variant="secondary" disabled={batch.isPending} onClick={() => {
+            const message = zh
+              ? `仅重试 ${failed.length} 份作答中批改失败的题目，保留已有成绩和教师终评。将使用发码时的模型和你的额度。上次请求可能已计费，此次重试可能重复计费。确认重试？`
+              : `Retry failed questions in ${failed.length} submissions? Existing grades and teacher reviews are kept. The original model will use your quota. Earlier requests may already have been billed, so you may be charged again.`;
+            if (window.confirm(message)) startBatch("retry", failed);
+          }}>{batch.isPending && batch.variables.action === "retry" ? (zh ? "重试中…" : "Retrying…") : (zh ? "重试失败项" : "Retry failed items")}</Button>}</>}
     notice={<>
         {grading && !row && !data.task.allow_student_grading && <p className="mt-3 text-sm leading-6 text-muted-foreground">
           {confirmationRule(!!data.task.soft_due, !!data.task.hard_due, zh)}
@@ -77,12 +92,15 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
         </p>}
         {batch.isSuccess && <p role="status">{zh ? "已加入批改队列 " : "Queued "}{batch.data.queued.length} · {zh ? "需先处理 " : "Needs attention "}{batch.data.blocked.length}</p>}
         {batch.isError && <p role="alert" className="text-sm text-danger">{getAPIErrorCode(batch.error) === "collection_grading_basis_changed" ? (zh ? "模型或评分依据已变化，已暂停新批改。请恢复发码时的配置。" : "Restore the original model and grading inputs to continue.") : (zh ? "请刷新核对已加入队列的作答，再重试剩余部分。" : "Refresh and retry the remaining work.")}</p>}
-{row && !grading && !row.grading && row.locked && row.answers.some(answerReviewNextBlocked) && <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4 text-sm">
-          <label htmlFor="until">{zh ? "允许该生校对至" : "Allow review until"}</label>
+        {target && <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4 text-sm">
+          {retry && <strong>{target.name} · {target.number}</strong>}
+          <label htmlFor="until">{retry ? (zh ? "允许重新识别至" : "Allow retry until") : (zh ? "允许该生校对至" : "Allow review until")}</label>
           <Input id="until" className="w-auto" type="datetime-local" step={60} value={until} onChange={e => setUntil(e.target.value)}/>
-          <Button disabled={!until || Date.parse(until) <= Date.now() || grant.isPending} onClick={() => grant.mutate(row)}>{zh ? "授权校对" : "Allow corrections"}</Button>
-          <p>{zh ? "保留原提交时间，只能修正识别文字，不能换文件。" : "Original time is retained. File replacement stays disabled."}</p>
-          {row.review_until && row.review_until * 1000 > Date.now() && <p role="status">{zh ? "已授权至 " : "Allowed until "}{new Date(row.review_until * 1000).toLocaleString(locale, {dateStyle:"medium",timeStyle:"short"})}</p>}
+          <Button disabled={!until || Date.parse(until) <= Date.now() || grant.isPending} onClick={() => grant.mutate(target)}>{retry ? (zh ? "授权重新识别" : "Allow retry") : (zh ? "授权校对" : "Allow corrections")}</Button>
+          <p>{retry
+            ? (zh ? "学生确认费用后可重新识别原件一次。不能换文件，保留原提交时间。" : "The student can confirm charges and retry the same file once. Submission time stays unchanged.")
+            : (zh ? "保留原提交时间，只能修正识别文字，不能换文件。" : "Original time is retained. File replacement stays disabled.")}</p>
+          {target.review_until && target.review_until * 1000 > Date.now() && <p role="status">{zh ? "已授权至 " : "Allowed until "}{new Date(target.review_until * 1000).toLocaleString(locale, {dateStyle:"medium",timeStyle:"short"})}</p>}
           {grant.isError && <p role="alert">{zh ? "授权失败，请刷新核对复核状态。" : "Refresh to check review status."}</p>}
         </div>}
     </>}>

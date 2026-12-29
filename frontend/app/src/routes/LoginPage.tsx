@@ -17,8 +17,10 @@ import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localizedAuthError } from "@/lib/authErrors";
+import { accountLinks, workspaceLoginPrompt } from "@/lib/authNavigation";
 
 export function LoginPage({ admin = false, student = false }: { admin?: boolean; student?: boolean }) {
+  const links = accountLinks(student);
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -65,11 +67,9 @@ export function LoginPage({ admin = false, student = false }: { admin?: boolean;
         clearAuthToken();
         queryClient.clear();
         setPassword("");
-        setFormError(
-          zh
-            ? (admin ? "此入口仅供管理员使用，请更换账号。" : "当前工作台仅开放教师端，请使用教师账号登录。")
-            : (admin ? "This entrance is for administrators. Sign in with an administrator account." : "This workspace is currently for teachers. Sign in with a teacher account."),
-        );
+        setFormError(admin
+          ? (zh ? "此入口仅供管理员使用，请更换账号。" : "This entrance is for administrators. Sign in with an administrator account.")
+          : workspaceLoginPrompt(student, locale));
         return;
       }
 
@@ -182,7 +182,7 @@ export function LoginPage({ admin = false, student = false }: { admin?: boolean;
             />
           </Field>
           <div className="-mt-1 text-right text-sm">
-            <Link className="font-semibold text-primary hover:underline" to={student ? "/forgot-password?as=student" : "/forgot-password"}>
+            <Link className="font-semibold text-primary hover:underline" to={links.forgotPassword}>
               {zh ? "忘记密码" : "Forgot password"}
             </Link>
           </div>
@@ -197,7 +197,7 @@ export function LoginPage({ admin = false, student = false }: { admin?: boolean;
           {zh ? "还没有账号？" : "Need an account?"}{" "}
           <Link
             className="font-semibold text-primary outline-none hover:underline focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
-            to={student ? "/register?as=student" : "/register"}
+            to={links.register}
           >
             {zh ? "邮箱验证注册" : "Register with email verification"}
           </Link>
@@ -216,7 +216,7 @@ function getAuthStateError(state: unknown): string | null {
 function localizedSessionError(value: string, locale: "zh-CN" | "en-US") {
   if (locale === "zh-CN") return value;
   if (value.includes("过期")) return "Your session expired. Sign in again.";
-  if (value.includes("教师")) return "This workspace is currently available to teachers only.";
+  if (value.includes("教师") || value === workspaceLoginPrompt(false, locale)) return workspaceLoginPrompt(false, locale);
   return "Sign in again to continue.";
 }
 

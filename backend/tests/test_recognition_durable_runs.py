@@ -873,3 +873,22 @@ async def test_teacher_recovers_settled_truncation_alongside_a_refused_page(tmp_
     assert result.assembly.document.coverage.failed_pages == [2]
     assert result.safe_error_code == "provider_content_blocked"
     assert result.deferred_page_errors == ((2, "provider_content_blocked"),)
+
+
+@pytest.mark.asyncio
+async def test_two_column_target_keeps_consistent_page_evidence(tmp_path, monkeypatch):
+    import pymupdf
+    from backend.tests import test_recognition_v2_artifacts
+    from backend.tests.test_recognition_agent import Engine
+
+    with pymupdf.open() as book:
+        page = book.new_page()
+        for y in (40, 60):
+            page.insert_text((30, y), "1. Show that x > 0")
+            page.insert_text((340, y), "2. Show that x < 1")
+        pdf = book.tobytes()
+    monkeypatch.setattr(test_recognition_v2_artifacts, "source_file", lambda **kw: (pdf, "application/pdf"))
+    service, request, data, _ = runner(tmp_path, pdf=True)
+    request = request.model_copy(update=dict(scope="targets", targets=["1"], page_hints={"1": [1]}))
+    result = await run(service, request, data, Engine())
+    assert result.safe_error_code is None

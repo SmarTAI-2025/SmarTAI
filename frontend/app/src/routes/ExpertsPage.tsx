@@ -41,7 +41,7 @@ import { removeByokConnection } from "@/api/experts";
 import { expertKeys } from "@/api/hooks/keys";
 import { useByokConnections, useRefreshByokConnection, useSaveByokConnection } from "@/api/hooks/byok";
 import { ApiKeyCard } from "@/components/models/ApiKeyCard";
-import { byokCatalogLabel, byokConnectionLabel, byokError } from "@/components/models/ByokModelSelect";
+import { byokCatalogLabel, byokConnectionLabel, byokError, unreadableKeyMessage } from "@/components/models/ByokModelSelect";
 import { LibraryDialog } from "@/components/knowledge-base/LibraryDialog";
 import { StageProviderSelect } from "@/components/models/StageProviderSelect";
 import { ProviderIcon } from "@/components/models/ProviderIcon";
@@ -1650,7 +1650,7 @@ function expertErrorMessage(code: string | null | undefined, locale: "zh-CN" | "
     provider_wire_protocol_not_supported: ["所选 API 协议暂不支持。", "The selected API protocol is not supported."],
     provider_wire_protocol_requires_custom_endpoint: ["跨协议配置必须填写中转站 Base URL。", "A cross-protocol configuration requires a relay base URL."],
     provider_auth_failed: ["API key 无效或没有调用权限。", "The API key is invalid or lacks permission."],
-    provider_credentials_unavailable: ["无法读取这条连接的密钥，请重新保存密钥。", "The saved key for this connection could not be read. Save the key again."],
+    provider_credentials_unavailable: unreadableKeyMessage,
     provider_model_or_endpoint_not_found: ["模型名称或中转站接口路径不存在。", "The model or relay endpoint was not found."],
     byok_model_not_listed: ["当前连接已无法使用这个模型，请重新选择模型。", "This connection no longer offers this model. Select another model."],
     byok_model_endpoint_unsupported: ["当前官方接口不支持此模型，请选择其他模型。", "This model is unavailable on the official endpoint. Choose another model."],

@@ -577,11 +577,11 @@ export function SubmissionUploadLayout({ title, children }: { title: string; chi
 }
 
 export function SubmissionFilePicker({
-  selectedFile, visibleFileName = selectedFile?.name, selectSubmission, submissionChooseRef, isPending,
+  selectedFile, visibleFileName = selectedFile?.name, selectSubmission, submissionChooseRef, isPending, originalOnly,
   checkingZip, missingUpload, missingSubmissionMessage, canRetryOriginal, hasStoredFile, requiresReupload,
   phase, uploadPercent, contract, enabledExperts, recognitionProviderId, setRecognitionProviderId, setApplyingModel, modelDisabled,
 }: {
-  selectedFile?: File | null; visibleFileName?: string | null; selectSubmission: (file?: File) => void;
+  selectedFile?: File | null; visibleFileName?: string | null; selectSubmission: (file?: File) => void; originalOnly?: boolean;
   submissionChooseRef?: React.RefObject<HTMLDivElement | null>; isPending: boolean; checkingZip?: boolean;
   missingUpload?: string | null; missingSubmissionMessage?: string; canRetryOriginal?: boolean;
   hasStoredFile?: boolean; requiresReupload?: boolean; phase?: UploadPhase | null; uploadPercent?: number;
@@ -603,7 +603,7 @@ export function SubmissionFilePicker({
   }
 
   return <>
-        <div
+        {!originalOnly && <div
           ref={submissionChooseRef}
           className={cn(
             "flex h-[230px] cursor-pointer flex-col items-center justify-center rounded-[12px] border bg-card px-6 text-center outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
@@ -659,7 +659,7 @@ export function SubmissionFilePicker({
               <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${uploadPercent}%` }} />
             </div>
           ) : null}
-        </div>
+        </div>}
         {missingUpload === "submission" ? <p id="submission-file-required" role="alert" className="mt-2 text-sm text-danger">{missingSubmissionMessage}</p> : null}
 
         <p className="mt-3 rounded-[8px] border border-blue-200 bg-blue-50/60 px-4 py-3 text-[12px] leading-5 text-blue-900 dark:border-blue-900 dark:bg-blue-950/20 dark:text-blue-100">

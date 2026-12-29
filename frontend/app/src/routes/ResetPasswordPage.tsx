@@ -11,6 +11,7 @@ import { Field } from "@/components/ui/Field";
 import { useI18n } from "@/i18n/I18nProvider";
 import { formatCooldown, rateLimitDelay, useRetryCooldown } from "@/hooks/useRetryCooldown";
 import { useEmailLinkSessionKey } from "@/hooks/useEmailLinkSessionKey";
+import { accountLinks, useStudentEntry } from "@/lib/authNavigation";
 import {
   localizedPasswordResetError,
   passwordResetLinkFailure,
@@ -27,7 +28,8 @@ export function ResetPasswordPage() {
 
 function ResetPasswordSession() {
   const location = useLocation();
-  const [student, setStudent] = useState(false);
+  const [student, setStudent] = useState(useStudentEntry());
+  const links = accountLinks(student);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { locale } = useI18n();
@@ -116,7 +118,7 @@ function ResetPasswordSession() {
           ? "旧登录已由服务端撤销，本地访问令牌与缓存也已清空。请使用新密码重新登录。"
           : "The server revoked old sessions, and local access state was cleared. Sign in again with the new password."}
         actionLabel={zh ? "返回登录" : "Back to sign in"}
-        onAction={() => navigate(student ? "/student/login" : "/login", { replace: true })}
+        onAction={() => navigate(links.login, { replace: true })}
       />
     );
   }
@@ -145,9 +147,9 @@ function ResetPasswordSession() {
         title={copy.title}
         description={copy.description}
         actionLabel={zh ? "重新申请" : "Request a new link"}
-        onAction={() => navigate("/forgot-password", { replace: true })}
+        onAction={() => navigate(links.forgotPassword, { replace: true })}
         secondaryLabel={zh ? "返回登录" : "Back to sign in"}
-        onSecondary={() => navigate(student ? "/student/login" : "/login", { replace: true })}
+        onSecondary={() => navigate(links.login, { replace: true })}
       />
     );
   }
@@ -207,7 +209,7 @@ function ResetPasswordSession() {
           </Button>
         </form>
         <div className="mt-5 border-t pt-5 text-center text-sm">
-          <Link className="font-semibold text-primary hover:underline" to="/login">
+          <Link className="font-semibold text-primary hover:underline" to={links.login}>
             {zh ? "返回登录" : "Back to sign in"}
           </Link>
         </div>

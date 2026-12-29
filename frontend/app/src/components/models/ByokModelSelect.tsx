@@ -8,6 +8,10 @@ import type { ByokConnection, ExpertConfig, ReasoningEffort } from "@/types";
 type Locale = "zh-CN" | "en-US";
 
 const PLATFORM_SHARED_KEY = "platform-shared";
+export const unreadableKeyMessage: [string, string] = [
+  "无法读取这条连接的密钥，请重新保存密钥。",
+  "The saved key for this connection could not be read. Save the key again.",
+];
 
 const selectStyle = "h-10 w-full min-w-0 rounded-md border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60";
 
@@ -18,6 +22,8 @@ export function byokConnectionLabel(connection: ByokConnection) {
 export function byokError(error: unknown, locale: Locale) {
   const zh = locale === "zh-CN";
   switch (getAPIErrorCode(error)) {
+    case "provider_credentials_unavailable":
+      return unreadableKeyMessage[zh ? 0 : 1];
     case "byok_model_not_listed":
       return zh ? "该模型已不在目录中，请刷新模型后重选。" : "This model is no longer in the catalog. Refresh and choose again.";
     case "byok_model_endpoint_unsupported":
@@ -231,8 +237,8 @@ export function ByokModelSelect({id, locale, connections, experts=[], value, dis
     change(selectingSharedKey ? { ...next, mode: "key", connectionId: PLATFORM_SHARED_KEY } : next, true, id);
   }
 
-  return <div className="model-fields min-w-0">
-    <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
+  return <div className="model-fields @container min-w-0">
+    <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-2 @min-[25rem]:grid-cols-2 @min-[50rem]:grid-cols-4">
       <label className="grid min-w-0 gap-1 text-xs">{zh ? "选择方式" : "Select by"}
         <select className={selectStyle} value={draft.mode} onChange={event => {
           const mode = event.target.value as Selection["mode"];

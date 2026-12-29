@@ -28,7 +28,7 @@ from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity
 from backend.recognition.scan_locator import ScanLocatorResultV1, parse_scan_locations
 from backend.tools.pdf_evidence import (
     PdfContactSheetMetadata, PdfContactSheetRequest, PdfContactSheetResult, PdfDetailPage,
-    PdfDetailResult, PdfIndexRequest, PdfIndexResult, PdfPagesRequest, decode_pdf_payload, read_pdf_evidence,
+    PdfDetailResult, PdfIndexRequest, PdfIndexResult, PdfPagesRequest, pdf_layout_options, decode_pdf_payload, read_pdf_evidence,
 )
 
 if TYPE_CHECKING:
@@ -315,8 +315,7 @@ class RecognitionAgent:
                 # Target localization still owns its independent search window.
                 window = min(request.search_window_pages, max(request.pages) - start + 1) if request.pages else request.search_window_pages
                 index = await pdf_read(PdfIndexRequest(start_page=start, window_pages=window,
-                                                       detect_column_layout=request.purpose == "problems",
-                                                       inspect_knowledge_layout=request.purpose == "knowledge",
+                                                       **pdf_layout_options(request.purpose),
                                                        targets=_index_terms(request.targets)))
                 if not isinstance(index, PdfIndexResult):
                     raise RecognitionError("recognition_response_invalid")
@@ -327,7 +326,7 @@ class RecognitionAgent:
                     candidates = _detail_candidates(index, request, policy.max_detail_pages)
                     if candidates:
                         detail = await pdf_read(PdfPagesRequest(pages=candidates,
-                                                               inspect_knowledge_layout=request.purpose == "knowledge"))
+                                                               **pdf_layout_options(request.purpose)))
                         if not isinstance(detail, PdfDetailResult) or detail.total_pages != total:
                             raise RecognitionError("recognition_response_invalid")
                         details = detail.pages
@@ -380,7 +379,7 @@ class RecognitionAgent:
                     missing = [p for p in selected if p not in known]
                     if missing:
                         extra = await pdf_read(PdfPagesRequest(pages=missing,
-                                                              inspect_knowledge_layout=request.purpose == "knowledge"), "read")
+                                                              **pdf_layout_options(request.purpose)), "read")
                         if not isinstance(extra, PdfDetailResult) or extra.total_pages != total:
                             raise RecognitionError("recognition_response_invalid")
                         known.update({p.page_number: p.observation for p in extra.pages})

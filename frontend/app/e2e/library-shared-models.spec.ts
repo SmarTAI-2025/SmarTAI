@@ -85,6 +85,7 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
     const uploadModel = dialog.getByRole("combobox", { name: "Preset name" });
     await expect(uploadModel.locator('option[value="' + ocr.provider_id + '"]')).toHaveCount(1);
     await uploadModel.selectOption(shared.provider_id);
+    expect.soft(await uploadModel.evaluate(field => field.clientWidth)).toBeGreaterThanOrEqual(160);
     await dialog.locator('input[type="file"]').setInputFiles({ name: "diagram.png", mimeType: "image/png",
       buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/y5RZLgAAAABJRU5ErkJggg==", "base64") });
     await dialog.getByRole("button", { name: "Upload", exact: true }).click();
@@ -96,6 +97,7 @@ for (const [account, withKey, width] of [["shared only", false, 1440], ["shared 
       const retry = details.getByRole("button", { name: "Retry gaps" });
       await expect(retry).toBeEnabled();
       const mode = details.getByLabel("Select by");
+      expect.soft(await mode.evaluate(field => field.clientWidth)).toBeGreaterThanOrEqual(120);
       await mode.selectOption("key");
       await expect(details.getByLabel("Key name").getByRole("option", { name: "Platform shared" })).toHaveCount(1);
       await expect(details.getByLabel("Key name").getByRole("option", { name: "Personal key" })).toHaveCount(withKey ? 1 : 0);

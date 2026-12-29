@@ -20,6 +20,7 @@ import {
   hasExpertDisagreement,
   isCorrectionReviewConfirmed,
   summarizeReviewScoreSources,
+  studentNumber,
   type QuestionSummary,
   type ResultsModel,
   type StudentSummary,
@@ -68,9 +69,13 @@ export function FinalResultsWorkspacePage() {
   const taskQuery = useTask(taskId, { refetchOnMount: "always" });
   const task = taskQuery.data;
   const resultWorkspaceReady = Boolean(task && (task.collection || RESULT_WORKSPACE_STATUSES.has(task.status)));
-  const resultQuery = useTaskResult(taskId, { enabled: resultWorkspaceReady, ...(task?.collection ? { live: true } : {}) });
-  const finalizationQuery = useTaskFinalization(taskId, { enabled: resultWorkspaceReady });
   const section = sectionFromPath(location.pathname);
+  const resultQuery = useTaskResult(taskId, {
+    enabled: resultWorkspaceReady, ...(task?.collection && section !== "reports" ? { live: true } : {}),
+  });
+  const finalizationQuery = useTaskFinalization(taskId, {
+    enabled: resultWorkspaceReady, ...(task?.collection && section === "reports" ? { live: true } : {}),
+  });
   const provisional = !!task?.collection || task?.status === "graded";
   const waitingForFreshTaskStatus = Boolean(
     task && taskQuery.isFetching && !task.collection && !RESULT_WORKSPACE_STATUSES.has(task.status),
@@ -532,7 +537,7 @@ function QuestionPreviewRow({ locale, question }: { locale: Locale; question: Qu
 function StudentPreviewRow({ locale, student }: { locale: Locale; student: StudentSummary }) {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-2 first:pt-1 last:pb-0">
-      <span className="truncate text-[12px] font-semibold text-foreground">{student.name} · {student.id}</span>
+      <span className="truncate text-[12px] font-semibold text-foreground">{student.name} · {studentNumber(student)}</span>
 
       <span className="min-w-10 text-right text-[12px] font-bold text-primary">{formatPercent(student.percent)}</span>
     </div>

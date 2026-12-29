@@ -1,6 +1,7 @@
 import { Check, Inbox } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
+import { accountLinks, useStudentEntry } from "@/lib/authNavigation";
 import { AuthCard, AuthFrame } from "@/components/auth/AuthFrame";
 import { useI18n } from "@/i18n/I18nProvider";
 import {
@@ -11,6 +12,7 @@ import {
 export function PasswordResetCheckEmailPage() {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
+  const links = accountLinks(useStudentEntry());
   const [now, setNow] = useState(Date.now());
   const marker = readPasswordResetRequestMarker(now);
   const expiresAt = marker?.expiresAt;
@@ -22,7 +24,7 @@ export function PasswordResetCheckEmailPage() {
     );
     return () => window.clearTimeout(timer);
   }, [expiresAt]);
-  if (!marker) return <Navigate to={new URLSearchParams(window.location.search).get("as") === "student" ? "/forgot-password?as=student" : "/forgot-password"} replace />;
+  if (!marker) return <Navigate to={links.forgotPassword} replace />;
   return (
     <AuthFrame>
       <AuthCard>
@@ -60,14 +62,14 @@ export function PasswordResetCheckEmailPage() {
         <div className="mt-6 grid gap-3">
           <Link
             className="inline-flex h-11 w-full items-center justify-center rounded-md border bg-card px-3 text-sm font-medium text-foreground hover:bg-muted"
-            to={new URLSearchParams(window.location.search).get("as") === "student" ? "/forgot-password?as=student" : "/forgot-password"}
+            to={links.forgotPassword}
             onClick={clearPasswordResetRequestMarker}
           >
             {zh ? "重新申请" : "Request again"}
           </Link>
           <Link
             className="text-center text-sm font-semibold text-primary hover:underline"
-            to={new URLSearchParams(window.location.search).get("as") === "student" ? "/student/login" : "/login"}
+            to={links.login}
             onClick={clearPasswordResetRequestMarker}
           >
             {zh ? "返回登录" : "Back to sign in"}

@@ -304,7 +304,11 @@ def create_run_bundle(
             member = session.scalar(select(CollectionMember).where(
                 CollectionMember.assignment_id == assignment_id,
                 CollectionMember.student_id == student_id).with_for_update())
-            if not member or member.revision != input_manifest["member_revision"] or member.run_id:
+            parent_id = input_manifest.get("retry_from_run_id")
+            if not member or member.revision != input_manifest["member_revision"] or member.run_id != parent_id:
+                raise VersionConflict(code="stale_revision")
+            # A review saved while building the retry must be included in the next snapshot.
+            if parent_id and workflow.workflow_revision != workflow_expected_revision:
                 raise VersionConflict(code="stale_revision")
             from backend.db.workflow_repository import WorkflowOperationRecord
             if not member.submitted_at or not member.recognition_id or session.get(
@@ -370,7 +374,7 @@ def create_run_bundle(
         if student_id:
             claimed = session.execute(update(CollectionMember).where(
                 CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
-                CollectionMember.run_id.is_(None), CollectionMember.revision == input_manifest["member_revision"],
+                CollectionMember.run_id == parent_id, CollectionMember.revision == input_manifest["member_revision"],
             ).values(run_id=run_id, revision=CollectionMember.revision + 1))
             if claimed.rowcount != 1:
                 raise VersionConflict(code="stale_revision")
@@ -666,6 +670,21 @@ def _clone_released_run_for_review_in_session(session, source) -> GradingRunReco
     )
     session.flush()
     return clone
+
+
+def failed_collection_run(assignment_id, teacher_id, student_id, revision):
+    """Only the failed personal run seen by the teacher may be retried."""
+    from backend.db.models import CollectionMember
+    with session_scope() as session:
+        run = session.scalar(select(GradingRunRecord)
+            .join(CollectionMember, CollectionMember.run_id == GradingRunRecord.id)
+            .where(CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
+                   CollectionMember.revision == revision, GradingRunRecord.assignment_id == assignment_id,
+                   GradingRunRecord.teacher_id == teacher_id, GradingRunRecord.collection_student == student_id,
+                   GradingRunRecord.status.in_(("failed", "partial_failed"))))
+        if not run:
+            raise VersionConflict(code="stale_revision")
+        return _run_to_dto(run)
 
 
 def get_run(run_id: str, *, actor_id: str | None = None) -> education.GradingRunDTO:
@@ -1589,7 +1608,7 @@ def assignment_result_run_id(assignment_id: str, *, teacher_id: str | None = Non
         return session.scalar(query.order_by(run.created_at.desc(), run.id.desc()).limit(1))
 
 
-def collection_results(session, runs, question_ids):
+def collection_results(session, runs, question_ids, *, review_ids=None):
     """Project authorized personal runs in one pass, preserving missing-score reviews."""
     grouped = {run.id: [] for run in runs}
     if not grouped:
@@ -1599,7 +1618,12 @@ def collection_results(session, runs, question_ids):
         .order_by(GradeResultRecord.q_id)).all()
     for row in records:
         grouped[row.grading_run_id].append(row)
-    reviews = _latest_reviews_by_result(session, [row.id for row in records])
+    if review_ids is None:
+        reviews = _latest_reviews_by_result(session, [row.id for row in records])
+    else:
+        # A downloaded report must use the decisions that existed when it was generated.
+        reviews = {r.grade_result_id: r for r in session.scalars(
+            select(TeacherReviewRecord).where(TeacherReviewRecord.id.in_(review_ids)))}
     for run in runs:
         rows = grouped[run.id]
         if question_ids.difference(row.question_id for row in rows):
