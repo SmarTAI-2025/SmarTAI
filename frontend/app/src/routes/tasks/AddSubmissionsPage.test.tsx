@@ -239,6 +239,33 @@ describe("AddSubmissionsPage OCR uploads", () => {
     expect(screen.getByText("answer.txt")).toBeInTheDocument();
   });
 
+  it("keeps a failed request's recovery actions with the file and model that produced it", async () => {
+    const { container } = renderPage();
+    const input = container.querySelector('input[type="file"]')!;
+    const model = screen.getByRole("combobox", { name: "配置名称" });
+    await waitFor(() => expect(model).toHaveValue("provider-default"));
+    const file = new File(["first"], "answer.png");
+    fireEvent.change(input, { target: { files: [file] } });
+    const failure = new APIError(422, "failed", { detail: { code: "image_recognition_unconfirmed" } });
+    mutateAsync.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    const start = screen.getByRole("button", { name: "submissionUploadStart" });
+    fireEvent.click(start);
+    await screen.findByRole("button", { name: "暂存并更换模型" });
+    fireEvent.change(model, { target: { value: "provider-new" } });
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "暂存并更换模型" })).toBeNull();
+    fireEvent.click(start);
+    await screen.findByRole("button", { name: "暂存并更换模型" });
+    const replacement = new File(["second"], "answer.png");
+    fireEvent.change(input, { target: { files: [replacement] } });
+    expect(screen.queryByRole("button", { name: "暂存并更换模型" })).toBeNull();
+    fireEvent.click(start);
+    await screen.findByText("progress page");
+    expect(mutateAsync.mock.calls.map(([request]) => [request.file, request.recognitionProviderId]))
+      .toEqual([[file, "provider-default"], [file, "provider-new"], [replacement, "provider-new"]]);
+    expect(mutateAsync.mock.calls[2][0].file).toBe(replacement);
+  });
+
   it("clears the pixel-limit warning when a replacement submission is selected", async () => {
     const { container } = renderPage();
     const input = container.querySelector('input[type="file"]')!;

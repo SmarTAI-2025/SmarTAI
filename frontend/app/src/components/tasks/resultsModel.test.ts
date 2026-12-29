@@ -89,6 +89,23 @@ function correction(patch: Partial<Correction> = {}): Correction {
 }
 
 describe("review score presentation", () => {
+  it("counts nonblank responses separately from grade rows and preserves zero scores", () => {
+    const answer = (content: string) => ({ q_id: "q1", number: "1", type: "concept", flag: [], content });
+    const result = { task_id: "T", status: "completed" as const, student_data: {
+      d: { stu_id: "d", stu_name: "D", stu_ans: [answer("ungraded")] },
+    }, results: [
+      { student_id: "a", corrections: [correction({ score: 0, provisional_score: 0 })],
+        student_answers: [answer(" ")] },
+      { student_id: "b", corrections: [correction({ score: 8 })],
+        student_answers: [answer("answer")] },
+      { student_id: "c", corrections: [correction({ score: 4 })] },
+    ] };
+    const [question] = buildResultsModel(undefined, result).questions;
+    expect(question.count).toBe(2);
+    expect(question.entries).toHaveLength(3);
+    expect(question.avgScore).toBe(4);
+  });
+
   it("shows a residual math concern as optional despite high confidence and clears it after confirmation", () => {
     const pending = correction({
       score: 8, provisional_score: 8, confidence: .95,

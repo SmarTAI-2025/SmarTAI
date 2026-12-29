@@ -14,6 +14,20 @@ def test_new_and_persisted_execution_errors_retain_specific_reason(monkeypatch, 
     assert task_facade._grading_failure_code(run) == "programming_execution_unavailable"
 
 
+@pytest.mark.parametrize("other", ["parse_failed", "transient_llm", None])
+def test_mixed_grading_errors_never_borrow_one_experts_reason(monkeypatch, other):
+    run = Obj(id="run", status="partial_failed", error_message=None)
+    items = [
+        Obj(effective_score=None, ai_expert_results=[{"error_kind": "programming_execution_unavailable"}]),
+        Obj(effective_score=None, ai_expert_results=[{"error_kind": other}] if other else []),
+        Obj(effective_score=9, ai_expert_results=[{"error_kind": "daily_quota_exhausted"}]),
+    ]
+    monkeypatch.setattr(task_facade.grading_repository, "list_results_for_run", lambda _: items)
+    assert task_facade._grading_failure_code(run) == "grading_failed"
+    items.reverse()
+    assert task_facade._grading_failure_code(run) == "grading_failed"
+
+
 def test_persisted_transient_model_failure_is_not_an_unknown_grading_error(monkeypatch):
     run = Obj(id="run", status="partial_failed", error_message=None)
     monkeypatch.setattr(task_facade.grading_repository, "list_results_for_run", lambda _: [

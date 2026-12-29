@@ -6,6 +6,7 @@ import type {
   TaskHistoryQuery,
   TaskFinalizationResponse,
   TaskMetadataPatch,
+  TaskMutationResponse,
   TaskResultResponse,
   TaskStateSnapshot,
   TaskStatus,
@@ -202,6 +203,41 @@ export function useExtractProblems() {
   return useTaskUploadMutation((taskId, file, options) => tasksApi.extractProblems(taskId, file, options));
 }
 
+// A start receipt can arrive well before the next /state poll. Only a
+// snapshot of this same live job can supply its progress or file outcomes.
+export function cacheStartedJob(
+  client: ReturnType<typeof useQueryClient>,
+  taskId: string,
+  data: TaskMutationResponse,
+  status: "extracting_problems" | "parsing_submissions" | "grading",
+) {
+  if (data.status !== "started" && data.status !== "already_running") return;
+  const jobId = data.job_id ?? null;
+  const [jobKey, operation] = ({
+    extracting_problems: ["extract_job_id", "question_preparation"],
+    parsing_submissions: ["parse_job_id", "submission_recognition"],
+    grading: ["grading_job_id", "grading"],
+  } as const)[status];
+  const patch = {
+    status, [jobKey]: jobId, last_failed_job_id: null, error: null, progress_percent: null, eta_seconds: null,
+    ...(status === "parsing_submissions" ? { submission_sources: undefined, submission_source_summary: undefined } : {}),
+  };
+  function keep(current: TaskStateSnapshot) {
+    return (data.workflow_revision !== undefined && current.workflow_revision > data.workflow_revision)
+      || (jobId !== null && current.status === status && current[jobKey] === jobId);
+  }
+  client.setQueryData<Task>(taskKeys.detail(taskId), current =>
+    !current || keep(current) ? current : { ...current, ...patch });
+  client.setQueryData<TaskStateSnapshot>(taskKeys.state(taskId), current =>
+    !current || keep(current) ? current : {
+      ...current, ...patch, progress: null, active_operation_status: null, queue_reason: null,
+      // Stop controls require the job ID and revision from the same receipt.
+      active_job_id: data.workflow_revision === undefined ? null : jobId,
+      workflow_revision: data.workflow_revision ?? current.workflow_revision,
+      active_operation: operation,
+    });
+}
+
 export function useParseSubmissions(networkMode: "online" | "always" = "online") {
   const queryClient = useQueryClient();
 
@@ -209,18 +245,7 @@ export function useParseSubmissions(networkMode: "online" | "always" = "online")
     mutationFn: tasksApi.parseSubmissions,
     networkMode,
     onSuccess: (data, variables) => {
-      if (data.status === "started" || data.status === "already_running") {
-        const activeTaskPatch = {
-          status: "parsing_submissions" as const,
-          parse_job_id: data.job_id ?? null,
-        };
-        queryClient.setQueryData<Task>(taskKeys.detail(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-        queryClient.setQueryData<TaskStateSnapshot>(taskKeys.state(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-      }
+      cacheStartedJob(queryClient, variables.taskId, data, "parsing_submissions");
       return invalidateTask(queryClient, variables.taskId);
     },
   });
@@ -250,18 +275,7 @@ export function useRetrySubmissionRecognition() {
   return useMutation({
     mutationFn: tasksApi.retrySubmissionRecognition,
     onSuccess: (data, variables) => {
-      if (data.status === "started" || data.status === "already_running") {
-        const activeTaskPatch = {
-          status: "parsing_submissions" as const,
-          parse_job_id: data.job_id ?? null,
-        };
-        queryClient.setQueryData<Task>(taskKeys.detail(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-        queryClient.setQueryData<TaskStateSnapshot>(taskKeys.state(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-      }
+      cacheStartedJob(queryClient, variables.taskId, data, "parsing_submissions");
       return invalidateTask(queryClient, variables.taskId);
     },
   });
@@ -273,19 +287,7 @@ export function useRetryQuestionPreparation() {
   return useMutation({
     mutationFn: tasksApi.retryQuestionPreparation,
     onSuccess: (data, variables) => {
-      if (data.status === "started" || data.status === "already_running") {
-        const activeTaskPatch = {
-          status: "extracting_problems" as const,
-          extract_job_id: data.job_id ?? null,
-          last_failed_job_id: null,
-        };
-        queryClient.setQueryData<Task>(taskKeys.detail(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-        queryClient.setQueryData<TaskStateSnapshot>(taskKeys.state(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-      }
+      cacheStartedJob(queryClient, variables.taskId, data, "extracting_problems");
       return invalidateTask(queryClient, variables.taskId);
     },
   });
@@ -313,18 +315,7 @@ export function useStartGrading(jobScope?: readonly (string | null | undefined)[
     mutationFn: ({ taskId, ...options }: { taskId: string } & Parameters<typeof tasksApi.startGrading>[1]) =>
       tasksApi.startGrading(taskId, options),
     onSuccess: (data, variables) => {
-      if (data.status === "started" || data.status === "already_running") {
-        const activeTaskPatch = {
-          status: "grading" as const,
-          grading_job_id: data.job_id ?? null,
-        };
-        queryClient.setQueryData<Task>(taskKeys.detail(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-        queryClient.setQueryData<TaskStateSnapshot>(taskKeys.state(variables.taskId), (current) => (
-          current ? { ...current, ...activeTaskPatch } : current
-        ));
-      }
+      cacheStartedJob(queryClient, variables.taskId, data, "grading");
       return invalidateTask(queryClient, variables.taskId);
     },
   });

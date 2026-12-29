@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+import hashlib
 import logging
 import time
 import uuid
@@ -49,6 +50,7 @@ def record_usage_event_in_session(
     session,
     *,
     event_name: str,
+    created_id: str | None = None,
     user_id: str | None = None,
     role: str | None = None,
     occurred_at: float | None = None,
@@ -78,8 +80,7 @@ def record_usage_event_in_session(
         for key, value in (dimensions or {}).items()
         if value is not None
     }
-    session.add(AdminUsageEventRecord(
-        id=uuid.uuid4().hex,
+    values = dict(
         event_name=event_name,
         user_id=user_id,
         role=role,
@@ -92,7 +93,18 @@ def record_usage_event_in_session(
         output_tokens=output_tokens,
         cost_usd=cost_usd,
         dimensions=safe_dimensions or None,
-    ))
+    )
+    if created_id is None:
+        session.add(AdminUsageEventRecord(id=uuid.uuid4().hex, **values))
+        return
+    # A replay or concurrent join returns the same server-created object.
+    # Keep the first observation without storing request keys or raw object IDs.
+    event_id = hashlib.sha256(f"{event_name}:{created_id}".encode()).hexdigest()
+    if session.get_bind().dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+    session.execute(insert(AdminUsageEventRecord).values(id=event_id, **values).on_conflict_do_nothing(index_elements=["id"]))
 
 
 def track_usage_event(**kwargs: Any) -> None:

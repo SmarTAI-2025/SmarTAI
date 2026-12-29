@@ -89,7 +89,9 @@ from backend.domain.errors import (
     ValidationError,
     VersionConflict,
 )
-from backend.domain.source_outcomes import safe_source_diagnostic, source_requires_reupload
+from backend.domain.source_outcomes import (
+    safe_source_diagnostic, source_requires_reupload, submission_failure_code, unresolved_source_code,
+)
 from backend.domain.source_storage import (
     DELAYED_SOURCE_OPERATION_TYPES,
     TASK_DELETE_OPERATION,
@@ -471,7 +473,13 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
     submissions = _active_submissions(task_id, owner_id)
     runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
+    # Until replacement questions commit, the old grading pointer is retained
+    # for history. Its errors and review queue do not own the new preparation.
     latest_run = _current_grading_run(workflow, runs)
+    if workflow.presentation_status == "extracting_problems" and latest_run and latest_run.status in {
+        "failed", "partial_failed", "cancelled",
+    }:
+        latest_run = None
     paused_status = _manual_pause_status(workflow)
     grading_error_code = _workflow_grading_failure_code(workflow, latest_run)
     status = paused_status or ("error" if grading_error_code else _presentation_status(workflow, questions, submissions, latest_run))
@@ -491,7 +499,7 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         # make the memory stop a job-level reason even in a mixed batch.
         memory_stop = workflow.error_code == "submission_memory_busy" and source_summary["pending"]
         if incomplete_submissions or (workflow.error_code in causes and not memory_stop):
-            submission_error_code = _submission_failure_code(causes)
+            submission_error_code = submission_failure_code(causes)
     if incomplete_submissions:
         status = "error"
     attention = not paused_status and bool(
@@ -586,15 +594,6 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
     return payload
 
 
-def _submission_failure_code(causes):
-    """Show a shared reason only when all failed files agree."""
-    if "provider_submit_uncertain" in causes:
-        return "provider_submit_uncertain"
-    if len(causes) > 1:
-        return "submission_batch_incomplete"
-    return next(iter(causes), None) or "submission_parse_failed"
-
-
 def _submission_source_projection(workflow, owner_id: str, *, current_students=None, questions=None) -> tuple[dict[str, int], list[dict]]:
     empty = {
         "uploaded": 0,
@@ -687,6 +686,11 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
         }
     rows: list[dict] = []
     summary = dict(empty)
+    manifest = (operation.payload or {}).get("class_zip") or {}
+    member_sizes = manifest.get("sizes") or []
+    same_questions = questions and (operation.payload or {}).get("question_snapshot") == [
+        [q.id, q.version] for q in questions]
+    question_ids = {q.q_id for q in questions} if same_questions else set()
     for result in results:
         if result.source.id in inactive_sources:
             continue
@@ -703,10 +707,8 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
             if outcome is not None
             else safe_source_diagnostic(
                 "parse_failed",
-                operation.error_code or "submission_outcome_persistence_failed",
-                failure_phase_for_code(
-                    operation.error_code or "submission_outcome_persistence_failed"
-                ),
+                unresolved_source_code(operation.error_code),
+                failure_phase_for_code(unresolved_source_code(operation.error_code)),
             )
             if terminal_without_outcome
             else (None, None)
@@ -753,12 +755,30 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
             diagnostic_state = {**diagnostic_state, "answer_diagnostics": diagnostics[:20],
                 "answer_diagnostic_count": len(diagnostics),
                 "answer_required_diagnostic_count": len(public_answer_diagnostics(diagnostics, limit=None, required_only=True))}
+        diagnostics = public_answer_diagnostics(diagnostic_state.get("answer_diagnostics", []))
+        matched = outcome.matched_answer_count if outcome else 0
+        if (matched and question_ids and external_status == "failed" and safe_reason == "submission_parse_invalid"
+                and result.source.id not in current_diagnostics):
+            # Older workers counted generated slots. Bound the saved count only
+            # by proven gaps in this exact snapshot, never by all review flags.
+            gaps = {d["q_id"] for d in diagnostics if d["q_id"] in question_ids
+                    and not d["has_content"] and not d["number"] and "recognition_manual_pending" in d["flag"]}
+            if gaps:
+                matched = min(matched, len(question_ids) - len(gaps))
+        size = result.source.size_bytes
+        if result.source.is_reference:
+            # The stored object holds a pointer. Only the original ZIP directory
+            # can supply a member length, and legacy archives may lack one.
+            index = result.source.order_index
+            size = (member_sizes[index] if isinstance(member_sizes, list) and 0 <= index < len(member_sizes)
+                    and type(member_sizes[index]) is int and member_sizes[index] >= 0
+                    and result.source.stored_file_id in manifest.get("pointers", ()) else None)
         rows.append({
             "source_id": result.source.id,
             "file_id": result.source.stored_file_id,
             "file_name": result.source.original_name,
             "content_type": result.source.content_type,
-            "size_bytes": result.source.size_bytes,
+            "size_bytes": size,
             "status": external_status,
             "internal_status": internal_status,
             "requires_identity_review": failed_pdf_without_identity(result),
@@ -771,8 +791,7 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
             ),
             "recognition_reason_code": safe_reason,
             "page_diagnostics": source_states.get(result.source.stored_file_id, {}).get("page_diagnostics"),
-            "answer_diagnostics": public_answer_diagnostics(
-                diagnostic_state.get("answer_diagnostics", [])),
+            "answer_diagnostics": diagnostics,
             "answer_diagnostic_count": diagnostic_state.get("answer_diagnostic_count", 0),
             "answer_required_diagnostic_count": diagnostic_state.get("answer_required_diagnostic_count", 0 if manual_review else None),
             "resolution_status": (
@@ -796,7 +815,7 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
                 else is_retryable_background_error(safe_reason or "")
             ),
             "student_candidate": outcome.student_candidate if outcome else None,
-            "matched_answer_count": outcome.matched_answer_count if outcome else 0,
+            "matched_answer_count": matched,
             "unknown_question_ids": list(outcome.unknown_question_ids) if outcome else [],
             "job_id": operation.id,
             "attempt": operation.attempt,
@@ -882,11 +901,7 @@ def _current_grading_run(workflow, runs):
     # Older façade rows may predate the pointer.  Only status values that
     # explicitly describe a result allow a one-time legacy fallback.  A rewind
     # sets an earlier status and a null pointer, so historical runs stay hidden.
-    if workflow.presentation_status in {
-        "draft", "grading", "graded", "finalized",
-        # Read historical rows through the current run; never emit old stages.
-        "review_confirmed", "generating_analysis",
-    }:
+    if workflow.presentation_status in education.LEGACY_GRADING_RESULT_STATUSES:
         return runs[-1] if runs else None
     return None
 
@@ -952,42 +967,40 @@ def _grading_failure_code(run) -> str | None:
                if result.effective_score is None or not math.isfinite(result.effective_score)]
     if run.status == "partial_failed" and not missing:
         return None
-    kinds = [expert.get("error_kind") for result in missing
-             for expert in (result.ai_expert_results or []) if isinstance(expert, dict)]
     from backend.llm.provider_limits import SHARED_WEEKLY_FAILURES
-    for code in SHARED_WEEKLY_FAILURES:
-        if code in kinds:
-            return code
-    if kinds and all(kind == "zero_quota" for kind in kinds):
-        return "provider_zero_quota"
-    if kinds and all(kind == "daily_quota_exhausted" for kind in kinds):
-        return "provider_daily_quota_exceeded"
-    # Compatibility for already persisted runs from before this stable code.
-    legacy_execution_unavailable = any(
-        expert.get("error_kind") == "general" and expert.get("comment") ==
-        "该题未执行：生产环境禁止宿主代码执行。隔离执行尚未接通，请人工复核。"
-        for result in missing for expert in (result.ai_expert_results or []) if isinstance(expert, dict)
-    )
-    infrastructure = {"programming_execution_unavailable", "native_runner_unavailable", "toolchain_unavailable", "native_header_unavailable"}
-    if infrastructure.intersection(kinds) or legacy_execution_unavailable:
-        return "programming_execution_unavailable"
-    if "programming_return_value_unavailable" in kinds:
-        return "programming_return_value_unavailable"
-    material_errors = {"programming_case_configuration_invalid", "programming_conflicting_expectations",
-                       "programming_cases_unavailable", "programming_reference_conflict", "programming_no_cases",
-                       "programming_input_domain_unverified"}
-    if missing and all(result.ai_expert_results and all(
-        isinstance(expert, dict) and expert.get("error_kind") in material_errors
-        for expert in result.ai_expert_results
-    ) for result in missing):
-        return "programming_test_material_needs_review"
-    if "quota_exhausted" in kinds:
-        return "provider_rate_limited"
-    if "parse_failed" in kinds:
-        return "provider_response_invalid"
-    if "transient_llm" in kinds:
-        return "grading_provider_transient"
-    return "grading_failed"
+    reasons = {
+        **{code: code for code in SHARED_WEEKLY_FAILURES},
+        "zero_quota": "provider_zero_quota",
+        "daily_quota_exhausted": "provider_daily_quota_exceeded",
+        "quota_exhausted": "provider_rate_limited",
+        "parse_failed": "provider_response_invalid",
+        "transient_llm": "grading_provider_transient",
+        "programming_return_value_unavailable": "programming_return_value_unavailable",
+        **dict.fromkeys((
+            "programming_execution_unavailable", "native_runner_unavailable",
+            "toolchain_unavailable", "native_header_unavailable",
+        ), "programming_execution_unavailable"),
+        **dict.fromkeys((
+            "programming_case_configuration_invalid", "programming_conflicting_expectations",
+            "programming_cases_unavailable", "programming_reference_conflict", "programming_no_cases",
+            "programming_input_domain_unverified",
+        ), "programming_test_material_needs_review"),
+    }
+
+    def reason(expert):
+        if not isinstance(expert, dict):
+            return "grading_failed"
+        kind = expert.get("error_kind")
+        # Compatibility for persisted runs from before the stable execution code.
+        if kind == "general" and expert.get("comment") == (
+            "该题未执行：生产环境禁止宿主代码执行。隔离执行尚未接通，请人工复核。"
+        ):
+            return "programming_execution_unavailable"
+        return reasons.get(kind, "grading_failed") if isinstance(kind, str) else "grading_failed"
+
+    # Missing evidence cannot inherit a neighbouring item's diagnosis.
+    codes = {reason(expert) for result in missing for expert in (result.ai_expert_results or [None])}
+    return codes.pop() if len(codes) == 1 else "grading_failed"
 
 
 def _workflow_grading_failure_code(workflow, run) -> str | None:
@@ -1660,6 +1673,7 @@ def claim_workflow_operation_atomic(
         if operation.operation_type in _AUXILIARY_QUESTION_OPERATION_TYPES:
             values["presentation_status"] = "problems_ready"
             values["error_code"] = None
+            values["last_failed_job_id"] = None
         claimed = session.execute(
             update(workflow_repository.AssignmentWorkflowRecord)
             .where(
@@ -1712,6 +1726,8 @@ def activate_workflow_operation_atomic(
     values = {
         key: value for key, value in workflow_changes.items() if key in allowed
     }
+    if values.get("active_job_id") == operation_id and values.get("error_code") is None:
+        values["last_failed_job_id"] = None
     with session_scope() as session:
         producer = _cas_operation_attempt_for_write(
             session, task_id=task_id, owner_id=owner_id,
@@ -2660,7 +2676,7 @@ async def run_durable_problem_extraction(operation) -> None:
         code = (
             _detail_error(exc, "problem_extraction_failed")
             if isinstance(exc, DomainError)
-            else "problem_extraction_failed"
+            else classify_background_error(exc, "problem_extraction_failed")
         )
         _fail_operation(
             operation.assignment_id,
@@ -3404,17 +3420,21 @@ def _serialize_submission_results(
     ], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+class _InvalidSubmissionReceipt(RuntimeError):
+    """The stored result cannot establish a verified answer."""
+
+
 def _load_submission_results(artifact) -> list[SubmissionSourceParseResult]:
     limit = SUBMISSION_RESULT_ARTIFACT_MAX_BYTES
     if artifact.availability_status != "available" or artifact.size_bytes > limit:
-        raise RuntimeError("recognition_artifact_unavailable")
+        raise _InvalidSubmissionReceipt("recognition_artifact_unavailable")
     with get_storage().open(artifact.storage_key) as stream:
         body = stream.read(limit + 1)
     if len(body) != artifact.size_bytes or hashlib.sha256(body).hexdigest() != artifact.sha256:
-        raise RuntimeError("recognition_artifact_invalid")
+        raise _InvalidSubmissionReceipt("recognition_artifact_invalid")
     payload = json.loads(body.decode("utf-8"))
     if not isinstance(payload, list) or not payload:
-        raise RuntimeError("submission_parse_invalid")
+        raise _InvalidSubmissionReceipt("submission_parse_invalid")
     return [SubmissionSourceParseResult(
         source_id=str(item["source_id"]),
         stored_file_id=str(item["stored_file_id"]),
@@ -3480,6 +3500,16 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
     origin = payload.get("retry_from")
     if not origin:
         return {}
+
+    def previous_receipt(artifact):
+        # Discard only unreadable evidence. A worker reclaim still uses the
+        # strict reader before any new dispatch of that same child operation.
+        try:
+            return _load_submission_results(artifact)
+        except (OSError, _InvalidSubmissionReceipt, ValueError, KeyError, TypeError):
+            logger.warning("Unreadable submission receipt; artifact_id=%s", artifact.id)
+            return []
+
     results = []
     artifacts = file_repository.list_files(owner_id=owner_id, assignment_id=task_id)
     visited = set()
@@ -3499,9 +3529,7 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
             raise ValidationError("Class upload changed.", code="recognition_plan_changed")
         artifact = _submission_result_artifact(owner_id=owner_id, task_id=task_id,
             job_id=previous.id, job_attempt=identity[1])
-        previous_results = []
-        if artifact is not None:
-            previous_results.extend(_load_submission_results(artifact))
+        previous_results = previous_receipt(artifact) if artifact is not None else []
         # A batch write can fail after each paid parse was durably saved.
         # Follow only the explicit retry lineage; unrelated runs must not be reused.
         sources = source_outcome_repository.list_sources(operation_id=previous.id,
@@ -3514,12 +3542,12 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
         if archive_members is not None:
             for source in sources:
                 archive_members.setdefault((source.order_index, source.original_name, source.sha256), source.stored_file_id)
-        for unit_artifact in ([] if artifact is not None else reversed(artifacts)):
+        for unit_artifact in ([] if previous_results else reversed(artifacts)):
             if unit_artifact.kind != "submission_source_parse_v1":
                 continue
             if not unit_artifact.original_name.startswith(f"{previous.id}-attempt-{identity[1]}-"):
                 continue
-            for result in _load_submission_results(unit_artifact):
+            for result in previous_receipt(unit_artifact):
                 if source_files.get(result.source_id) == result.stored_file_id:
                     previous_results.append(result)
         from backend.services.submission_incremental import invalidate_answer_units
@@ -3567,7 +3595,7 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
             student = {**newer.student, "stu_ans": [answers[q.q_id] for q in questions if q.q_id in answers],
                 "recognition": {**(newer.student.get("recognition") or {}),
                     "model_review_question_ids": sorted(q.q_id for q in questions if q.q_id in reviews)}}
-            reusable[key] = replace(newer, student=student, matched_answer_count=len(answers))
+            reusable[key] = replace(newer, student=student, matched_answer_count=len(_matched_submission_questions(student)))
     normalized = {}
     for key, result in reusable.items():
         missing = {question.q_id for question in questions} - {
@@ -3625,6 +3653,14 @@ def _submission_answer_retry_failures(answer, review_ids):
             and _answer_matching_review_is_advisory(flags, answer.get("content"), answer_type=answer.get("type"))):
         failures.discard("recognition_manual_pending")
     return failures
+
+
+def _matched_submission_questions(student):
+    recognition = student.get("recognition") or {}
+    reviews = recognition.get("model_review_question_ids")
+    native = recognition.get("native_source_mapping_version")
+    return {answer["q_id"] for answer in student.get("stu_ans", [])
+            if native or not _submission_answer_retry_failures(answer, reviews)}
 
 
 def _submission_result_incomplete(result):
@@ -3830,11 +3866,19 @@ async def run_task_submission_parsing(
                                for r in results]
                 # Recovery must not publish an old partial parse or dispatch
                 # another paid read. Leave it failed for the explicit retry.
-                results = [replace(result, status="parse_failed",
-                    stable_error_code=(result.student.get("recognition") or {}).get("error_code") or "submission_parse_failed",
-                    failure_phase="recognition", retryable=False)
-                    if _submission_result_incomplete(result) else result for result in results]
-                results = finalize_identities(results, restored=True)
+                restored = []
+                for result in results:
+                    if result.status in {"parsed", "identity_conflict"} and _submission_result_incomplete(result):
+                        result = replace(result, status="parse_failed", retryable=False,
+                            stable_error_code=(result.student.get("recognition") or {}).get("error_code")
+                                              or "submission_parse_failed",
+                            failure_phase="recognition")
+                    # Older artifacts can pair a unit-level no-match reason
+                    # with a file-level parse failure. Validate each diagnostic
+                    # without rewriting the original evidence.
+                    reason, phase = safe_source_diagnostic(result.status, result.stable_error_code, result.failure_phase)
+                    restored.append(replace(result, stable_error_code=reason, failure_phase=phase))
+                results = finalize_identities(restored, restored=True)
         if results is None:
             route = resolve_stage_provider_route(
                 owner_id=owner_id,
@@ -4011,8 +4055,11 @@ async def run_task_submission_parsing(
                 student = result.student
                 if student is not None:
                     progress_students[result.source_id] = student.get("identity_status")
-                    progress_answers.setdefault(result.source_id, set()).update(
-                        answer["q_id"] for answer in student.get("stu_ans", []))
+                    matched = _matched_submission_questions(student)
+                    if source_complete:
+                        progress_answers[result.source_id] = matched
+                    else:
+                        progress_answers.setdefault(result.source_id, set()).update(matched)
                 if source_complete:
                     completed_sources.add(result.source_id)
                     if student is not None:
@@ -4361,6 +4408,9 @@ async def run_task_submission_parsing(
                         answer, (previous.student.get("recognition") or {}).get("model_review_question_ids"))
                     and BOUNDARY_REVIEW_FLAG not in (answer.get("flag") or [])}) - invalid
                 result = attach_submission_recognition([result], [source], verified_question_ids=verified)[0]
+                if result.student is not None and result.status == "parse_failed":
+                    # A server-created slot for a missing answer is not a match.
+                    result = replace(result, matched_answer_count=len(_matched_submission_questions(result.student)))
                 # Count a source once after all of its units and repairs finish,
                 # including failed outcomes; a saved page alone is not a file.
                 await report_saved_answers(result, source_complete=True)
@@ -4376,6 +4426,8 @@ async def run_task_submission_parsing(
 
             source_tasks = {}
             async def on_source_ready(source):
+                if source.pre_error_code:
+                    reused.pop(source.source_id, None)
                 if source.source_id not in reused:
                     # Start structure extraction now, while the next independent
                     # file is still being read. Each complete unit saves itself.
@@ -4509,7 +4561,7 @@ async def run_task_submission_parsing(
             # request from the explicit-retry acknowledgement boundary.
             causes = {result.stable_error_code for result in results
                       if result.status in {"parse_failed", "no_matching_answer"}}
-            code = _submission_failure_code(causes)
+            code = submission_failure_code(causes)
             if code != "provider_submit_uncertain" and current_budget() is not None and current_budget().blocked:
                 code = current_budget().code
             elif code != "provider_submit_uncertain" and paused_total is not None:
@@ -4579,7 +4631,7 @@ async def run_task_submission_parsing(
         )
         terminal_reason, terminal_phase = safe_source_diagnostic(
             "parse_failed",
-            code,
+            unresolved_source_code(code),
             current_failure_phase,
         )
         assert terminal_reason is not None and terminal_phase is not None
@@ -4589,6 +4641,7 @@ async def run_task_submission_parsing(
                 assignment_id=task_id,
                 operation_id=job_id,
                 expected_attempt=job_attempt,
+                expected_lease_token=leased_operation.lease_token if leased_operation is not None else None,
                 reason_code=terminal_reason,
                 failure_phase=terminal_phase,
                 retryable=is_retryable_background_error(terminal_reason),
@@ -5376,7 +5429,7 @@ def _fail_operation(
         ).where(
             workflow_repository.AssignmentWorkflowRecord.assignment_id == task_id,
             workflow_repository.AssignmentWorkflowRecord.owner_id == owner_id,
-        ))
+        ).with_for_update())
         if workflow is None:
             raise NotFound("workflow")
         if ((safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"})
@@ -5437,12 +5490,11 @@ def _fail_operation(
                     artifact_file_id=None,
                     created_at=now,
                 ))
-        if operation.operation_type in _AUXILIARY_QUESTION_OPERATION_TYPES:
+        if operation.operation_type in _AUXILIARY_QUESTION_OPERATION_TYPES and workflow.active_job_id in {None, job_id}:
             workflow.last_failed_job_id = job_id
             workflow.error_code = safe
             workflow.updated_at = now
-            if workflow.active_job_id in {None, job_id}:
-                workflow.presentation_status = "problems_ready"
+            workflow.presentation_status = "problems_ready"
             if workflow.active_job_id == job_id:
                 workflow.active_operation = None
                 workflow.active_job_id = None
@@ -5488,9 +5540,9 @@ def task_state(*, task_id: str, owner_id: str, _live_claims: dict | None = None)
             except NotFound:
                 progress = None
     elif workflow.extract_job_id or workflow.parse_job_id:
-        job_id = (workflow.last_failed_job_id if payload["status"] in {
-            "problems_paused", "submissions_paused",
-        } else workflow.parse_job_id or workflow.extract_job_id)
+        job_id = workflow.parse_job_id or workflow.extract_job_id
+        if workflow.extract_job_id and workflow.last_failed_job_id == workflow.extract_job_id:
+            job_id = workflow.extract_job_id
         if job_id:
             try:
                 operation = workflow_repository.get_operation(job_id, owner_id=owner_id)
@@ -5502,9 +5554,14 @@ def task_state(*, task_id: str, owner_id: str, _live_claims: dict | None = None)
                         progress.setdefault("job_id", operation.id)
             except NotFound:
                 pass
-    if (progress and payload.get("error") == "submission_batch_incomplete" and workflow.parse_job_id
+    if (progress and payload["status"] == "error" and workflow.parse_job_id
             and workflow.last_failed_job_id == workflow.parse_job_id == progress.get("job_id")):
-        progress["error_detail"] = payload["error"]
+        if payload.get("error") == "submission_batch_incomplete":
+            progress["error_detail"] = payload["error"]
+        metrics = progress.get("stage_metrics") or {}
+        if (metrics.get("files_processed") == metrics.get("files_total") == len(source_rows)
+                and any(row["reason_code"] == "submission_parse_invalid" for row in source_rows)):
+            progress["stage_metrics"] = {**metrics, "answers_split": sum(row["matched_answer_count"] for row in source_rows)}
     if progress and payload["status"] in {"problems_paused", "submissions_paused"}:
         progress.update(phase="paused", error_detail=None, model_waits=[], active=[])
     payload.update({
@@ -6381,7 +6438,7 @@ def task_results(*, task_id: str, owner_id: str) -> dict:
     )
     runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
     run = _current_grading_run(workflow, runs)
-    if run is None:
+    if run is None or (run.status == "failed" and task["last_failed_job_id"] != run.id):
         return {"status": task["status"], "task_id": task_id}
     if run.status not in {"completed", "partial_failed", "cancelled"}:
         return {
@@ -7597,6 +7654,7 @@ def update_correction_review(
         ).where(
             workflow_repository.AssignmentStudentPresentationRecord.assignment_id == task_id,
             workflow_repository.AssignmentStudentPresentationRecord.display_student_id == display_student_id,
+            workflow_repository.AssignmentStudentPresentationRecord.is_active.is_(True),
         ))
         internal_id = presentation.student_id if presentation else display_student_id
         row = session.scalar(select(GradeResultRecord).where(
@@ -8008,6 +8066,8 @@ def artifact_bytes(
     files = build_artifact_files(
         task_id=task_id, task_name=task_name, snapshot=snapshot,
         generated_at=record.generated_at,
+        # Older reports counted grade rows. Reproduce their frozen bytes.
+        legacy_response_count="response_count_basis" not in record.manifest,
     )
     expected_files = {
         str(item.get("artifact_id")): item

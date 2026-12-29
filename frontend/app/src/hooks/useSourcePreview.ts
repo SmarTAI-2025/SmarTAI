@@ -244,11 +244,13 @@ export function useSourcePreview({
 
   useEffect(() => () => releaseResource(), [releaseResource]);
 
+  const storageUnavailable = descriptor?.unavailable_reason === "storage_unavailable";
+  const canOpenPanel = multipleFiles || storageUnavailable;
   const openPreview = useCallback(() => {
-    if (!multipleFiles && (triggerState === "unavailable" || triggerState === "cleanup_pending")) return;
+    if (!canOpenPanel && (triggerState === "unavailable" || triggerState === "cleanup_pending")) return;
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setIsOpen(true);
-  }, [triggerState, multipleFiles]);
+  }, [triggerState, canOpenPanel]);
 
   const closePreview = useCallback(() => {
     setIsOpen(false);
@@ -256,12 +258,12 @@ export function useSourcePreview({
   }, []);
 
   const retryPreview = useCallback(() => {
-    if (catalogState === "error") {
+    if (catalogState === "error" || storageUnavailable) {
       setCatalogAttempt((current) => current + 1);
       return;
     }
     setAttempt((current) => current + 1);
-  }, [catalogState]);
+  }, [catalogState, storageUnavailable]);
 
   const previewStateIsCurrent = previewStateSourceKey === sourceKey;
 
@@ -271,7 +273,7 @@ export function useSourcePreview({
     previewKind,
     materialSources,
     materialChoiceId: selectedMaterial ? `${selectedMaterial.role}:${selectedMaterial.source_id ?? selectedMaterial.file_id}` : undefined,
-    triggerState: multipleFiles ? "ready" as const : triggerState,
+    triggerState: canOpenPanel ? "ready" as const : triggerState,
     unavailableReason,
     isOpen,
     loadState: previewStateIsCurrent ? loadState : isOpen ? "loading" : "idle",

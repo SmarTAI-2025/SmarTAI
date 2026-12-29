@@ -6,7 +6,7 @@ from io import StringIO
 import pytest
 
 
-def _prepared_task():
+def _prepared_task(*, optional_answer="answer"):
     from backend.db import (
         assignment_repository,
         course_repository,
@@ -65,7 +65,7 @@ def _prepared_task():
             "question_id": question.id,
             "q_id": question.q_id,
             "type": question.type,
-            "content": "answer",
+            "content": optional_answer if question.q_id == "q-optional" else "answer",
         } for question in questions],
     )
     run = grading_runs.create_run(teacher_id=owner_id, assignment_id=task_id)
@@ -117,6 +117,30 @@ def _prepared_task():
         "run_id": run.id,
         "required_result_id": required_row.id,
         "optional_result_id": optional_row.id,
+    }
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_report_counts_nonblank_answers_separately_from_grade_rows(monkeypatch, legacy):
+    from backend.services import result_artifacts, task_facade
+
+    seeded = _prepared_task(optional_answer=" ")
+    args = {"task_id": seeded["task_id"], "owner_id": seeded["owner_id"]}
+    with monkeypatch.context() as patch:
+        if legacy:
+            def old_manifest(**kwargs):
+                manifest = result_artifacts.build_artifact_manifest(**kwargs)
+                manifest.pop("response_count_basis")
+                return manifest
+
+            patch.setattr(task_facade, "build_artifact_manifest", old_manifest)
+            patch.setattr(result_artifacts, "build_artifact_files", lambda **kwargs:
+                          task_facade.build_artifact_files(**kwargs, legacy_response_count=True))
+        task_facade.generate_artifacts(**args, expected_revision=0)
+    report = task_facade.artifact_bytes(**args, version=1, artifact_id="learning_report_md")[0].decode()
+    rows = [line.split(" | ") for line in report.splitlines() if line.startswith("| q-")]
+    assert {row[0]: row[2:4] for row in rows} == {
+        "| q-required": ["1", "60.0%"], "| q-optional": ["1" if legacy else "0", "90.0%"],
     }
 
 

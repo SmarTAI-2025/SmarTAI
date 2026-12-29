@@ -82,10 +82,9 @@ def _case_rows(records, record, owner, assignment, frozen_question=None):
     audit = _record(records, audit_key, runs.AUXILIARY, owner, assignment)
     if audit_key in records and not audit:
         return None
+    # The shared validator checks length, bounds and uniqueness. Source numbers
+    # need not increase in execution order after teacher-preferred deduplication.
     positions = runs.prepared_case_positions(plan, audit["summary"] if audit else None, frozen_question=frozen_question)
-    if (len(positions) != len(cases) or any(type(n) is not int or n < 1 for n in positions)
-            or positions != sorted(set(positions))):
-        return None
     result = []
     for i, (raw_case, row) in enumerate(zip(cases, observations, strict=True)):
         case = TestCase.model_validate(raw_case, strict=True)
@@ -144,15 +143,27 @@ def programming_judge(run_id, result, owner, assignment, *, include_hidden):
         for source, row in sorted(rows, key=lambda pair: pair[0] != run_id):
             if row.get("origin_run") != source or row.get("version") != runs.VERSION:
                 continue
-            if source == run_id or refs.get(row.get("key")) == {
-                    "origin_run": source, "kind": kind, "digest": row.get("digest")}:
+            ref = refs.get(row.get("key"))
+            expected = {"origin_run": source, "kind": kind, "digest": row.get("digest")}
+            if kind == runs.PREPARED and ref and "q_id" in ref:
+                expected["q_id"] = result.q_id
+            if source == run_id or ref == expected:
                 return row
         return None
 
     try:
         execution = receipt(runs.COMPLETED, evidence_id=evidence_id)
-        if not execution:
-            return None
+        # A fresh retry inherits successful grades but deliberately excludes
+        # prior executions from the worker's reusable checkpoints. Follow the
+        # exact evidence ID for display only, using its original plan and audit.
+        visited = {run_id}
+        while not execution:
+            run_id = grading_repository.programming_retry_parent(run_id, assignment, owner)
+            if not run_id or run_id in visited:
+                return None
+            visited.add(run_id)
+            refs = grading_repository.programming_receipt_refs(run_id)
+            execution = receipt(runs.COMPLETED, evidence_id=evidence_id)
         value = execution["value"]
         identity = value["identity"]
         if (value["evidence_id"] != evidence_id or identity["student"] != result.student_id

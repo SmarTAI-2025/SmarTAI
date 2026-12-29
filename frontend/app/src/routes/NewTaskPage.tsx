@@ -102,10 +102,12 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
   const createCourse = useCreateCourse();
   const createTag = useCreateTag();
   const expertsQuery = useExperts();
-  const course = (coursesQuery.data ?? []).find((item) => item.id === courseId) ?? null;
-  const tags = (tagsQuery.data ?? []).filter((item) => tagIds.includes(item.id));
-  const setCourse = (item: Course | null) => setCourseId(item?.id ?? null);
-  const setTags = (next: TaskTag[] | ((items: TaskTag[]) => TaskTag[])) => setTagIds((typeof next === "function" ? next(tags) : next).map((item) => item.id));
+  // Catalogs supply display labels. A missing label must not change the
+  // selected IDs or turn a replay of an uncertain create into a new task.
+  const course = courseId ? coursesQuery.data?.find(item => item.id === courseId)
+    ?? { id: courseId, code: "", name: locale === "zh-CN" ? "已选课程（名称不可用）" : "Selected course (name unavailable)" } : null;
+  const tags = tagIds.map((id, index) => tagsQuery.data?.find(item => item.id === id)
+    ?? { id, name: locale === "zh-CN" ? `已选标签 ${index + 1}（名称不可用）` : `Selected tag ${index + 1} (name unavailable)` });
   const reachableStep = isEditing
     ? Math.max(returnReachableStep, (taskQuery.data?.problem_count ?? 0) > 0 ? 2 : 0)
     : 0;
@@ -115,9 +117,9 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
   const isSaving = createTask.isPending || updateTask.isPending || draft.protection.formalPending;
 
   useEffect(() => {
-    if (!isEditing || editHydrated || !taskQuery.data || (!frontier && (!coursesQuery.isSuccess || !tagsQuery.isSuccess))) return;
+    if (!isEditing || editHydrated || !taskQuery.data) return;
     setEditHydrated(true);
-  }, [frontier, coursesQuery.isSuccess, editHydrated, isEditing, tagsQuery.isSuccess, taskQuery.data]);
+  }, [editHydrated, isEditing, taskQuery.data]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -142,8 +144,8 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
     const payload = {
       name: trimmedName,
       semester_id: semesterId,
-      course_id: course?.id ?? null,
-      tag_ids: tags.map((tag) => tag.id).sort(),
+      course_id: courseId,
+      tag_ids: [...tagIds].sort(),
     } satisfies TaskMetadataPatch;
 
     if (isEditing && taskId) {
@@ -193,7 +195,7 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
       ? `${t("newTaskModelsConfiguredPrefix")}${enabledExperts.length}${t("newTaskModelsConfiguredSuffix")}${enabledExperts.slice(0, 2).map(modelDisplayName).join(locale === "zh-CN" ? "、" : ", ")}${enabledExperts.length > 2 ? t("newTaskModelsMore") : ""}`
       : t("newTaskModelsMissing");
 
-  if (isEditing && (taskQuery.isError || coursesQuery.isError || tagsQuery.isError)) {
+  if (isEditing && taskQuery.isError) {
     return (
       <div className="w-full max-w-[1300px]">
         <TaskMetadataHeading editing />
@@ -251,7 +253,7 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
                 {semesterOptions.map((semester) => <option key={semester.id} value={semester.id}>{formatSemesterLabel(semester.id, t)}</option>)}
               </select>
             </div>
-            {!frontier && <SmartCatalogField<Course>
+            {!frontier && <SmartCatalogField<Pick<Course, "id" | "name" | "code">>
               label={t("newTaskCourseLabel")}
               hint={t("newTaskCourseHint")}
               placeholder={t("newTaskCoursePlaceholder")}
@@ -266,8 +268,8 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
               getId={(item) => item.id}
               getLabel={(item) => item.name}
               getMeta={(item) => item.code || undefined}
-              onSelect={setCourse}
-              onRemove={() => setCourse(null)}
+              onSelect={item => setCourseId(item.id)}
+              onRemove={() => setCourseId(null)}
               onCreate={async (value, force) => createCourse.mutateAsync({ name: value, force_create: force })}
             />}
           </div>
@@ -280,6 +282,9 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
               onChange={(event) => setQuestionSourceTaskId(event.target.value || undefined)}
               className="mt-1 h-11 w-full rounded-lg border bg-card px-3 text-sm">
               <option value="">{locale === "zh-CN" ? "自行准备题目" : "Prepare new questions"}</option>
+              {questionSourceTaskId && !preparedTasks.data?.some(item => item.task_id === questionSourceTaskId) && (
+                <option value={questionSourceTaskId}>{locale === "zh-CN" ? "已选历史任务（名称不可用）" : "Selected task (name unavailable)"}</option>
+              )}
               {preparedTasks.data?.map((item) => <option key={item.task_id} value={item.task_id}>{item.name}</option>)}
             </select>
             {preparedTasks.isError && <button type="button" className="mt-1 text-sm underline" onClick={() => void preparedTasks.refetch()}>
@@ -291,7 +296,7 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
           </div>}
 
           {!frontier && <div className="xl:mt-[22px]">
-            <SmartCatalogField<TaskTag>
+            <SmartCatalogField<Pick<TaskTag, "id" | "name" | "usage_count">>
               label={t("newTaskTagsLabel")}
               hint={t("newTaskTagsHint")}
               placeholder={t("newTaskTagsPlaceholder")}
@@ -311,8 +316,8 @@ function NewTaskForm({ scope, taskQuery }: { scope: string; taskQuery: ReturnTyp
                   ? `${item.usage_count}${t("newTaskTagUsageSuffix")}`
                   : `${item.usage_count} ${item.usage_count === 1 ? "task uses" : "tasks use"} this tag`
                 : undefined}
-              onSelect={(item) => setTags((current) => current.some((tag) => tag.id === item.id) ? current : [...current, item])}
-              onRemove={(item) => setTags((current) => current.filter((tag) => tag.id !== item.id))}
+              onSelect={item => { if (!tagIds.includes(item.id)) setTagIds([...tagIds, item.id]); }}
+              onRemove={item => setTagIds(tagIds.filter(id => id !== item.id))}
               onCreate={async (value, force) => createTag.mutateAsync({ name: value, color: "slate", force_create: force })}
             />
           </div>}

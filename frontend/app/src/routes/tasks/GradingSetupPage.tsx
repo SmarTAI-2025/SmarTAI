@@ -652,6 +652,14 @@ export function KnowledgeSection({ locale, taskId, value, onChange }: {
 
           {libraryOpen ? (
             <div className="absolute left-0 right-0 top-12 z-20 max-h-56 overflow-y-auto rounded-[8px] border bg-card p-1.5 shadow-lg">
+              {libraryQuery.isError && (
+                <p role="alert" className="p-3 text-sm text-danger">
+                  {locale === "zh-CN" ? "未能读取课程资料库。" : "Could not load the course library."}{" "}
+                  <button type="button" className="underline" disabled={libraryQuery.isFetching} onClick={() => void libraryQuery.refetch()}>
+                    {locale === "zh-CN" ? "重新读取资料库" : "Reload library"}
+                  </button>
+                </p>
+              )}
               {libraryQuery.isLoading ? (
                 <div className="flex min-h-20 items-center justify-center"><LoaderCircle aria-hidden="true" className="h-5 w-5 animate-spin text-primary" /></div>
               ) : eligibleMaterials.length > 0 ? (
@@ -685,7 +693,7 @@ export function KnowledgeSection({ locale, taskId, value, onChange }: {
                     );
                   })}
                 </ul>
-              ) : (
+              ) : libraryQuery.isError ? null : (
                 <div className="flex min-h-20 flex-col items-center justify-center px-4 text-center">
                   <p className="text-[13px] font-semibold text-foreground">{locale === "zh-CN" ? "没有匹配的资料" : "No matching materials"}</p>
                   <p className="mt-1 text-[12px] text-muted-foreground">{locale === "zh-CN" ? "可换个关键词，或直接上传一份新资料。" : "Try another query or upload a new file."}</p>
@@ -730,13 +738,21 @@ export function KnowledgeSection({ locale, taskId, value, onChange }: {
           <input type="checkbox" checked={saveToLibrary} onChange={(event) => setSaveToLibrary(event.target.checked)} className="h-4 w-4 rounded border-border accent-primary" />
           {locale === "zh-CN" ? "上传时同时加入课程资料库" : "Also add uploads to course library"}
         </label>}
-        <span className="text-[13px] text-muted-foreground">
+        {!docsQuery.isError && !docsQuery.isLoading && <span className="text-[13px] text-muted-foreground">
           {locale === "zh-CN" ? `已选择 ${docs.length}/20 份` : `${docs.length}/20 selected`}
-        </span>
+        </span>}
       </div>
 
       {docs.length > 0 ? <p className="mt-2 text-xs text-muted-foreground">{locale === "zh-CN" ? "已加入本任务，无需重复上传。" : "Already added to this task; no need to upload again."}</p> : null}
       <div className={cn("mt-3 overflow-hidden rounded-[8px] border bg-card", !docsQuery.isLoading && docs.length === 0 && "border-dashed")}>
+        {docsQuery.isError && (
+          <p role="alert" className="p-3 text-sm text-danger">
+            {locale === "zh-CN" ? "未能读取任务资料。" : "Could not load the task materials."}{" "}
+            <button type="button" className="underline" disabled={docsQuery.isFetching} onClick={() => void docsQuery.refetch()}>
+              {locale === "zh-CN" ? "重新读取任务资料" : "Reload task materials"}
+            </button>
+          </p>
+        )}
         {docsQuery.isLoading ? (
           <div className="flex min-h-[58px] items-center justify-center"><LoaderCircle aria-hidden="true" className="h-5 w-5 animate-spin text-primary" /></div>
         ) : docs.length > 0 ? (
@@ -768,7 +784,7 @@ export function KnowledgeSection({ locale, taskId, value, onChange }: {
               </li>
             ))}
           </ul>
-        ) : (
+        ) : docsQuery.isError ? null : (
           <div className="flex min-h-12 items-center gap-4 px-5 py-2 text-[14px] leading-5 text-muted-foreground">
             <BookOpen aria-hidden="true" className="h-5 w-5 shrink-0" strokeWidth={1.8} />
             <span className="min-w-0">{locale === "zh-CN" ? "暂未选择补充资料；系统将只使用题目、标答和评分标准。" : "No supplemental materials selected."}</span>

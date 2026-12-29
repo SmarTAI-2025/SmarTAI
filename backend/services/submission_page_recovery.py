@@ -5,6 +5,7 @@ from backend.db import file_repository, workflow_repository
 from backend.domain.errors import NotFound, RecognitionError, SUBMISSION_RESULT_SAVE_ERRORS
 from backend.services.recognition_artifacts import ARTIFACT_KIND, load_prior_assignment_assembly
 from backend.recognition.cache_identity import canonical_digest
+from backend.recognition.executor import LOCAL_IMAGE_FAILURES, LOCAL_PDF_FAILURES
 from backend.recognition.fusion import only_optional_formula_regions_pending, retained_formula_panel_failures
 from backend.recognition.durable_records import RecognitionRunCheckpointV1, operation_usage
 from backend.services.recognition_runs import OPERATION_TYPE, RecognitionRunResultV1, _zero
@@ -20,8 +21,9 @@ def _completed_pages(storage, request, prior_runs, wanted):
                 continue
             summary = row.terminal_summary or {}
             artifact_id, error = summary.get("final_artifact_id"), summary.get("error_code")
-            optional_stop = row.status == "needs_review" and error == "provider_vision_not_supported"
             save_incomplete = row.status == "needs_review" and error in SUBMISSION_RESULT_SAVE_ERRORS | {"recognition_timeout"}
+            optional_stop = (row.status == "needs_review" and not save_incomplete
+                             and error in LOCAL_PDF_FAILURES | LOCAL_IMAGE_FAILURES | {"provider_vision_not_supported"})
             if not ((row.status == "completed" and not error) or optional_stop or save_incomplete):
                 continue
             original = source.model_copy(update={"stored_file_id": original_file_id})
@@ -43,6 +45,8 @@ def _completed_pages(storage, request, prior_runs, wanted):
                 continue
             assembly = load_prior_assignment_assembly(storage, artifact_id, source=original, identity_key=checkpoint.identity_key)
             if assembly is None:
+                continue
+            if optional_stop and error not in assembly.raw.stop_codes:
                 continue
             if save_incomplete:
                 provenance = list(assembly.raw.locator_provenance)

@@ -144,7 +144,7 @@ async def test_stopped_or_failed_submissions_recover_completed_answers(
     assert len(pending) == 2 - int(started)
     assert all(("recognition_paused" if paused_run else "recognition_incomplete") in student["stu_ans"][0]["flag"] for student in pending)
     assert all(student["identity_status"] == "needs_review" and student["stu_name"] == student["source_filename"] for student in pending)
-    assert all(source["recognition_reason_code"] == ("operation_cancelled" if paused_run else "submission_parse_failed") for source in after["submission_sources"] if source["status"] == "manual_review"), after["submission_sources"]
+    assert all(source["recognition_reason_code"] == ("operation_cancelled" if paused_run else "submission_result_unavailable") for source in after["submission_sources"] if source["status"] == "manual_review"), after["submission_sources"]
     assert "submission_recognition_blocked" in task_facade.grading_readiness(task_id=task, owner_id=owner)["blocking_issues"]
     target = pending[0]
     with pytest.raises(DomainError) as blocked:
@@ -794,7 +794,7 @@ async def test_fresh_submission_worker_recovers_archive_and_commits_once(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy_partial", [False, True])
+@pytest.mark.parametrize("legacy_partial", [False, True, "submission_parse_invalid", "provider_submit_uncertain"])
 async def test_submission_worker_reuses_result_artifact_without_provider_call(monkeypatch, legacy_partial):
     owner_id, task_id = _seed_task(with_question=True)
     queued = task_facade.queue_task_submission_parsing(
@@ -832,6 +832,10 @@ async def test_submission_worker_reuses_result_artifact_without_provider_call(mo
         result.student["recognition"] = {"coverage": {"processed_pages": [1], "failed_pages": [2]}}
         result.student["stu_ans"][0]["content"] = ""
         result.student["stu_ans"][0]["flag"] = ["recognition_needs_review", "recognition_failed_pages:2"]
+        if isinstance(legacy_partial, str):
+            from dataclasses import replace
+            result = replace(result, status="parse_failed", stable_error_code=legacy_partial,
+                             failure_phase="structured_parse", matched_answer_count=0)
     artifact = file_repository.save_file(
         storage=get_storage(), owner_id=owner_id,
         kind="submission_recognition_result",
@@ -867,6 +871,10 @@ async def test_submission_worker_reuses_result_artifact_without_provider_call(mo
     assert completed.checkpoint["parsed_artifact_id"] == artifact.id
     assert outcome is not None
     assert outcome.artifact_file_id == artifact.id
+    if isinstance(legacy_partial, str):
+        assert completed.error_code == outcome.stable_error_code == legacy_partial
+        assert outcome.failure_phase == "structured_parse"
+        assert outcome.matched_answer_count == 0
     if legacy_partial:
         task = task_facade.get_task(task_id=task_id, owner_id=owner_id)
         assert task["submission_source_summary"]["failed"] == 1

@@ -5,7 +5,7 @@ import { questionSaveError } from "@/lib/questionSaveError";
 import { questionIssueCodeLabel as issueCodeLabel } from "@/lib/reviewLabels";
 import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
-import { questionIssueNeedsReview, questionReviewConfirmed, questionReviewResolved, questionReviewIssues, questionReviewNextBlocked, questionReviewNotes, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
+import { questionReviewConfirmed, questionReviewResolved, questionReviewIssues, questionReviewNextBlocked, questionReviewNotes, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { MatrixViewLink } from "@/components/tasks/MatrixViewLink";
 import { MatrixQueueWorkspace } from "@/components/tasks/MatrixQueueWorkspace";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
@@ -137,7 +137,8 @@ export function QuestionPreparationOverviewPage() {
       <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
         {tx(locale, "题目资料总览", "Question Material Overview")}
       </h1>
-      {deletingQuestion ? <UnsavedChangesDialog title={tx(locale, "删除题目？", "Delete question?")} description={tx(locale, `将从当前复核矩阵移除第 ${deletingQuestion.number || "—"} 题。`, `Remove question ${deletingQuestion.number || "—"} from the current review matrix.`)} stayLabel={tx(locale, "取消", "Cancel")} leaveLabel={deleteQuestion.isPending ? tx(locale, "正在删除…", "Deleting…") : tx(locale, "删除", "Delete")} saving={rowBusy} onStay={() => { if (!rowBusy) setDeletingQuestion(null); }} onLeave={() => void changeQuestionRow(deletingQuestion)}>
+      {deletingQuestion ? <UnsavedChangesDialog title={tx(locale, "删除题目？", "Delete question?")} description={tx(locale, `将从当前复核矩阵移除第 ${deletingQuestion.number || "—"} 题。`, `Remove question ${deletingQuestion.number || "—"} from the current review matrix.`)} stayLabel={tx(locale, "取消", "Cancel")} leaveLabel={deleteQuestion.isPending ? tx(locale, "正在删除…", "Deleting…") : tx(locale, "删除", "Delete")} saving={rowBusy}
+        onStay={() => { if (!rowBusy) { setRowError(false); setDeletingQuestion(null); } }} onLeave={() => void changeQuestionRow(deletingQuestion)}>
         {rowError ? <p role="alert" className="text-sm text-danger">{tx(locale, "修改失败，请刷新后重试。", "Could not update rows. Refresh and retry.")}</p> : null}
       </UnsavedChangesDialog> : null}
       {rowError && !deletingQuestion ? <p role="alert" className="mt-3 text-sm text-danger">{tx(locale, "修改失败，请刷新后重试。", "Could not update rows. Refresh and retry.")}</p> : null}
@@ -184,7 +185,7 @@ export function QuestionPreparationOverviewPage() {
               sortKey={preserveGroundedOrder ? undefined : sortKey}
               sortDirection={sortDirection}
               onSort={toggleSort}
-              onDelete={canEditRows ? setDeletingQuestion : undefined}
+              onDelete={canEditRows ? (problem) => { setRowError(false); setDeletingQuestion(problem); } : undefined}
               busy={rowBusy}
             />
           ) : !problems.length && taskQuery.data?.manual_question_count_required && taskQuery.data.extract_job_id ? (
@@ -315,11 +316,9 @@ function RiskMetric({ label, value, tone }: { label: string; value: number; tone
 
 function MaterialStatus({ problem, field, locale }: { problem: ProblemInfo; field: MaterialField; locale: string }) {
   const status = getMaterialStatus(problem, field, locale);
-  const reason = status.tone === "danger" ? questionQueueReasons(problem, locale, "blocking")
-    : status.tone === "warning" ? questionQueueReasons(problem, locale, "advisory") : "";
   return (
     <span
-      title={reason || status.detail}
+      title={status.detail}
       className={cn(
         "inline-flex min-w-[82px] items-center justify-center gap-1 rounded-full px-3 py-1 text-xs font-semibold",
         status.tone === "success" && "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300",
@@ -336,10 +335,11 @@ function MaterialStatus({ problem, field, locale }: { problem: ProblemInfo; fiel
 
 function MaxScoreStatus({ problem, locale }: { problem: ProblemInfo; locale: string }) {
   const needsReview = problem.max_score_review_status !== "confirmed";
-  const maxScoreIssues = (problem.preparation_issues ?? []).filter(issue => issue.field === "max_score" && questionIssueNeedsReview(issue));
-  const blocking = problem.rubric_point_summary?.is_valid === false || maxScoreIssues.some(issue => issue.severity === "blocking");
-  const reason = blocking ? questionQueueReasons(problem, locale, "blocking")
-    : maxScoreIssues.length ? questionQueueReasons(problem, locale, "advisory") : "";
+  const maxScoreIssues = questionReviewIssues(problem).filter(issue => issue.field === "max_score");
+  const invalidPoints = problem.rubric_point_summary?.is_valid === false;
+  const blocking = invalidPoints || maxScoreIssues.some(issue => issue.severity === "blocking");
+  const reason = invalidPoints ? tx(locale, "请核对评分标准的配分与满分。", "Check the rubric points against the maximum score.")
+    : fieldIssueDetails(maxScoreIssues, locale);
   const source = problem.max_score_source ?? "legacy";
   const sourceLabel = {
     default_10: tx(locale, "系统默认分值", "System default score"),
@@ -382,6 +382,11 @@ function MatrixEmpty({ filtered, locale }: { filtered: boolean; locale: string }
   );
 }
 
+function fieldIssueDetails(issues: PreparationIssue[], locale: string) {
+  const labels = issues.map(issue => recognitionIssueLabel(issue, locale) ?? issueCodeLabel(issue.code, locale));
+  return [...new Set(labels)].join(locale === "zh-CN" ? "；" : " · ");
+}
+
 function getMaterialStatus(problem: ProblemInfo, field: MaterialField, locale: string): { label: string; detail: string; tone: "success" | "warning" | "danger" | "neutral" } {
   const issueField = field === "tests" ? "programming_tests" : field;
   const issues = questionReviewIssues(problem).filter(issue => issue.field === issueField || (field === "stem" && issue.field === "source"));
@@ -389,7 +394,7 @@ function getMaterialStatus(problem: ProblemInfo, field: MaterialField, locale: s
     const blocking = issues.some((issue) => issue.severity === "blocking");
     return {
       label: blocking ? tx(locale, "需处理", "Action needed") : tx(locale, "待复核", "Needs review"),
-      detail: issues.map((issue) => (recognitionIssueLabel(issue, locale) ?? issueCodeLabel(issue.code, locale))).join("；"),
+      detail: fieldIssueDetails(issues, locale),
       tone: blocking ? "danger" : "warning",
     };
   }

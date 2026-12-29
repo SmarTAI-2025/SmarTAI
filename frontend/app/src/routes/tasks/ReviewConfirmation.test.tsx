@@ -659,6 +659,19 @@ describe("one-click grading review", () => {
     expect(state.update.mock.calls.map(([input]) => input.expected_workflow_revision)).toEqual([5, 6]);
     expect(state.update.mock.calls[1][0]).toMatchObject({ teacher_score: 0, teacher_comment: "Keep this" });
   });
+  it("confirms valid saved scores in detail while leaving missing scores for review", async () => {
+    state.result.results = [{ student_id: "S1", corrections: [
+      correction("Q1", { score: null, provisional_score: null, review_status: "pending" }),
+      correction("Q2", { score: 0, provisional_score: 0, teacher_comment: "Keep this" }),
+    ] }];
+    show(true);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm all" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Question Q1 · Enter a valid score");
+    expect(state.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      qId: "Q2", teacher_score: 0, teacher_comment: "Keep this", expected_workflow_revision: 5, confirm: true,
+    }));
+    expect(state.generate).not.toHaveBeenCalled();
+  });
   it("validates all drafts before saving and preserves the form on an invalid score", async () => {
     show(true);
     const inputs = screen.getAllByRole("textbox").filter((element) => element.tagName === "INPUT");

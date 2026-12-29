@@ -177,24 +177,30 @@ async def test_page_with_no_questions_finishes_without_retry_or_generation(monke
 async def test_completed_page_is_saved_while_next_page_response_is_pending(monkeypatch):
     owner, _, operation, pipeline = await page_pipeline(monkeypatch, {
         1: "1. First question.\n2. Second question.", 2: "3. Third question.\n4. Fourth question."})
-    blocked, saved = asyncio.Event(), asyncio.Event()
+    # Cancel at the mocked provider boundary, after the next extraction and
+    # admitted generation jobs have finished their SQLite heartbeats.
+    waiting = asyncio.Barrier(min(pipeline.concurrency, 3) + 1)
+    blocked = asyncio.Event()
     async def extract(text, *args, **kwargs):
         if "3. " in text:
+            await waiting.wait()
             await blocked.wait()
         return inc._rows([row(number) for number in ([3, 4] if "3. " in text else [1, 2])])
     async def generate(*args, **kwargs):
-        saved.set()
+        await waiting.wait()
         await blocked.wait()
         return []
     monkeypatch.setattr(inc, "_extract_problems_call", extract)
     monkeypatch.setattr(inc, "generate_missing_question_materials", generate)
     runner = asyncio.create_task(pipeline.run())
-    await asyncio.wait_for(saved.wait(), 5)
-    _, rows = persisted(owner, operation)
-    assert [item["number"] for item in rows.values()] == ["1", "2"]
-    runner.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await runner
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+        _, rows = persisted(owner, operation)
+        assert [item["number"] for item in rows.values()] == ["1", "2"]
+    finally:
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner
     _, rows = persisted(owner, operation)
     assert [item["number"] for item in rows.values()] == ["1", "2"]
 

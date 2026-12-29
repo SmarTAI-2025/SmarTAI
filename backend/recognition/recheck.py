@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.recognition.budget import RecognitionBudget, validate_budget_accounting, validate_budget_timing
 from backend.recognition.engine import EngineRepairInputV1, RecognitionEngine
+from backend.recognition.executor import LOCAL_IMAGE_FAILURES, LOCAL_PDF_FAILURES
 from backend.recognition.formula_focus import difference, witnessed
 from backend.recognition.formula_panel import PRINTED_DISPUTE_POLICY, SPLIT_SPAN_POLICIES
 from backend.recognition.local_limits import bounded_recognition_progress
@@ -19,7 +20,7 @@ from backend.recognition.repair_records import (
 )
 from backend.recognition.repair_response import REPAIR_PROMPT_VERSION, parse_repair_response
 from backend.recognition.repair_selection import select_repair_targets
-from backend.recognition.runtime import RecognitionCapacity, region_budget_key, run_repair_call
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, can_continue_reading, region_budget_key, run_repair_call
 from backend.tools.pdf_evidence import (
     ImagePrepareRequest, ImagePreparedMetadata, ImagePreparedResult,
     PdfRenderResult, decode_pdf_payload, read_image_evidence, read_pdf_evidence,
@@ -37,7 +38,7 @@ def _codes(values, limit=32):
     return unique if len(unique) <= limit else unique[:limit - 1] + ["additional_diagnostics_omitted"]
 
 
-def _initial_halt(initial):
+def _initial_halt(initial, *, engine):
     raw = initial.raw
     if raw.schema_version == 2:
         provenance = [*raw.locator_provenance, *(raw.read_batch.provenance if raw.read_batch else [])]
@@ -50,12 +51,19 @@ def _initial_halt(initial):
     if raw.locator_halted:
         return "repair_initial_localization_failed"
     if raw.read_batch and any(
-        unit.candidate.status == "error" or unit.candidate.safe_error_code is not None
-        or unit.candidate.finish_reason == "refused" or "provider_refused" in unit.candidate.warning_codes
+        (unit.candidate.status == "error" or unit.candidate.safe_error_code is not None)
+        and not can_continue_reading(unit.candidate, engine=engine)
         for unit in raw.read_batch.units
     ):
         return "repair_initial_read_failed"
     return None
+
+
+def _halts_remaining_rechecks(call, *, engine):
+    # Invalid, truncated and empty replies retain the original text. The
+    # selector has already reserved distinct targets in the original budget.
+    candidate = call.result.candidate
+    return call.submission_may_exist or (candidate.status == "error" and not can_continue_reading(candidate, engine=engine))
 
 
 def _records(raw):
@@ -142,7 +150,7 @@ def _no_confirmation(target, calls, policy_version):
     if target.context.formula_view != "confirm" or not calls:
         return False
     previous = calls[-1].result
-    return (previous is not None and previous.context.formula_view == "focus"
+    return previous is None or (previous.context.formula_view == "focus"
             and previous.context.span_id == target.context.span_id and _witness(previous)[1] is None)
 
 
@@ -155,7 +163,7 @@ def _validate_execution(initial, execution):
         raise ValueError("rechecks must be a prefix of the selected original units")
     if len(execution.calls) < len(expected.targets) and not execution.stop_codes:
         raise ValueError("unattempted selected rechecks require an explicit stop")
-    halt = _initial_halt(initial)
+    halt = _initial_halt(initial, engine=None)
     if halt and (execution.calls or halt not in execution.stop_codes):
         raise ValueError("initial failed or pending submissions must halt every recheck")
     units = {unit.unit_id: unit for unit in raw.read_batch.units} if raw.read_batch else {}
@@ -171,8 +179,10 @@ def _validate_execution(initial, execution):
                 raise ValueError("an unreadable first view cannot authorize its confirming read")
             continue
         if call.result is None:
-            if index != len(execution.calls) - 1 or call.safe_error_code not in execution.stop_codes:
-                raise ValueError("local or budget failure must stop without a paid outcome")
+            local = LOCAL_PDF_FAILURES if raw.request.source.content_type == "application/pdf" else LOCAL_IMAGE_FAILURES
+            independent = call.safe_error_code in local | LocalAdmissionError.codes or call.safe_error_code == "repair_" + target.kind + "_limit"
+            if call.safe_error_code not in execution.stop_codes or (index != len(execution.calls) - 1 and not independent):
+                raise ValueError("only recorded local failures permit another independent recheck")
             continue
         candidate = call.result.candidate
         if (caps is None or call.result.context != target.context
@@ -182,8 +192,13 @@ def _validate_execution(initial, execution):
                 or candidate.safe_error_code == "provider_submit_uncertain" and not call.submission_may_exist):
             raise ValueError("repair error and uncertainty accounting is inconsistent")
         if call.submission_may_exist or call.result.parse_status != "ok":
-            if index != len(execution.calls) - 1 or not execution.stop_codes:
-                raise ValueError("failed or uncertain recheck must halt subsequent calls")
+            reason = "repair_submission_pending" if call.submission_may_exist else call.result.reason_codes[0]
+            if reason not in execution.stop_codes and not (
+                index == len(execution.calls) - 1 and execution.stop_codes
+            ):
+                raise ValueError("failed recheck requires a recorded reason")
+            if index != len(execution.calls) - 1 and _halts_remaining_rechecks(call, engine=None):
+                raise ValueError("pending or shared recheck failure must halt subsequent calls")
         records.append((candidate, call.submission_may_exist, call.requested_output_tokens))
         counts[target.kind] += 1
     budget = execution.budget
@@ -618,7 +633,7 @@ async def recheck_recognition(
             raise RecognitionError("recognition_plan_changed")
     selection = select_repair_targets(initial)
     calls, stops = [], []
-    halt = _initial_halt(initial)
+    halt = _initial_halt(initial, engine=engine)
     if halt:
         stops.append(halt)
     else:
@@ -636,13 +651,23 @@ async def recheck_recognition(
                     # Page operations share the original window's allowance.
                     # Keep the selected-but-unsubmitted outcome as evidence;
                     # neither it nor a restart is permission for an extra call.
-                    stops.append("repair_" + target.kind + "_limit")
-                    break
+                    reason = "repair_" + target.kind + "_limit"
+                    calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=reason))
+                    stops.append(reason)
+                    continue
                 if progress:
                     await progress.set_current_step("recognition_recheck", message="Rechecking uncertain source evidence")
                 token_limit = budget.output_limit(target.context.output_token_limit)
-                payload, image = await _prepare_image(source_bytes, raw, target, budget, progress,
-                                                      local_reader=local_reader)
+                try:
+                    payload, image = await _prepare_image(source_bytes, raw, target, budget, progress,
+                                                          local_reader=local_reader)
+                except (RecognitionError, PdfEvidenceError) as exc:
+                    local = LOCAL_PDF_FAILURES if source.content_type == "application/pdf" else LOCAL_IMAGE_FAILURES
+                    if exc.code not in local:
+                        raise
+                    calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=exc.code))
+                    stops.append(exc.code)
+                    continue
                 unit = units[target.unit_id]
                 try:
                     _validate_image(raw, target, unit, image)
@@ -667,10 +692,13 @@ async def recheck_recognition(
                         break
                 if result.submission_may_exist or parsed.parse_status != "ok":
                     stops.append("repair_submission_pending" if result.submission_may_exist else parsed.reason_codes[0])
-                    break
+                    if _halts_remaining_rechecks(calls[-1], engine=engine):
+                        break
             except (RecognitionError, PdfEvidenceError) as exc:
                 calls.append(RepairCallEvidenceV1(unit_id=target.unit_id, safe_error_code=exc.code))
                 stops.append(exc.code)
+                if isinstance(exc, LocalAdmissionError):
+                    continue
                 break
     extra = {} if call_session is None else dict(logical_budget=budget.logical_snapshot(),
                                                 provenance=call_session.records("empty_recovery") + call_session.records("patch"))

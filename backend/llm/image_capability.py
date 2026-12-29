@@ -71,7 +71,7 @@ def is_explicit_image_rejection(exc: BaseException | None) -> bool:
                 pass
         if explicitly_rejects_images(status, body if body is not None else str(exc)):
             return True
-        exc = exc.__cause__ or exc.__context__
+        exc = exc.__cause__
     return False
 
 

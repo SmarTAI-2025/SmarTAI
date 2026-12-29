@@ -2,6 +2,7 @@
 from backend.tests.rubric_fixtures import add_reviewed_question
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -84,6 +85,44 @@ async def test_ocr_only_aliases_need_no_model(label):
         [source(f'Student ID: S1\nName: Alice\n{label}: My unchanged answer.')], problems()))[0]
     assert result.student['stu_ans'][0]['q_id'] == 'q1'
     assert result.student['stu_ans'][0]['content'] == 'My unchanged answer.'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repeat", [True, False])
+async def test_ocr_oversize_answer_keeps_other_questions_and_the_original_failure(repeat):
+    middle = ("2: " + "x" * 250_000 + "\n2: " + "y" * 250_000 if repeat else "2: " + "x" * 500_001)
+    known = problems(("1", "2"))
+    known["q3"] = dict(q_id="q3", number="3", type="概念题", stem="End question.")
+    original = source("1: First answer.\n" + middle + "\n2: More text.\n3: Last answer.")
+    result, duplicate = await ingest_agent.parse_student_answer_sources_from_ocr_markdown(
+        [original, replace(source("1: Another submission."), source_id="other", stored_file_id="other-file")], known)
+    assert result.status == "parse_failed" and result.stable_error_code == "submission_model_field_too_long"
+    assert result.matched_answer_count == 2
+    assert [a["content"] for a in result.student["stu_ans"]] == ["First answer.", "Last answer."]
+    assert result.student["recognition"]["missing_question_ids"] == ["q2"]
+    assert duplicate.stable_error_code == "duplicate_student_identity"
+
+
+@pytest.mark.asyncio
+async def test_format_repair_preserves_provider_rejection_and_counts_only_real_matches():
+    from backend.llm.providers import LLMResponse, ProviderRequestError
+    from backend.progress.tracker import ProgressReporter
+
+    reply = json.dumps(dict(stu_id="S1", stu_name="Alice", stu_ans=[
+        dict(q_id="q1", number="1", type="计算题", content="First answer.")]))
+    calls = AsyncMock(side_effect=[LLMResponse("invalid", "fixture", "fixture", 1),
+                                   ProviderRequestError("provider_content_blocked", status_code=422),
+                                   LLMResponse(reply, "fixture", "fixture", 1)])
+    provider = SimpleNamespace(provider_id="fixture", ainvoke=calls)
+    first, = await ingest_agent.parse_student_answer_sources(
+        [source("First file.")], problems(), provider, independent_answers=True, single_attempt=True)
+    assert first.stable_error_code == "provider_content_blocked" and first.failure_phase == "recognition"
+    reporter = ProgressReporter("test")
+    second, = await ingest_agent.parse_student_answer_sources(
+        [source("Second file.")], problems(), provider, reporter, independent_answers=True, single_attempt=True)
+    assert calls.await_count == 3
+    assert second.matched_answer_count == (await reporter.snapshot()).stage_metrics["answers_split"] == 1
+    assert second.student["recognition"]["repair_question_ids"] == ["q2"]
 
 
 @pytest.mark.asyncio

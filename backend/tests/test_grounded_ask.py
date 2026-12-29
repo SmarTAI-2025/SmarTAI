@@ -186,6 +186,36 @@ def test_ask_uses_the_overview_queue_policy_only_on_that_surface(monkeypatch, su
     assert json.dumps((task, result), sort_keys=True) == original
 
 
+def test_ask_counts_nonblank_answers_independently_of_grading():
+    task, result = payload()
+    result["results"] = result["results"][:1]
+    task["student_data"]["DEMO-001"]["stu_ans"][0]["content"] = "  "
+    task["student_data"]["DEMO-002"]["stu_ans"].pop(0)
+    db = QueryWorkspace(Snapshot.from_payloads([(task, result)], "task"))
+    try:
+        assert db.execute("SELECT response_count FROM questions ORDER BY order_index")["rows"] == [[2], [4], [4], [4]]
+    finally:
+        db.close()
+
+
+def test_ask_keeps_failed_experts_for_audit_without_scoring_them():
+    task, result = payload()
+    result["results"][0]["corrections"][0]["expert_results"] = [
+        {"score": 0, "confidence": 0, "error_kind": "parse_failed"},
+        {"score": 0, "confidence": .4}, {"score": 5, "confidence": .9},
+    ]
+    result["results"][1]["corrections"][0].update(teacher_score=4, review_status="edited", confidence=.2)
+    db = QueryWorkspace(Snapshot.from_payloads([(task, result)], "task"))
+    try:
+        assert db.execute("SELECT score,confidence FROM expert_results ORDER BY expert_index")["rows"] == [
+            [None, None], [0, .4], [5, .9],
+        ]
+        assert db.execute("SELECT low_confidence_count FROM questions WHERE q_id='Q1'")["rows"] == [[1]]
+        assert db.execute("SELECT low_confidence_count FROM students ORDER BY student_id")["rows"] == [[1], [0], [0], [0]]
+    finally:
+        db.close()
+
+
 def test_answer_review_state_keeps_confirmed_blanks_distinct_from_pending_and_missing():
     task, result = payload()
     answers = task["student_data"]["DEMO-001"]["stu_ans"]

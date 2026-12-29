@@ -76,7 +76,7 @@ it("progress counts only severe responses, keeps twenty and hides yellow notes",
     ...sources[1], answer_diagnostic_count: 100, answer_required_diagnostic_count: 25,
     answer_diagnostics: [{ q_id: "yellow", number: "yellow", has_content: true, recognition_confidence: .2, flag: [] }, ...answers],
   }]} /></MemoryRouter>);
-  expect(screen.getByText("25 份作答需要关注")).toBeVisible();
+  expect(screen.getByText("25 条作答需要关注")).toBeVisible();
   expect(screen.getByText("第 19 题")).toBeVisible();
   expect(screen.queryByText("第 20 题")).not.toBeInTheDocument();
   expect(screen.queryByText("第 yellow 题")).not.toBeInTheDocument();
@@ -229,7 +229,7 @@ it.each(["zh-CN", "en-US"] as const)("opens successful sources with required ans
     answer_diagnostics: [1, 2].map(i => ({ q_id: `q${i}`, number: `1.${i}`, has_content: false, flag: ["no_matching_answer"] })),
   }]} /></MemoryRouter>);
   expect(screen.getByText(zh ? "第 1.1 题" : "Question 1.1").closest("details")).toHaveAttribute("open");
-  expect(screen.getByText(zh ? /有 2 份作答需要处理/ : /2 responses need action/)).toBeVisible();
+  expect(screen.getByText(zh ? /有 2 条作答需要逐题核对/ : /2 responses need action/)).toBeVisible();
   expect(screen.queryByRole("link", { name: zh ? "重新选择文件" : "Choose files again" })).not.toBeInTheDocument();
 });
 
@@ -239,7 +239,7 @@ it("keeps the required-answer count outside details in a mixed successful/failed
       { q_id: "q1", number: "1", has_content: false, flag: ["no_matching_answer"] },
     ] },
   ]} /></MemoryRouter>);
-  const notice = screen.getByText(/有 2 份作答需要处理/);
+  const notice = screen.getByText(/有 2 条作答需要逐题核对/);
   expect(notice.closest("details")).toBeNull();
   expect(screen.getByText("第 1 题").closest("details")).toHaveAttribute("open");
 });
@@ -265,7 +265,7 @@ it("renders both responses with the same conflicted question ID without duplicat
       answer_diagnostics: [1, 2].map(() => ({ q_id: "q2", number: "2", has_content: true, flag: ["answer_assignment_conflict"] })),
     }]} /></MemoryRouter>);
     expect(screen.getAllByText("第 2 题")).toHaveLength(2);
-    expect(screen.getByText(/有 2 份作答需要处理/)).toBeVisible();
+    expect(screen.getByText(/有 2 条作答需要逐题核对/)).toBeVisible();
     expect(errors).not.toHaveBeenCalled();
   } finally { errors.mockRestore(); }
 });
@@ -278,7 +278,7 @@ it.each(["zh-CN", "en-US"] as const)("shows current conflicts after manual hando
     answer_required_diagnostic_count: 2, answer_diagnostic_count: 2,
     answer_diagnostics: [1, 2].map(() => ({ q_id: "q2", number: "2", has_content: true, flag: ["answer_assignment_conflict"] })),
   }]} /></MemoryRouter>);
-  expect(screen.getByText(zh ? /有 2 份作答需要处理/ : /2 responses need attention/)).toBeVisible();
+  expect(screen.getByText(zh ? /有 2 条作答需要逐题核对/ : /2 responses need attention/)).toBeVisible();
   expect(screen.getAllByText(zh ? "第 2 题" : "Question 2")).toHaveLength(2);
   expect(screen.getByText(zh ? "识别未完成，等待人工处理" : "Recognition incomplete; awaiting manual review").closest("details")).toHaveAttribute("open");
   await userEvent.setup().click(screen.getByText(zh ? "诊断信息" : "Diagnostic details"));

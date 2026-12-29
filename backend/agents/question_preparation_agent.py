@@ -443,8 +443,13 @@ async def generate_major_question_materials(
         raise
 
     if failures:
-        first_failed = next(q_id for q_id in question_ids if q_id in failures)
-        raise failures[first_failed]
+        for failure in failures.values():
+            if provider_submission_is_uncertain(failure) or getattr(failure, "code", None) == "provider_submit_uncertain":
+                raise failure
+        if len(failures) > 1 and len({classify_background_error(exc, "ai_completion_failed")
+                                    for exc in failures.values()}) > 1:
+            raise ValidationError("Several questions could not be completed.", code="ai_completion_failed")
+        raise next(failures[q_id] for q_id in question_ids if q_id in failures)
     return [candidate for q_id in question_ids for candidate in results[q_id]]
 
 

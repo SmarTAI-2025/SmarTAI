@@ -20,13 +20,13 @@ from pydantic import Field, ValidationError, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from backend.agents.recognition_agent import RecognitionReadRequestV1
-from backend.domain.errors import RecognitionError
+from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.progress.tracker import ProgressReporter
 from backend.recognition.local_cache import RecognitionByteCache
 from backend.recognition.models import EvidenceModel, RecognitionSourceRefV1, RecognitionPolicyV1
 from backend.recognition.runtime import RecognitionCapacity
 from backend.services.recognition_artifacts import RecognitionArtifactStore
-from backend.services.recognition_runs import RecognitionRunService
+from backend.services.recognition_runs import RecognitionRunService, page_read_errors
 from backend.services.recognition_timeouts import apply_source_timeout_profile
 from backend.services.question_preparation_diagnostics import formula_conflict_map, formula_conflict_rows, normalize_formula_issue
 from backend.services.question_source_batches import printed_formula_summary, read_question_pdf_batches, saved_page_evidence
@@ -36,7 +36,6 @@ from backend.services.stage_provider_routing import (
 from backend.skills.recognition_reader import BaiduRecognitionEngine, LLMRecognitionEngine, PROMPT_VERSION
 from backend.storage import get_storage
 from backend.tools.file_processing import extract_text_from_upload, inspect_upload_content, validate_upload_content
-from backend.tools.pdf_evidence import PdfIndexRequest, read_pdf_evidence
 
 _CAPACITIES = weakref.WeakKeyDictionary()
 _CACHE = RecognitionByteCache()
@@ -202,9 +201,11 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
         return QuestionSourceRead(text, stored_file_id=stored_file_id)
     total_pages = None
     if media_type == "application/pdf":
-        index = await read_pdf_evidence(content, PdfIndexRequest(window_pages=1), progress=reporter, wait_for_slot=True)
-        total_pages = index.total_pages
-        if scope.pages and max(scope.pages) > index.total_pages:
+        # Container validation already counted pages without reading page one.
+        total_pages = inspection.page_count
+        if total_pages is None or not 1 <= total_pages <= 10_000:
+            raise PdfEvidenceError("pdf_page_limit_exceeded")
+        if scope.pages and max(scope.pages) > total_pages:
             raise RecognitionError("question_source_pages_out_of_range")
     if not allow_vision and media_type.startswith("image/"):
         raise RecognitionError("material_ocr_confirmation_required")
@@ -362,19 +363,9 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
 def recognition_page_diagnostics(assembly):
     """Public-safe page facts only; never provider response text or credentials."""
     coverage = assembly.document.coverage
-    errors = []
-    batch = assembly.raw.read_batch
-    for unit in batch.units if batch else []:
-        candidate = unit.candidate
-        if candidate.status != "error":
-            continue
-        for page in unit.page_numbers:
-            if page in coverage.failed_pages:
-                errors.append(dict(page=page, error_code=candidate.safe_error_code or "recognition_response_invalid",
-                                   status_code=candidate.upstream_status_code))
     return dict(total_pages=coverage.total_pages, processed_pages=coverage.processed_pages,
                 failed_pages=coverage.failed_pages, unprocessed_pages=coverage.unprocessed_pages,
-                page_errors=errors)
+                page_errors=page_read_errors(assembly))
 
 
 def recognition_has_failure(summary):

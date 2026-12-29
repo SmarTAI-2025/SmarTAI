@@ -33,6 +33,47 @@ async def test_byok_probe_uses_the_same_output_checks(presets, monkeypatch, text
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("older_fails", [True, False])
+@pytest.mark.parametrize("late", [0, 1])
+async def test_late_byok_result_cannot_replace_newer_probe(presets, monkeypatch, older_fails, late):
+    monkeypatch.setattr("backend.llm.registry.build_provider", FakeProvider)
+    personal = own()
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    calls = []
+
+    async def respond(self, messages, **kwargs):
+        index = len(calls)
+        calls.append(self.model)
+        entered[index].set()
+        await release[index].wait()
+        if (index == 0) == older_fails:
+            raise ProviderRequestError("provider_auth_failed", status_code=401)
+        return LLMResponse("OK", self.provider_id, self.model, 1)
+
+    monkeypatch.setattr(FakeProvider, "ainvoke", respond)
+    tasks = []
+    results = [None, None]
+    try:
+        for index in range(2):
+            tasks.append(asyncio.create_task(experts.verify_provider(personal.id, OWNER, _build_scoped_registry(OWNER))))
+            await asyncio.wait_for(entered[index].wait(), 2)
+        for index in (1 - late, late):
+            release[index].set()
+            results[index], = await asyncio.gather(tasks[index], return_exceptions=True)
+    finally:
+        for event in release:
+            event.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert len(calls) == 2
+    assert isinstance(results[1], HTTPException) is not older_fails
+    saved = get_provider_config(OWNER.id, personal.id, master_key=settings.provider_encryption_key)
+    assert saved.verification_status == ("verified" if older_fails else "failed")
+    if late == 0:
+        assert isinstance(results[0], HTTPException) and results[0].detail["code"] == "expert_verification_superseded"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
 @pytest.mark.parametrize("newer_fails", [False, True])
 async def test_latest_started_probe_wins_after_default_cooldown(presets, monkeypatch, order, newer_fails):

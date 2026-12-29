@@ -32,7 +32,7 @@ from backend.services.programming_submission_mapping import (
 )
 from backend.services.programming_test_contract import has_function_only_contract, native_standard_supported
 from backend.services.python_source_encoding import PythonSourceEncodingError, python_execution_source
-from backend.tools.code_interpreter import ExecutionReport, TestResult, HostCodeExecutionDisabled
+from backend.tools.code_interpreter import ExecutionReport, FunctionReturnUnavailable, TestResult, HostCodeExecutionDisabled
 from backend.tools.oci_grading_runner import IsolatedRunnerUnavailable, NativeBuildUnavailable
 from backend.tools.structured_llm import (
     PermanentLLMError, StructuredOutputBoundsError, StructuredOutputInvalidError, TransientLLMError,
@@ -896,7 +896,7 @@ async def _execute_remaining(state, key, identity, code, cases, execute):
     try:
         result = await execute(code, subset, **options)
         _validate_report(result, subset)
-    except (IsolatedRunnerUnavailable, HostCodeExecutionDisabled, TimeoutError, asyncio.CancelledError):
+    except (IsolatedRunnerUnavailable, HostCodeExecutionDisabled, FunctionReturnUnavailable, TimeoutError, asyncio.CancelledError):
         if len(cases) - len(missing) < len(rows):
             state.store(PARTIAL, key, {"identity": identity,
                                       "rows": [_persisted_row(rows[i]) for i in sorted(rows)]})
