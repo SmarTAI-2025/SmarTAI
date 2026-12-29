@@ -23,6 +23,7 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
+  const [student, setStudent] = useState(() => new URLSearchParams(window.location.search).get("as") === "student");
   const requestRegistration = useRequestRegistration();
   const cooldown = useRetryCooldown();
   const submitting = useRef(false);
@@ -60,7 +61,7 @@ export function RegisterPage() {
     const version = ++checkVersion.current;
     setUsernameCheck("checking");
     try {
-      const available = await checkRegistrationUsername(value, controller.signal);
+      const available = await checkRegistrationUsername(value, controller.signal, student);
       if (version === checkVersion.current) setUsernameCheck(available ? "available" : "taken");
     } catch (error) {
       if (version !== checkVersion.current) return;
@@ -100,6 +101,7 @@ export function RegisterPage() {
         email: normalizedEmail,
         password,
         invite_code: inviteCode.trim(),
+        ...(student && { account_type: "student" }),
       });
       if (!active.current) return;
       const flow = createPendingRegistrationFlow(normalizedEmail, response);
@@ -138,7 +140,7 @@ export function RegisterPage() {
         <AuthFlowHeader
           icon={MailCheck}
           eyebrow={zh ? "学校邮箱验证" : "School email verification"}
-          title={zh ? "创建教师账号" : "Create teacher account"}
+          title={student ? (zh ? "创建学生账号" : "Create student account") : zh ? "创建教师账号" : "Create teacher account"}
           description={zh
             ? "填写信息后，通过学校邮箱完成验证。"
             : "Complete the form, then verify your university email."}
@@ -148,6 +150,24 @@ export function RegisterPage() {
         />
 
         <form className="mt-6 grid gap-3.5" onSubmit={handleSubmit}>
+          <fieldset disabled={requestRegistration.isPending} className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1">
+            <legend className="sr-only">{zh ? "注册身份" : "Account type"}</legend>
+            {[false, true].map((asStudent) => (
+              <label key={String(asStudent)} className={"cursor-pointer rounded px-3 py-2 text-center text-sm font-medium focus-within:ring-2 focus-within:ring-ring " + (student === asStudent ? "bg-card text-primary shadow-sm" : "text-muted-foreground")}>
+                <input className="sr-only" type="radio" name="account-type" checked={student === asStudent}
+                  onChange={() => {
+                    checkVersion.current++;
+                    checkAbort.current?.abort();
+                    checkedUsername.current = "";
+                    setUsernameCheck("idle");
+                    setFormError(null);
+                    setStudent(asStudent);
+                  }} />
+                {asStudent ? (zh ? "学生" : "Student") : (zh ? "教师" : "Teacher")}
+              </label>
+            ))}
+          </fieldset>
+          <p className="-mt-1 text-xs text-muted-foreground">{zh ? "教师和学生账号相互独立，可以使用同一个邮箱分别注册。" : "Teacher and student accounts are separate. You may use the same email for both."}</p>
           <Field label={zh ? "用户名" : "Username"}>
             <Input
               aria-label={zh ? "用户名" : "Username"}
@@ -258,7 +278,7 @@ export function RegisterPage() {
 
         <div className="mt-5 border-t pt-5 text-center text-sm text-muted-foreground">
           {zh ? "已有账号？" : "Already have an account?"}{" "}
-          <Link className="font-semibold text-primary hover:underline" to="/login">
+          <Link className="font-semibold text-primary hover:underline" to={student ? "/student/login" : "/login"}>
             {zh ? "返回登录" : "Back to sign in"}
           </Link>
         </div>

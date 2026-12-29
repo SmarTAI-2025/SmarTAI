@@ -199,7 +199,7 @@ def _activate_delivered_request(*, user_id: str, request_id: str) -> None:
 
 
 def request_password_reset(
-    *, email: str, source_ip: str | None, sender: EmailSender | None = None,
+    *, email: str, account_type: str = "teacher", source_ip: str | None, sender: EmailSender | None = None,
     delivery_scheduler: Callable[[Callable[[], None]], None] | None = None,
 ) -> dict[str, int | str]:
     """Reserve the anonymous budget before deferring account lookup and SMTP.
@@ -220,6 +220,7 @@ def request_password_reset(
 
     with _process_reset_flow_locks(normalized_email, source_ip):
         return _request_password_reset_locked(
+            account_type=account_type,
             normalized_email=normalized_email,
             source_ip=source_ip,
             sender=sender,
@@ -229,6 +230,7 @@ def request_password_reset(
 
 def _request_password_reset_locked(
     *,
+    account_type: str,
     normalized_email: str,
     source_ip: str | None,
     sender: EmailSender | None,
@@ -328,6 +330,7 @@ def _request_password_reset_locked(
 
     delivery = partial(
         _deliver_password_reset,
+        account_type=account_type,
         normalized_email=normalized_email,
         source_ip=source_ip,
         sender=sender,
@@ -346,7 +349,7 @@ def _request_password_reset_locked(
 
 
 def _deliver_password_reset(
-    *, normalized_email: str, source_ip: str | None,
+    *, account_type: str, normalized_email: str, source_ip: str | None,
     sender: EmailSender, requested_at: float, expiry_seconds: int, resend_seconds: int,
 ) -> None:
     """Best-effort delivery after response; never a claim of durable mail.
@@ -363,6 +366,7 @@ def _deliver_password_reset(
     username: str | None = None
     delivery_stage = "persist_pending"
     try:
+        from backend.db.auth_repository import identity_scope
         # Phase 1: persist a pending token without invalidating the last usable
         # token. SMTP is an external side effect and must not run inside this
         # transaction: a delivery failure should be recorded, not roll the
@@ -371,6 +375,7 @@ def _deliver_password_reset(
             user = session.scalar(
                 select(UserRecord)
                 .where(
+                    identity_scope(account_type),
                     func.lower(UserRecord.email) == normalized_email,
                     UserRecord.is_active.is_(True),
                 )
@@ -410,6 +415,8 @@ def _deliver_password_reset(
                 subject, text_body, html_body = password_reset_message(username, raw_token, origin=origin)
             else:
                 subject, text_body, html_body = password_reset_message(username, raw_token)
+            if account_type == "student":
+                subject = "[学生 Student] " + subject
             sender.send(normalized_email, subject, text_body, html_body)
         except Exception:
             logger.warning(
@@ -501,9 +508,10 @@ def confirm_password_reset(token: str, new_password: str) -> dict[str, str]:
             ).all()
             for other in other_active_rows:
                 other.superseded_at = now
+            student = user.role == "student"
             user.password_hash = hash_password(new_password)
             user.auth_invalid_before = now
             user.auth_version += 1
             row.consumed_at = now
             revoke_all_refresh_sessions(session, user.id, now=now)
-    return {"status": "password_reset"}
+    return {"status": "password_reset", **({"account_type": "student"} if student else {})}

@@ -27,6 +27,7 @@ export function ResetPasswordPage() {
 
 function ResetPasswordSession() {
   const location = useLocation();
+  const [student, setStudent] = useState(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { locale } = useI18n();
@@ -83,7 +84,8 @@ function ResetPasswordSession() {
     setPassword("");
     setConfirmation("");
     try {
-      await confirmReset.mutateAsync({ token, newPassword: nextPassword });
+      const response = await confirmReset.mutateAsync({ token, newPassword: nextPassword });
+      setStudent(response?.account_type === "student");
       confirmReset.reset();
       clearAuthToken();
       clearPasswordResetRequestMarker();
@@ -114,7 +116,7 @@ function ResetPasswordSession() {
           ? "旧登录已由服务端撤销，本地访问令牌与缓存也已清空。请使用新密码重新登录。"
           : "The server revoked old sessions, and local access state was cleared. Sign in again with the new password."}
         actionLabel={zh ? "返回登录" : "Back to sign in"}
-        onAction={() => navigate("/login", { replace: true })}
+        onAction={() => navigate(student ? "/student/login" : "/login", { replace: true })}
       />
     );
   }
@@ -145,7 +147,7 @@ function ResetPasswordSession() {
         actionLabel={zh ? "重新申请" : "Request a new link"}
         onAction={() => navigate("/forgot-password", { replace: true })}
         secondaryLabel={zh ? "返回登录" : "Back to sign in"}
-        onSecondary={() => navigate("/login", { replace: true })}
+        onSecondary={() => navigate(student ? "/student/login" : "/login", { replace: true })}
       />
     );
   }

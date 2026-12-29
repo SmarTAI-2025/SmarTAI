@@ -55,10 +55,10 @@ export async function requestRegistration(request: EmailRegistrationRequest): Pr
   return parseRegistrationResponse(response);
 }
 
-export async function checkRegistrationUsername(username: string, signal?: AbortSignal): Promise<boolean> {
-  const response = await postJSON<unknown, { username: string }>(
+export async function checkRegistrationUsername(username: string, signal?: AbortSignal, student = false): Promise<boolean> {
+  const response = await postJSON<unknown>(
     "/auth/register/username-check",
-    { username },
+    { username, ...(student && { account_type: "student" }) },
     { ...PUBLIC_AUTH_REQUEST_CONFIG, signal },
   );
   const value = exactRecord(response, ["available"]);
@@ -155,17 +155,18 @@ function parseRegistrationResponse(value: unknown): EmailRegistrationResponse {
 }
 
 function parseRegistrationVerifyResponse(value: unknown): EmailRegistrationVerifyResponse {
-  const response = exactRecord(value, ["status", "request_id"]) ?? exactRecord(value, ["status"]);
+  const response = exactRecord(value, ["status", "request_id", "account_type"]) ?? exactRecord(value, ["status", "request_id"]) ?? exactRecord(value, ["status"]);
   if (
     !response
     || (response.status !== "registered" && response.status !== "already_verified")
+    || ("account_type" in response && response.account_type !== "student")
     || ("request_id" in response && (
       typeof response.request_id !== "string" || !response.request_id.trim() || response.request_id.length > 512
     ))
   ) {
     throw invalidPublicAuthResponse();
   }
-  return { status: response.status, ...(typeof response.request_id === "string" ? { request_id: response.request_id } : {}) };
+  return { status: response.status, ...(response.account_type === "student" && { account_type: "student" }), ...(typeof response.request_id === "string" ? { request_id: response.request_id } : {}) };
 }
 
 function parsePasswordResetRequestResponse(value: unknown): PasswordResetRequestResponse {
@@ -186,11 +187,11 @@ function parsePasswordResetRequestResponse(value: unknown): PasswordResetRequest
 }
 
 function parsePasswordResetConfirmResponse(value: unknown): PasswordResetConfirmResponse {
-  const response = exactRecord(value, ["status"]);
-  if (!response || response.status !== "password_reset") {
+  const response = exactRecord(value, ["status"]) ?? exactRecord(value, ["status", "account_type"]);
+  if (!response || response.status !== "password_reset" || ("account_type" in response && response.account_type !== "student")) {
     throw invalidPublicAuthResponse();
   }
-  return { status: "password_reset" };
+  return { status: "password_reset", ...(response.account_type === "student" && { account_type: "student" }) };
 }
 
 function exactRecord(value: unknown, keys: readonly string[]): Record<string, unknown> | null {

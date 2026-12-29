@@ -16,6 +16,7 @@ import {
 } from "@/lib/passwordResetRequestFlow";
 
 export function ForgotPasswordPage() {
+  const student = new URLSearchParams(window.location.search).get("as") === "student";
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
@@ -32,12 +33,12 @@ export function ForgotPasswordPage() {
     setFormError(null);
     submitting.current = true;
     try {
-      const response = await requestReset.mutateAsync({ email: email.trim().toLowerCase() });
+      const response = await requestReset.mutateAsync({ ...(student && { account_type: "student" }), email: email.trim().toLowerCase() });
       savePasswordResetRequestMarker(createPasswordResetRequestMarker(response));
       requestReset.reset();
       setEmail("");
       await inputProtection.clear();
-      navigate("/forgot-password/check-email", { replace: true });
+      navigate(student ? "/forgot-password/check-email?as=student" : "/forgot-password/check-email", { replace: true });
     } catch (error) {
       requestReset.reset();
       cooldown.start(rateLimitDelay(error, "password_reset_rate_limited"));
@@ -65,6 +66,7 @@ export function ForgotPasswordPage() {
             ? "输入注册邮箱。如果账号符合条件，我们会发送重置链接。"
             : "Enter your registration email. If the account is eligible, we send a reset link."}
         </p>
+        {student && <p className="mt-3 text-sm font-medium text-primary">{zh ? "仅重置学生账号密码" : "Reset your student password only"}</p>}
         <form className="mt-6 grid gap-4" onSubmit={handleSubmit}>
           <Field label={zh ? "学校邮箱" : "School email"}>
             <Input
@@ -90,7 +92,7 @@ export function ForgotPasswordPage() {
           </Button>
         </form>
         <div className="mt-5 border-t pt-5 text-center text-sm">
-          <Link className="font-semibold text-primary hover:underline" to="/login">
+          <Link className="font-semibold text-primary hover:underline" to={student ? "/student/login" : "/login"}>
             {zh ? "返回登录" : "Back to sign in"}
           </Link>
         </div>

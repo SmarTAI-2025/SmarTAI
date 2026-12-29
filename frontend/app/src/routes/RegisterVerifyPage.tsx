@@ -26,6 +26,7 @@ export function RegisterVerifyPage() {
 
 function RegisterVerifySession() {
   const location = useLocation();
+  const [student, setStudent] = useState(false);
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
@@ -76,6 +77,7 @@ function RegisterVerifySession() {
       if (response.request_id && isCurrentPendingRegistrationFlow(response.request_id)) {
         clearPendingRegistrationFlow();
       }
+      setStudent(response.account_type === "student");
       setAlreadyVerified(response.status === "already_verified");
       setState("success");
     } catch (error) {
@@ -107,7 +109,7 @@ function RegisterVerifySession() {
         steps={steps}
         stepsLabel={zh ? "注册进度" : "Registration progress"}
         actionLabel={zh ? "前往登录" : "Continue to sign in"}
-        onAction={() => navigate("/login", { replace: true })}
+        onAction={() => navigate(student ? "/student/login" : "/login", { replace: true })}
       />
     );
   }
@@ -140,7 +142,7 @@ function RegisterVerifySession() {
         steps={steps}
         stepsLabel={zh ? "注册进度" : "Registration progress"}
         actionLabel={zh ? "前往登录" : "Continue to sign in"}
-        onAction={() => navigate("/login", { replace: true })}
+        onAction={() => navigate(student ? "/student/login" : "/login", { replace: true })}
         secondaryLabel={zh ? "重新注册" : "Start again"}
         onSecondary={() => navigate("/register", { replace: true })}
       />
