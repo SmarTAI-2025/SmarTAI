@@ -179,11 +179,18 @@ function PreviewContent({ descriptor, displayName, previewKind, loadState, error
       </InlineNotice>
     );
   }
+  const retryButton = (
+    <Button type="button" variant="secondary" className="h-8 px-3" onClick={onRetry}>
+      <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+      {t("sourcePreviewRetry")}
+    </Button>
+  );
   if (descriptor?.status === "unavailable") {
     return (
       <InlineNotice
         tone="neutral"
         title={t("sourcePreviewUnavailableTitle")}
+        action={descriptor.unavailable_reason === "storage_unavailable" ? retryButton : undefined}
         className="max-w-md bg-card"
       >
         {unavailableDescription(descriptor.unavailable_reason, t)}
@@ -219,12 +226,7 @@ function PreviewContent({ descriptor, displayName, previewKind, loadState, error
             ? "sourcePreviewUnavailableTitle"
             : "sourcePreviewErrorTitle")}
         className="max-w-md bg-card"
-        action={retryable ? (
-          <Button type="button" variant="secondary" className="h-8 px-3" onClick={onRetry}>
-            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
-            {t("sourcePreviewRetry")}
-          </Button>
-        ) : undefined}
+        action={retryable ? retryButton : undefined}
       >
         {errorDescription(errorCode, t)}
       </InlineNotice>

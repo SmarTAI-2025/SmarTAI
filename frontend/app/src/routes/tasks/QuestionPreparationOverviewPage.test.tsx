@@ -109,9 +109,18 @@ describe("QuestionPreparationOverviewPage smart search", () => {
         { issue_id: "formula", field: "stem", code: "recognition_partial", severity: "blocking", status: "open", details: { incomplete: true, reason: "conflicting_printed_formula" } },
         { issue_id: "rubric", field: "rubric", code: "generation_failed", severity: "blocking", status: "open" },
         { issue_id: "answer", field: "answer", code: "generation_failed", severity: "warning", status: "open" },
+        { issue_id: "points", field: "max_score", code: "max_score_conflict", severity: "warning", status: "open" },
         { issue_id: "manual", field: "source", code: "manual_completion_required", severity: "blocking", status: "open", details: { required_fields: ["criterion"] } },
       ] } };
     renderPage("/tasks/task-1/questions");
+    const row = within(screen.getByRole("row", { name: /1.10/ }));
+    expect(row.getByText("10 分").title).toContain("分值");
+    expect(row.getByText("10 分").title).not.toMatch(/公式|标答/);
+    const [stem, answer] = row.getAllByText("待复核");
+    expect(stem.title).toContain("公式");
+    expect(stem.title).not.toMatch(/标答|分值/);
+    expect(answer.title).toContain("标答");
+    expect(answer.title).not.toMatch(/公式|分值/);
     const queue = screen.getByRole("region", { name: "待复核队列" });
     expect(within(queue).getByRole("tab", { name: "需要处理 (1)" })).toBeVisible();
     fireEvent.click(within(queue).getByRole("tab", { name: "建议处理 (1)" }));
@@ -299,6 +308,21 @@ it("adds beside the statistics with the same control height and confirms deletio
   await userEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
   await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除" }));
   expect(deleteRow).toHaveBeenCalledWith({ taskId: "task-1", qId: "Q1", expectedWorkflowRevision: 7 });
+});
+
+it("keeps a failed row change out of the next delete dialog", async () => {
+  renderPage("/tasks/task-1/questions");
+  addRow.mockRejectedValueOnce(new Error());
+  await userEvent.click(screen.getByRole("button", { name: "添加题目" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  await userEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
+  const dialog = within(screen.getByRole("alertdialog"));
+  expect(dialog.queryByRole("alert")).toBeNull();
+  deleteRow.mockRejectedValueOnce(new Error());
+  await userEvent.click(dialog.getByRole("button", { name: "删除" }));
+  expect(await dialog.findByRole("alert")).toBeVisible();
+  await userEvent.click(dialog.getByRole("button", { name: "取消" }));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("allows adding after the last row was removed and blocks the next stage", async () => {

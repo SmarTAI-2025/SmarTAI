@@ -84,6 +84,8 @@ from backend.domain.errors import (
     InvalidTransition,
     LeaseLost,
     NotFound,
+    SourceStorageIntegrityFailed,
+    SourceStorageWriteFailed,
     ValidationError,
     VersionConflict,
 )
@@ -471,7 +473,13 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
     submissions = _active_submissions(task_id, owner_id)
     runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
+    # Until replacement questions commit, the old grading pointer is retained
+    # for history. Its errors and review queue do not own the new preparation.
     latest_run = _current_grading_run(workflow, runs)
+    if workflow.presentation_status == "extracting_problems" and latest_run and latest_run.status in {
+        "failed", "partial_failed", "cancelled",
+    }:
+        latest_run = None
     paused_status = _manual_pause_status(workflow)
     grading_error_code = _workflow_grading_failure_code(workflow, latest_run)
     status = paused_status or ("error" if grading_error_code else _presentation_status(workflow, questions, submissions, latest_run))
@@ -893,11 +901,7 @@ def _current_grading_run(workflow, runs):
     # Older façade rows may predate the pointer.  Only status values that
     # explicitly describe a result allow a one-time legacy fallback.  A rewind
     # sets an earlier status and a null pointer, so historical runs stay hidden.
-    if workflow.presentation_status in {
-        "draft", "grading", "graded", "finalized",
-        # Read historical rows through the current run; never emit old stages.
-        "review_confirmed", "generating_analysis",
-    }:
+    if workflow.presentation_status in education.LEGACY_GRADING_RESULT_STATUSES:
         return runs[-1] if runs else None
     return None
 
@@ -1669,6 +1673,7 @@ def claim_workflow_operation_atomic(
         if operation.operation_type in _AUXILIARY_QUESTION_OPERATION_TYPES:
             values["presentation_status"] = "problems_ready"
             values["error_code"] = None
+            values["last_failed_job_id"] = None
         claimed = session.execute(
             update(workflow_repository.AssignmentWorkflowRecord)
             .where(
@@ -1721,6 +1726,8 @@ def activate_workflow_operation_atomic(
     values = {
         key: value for key, value in workflow_changes.items() if key in allowed
     }
+    if values.get("active_job_id") == operation_id and values.get("error_code") is None:
+        values["last_failed_job_id"] = None
     with session_scope() as session:
         producer = _cas_operation_attempt_for_write(
             session, task_id=task_id, owner_id=owner_id,
@@ -2669,7 +2676,7 @@ async def run_durable_problem_extraction(operation) -> None:
         code = (
             _detail_error(exc, "problem_extraction_failed")
             if isinstance(exc, DomainError)
-            else "problem_extraction_failed"
+            else classify_background_error(exc, "problem_extraction_failed")
         )
         _fail_operation(
             operation.assignment_id,
@@ -3413,17 +3420,21 @@ def _serialize_submission_results(
     ], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+class _InvalidSubmissionReceipt(RuntimeError):
+    """The stored result cannot establish a verified answer."""
+
+
 def _load_submission_results(artifact) -> list[SubmissionSourceParseResult]:
     limit = SUBMISSION_RESULT_ARTIFACT_MAX_BYTES
     if artifact.availability_status != "available" or artifact.size_bytes > limit:
-        raise RuntimeError("recognition_artifact_unavailable")
+        raise _InvalidSubmissionReceipt("recognition_artifact_unavailable")
     with get_storage().open(artifact.storage_key) as stream:
         body = stream.read(limit + 1)
     if len(body) != artifact.size_bytes or hashlib.sha256(body).hexdigest() != artifact.sha256:
-        raise RuntimeError("recognition_artifact_invalid")
+        raise _InvalidSubmissionReceipt("recognition_artifact_invalid")
     payload = json.loads(body.decode("utf-8"))
     if not isinstance(payload, list) or not payload:
-        raise RuntimeError("submission_parse_invalid")
+        raise _InvalidSubmissionReceipt("submission_parse_invalid")
     return [SubmissionSourceParseResult(
         source_id=str(item["source_id"]),
         stored_file_id=str(item["stored_file_id"]),
@@ -3489,6 +3500,16 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
     origin = payload.get("retry_from")
     if not origin:
         return {}
+
+    def previous_receipt(artifact):
+        # Discard only unreadable evidence. A worker reclaim still uses the
+        # strict reader before any new dispatch of that same child operation.
+        try:
+            return _load_submission_results(artifact)
+        except (OSError, _InvalidSubmissionReceipt, ValueError, KeyError, TypeError):
+            logger.warning("Unreadable submission receipt; artifact_id=%s", artifact.id)
+            return []
+
     results = []
     artifacts = file_repository.list_files(owner_id=owner_id, assignment_id=task_id)
     visited = set()
@@ -3508,9 +3529,7 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
             raise ValidationError("Class upload changed.", code="recognition_plan_changed")
         artifact = _submission_result_artifact(owner_id=owner_id, task_id=task_id,
             job_id=previous.id, job_attempt=identity[1])
-        previous_results = []
-        if artifact is not None:
-            previous_results.extend(_load_submission_results(artifact))
+        previous_results = previous_receipt(artifact) if artifact is not None else []
         # A batch write can fail after each paid parse was durably saved.
         # Follow only the explicit retry lineage; unrelated runs must not be reused.
         sources = source_outcome_repository.list_sources(operation_id=previous.id,
@@ -3523,12 +3542,12 @@ def _reusable_submission_results(*, owner_id, task_id, payload, questions, inclu
         if archive_members is not None:
             for source in sources:
                 archive_members.setdefault((source.order_index, source.original_name, source.sha256), source.stored_file_id)
-        for unit_artifact in ([] if artifact is not None else reversed(artifacts)):
+        for unit_artifact in ([] if previous_results else reversed(artifacts)):
             if unit_artifact.kind != "submission_source_parse_v1":
                 continue
             if not unit_artifact.original_name.startswith(f"{previous.id}-attempt-{identity[1]}-"):
                 continue
-            for result in _load_submission_results(unit_artifact):
+            for result in previous_receipt(unit_artifact):
                 if source_files.get(result.source_id) == result.stored_file_id:
                     previous_results.append(result)
         from backend.services.submission_incremental import invalidate_answer_units
@@ -3996,6 +4015,12 @@ async def run_task_submission_parsing(
                     source_question_ids[source_id] = expected
                 key = (raw.filename, raw.saved_sha256 or hashlib.sha256(raw.content).hexdigest())
                 saved = retry_results.get((*key, stored_file_id) if zip_manifest else key)
+                # A retry can change which IDs collide. Reconcile the original
+                # candidate again, never an earlier display suffix or hash.
+                if (saved and saved.student and saved.student_candidate
+                        and saved.student_candidate != saved.student["stu_id"]
+                        and saved.student.get("identity_status") == "needs_review"):
+                    saved = replace(saved, student={**saved.student, "stu_id": saved.student_candidate})
                 if not (saved and saved.student and saved.status in {"parsed", "identity_conflict"}
                         and expected <= {a["q_id"] for a in saved.student["stu_ans"]}
                         and not _submission_result_incomplete(saved)):
@@ -4135,11 +4160,19 @@ async def run_task_submission_parsing(
                         await run_in_threadpool(source_outcome_repository.assert_source_write_fence,
                             owner_id=owner_id, assignment_id=task_id, operation_id=job_id,
                             expected_attempt=job_attempt, expected_lease_token=leased_operation.lease_token)
-                        saved = await run_in_threadpool(file_repository.save_file, storage=get_storage(),
-                            owner_id=owner_id, assignment_id=task_id, kind="submission_source_parse_v1",
-                            original_name=name, content=_serialize_submission_results([result]),
-                            content_type="application/json", fence_operation_id=job_id,
-                            fence_operation_attempt=job_attempt, fence_lease_token=leased_operation.lease_token)
+                        try:
+                            saved = await run_in_threadpool(file_repository.save_file, storage=get_storage(),
+                                owner_id=owner_id, assignment_id=task_id, kind="submission_source_parse_v1",
+                                original_name=name, content=_serialize_submission_results([result]),
+                                content_type="application/json", fence_operation_id=job_id,
+                                fence_operation_attempt=job_attempt, fence_lease_token=leased_operation.lease_token)
+                        except (SourceStorageWriteFailed, SourceStorageIntegrityFailed, OSError):
+                            # Keep the paid response for the aggregate. Without
+                            # a receipt, leave the child fenced and skip repair.
+                            if result.status in {"parse_failed", "no_matching_answer"}:
+                                return replace(result, retryable=False)
+                            return replace(result, status="parse_failed", stable_error_code="submission_persistence_failed",
+                                           failure_phase="result_persistence", retryable=True)
                         terminal = asyncio.get_running_loop().create_future()
                         lease_context.terminal_write = terminal
                         try:
@@ -4214,7 +4247,8 @@ async def run_task_submission_parsing(
                 # Each response is saved before a repair is dispatched. Repairs
                 # see only unfinished questions and cannot overwrite valid fields.
                 with llm_attempt_budget():
-                    for repair_index in range(3):
+                    attempts = range(3)
+                    for repair_index in attempts:
                         async def invoke():
                             parser_kwargs = dict(identity_mode=identity_mode, roster_entries=roster_entries,
                                 source_question_ids={unit.source_id: list(pending)})
@@ -4222,8 +4256,13 @@ async def run_task_submission_parsing(
                                 parsed = await parse_student_answer_sources_from_ocr_markdown(
                                     [unit], problem_data, **parser_kwargs)
                             else:
+                                review_blank_ids = frozenset()
+                                if repair_index == attempts[-1] and retained and retained.student:
+                                    review_blank_ids = frozenset(a["q_id"] for a in retained.student["stu_ans"]
+                                        if not (a.get("content") or "").strip() and "recognition_incomplete" in (a.get("flag") or []))
                                 parsed = await parse_student_answer_sources([unit], problem_data, provider,
-                                    single_attempt=True, independent_answers=True, **parser_kwargs)
+                                    single_attempt=True, independent_answers=True,
+                                    review_blank_ids=review_blank_ids, **parser_kwargs)
                             return merge_parse_repair(retained, parsed[0], target_ids, problems=problem_data)
                         retained = await durable_source_parse(unit, invoke, pending, repair_index=repair_index)
                         if route.is_baidu_ocr or retained.stable_error_code == "provider_submit_uncertain":
@@ -4602,6 +4641,7 @@ async def run_task_submission_parsing(
                 assignment_id=task_id,
                 operation_id=job_id,
                 expected_attempt=job_attempt,
+                expected_lease_token=leased_operation.lease_token if leased_operation is not None else None,
                 reason_code=terminal_reason,
                 failure_phase=terminal_phase,
                 retryable=is_retryable_background_error(terminal_reason),
@@ -5389,7 +5429,7 @@ def _fail_operation(
         ).where(
             workflow_repository.AssignmentWorkflowRecord.assignment_id == task_id,
             workflow_repository.AssignmentWorkflowRecord.owner_id == owner_id,
-        ))
+        ).with_for_update())
         if workflow is None:
             raise NotFound("workflow")
         if ((safe == "provider_submit_uncertain" and operation.operation_type in {"question_preparation", "submission_recognition"})
@@ -5450,12 +5490,11 @@ def _fail_operation(
                     artifact_file_id=None,
                     created_at=now,
                 ))
-        if operation.operation_type in _AUXILIARY_QUESTION_OPERATION_TYPES:
+        if operation.operation_type in _AUXILIARY_QUESTION_OPERATION_TYPES and workflow.active_job_id in {None, job_id}:
             workflow.last_failed_job_id = job_id
             workflow.error_code = safe
             workflow.updated_at = now
-            if workflow.active_job_id in {None, job_id}:
-                workflow.presentation_status = "problems_ready"
+            workflow.presentation_status = "problems_ready"
             if workflow.active_job_id == job_id:
                 workflow.active_operation = None
                 workflow.active_job_id = None
@@ -5501,9 +5540,9 @@ def task_state(*, task_id: str, owner_id: str, _live_claims: dict | None = None)
             except NotFound:
                 progress = None
     elif workflow.extract_job_id or workflow.parse_job_id:
-        job_id = (workflow.last_failed_job_id if payload["status"] in {
-            "problems_paused", "submissions_paused",
-        } else workflow.parse_job_id or workflow.extract_job_id)
+        job_id = workflow.parse_job_id or workflow.extract_job_id
+        if workflow.extract_job_id and workflow.last_failed_job_id == workflow.extract_job_id:
+            job_id = workflow.extract_job_id
         if job_id:
             try:
                 operation = workflow_repository.get_operation(job_id, owner_id=owner_id)
@@ -5792,7 +5831,7 @@ def grading_readiness(
                         pending_advice = bool(_ASSIGNMENT_REVIEW_FLAGS.intersection(answer.flag or []))
                     else:
                         pending_advice = status not in {"confirmed", "edited"} and (
-                            has_matching_related_advice or BOUNDARY_REVIEW_FLAG in (answer.flag or [])
+                            has_matching_related_advice or bool({BOUNDARY_REVIEW_FLAG, "recognition_blank_review"}.intersection(answer.flag or []))
                             or confidence_needs_attention(_answer_recognition_confidence(answer.flag))
                             or (status == "edited_assignment" and bool(public_answer_diagnostics([{
                                 "flag": answer.flag, "review_status": "edited", "reviewed_field": "assignment"}])))
@@ -6399,7 +6438,7 @@ def task_results(*, task_id: str, owner_id: str) -> dict:
     )
     runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
     run = _current_grading_run(workflow, runs)
-    if run is None:
+    if run is None or (run.status == "failed" and task["last_failed_job_id"] != run.id):
         return {"status": task["status"], "task_id": task_id}
     if run.status not in {"completed", "partial_failed", "cancelled"}:
         return {
@@ -7615,6 +7654,7 @@ def update_correction_review(
         ).where(
             workflow_repository.AssignmentStudentPresentationRecord.assignment_id == task_id,
             workflow_repository.AssignmentStudentPresentationRecord.display_student_id == display_student_id,
+            workflow_repository.AssignmentStudentPresentationRecord.is_active.is_(True),
         ))
         internal_id = presentation.student_id if presentation else display_student_id
         row = session.scalar(select(GradeResultRecord).where(
@@ -8026,6 +8066,8 @@ def artifact_bytes(
     files = build_artifact_files(
         task_id=task_id, task_name=task_name, snapshot=snapshot,
         generated_at=record.generated_at,
+        # Older reports counted grade rows. Reproduce their frozen bytes.
+        legacy_response_count="response_count_basis" not in record.manifest,
     )
     expected_files = {
         str(item.get("artifact_id")): item

@@ -10,12 +10,13 @@ from backend.recognition import math_regions
 from backend.recognition.budget import RecognitionBudget
 from backend.recognition.engine import EngineReadInputV1, RecognitionEngine
 from backend.recognition.executor import (
+    LOCAL_IMAGE_FAILURES,
     ImageDetailPageV1, ReadUnitV1, RecognitionReadBatchV1, _can_continue_after_failure, _snapshot, build_read_batch,
 )
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.models import NormalizedRegionV1, RecognitionSourceRefV1
 from backend.recognition.planner import RecognitionPlanV1
-from backend.recognition.runtime import RecognitionCapacity, region_budget_key, run_initial_read
+from backend.recognition.runtime import LocalAdmissionError, RecognitionCapacity, region_budget_key, run_initial_read
 from backend.tools.pdf_evidence import (
     ImagePreparedMetadata, ImagePrepareRequest, decode_image_payload, read_image_evidence,
 )
@@ -71,14 +72,20 @@ async def read_image_plan(
                 if math_read == "crop":
                     token_limit = budget.output_limit(8192)
                 command = ImagePrepareRequest(content_type=source.content_type, region=region.as_tuple())
-                if local_reader is not None:
-                    prepared = (await local_reader.read(
-                        image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"),
-                    )).evidence
-                else:
-                    prepared = await read_image_evidence(
-                        image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"), progress=progress,
-                    )
+                try:
+                    if local_reader is not None:
+                        prepared = (await local_reader.read(
+                            image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"),
+                        )).evidence
+                    else:
+                        prepared = await read_image_evidence(
+                            image_bytes, command, timeout_seconds=budget.local_timeout(10, "read"), progress=progress,
+                        )
+                except (PdfEvidenceError, RecognitionError) as exc:
+                    if math_read != "crop" or exc.code not in LOCAL_IMAGE_FAILURES:
+                        raise
+                    stops.append(exc.code)
+                    continue
                 metadata = ImagePreparedMetadata.model_validate({
                     name: getattr(prepared, name) for name in ImagePreparedMetadata.model_fields
                 })
@@ -98,11 +105,16 @@ async def read_image_plan(
                         continue
                 if progress:
                     await progress.set_current_step("recognition_read", message="Reading source evidence")
-                outcome = await run_initial_read(
-                    engine, request, source=source, policy=plan.policy, capabilities=plan.engine_capabilities,
-                    region_keys=(region_budget_key(1, region),), budget=budget, capacity=capacity, progress=progress,
-                    call_session=call_session,
-                )
+                try:
+                    outcome = await run_initial_read(
+                        engine, request, source=source, policy=plan.policy, capabilities=plan.engine_capabilities,
+                        region_keys=(region_budget_key(1, region),), budget=budget, capacity=capacity, progress=progress,
+                        call_session=call_session,
+                    )
+                except LocalAdmissionError as exc:
+                    failed.add(1)
+                    stops.append(exc.code)
+                    continue
                 candidate = outcome.candidate
                 if math_read == "index" and math_regions.successful(candidate) and not outcome.submission_may_exist:
                     rows = math_regions.source_rows(payload, candidate.text)

@@ -85,6 +85,42 @@ async def test_missing_extent_preserves_local_cause_for_fresh_and_restored_run(t
 
 
 @pytest.mark.asyncio
+async def test_each_local_render_failure_is_scoped_and_other_pages_are_dispatched(tmp_path, monkeypatch):
+    from backend.domain.errors import PdfEvidenceError
+    from backend.services import recognition_local_evidence
+    from backend.services.question_sources import recognition_page_diagnostics
+    from backend.tools.pdf_evidence import PdfRenderRequest
+    from pydantic import ValidationError
+
+    service, req, data, engine = runner(tmp_path, pdf=True, pages=4, initial=["literal 1 + 1 = 3"])
+    read = recognition_local_evidence.read_pdf_evidence
+    errors = {1: "pdf_render_limit_exceeded", 3: "pdf_evidence_timeout"}
+    rendered = []
+
+    async def render(content, command, **kwargs):
+        if isinstance(command, PdfRenderRequest):
+            rendered.append(command.page_number)
+            if command.page_number in errors:
+                raise PdfEvidenceError(errors[command.page_number])
+        return await read(content, command, **kwargs)
+
+    monkeypatch.setattr(recognition_local_evidence, "read_pdf_evidence", render)
+    first = await run(service, req, data, engine)
+    again = await run(service, req, None, engine)
+    assert rendered == [1, 2, 3, 4] and [r.page_number for r in engine.reads] == [2, 4]
+    assert first.operation_usage.initial_calls == 2 and again.current_usage.total_calls == 0
+    assert first.safe_error_code == again.safe_error_code == "question_source_incomplete"
+    assert again.assembly == first.assembly
+    assert recognition_page_diagnostics(again.assembly) == dict(
+        total_pages=4, processed_pages=[2, 4], failed_pages=[1, 3], unprocessed_pages=[],
+        page_errors=[dict(page=page, error_code=code, status_code=None) for page, code in errors.items()])
+    batch = again.assembly.raw.read_batch
+    for forged in ({2: "pdf_evidence_timeout"}, {1: "provider_auth_failed"}):
+        with pytest.raises(ValidationError):
+            type(batch).model_validate({**batch.model_dump(), "local_page_errors": forged})
+
+
+@pytest.mark.asyncio
 async def test_pending_before_provider_cancel_never_replays(tmp_path):
     service, request, data, engine = runner(tmp_path)
     entered = asyncio.Event()
@@ -352,8 +388,42 @@ async def test_explicit_retry_spends_more_only_on_a_truncated_visual_read(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("total_budget,retry_limit", [(32768, 16384), (12000, 7903)])
-async def test_manual_retry_increases_only_the_exact_stored_truncated_locator(tmp_path, total_budget, retry_limit):
+@pytest.mark.parametrize("fresh", [True, False])
+async def test_locator_retry_uses_exact_receipt_after_later_sheet_and_page_reads(tmp_path, fresh):
+    from backend.tests.test_recognition_agent import Engine
+    service, req, data, _ = runner(tmp_path, pdf=True, pages=9)
+    req = req.model_copy(update={"scope": "targets", "targets": ["Q1", "X9"], "page_hints": {"Q1": [1]}})
+    engine = Engine()
+
+    def response(unit):
+        assert unit.targets == ["X9"]
+        if len(engine.locates) == 1:
+            return RecognitionCandidateV1(kind="vision", status="empty", provider_route_id="selected",
+                                          input_tokens=8, output_tokens=4092, finish_reason="length")
+        found = unit.images[0].page_numbers == [9] and len(engine.locates) == 4
+        return engine.candidate(json.dumps({"locations": [{
+            "target": "X9", "status": "candidate" if found else "not_visible",
+            "pages": [9] if found else [], "evidence": "source" if found else ""}]}))
+
+    engine.locations = response
+    first = await run(service, req, data, engine)
+    assert first.assembly.document.coverage.missing_targets == ["X9"]
+    assert (await run(service, req, None, engine)).current_usage.total_calls == 0
+    assert [u.page_number for u in engine.reads] == [1] and len(engine.locates) == 2
+    opts = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id,
+                retry_key="explicit:1", fresh_failed_retry=fresh)
+    retried = await service.run(req, data, **opts)
+    assert retried.safe_error_code is None and not retried.assembly.document.coverage.missing_targets
+    assert retried.assembly.document.coverage.processed_pages == [1, 9]
+    assert (await service.run(req, data, **opts)).current_usage.total_calls == 0
+    assert [u.max_output_tokens for u in engine.locates] == [4096, 4096, 4096 if fresh else 16384, 4096]
+    assert [u.page_number for u in engine.reads] == [1, 9]
+    assert retried.assembly.raw.read_batch.provenance[0].origin == "cache_hit"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("total_budget,retry_limit,first_invalid", [(32768, 16384, False), (12000, 7903, False), (32768, 16384, True)])
+async def test_manual_retry_increases_only_the_exact_stored_truncated_locator(tmp_path, total_budget, retry_limit, first_invalid):
     from backend.tests.test_recognition_agent import Engine
 
     service, req, data, _ = runner(tmp_path, pdf=True, pages=9)
@@ -363,6 +433,8 @@ async def test_manual_retry_increases_only_the_exact_stored_truncated_locator(tm
 
     def response(unit):
         last_sheet = unit.images[0].page_numbers == [9]
+        if first_invalid and len(engine.locates) == 1:
+            return engine.candidate("invalid")
         if last_sheet and len(engine.locates) == 2:
             return RecognitionCandidateV1(kind="vision", status="empty", text="", provider_route_id="selected",
                                           input_tokens=8, output_tokens=4092, finish_reason="length")
@@ -372,7 +444,7 @@ async def test_manual_retry_increases_only_the_exact_stored_truncated_locator(tm
 
     engine.locations = response
     first = await run(service, req, data, engine)
-    assert first.safe_error_code == "scan_response_truncated"
+    assert first.safe_error_code == ("question_source_incomplete" if first_invalid else "scan_response_truncated")
     await run(service, req, data, engine)  # Refresh cannot authorize another call.
     assert [unit.max_output_tokens for unit in engine.locates] == [4096, 4096]
     args = dict(engine=engine, prompt_version="faithful-reader-v1", authorized_owner_id=req.source.owner_id,
@@ -738,6 +810,48 @@ async def test_teacher_truncation_followed_by_uncertain_send_stops_recovery(tmp_
         result = await read_with_truncation_recovery(service, req, data, **opts)
         assert result.safe_error_code == "provider_submit_uncertain"
         assert engine.sends == [("recognize", 1), ("recognize", 2)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair_succeeds,persistent", [(True, False), (False, False), (True, True)])
+async def test_render_failure_does_not_cancel_another_pages_confirmed_truncation_retry(tmp_path, monkeypatch, repair_succeeds, persistent):
+    from backend.domain.errors import PdfEvidenceError
+    from backend.services import recognition_local_evidence
+    from backend.services.recognition_runs import page_read_errors
+    from backend.services.question_source_batches import read_with_truncation_recovery, teacher_output_diagnostics
+    from backend.tests.test_recognition_response_deadlines import new_runner
+    from backend.tools.pdf_evidence import PdfRenderRequest
+
+    service, req, data, engine = new_runner(tmp_path, pdf=True, pages=3)
+    req = req.model_copy(update={"policy": req.policy.model_copy(update={"max_patches": 0})})
+    read = recognition_local_evidence.read_pdf_evidence
+    failed = False
+
+    async def render(content, command, **kwargs):
+        nonlocal failed
+        if isinstance(command, PdfRenderRequest) and command.page_number == 2 and (persistent or not failed):
+            failed = True
+            raise PdfEvidenceError("pdf_evidence_timeout")
+        return await read(content, command, **kwargs)
+
+    async def respond(scope, unit):
+        clipped = unit.page_number == 1 and (unit.max_output_tokens == 8192 or not repair_succeeds)
+        return RecognitionCandidateV1(kind="vision", provider_route_id="selected", input_tokens=15,
+            status="empty" if clipped else "ok", text="" if clipped else "Q1. Complete",
+            output_tokens=unit.max_output_tokens if clipped else 25, finish_reason="length" if clipped else "stop")
+
+    engine.response = respond
+    monkeypatch.setattr(recognition_local_evidence, "read_pdf_evidence", render)
+    for _ in range(2):
+        result = await read_with_truncation_recovery(service, req, data, engine=engine,
+            authorized_owner_id=req.source.owner_id, prompt_version="faithful-reader-v1")
+        assert engine.sends == [("recognize", 1), ("recognize", 3), ("recognize", 1)]
+        assert result.assembly.document.coverage.processed_pages == ([1, 3] if repair_succeeds else [3])
+        assert result.safe_error_code == ("pdf_evidence_timeout" if repair_succeeds else "question_source_incomplete")
+        rows = page_read_errors(result.assembly) + teacher_output_diagnostics(result)[1]
+        assert len(rows) == len(result.assembly.document.coverage.failed_pages)
+        assert {row["page"]: row["error_code"] for row in rows} == {
+            2: "pdf_evidence_timeout", **({} if repair_succeeds else {1: "teacher_page_output_truncated"})}
 
 
 @pytest.mark.asyncio

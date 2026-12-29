@@ -16,6 +16,7 @@ import { AdminUserDetailPage } from "@/routes/admin/AdminUserDetailPage";
 import { AdminClosurePage } from "@/routes/admin/AdminClosurePage";
 import { AdminAccountPage } from "@/routes/admin/AdminAccountPage";
 import { ForgotPasswordPage } from "@/routes/ForgotPasswordPage";
+import { PasswordResetCheckEmailPage } from "@/routes/PasswordResetCheckEmailPage";
 import { ResetPasswordPage } from "@/routes/ResetPasswordPage";
 import { AdminSharedKeysPage } from "@/routes/admin/AdminSharedKeysPage";
 import { AdminBusinessConfigPage } from "@/routes/admin/AdminBusinessConfigPage";
@@ -28,6 +29,7 @@ const router = createBrowserRouter([{ element: <DraftLeaveProvider><Outlet /></D
 }, { path: "/maintenance", element: <main className="mx-auto max-w-5xl p-4 sm:p-8"><AdminMaintenancePage standalone /></main>
 }, { path: "/", element: <Navigate to="/admin" replace />
 }, { path: "/forgot-password", element: <ForgotPasswordPage />
+}, { path: "/forgot-password/check-email", element: <PasswordResetCheckEmailPage />
 }, { path: "/reset-password", element: <ResetPasswordPage />
 }, {
   path: "/admin",

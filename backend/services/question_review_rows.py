@@ -16,8 +16,13 @@ def _review_workflow(session, *, task_id, owner_id, expected_revision):
     workflow = workflow_repository.lock_workflow_revision(session,
         assignment_id=task_id, owner_id=owner_id, expected_revision=expected_revision)
     workflow_repository._lock_live_assignment(session, assignment_id=task_id, owner_id=owner_id)
-    if workflow.active_job_id or workflow.last_failed_job_id or workflow.presentation_status != "problems_ready":
+    if workflow.active_job_id or workflow.presentation_status != "problems_ready":
         raise InvalidTransition("Question rows can only change during question review.", code="workflow_busy")
+    if workflow.last_failed_job_id:
+        failed = session.get(workflow_repository.WorkflowOperationRecord, workflow.last_failed_job_id)
+        if (failed is None or failed.assignment_id != task_id or failed.owner_id != owner_id
+                or failed.operation_type not in task_facade._AUXILIARY_QUESTION_OPERATION_TYPES):
+            raise InvalidTransition("Question rows can only change during question review.", code="workflow_busy")
     if task_facade._manual_count_required(workflow, "question"):
         raise InvalidTransition("Enter the question count before adding individual rows.")
     return workflow, peers

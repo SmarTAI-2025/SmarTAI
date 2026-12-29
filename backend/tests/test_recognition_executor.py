@@ -182,7 +182,11 @@ async def test_failed_call_stops_remaining_pages_without_replay(error, code, unc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("code", ["provider_overloaded", "provider_response_invalid", "provider_unreachable"])
+@pytest.mark.parametrize("code", [
+    "provider_overloaded", "provider_response_invalid", "provider_unreachable",
+    "shared_pool_request_too_large", "provider_endpoint_response_too_large", "ocr_file_too_large",
+    "ocr_input_invalid", "provider_task_failed", "provider_request_failed",
+])
 async def test_settled_local_page_failure_keeps_other_planned_reads(code):
     data = pdf()
     engine = FakeEngine(error=RecognitionError(code))

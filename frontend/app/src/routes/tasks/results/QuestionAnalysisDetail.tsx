@@ -194,7 +194,7 @@ export function QuestionAnalysisDetail({
           <EvidencePanel title={tx(locale, "常见问题", "Common issues")} subtitle={tx(locale, "出现次数较多的评分反馈", "Frequently occurring grading feedback")}>
             <SignalList locale={locale} signals={commonFeedback} empty={tx(locale, "没有重复反馈可形成摘要。", "No repeated feedback to summarize.")} />
           </EvidencePanel>
-          <EvidencePanel title={tx(locale, "复核与分歧信号", "Review & disagreement signals")} subtitle={tx(locale, `基于 ${question.count} 份作答`, `Based on ${question.count} responses`)}>
+          <EvidencePanel title={tx(locale, "复核与分歧信号", "Review & disagreement signals")} subtitle={tx(locale, `共 ${question.entries.length} 条批改记录`, `Grading records · ${question.entries.length}`)}>
             <SignalList locale={locale} signals={reviewSignals} empty={tx(locale, "暂无需要关注的问题。", "No issues need attention.")} />
           </EvidencePanel>
         </div>

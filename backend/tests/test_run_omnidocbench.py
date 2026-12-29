@@ -65,13 +65,12 @@ def _write_jsonl(path: Path, rows: list[dict]) -> None:
     )
 
 
-def _build_fixture(tmp_path: Path, *, status: str = "approved") -> dict[str, Path]:
+def _build_fixture(tmp_path: Path, *, status: str = "approved", accepted_body: bytes = PNG_1X1) -> dict[str, Path]:
     project = tmp_path / "project"
     dataset = project / "data" / "benchmarks" / "OmniDocBench"
     images = dataset / "images"
     images.mkdir(parents=True)
 
-    accepted_body = PNG_1X1
     oversized_body = PNG_1X1 + (b"x" * 4096)
     (images / "accepted.png").write_bytes(accepted_body)
     (images / "oversized.png").write_bytes(oversized_body)
@@ -347,6 +346,47 @@ def test_execute_smoke_runs_product_and_normalized_tracks_with_resume(
         "resumed_success": 2,
     }
     assert len(ocr.calls) == 2
+
+
+def test_bad_page_cache_does_not_cancel_other_tracks_or_silently_rebill(tmp_path, monkeypatch):
+    paths = _build_fixture(tmp_path)
+    plan = _plan(paths)
+    output = tmp_path / "execution"
+    cache = output / plan["samples"][0]["raw_track"]["cache_path"]
+    cache.parent.mkdir(parents=True)
+    cache.write_text("{", encoding="utf-8")
+    ocr = FakeExecutionOCR()
+    monkeypatch.setattr(settings, "ocr_max_image_bytes", PRODUCT_LIMIT)
+
+    def run(**options):
+        return asyncio.run(execute_smoke(
+            plan, dataset_root=paths["dataset"], output_dir=output,
+            ocr_skill=ocr, concurrency=1, max_retries=0, **options,
+        ))
+
+    first = run()
+    assert first["results"]["complete"] is False
+    assert first["results"]["failed"][0]["sample_id"] == "accepted"
+    assert first["model_calls_this_run"] == 1
+    assert [call["purpose"] for call in ocr.calls] == ["problems"]
+    assert run()["model_calls_this_run"] == 0
+    retry = run(retry_failures=True)
+    assert retry["model_calls_this_run"] == 1
+    assert retry["results"]["complete"] is True
+    assert [call["purpose"] for call in ocr.calls] == ["problems", "submissions"]
+
+
+def test_local_input_failure_is_not_a_model_call(tmp_path, monkeypatch):
+    paths = _build_fixture(tmp_path, accepted_body=b"not an image")
+    ocr = FakeExecutionOCR()
+    monkeypatch.setattr(settings, "ocr_max_image_bytes", PRODUCT_LIMIT)
+    summary = asyncio.run(execute_smoke(
+        _plan(paths), dataset_root=paths["dataset"], output_dir=tmp_path / "execution",
+        ocr_skill=ocr, concurrency=1, max_retries=0,
+    ))
+    assert [row["sample_id"] for row in summary["results"]["failed"]] == ["accepted"]
+    assert summary["model_calls_this_run"] == len(ocr.calls) == 1
+    assert ocr.calls[0]["purpose"] == "problems"
 
 
 def test_execute_smoke_retries_transient_ocr_failure(tmp_path, monkeypatch):

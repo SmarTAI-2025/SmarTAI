@@ -425,21 +425,25 @@ function ReviewDetailForm() {
 
   async function confirmStudentReviews() {
     if (!taskQuery.data || !student || saveInFlightRef.current || batchSavingRef.current || updateReview.isPending) return;
-    const pending = model.questions.filter((question) => {
+    setBatchError("");
+    const candidates = model.questions.filter((question) => {
       const correction = correctionByQuestionId.get(question.id);
       return correction && (dirtyQuestionIds.has(question.id) || (!isCorrectionReviewConfirmed(correction) && !correctionReviewResolved(correction)));
     });
-    // Validate every draft before writing any of them; a blank score never becomes zero.
+    // Unsaved drafts require a decision first. A missing saved score only
+    // excludes its own question from confirmation.
+    const pending: QuestionSummary[] = [];
     const blockers: ReviewBlocker[] = [];
-    for (const question of pending) {
+    for (const question of candidates) {
       const prepared = prepareConfirmedReview(question);
-      if (!prepared.ok) {
-        if (!blockers.length) setBatchError(prepared.message);
+      if (prepared.ok) {
+        pending.push(question);
+      } else {
         const notes = prepared.notes?.length ? prepared.notes : [{ label: prepared.message }];
         blockers.push(...notes.map(note => ({ label: `${student.name} · ${tx(locale, `第 ${question.label} 题`, `Question ${question.label}`)} · ${note.label}`, href: buildHref(student.id, question.id, false) })));
       }
     }
-    if (blockers.length) {
+    if (blockers.length && (dirtyQuestionIds.size || !pending.length)) {
       setBlockedReviews(blockers);
       return;
     }
@@ -450,7 +454,6 @@ function ReviewDetailForm() {
     }
     batchSavingRef.current = true;
     const savingStudentKey = activeStudentKeyRef.current;
-    setBatchError("");
     setBatchProgress({ completed: 0, total: pending.length });
     let revision = taskQuery.data.workflow_revision;
     let completed = 0;
@@ -467,7 +470,8 @@ function ReviewDetailForm() {
         completed += 1;
         setBatchProgress({ completed, total: pending.length });
       }
-      toast.success(tx(locale, "该学生全部批改结果已确认。", "All grading results for this student are confirmed."));
+      if (blockers.length) setBlockedReviews(blockers);
+      else toast.success(tx(locale, "该学生全部批改结果已确认。", "All grading results for this student are confirmed."));
     } finally {
       batchSavingRef.current = false;
       if (activeStudentKeyRef.current === savingStudentKey) setBatchProgress(null);

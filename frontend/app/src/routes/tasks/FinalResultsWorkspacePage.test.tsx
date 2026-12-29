@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FinalResultsWorkspacePage } from "./FinalResultsWorkspacePage";
@@ -149,6 +149,16 @@ describe("FinalResultsWorkspacePage task-status refresh", () => {
     useTaskMock.mockReturnValue({ data: gradedTask, isLoading: false, isFetching: false, isError: false });
     useTaskFinalizationMock.mockReturnValue({ data: { ...finalization, remaining_review_count: 1, ready_for_confirmation: false } });
     render(<TestTree path="/tasks/task-1/results/reports" />);
+    expect(await screen.findByText("historical-reports-target")).toBeVisible();
+  });
+
+  it("keeps report downloads accessible when the score detail request fails", async () => {
+    useTaskMock.mockReturnValue({ data: finalizedTask });
+    useTaskResultMock.mockReturnValue({ isError: true, error: new Error("read failed") });
+    render(<TestTree />);
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.queryByText("visualization-target")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: /Reports & downloads/ }));
     expect(await screen.findByText("historical-reports-target")).toBeVisible();
   });
 

@@ -94,6 +94,64 @@ async def test_supplied_rule_failure_does_not_skip_queued_questions(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change_model", [False, True])
+async def test_failed_generation_still_interprets_other_supplied_rules_before_retry(monkeypatch, change_model):
+    from backend.llm.providers import LLMResponse, ProviderRequestError
+    from backend.services.rubric_drafts import saved_draft
+    from backend.tests.part_rubric_fixtures import definition_for
+
+    owner, task, operation, _ = await setup(monkeypatch)
+    teacher = row(2, criterion="Credit a correct explanation.", reference_answer="Second solution.")
+    extract = AsyncMock(return_value=inc._rows([row(1), teacher]))
+    monkeypatch.setattr(inc, "_extract_problems_call", extract)
+    calls = []
+
+    async def invoke(provider, messages):
+        prompt = messages[-1].content
+        if prompt.startswith("[Generation request]"):
+            problem, = json.loads(prompt.split("\n", 1)[1])["known_problems"]
+            calls.append(("generate", problem["number"], provider))
+            if len(calls) == 1:
+                raise ProviderRequestError("provider_content_blocked", status_code=422)
+            result = {"candidates": [
+                {"target_id": "q1:reference_answer", "text_value": "First solution."},
+                {"target_id": "q1:criterion", "rubric_definition": definition_for(problem)},
+            ]}
+        else:
+            problem = json.loads(prompt)
+            calls.append(("interpret", problem["number"], provider))
+            result = definition_for(problem)
+        return LLMResponse(content=json.dumps(result), model="test", provider="test", duration_ms=1)
+
+    monkeypatch.setattr(_RecoveryRegistry.Provider, "ainvoke", invoke)
+    await api.run_durable_question_preparation(operation)
+    saved, rows = persisted(owner, operation)
+    assert saved.status == "error" and saved.error_code == "provider_content_blocked"
+    assert [(stage, n) for stage, n, _ in calls] == [("generate", "1"), ("interpret", "2")]
+    assert saved_draft(rows["q2"]) and rows["q2"]["criterion"] == teacher["criterion"]
+    assert len(saved.checkpoint["incremental_errors"]) == 1
+
+    registry = _RecoveryRegistry("new-model" if change_model else "test-model")
+    if change_model:
+        registry.provider = _RecoveryRegistry.Provider()
+    monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: registry)
+    workflow = workflow_repository.get_workflow(task, owner_id=owner)
+    retry = await api.retry_question_preparation(task_id=task, job_id=operation.operation_id,
+        request=api.RetryQuestionPreparationRequest(expected_workflow_revision=workflow.workflow_revision,
+            use_current_configuration=change_model), background_tasks=None, current=SimpleNamespace(id=owner),
+        registry=registry)
+    resumed = _claim(owner, retry["job_id"], "retry")
+    await api.run_durable_question_preparation(resumed)
+    finished, after = persisted(owner, resumed)
+    assert finished.status == "done", finished.error_code
+    assert [(stage, n) for stage, n, _ in calls[2:]] == [("generate", "1")]
+    assert (calls[0][2] is calls[-1][2]) is not change_model
+    assert after["q2"]["rubric_draft"] == rows["q2"]["rubric_draft"]
+    assert not finished.checkpoint["incremental_errors"]
+    extract.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recovery", ["auto", "same", "changed", "legacy_same", "legacy_changed"])
 async def test_incomplete_question_reaches_provider_again_before_generating(monkeypatch, recovery):
     from backend.llm.providers import LLMResponse
@@ -552,31 +610,35 @@ async def test_page_closed_question_is_saved_while_next_page_is_still_reading(mo
 
 
 @pytest.mark.asyncio
-async def test_independent_generation_parser_retains_valid_field_from_mixed_response(monkeypatch):
+@pytest.mark.parametrize("invalid_id", ["q1:criterion", ["q1:criterion"], {"id": "q1:criterion"}])
+async def test_independent_generation_parser_retains_valid_field_from_mixed_response(monkeypatch, invalid_id):
     from backend.agents import ingest_agent
     from backend.llm.providers import LLMResponse
     provider = SimpleNamespace(provider_id="test")
     response = LLMResponse(content=json.dumps({"candidates": [
         {"target_id": "q1:reference_answer", "q_id": "q1", "target": "reference_answer", "text_value": "Good answer."},
-        {"target_id": "q1:criterion", "q_id": "q1", "target": "criterion", "text_value": {"invalid": "object"}},
+        {"target_id": invalid_id, "q_id": "q1", "target": "criterion", "text_value": {"invalid": "object"}},
     ]}), provider="test", model="test", duration_ms=1)
     invoke = AsyncMock(return_value=response)
     monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", invoke)
+    feedback = {}
     result = await ingest_agent.generate_missing_question_materials(
         inc._rows([row(1)]),
         [dict(q_id="q1", target_id="q1:" + target, target=target) for target in ("reference_answer", "criterion")],
-        6, provider, allow_partial=True)
+        6, provider, allow_partial=True, repair_feedback=feedback, review_feedback={})
+    assert set(feedback) == {"q1:criterion"}
     assert [candidate.target for candidate in result] == ["reference_answer"]
     invoke.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_invalid_question_item_cannot_erase_valid_siblings_or_claim_success(monkeypatch):
+@pytest.mark.parametrize("invalid", ["invalid question item", row("x" * 65)])
+async def test_invalid_question_item_cannot_erase_valid_siblings_or_claim_success(monkeypatch, invalid):
     from backend.agents import ingest_agent
     from backend.llm.providers import LLMResponse
     owner, _, operation, pipeline = await setup(monkeypatch, text="Teacher rubric. Teacher answer.")
     response = LLMResponse(content=json.dumps({"problems": [
-        row(1, criterion="Teacher rubric.", reference_answer="Teacher answer."), "invalid question item",
+        row(1, criterion="Teacher rubric.", reference_answer="Teacher answer."), invalid,
     ]}), provider="test", model="test", duration_ms=1)
     invoke = AsyncMock(return_value=response)
     monkeypatch.setattr(ingest_agent, "ainvoke_with_retry", invoke)

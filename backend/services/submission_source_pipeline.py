@@ -34,6 +34,7 @@ from backend.services.upload_contract import PROGRAMMING_SOURCE_SUFFIXES, valida
 from backend.tools.file_processing import (
     ARCHIVE_EXTENSIONS,
     RawUploadSource,
+    archive_member_read_error,
     extract_raw_files_from_archive,
     extract_text_from_upload,
     infer_upload_content_type,
@@ -785,7 +786,7 @@ async def prepare_submission_sources(
             try:
                 raw = await run_in_threadpool(raw.load_pdf)
             except Exception as exc:
-                code = classify_background_error(exc, "submission_archive_member_unreadable")
+                code = archive_member_read_error(exc)
                 raw = replace(raw, load_pdf=None, pre_error_code=code, failure_phase="archive",
                               retryable=is_retryable_background_error(code))
         original = originals.get(order_index)
@@ -1000,7 +1001,8 @@ async def prepare_submission_sources(
     async def read_source(index):
         nonlocal lease_error
         try:
-            async with local_slot(gate), (readers.slot() if readers else nullcontext()):
+            pdf = LARGE_CLASS_ZIP.get() and raw_sources[index].content_type == "application/pdf"
+            async with local_slot(gate), (readers.slot(pdf=pdf) if readers else nullcontext()):
                 check_lease()
                 await prepare_one(index, raw_sources[index])
         except LeaseLost as exc:

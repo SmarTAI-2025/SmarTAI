@@ -231,6 +231,57 @@ def test_stop_is_owner_scoped_and_idempotent():
     assert stop_task_run(task_id=task, owner_id=owner, job_id=op.id, expected_revision=workflow.workflow_revision)["status"] == "stopped"
 
 
+@pytest.mark.asyncio
+async def test_late_stop_and_resume_responses_cannot_cancel_or_clear_the_new_claim(monkeypatch):
+    from backend.api import tasks
+    from backend.progress.tracker import get_reporter
+
+    owner, task, op = _seed_operation("ai_completion")
+    original = activate(owner, task, op)
+    current = SimpleNamespace(id=owner)
+    claim(owner, op)
+    old = get_or_create_reporter(op.id)
+    call = asyncio.to_thread
+    workers = []
+    entered, release = asyncio.Event(), asyncio.Event()
+    sent = []
+
+    async def resumed(new):
+        get_or_create_reporter(op.id)
+        entered.set()
+        await release.wait()
+        sent.append("new attempt")
+        flows.update_operation(op.id, owner_id=owner, expected_attempt=new.attempt,
+                               expected_lease_token=new.lease_token, status="done")
+
+    async def interleave(fn, *args, **kwargs):
+        result = await call(fn, *args, **kwargs)
+        # Both database changes have committed before the original tab wakes.
+        if fn is stop_task_run:
+            rev = flows.get_workflow(task, owner_id=owner).workflow_revision
+            request = tasks.ContinueTaskRunRequest(job_id=op.id, expected_workflow_revision=rev)
+            assert (await tasks.continue_stopped_auxiliary_task(task, request, current))["status"] == "started"
+        elif fn is continue_auxiliary_run:
+            new = claim(owner, op)
+            workers.append(asyncio.create_task(run_controlled(op.id, lambda: False, resumed(new), lease_id=new.lease_token)))
+            await asyncio.wait_for(entered.wait(), 5)
+        return result
+
+    monkeypatch.setattr(asyncio, "to_thread", interleave)
+    try:
+        request = tasks.StopTaskRunRequest(job_id=op.id, expected_workflow_revision=original.workflow_revision)
+        assert (await tasks.stop_task_run(task, request, current))["status"] == "stopped"
+        release.set()
+        await asyncio.gather(*workers, return_exceptions=True)
+        assert sent == ["new attempt"]
+        assert flows.get_operation(op.id, owner_id=owner).status == "done"
+        assert get_reporter(op.id) is not None and get_reporter(op.id) is not old
+    finally:
+        release.set()
+        await asyncio.gather(*workers, return_exceptions=True)
+        remove_reporter(op.id)
+
+
 def test_workload_limit_is_configurable_from_aws_environment(monkeypatch):
     from backend.config import Settings
     monkeypatch.setenv("SMARTAI_WORKLOAD_MAX_IN_FLIGHT", "5")

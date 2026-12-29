@@ -99,6 +99,17 @@ describe("ProblemRecognitionProgressPage recovery", () => {
     retryMutateAsync.mockResolvedValue({ status: "started", job_id: "retry-job" });
   });
 
+  it("routes a later submission failure to its own recovery actions", async () => {
+    Object.assign(snapshot, { extract_job_id: "prepared", parse_job_id: "parse", last_failed_job_id: "parse" });
+    render(<MemoryRouter initialEntries={["/tasks/question-task/problems/progress"]}><Routes>
+      <Route path="/tasks/:taskId/problems/progress" element={<ProblemRecognitionProgressPage />} />
+      <Route path="/tasks/:taskId/submissions/progress" element={<div>Submission recovery</div>} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByText("Submission recovery")).toBeVisible();
+    expect(manualMutateAsync).not.toHaveBeenCalled();
+    expect(retryMutateAsync).not.toHaveBeenCalled();
+  });
+
   it("opens finalized results from an old question-progress URL without restarting recognition", async () => {
     snapshot = { ...failedTask, status: "finalized", error: "" };
     render(<MemoryRouter initialEntries={["/tasks/question-task/problems/progress"]}><Routes>

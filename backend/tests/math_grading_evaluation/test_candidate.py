@@ -65,6 +65,30 @@ def test_real_batch_freezes_before_three_students_and_ignores_name_order():
         assert all(e["plan_id"] == rows[0]["plan_id"] for e in events)
 
 
+def test_fixed_holistic_reply_uses_the_frozen_route():
+    case = next(c for c in CASES if c["category"] == "teacher_policy")
+    plan = plan_reply(case)
+    plan["routes"][0]["id"] = "whole"
+    with patch("tools.evaluation.math_grading.candidate.plan_reply", return_value=plan):
+        row, = asyncio.run(evaluate_group([case]))
+    route, = row["plan"]["routes"]
+    assert route["mode"] == "holistic"
+    assert row["score"] is not None
+    assert row["trace"]["assessment"]["route_id"] == route["id"]
+
+
+def test_group_replay_isolates_faults_even_for_identical_answers():
+    cases = deepcopy(CASES[:2])
+    healthy, failed = cases
+    failed["answer"] = healthy["answer"]
+    failed["replay"]["tool_fault"] = "unknown"
+    rows = {row["id"]: row for row in asyncio.run(evaluate_group(cases))}
+    assert rows[failed["id"]]["trace"]["evidence"][0]["status"] == "unknown"
+    assert rows[healthy["id"]]["trace"]["evidence"][0]["status"] == "supported"
+    assert {call["id"] for call in rows[healthy["id"]]["call_stages"]
+            if call["stage"] == "MathAssessment"} == set(rows)
+
+
 @pytest.mark.parametrize("language,label", [("zh", "Chinese"), ("en", "English")])
 def test_subparts_keep_one_question_result_and_progress_unit(language, label):
     from backend.agents import grading_agent

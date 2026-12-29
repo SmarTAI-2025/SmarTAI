@@ -313,7 +313,10 @@ def _save_connection(record, *, new_key: str | None, display_name: str | None, r
     master_key = settings.provider_encryption_key
     if not master_key:
         raise provider_encryption_not_configured_error(api_key_was_submitted=bool(new_key))
-    key = new_key or byok_repository.connection_key(record, master_key)
+    try:
+        key = new_key or byok_repository.connection_key(record, master_key)
+    except (ValueError, LookupError):
+        raise HTTPException(422, detail={"code": "provider_credentials_unavailable"}) from None
     catalog = _discovery(record.owner_id, record.provider_type, record.base_url, record.wire_protocol, key)
     saved = byok_repository.update_connection(
         record, api_key=new_key, master_key=master_key, display_name=display_name, rpm=rpm, catalog=catalog,
@@ -548,12 +551,15 @@ def set_default_provider(
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Set the single owner default used to prefill task stages and Ask."""
-    if getattr(registry.get(request.provider_id), "is_shared_pool", False):
+    provider = registry.get(request.provider_id)
+    if getattr(provider, "is_shared_pool", False):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             detail={"code": "default_provider_platform_managed"},
         )
     try:
+        if provider is None:
+            raise DefaultProviderNotEnabled(request.provider_id)
         provider_id = set_default_provider_id(current.id, request.provider_id)
     except DefaultProviderNotEnabled as exc:
         raise HTTPException(
@@ -587,6 +593,8 @@ def update_provider(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Provider not found")
     model = request.model.strip()
     provided_key = _validated_api_key(request.api_key or "")
+    if not provided_key and existing.selection_error == "provider_credentials_unavailable":
+        raise HTTPException(422, detail={"code": existing.selection_error})
     if not model:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -711,6 +719,12 @@ async def verify_provider(
         if not shared:
             _check_custom_probe_limit(current.id, "verify_text")
 
+    if not shared:
+        # The dependency's registry may predate a key/model edit. Bind the
+        # request and the result write to the same configuration revision.
+        provider = build_configured_provider(config.model_copy(update={"scheduling_owner": current.id}), stored=stored)
+    started_at = time.time()
+
     def persist_verification(state: str, checked_at: float, error_code: str | None = None) -> bool:
         if shared:
             from backend.db.shared_image_repository import set_shared_text_evidence
@@ -720,8 +734,12 @@ async def verify_provider(
                     checked_at=checked_at, reason=error_code):
                 raise HTTPException(409, detail={"code": "expert_verification_superseded"})
             return True
-        return set_provider_verification(current.id, provider_id, verification_status=state,
-            checked_at=checked_at, error_code=error_code, expected_updated_at=stored.updated_at)
+        saved = set_provider_verification(current.id, provider_id, verification_status=state,
+            checked_at=started_at, error_code=error_code, expected_updated_at=stored.updated_at,
+            previous_checked_at=stored.last_checked_at)
+        if not saved and provider_revision_matches(current.id, provider_id, stored.updated_at):
+            raise HTTPException(409, detail={"code": "expert_verification_superseded"})
+        return saved
 
     try:
         validate_provider_api_key(config.api_key)
@@ -760,7 +778,7 @@ async def verify_provider(
             _verification_http_status(error_code),
             detail={"code": error_code, "provider_id": provider_id},
         ) from exc
-    checked_at = time.time()
+    checked_at = time.time() if shared else started_at
     persisted = persist_verification("verified", checked_at)
     if not persisted:
         raise HTTPException(
@@ -875,7 +893,7 @@ def _verification_error_code(exc: Exception) -> str:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         exception_chain.append(current)
-        current = current.__cause__ or current.__context__
+        current = current.__cause__
 
     for item in exception_chain:
         if isinstance(item, UnicodeEncodeError):

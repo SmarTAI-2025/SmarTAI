@@ -2,10 +2,10 @@ import { compareStudentIds } from "@/lib/sortValues";
 import { flushSync } from "react-dom";
 import { ReviewIssueNotes } from "@/components/tasks/ReviewQueue";
 import { answerReviewNotes } from "@/lib/submissionReview";
-import { questionTypeLabel } from "@/lib/reviewLabels";
+import { duplicateIdentityLabel, questionTypeLabel } from "@/lib/reviewLabels";
 import { focusReviewLocation, ReviewSaveButton, ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions } from "@/components/tasks/ReviewConfirmation";
 import { answerNeedsConfirmation, answerReviewAttention, answerReviewResolved } from "@/lib/submissionReview";
-import { submissionReviewBlockers, submissionConfirmationBlockers, answerReviewBlocked, studentIdentityIssue, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
+import { submissionReviewBlockers, submissionConfirmationBlockers, answerReviewBlocked, studentIdentityIssue, duplicateIdentityReview, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { DraftField, type DraftFieldHandle } from "@/components/ui/DraftField";
 import { useDraftProtection } from "@/hooks/useDraftProtection";
 import { useDraftLeave } from "@/hooks/useDraftLeave";
@@ -232,7 +232,10 @@ function StudentAnswerReviewForm() {
   const identityDirty = identityOpen && (identityId !== (student?.stu_id ?? "") || identityName !== (student?.stu_name ?? ""));
   const isDirty = dirtyQuestionIds.size > 0 || assignmentDirtyIds.size > 0 || identityDirty;
   const pendingAnswers = questions.filter((question) => answerNeedsConfirmation(answers.get(question.id)));
+  const confirmableAnswers = pendingAnswers.filter(question => !answerReviewBlocked(answers.get(question.id)));
+  const hasBlockedAnswers = student?.stu_ans.some(answerReviewBlocked);
   const identityBlocked = Boolean(student && studentIdentityReviewBlocked(student, taskQuery.data?.submission_sources));
+  const duplicateIdentity = Boolean(student && duplicateIdentityReview(student, taskQuery.data?.submission_sources));
   const pendingIdentity = student?.identity_status === "needs_review" || identityBlocked;
   const mutationBusy = savingQuestionId !== null || identityAction !== null || identityMutation.isPending || batchProgress !== null;
   const answerDrafts = useRef(new Map<string, DraftFieldHandle>());
@@ -474,7 +477,7 @@ function StudentAnswerReviewForm() {
   }
 
   async function confirmAllAnswers() {
-    const issues = submissionConfirmationBlockers(taskQuery.data, locale, student?.stu_id);
+    const issues = submissionConfirmationBlockers(taskQuery.data, locale, student?.stu_id, "student");
     if (issues.length) { setBlocked(issues); return; }
     if (!taskId || !student || !taskQuery.data || mutationLock.current) return;
     if (identityDirty) {
@@ -488,7 +491,7 @@ function StudentAnswerReviewForm() {
       return;
     }
     mutationLock.current = true;
-    const pendingReviews: Array<SubmissionQuestion | null> = [...(pendingIdentity ? [null] : []), ...pendingAnswers];
+    const pendingReviews: Array<SubmissionQuestion | null> = [...(pendingIdentity ? [null] : []), ...confirmableAnswers];
     setBatchTotal(pendingReviews.length);
     setBatchProgress(0);
     setBatchMessage(null);
@@ -498,6 +501,10 @@ function StudentAnswerReviewForm() {
         : identityMutation.mutateAsync({ taskId, currentStudentId: student.stu_id, studentId: student.stu_id, studentName: student.stu_name, expectedWorkflowRevision: revision }),
       setBatchProgress);
       if (!mounted.current || !identityDraft.isCurrent()) return;
+      if (hasBlockedAnswers && !result.error) {
+        setBlocked(submissionConfirmationBlockers(taskQuery.data, locale, student.stu_id));
+        return;
+      }
       setBatchMessage(result.error
         ? tx(locale, `已确认 ${result.completed} 项，剩余 ${result.remaining} 项未确认。`, `Confirmed ${result.completed}; ${result.remaining} remain. `) + answerErrorMessage(result.error, t)
         : tx(locale, "本学生身份与已有作答均已确认。", "This student's identity and existing responses are confirmed."));
@@ -661,7 +668,7 @@ function StudentAnswerReviewForm() {
               label={t("studentSubmissionMetricIdentity")}
               value={t(pendingIdentity ? "studentSubmissionIdentityReview" : "studentSubmissionIdentityMatched")}
               detail={student.identity_match_method ? t(identityMethodKey(student.identity_match_method)) : "—"}
-              tone={identityBlocked ? "danger" : pendingIdentity ? "neutral" : "accent"}
+              tone={duplicateIdentity ? "warning" : identityBlocked ? "danger" : pendingIdentity ? "neutral" : "accent"}
             />
             <ReviewMetric
               label={t("studentSubmissionMetricCoverage")}
@@ -735,9 +742,9 @@ function StudentAnswerReviewForm() {
           >
           <div className="min-w-0">
           {student.identity_status || identityOpen ? (
-            <div id={identityOpen ? undefined : "identity-save-location"} className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
-              <p className={cn("text-sm", identityBlocked && "font-medium text-red-700 dark:text-red-300")}>{identityBlocked ? t("submissionReviewQueueIdentity") : tx(locale, "请核对姓名与学号；无误时可直接确认。", "Check the student name and ID, then confirm if correct.")}</p>
-              <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked} busy={identityAction === "confirm"} disabled={mutationBusy || identityDirty} onClick={() => void saveIdentity(true)} />
+            <div id={identityOpen ? undefined : "identity-save-location"} className={cn("mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card p-4", duplicateIdentity ? "border-amber-200 text-amber-700 dark:text-amber-300" : identityBlocked && "border-red-200 text-red-700 dark:text-red-300")}>
+              <p className={cn("text-sm", identityBlocked && "font-medium")}>{duplicateIdentity ? duplicateIdentityLabel(locale) : identityBlocked ? t("submissionReviewQueueIdentity") : tx(locale, "请核对姓名与学号；无误时可直接确认。", "Check the student name and ID, then confirm if correct.")}</p>
+              <ReviewConfirmButton locale={locale} title={tx(locale, "确认身份", "Confirm identity")} confirmed={!pendingIdentity} blocked={identityBlocked && !duplicateIdentity} busy={identityAction === "confirm"} disabled={mutationBusy || identityDirty} onClick={() => void saveIdentity(true)} />
               {identityError && !identityOpen ? <p role="alert" className="w-full text-xs text-danger">{identityError}</p> : null}
             </div>
           ) : null}
@@ -896,7 +903,7 @@ function StudentAnswerReviewForm() {
 
           {batchStatus && <p id="answer-confirm-progress" role="status" className="mt-3 text-sm">{batchStatus}</p>}
           <ReviewStageActions className="mb-8 mt-6"
-            confirmation={!student.stu_ans.some(answerReviewBlocked) ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
+            confirmation={!hasBlockedAnswers || confirmableAnswers.length > 0 ? <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentity && pendingAnswers.length === 0 && !submissionReviewBlockers(taskQuery.data, locale, student.stu_id).length} busy={batchProgress !== null} disabled={mutationBusy} onClick={() => void confirmAllAnswers()} /> : undefined}
             back={{ href: backHref, label: t("answerReviewBackOverview") }}
             next={{ label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
               const issues = submissionReviewBlockers(taskQuery.data, locale);
@@ -1206,7 +1213,7 @@ function ReviewMetric({ label, value, detail, tone = "primary" }: {
           "min-w-0 truncate text-[22px] font-bold leading-7 tracking-[-0.02em]",
           tone === "primary" && "text-primary",
           tone === "accent" && "text-teal-600 dark:text-teal-300",
-          tone === "warning" && "text-amber-600 dark:text-red-300",
+          tone === "warning" && "text-amber-600 dark:text-amber-300",
           tone === "danger" && "text-red-500 dark:text-red-300",
           tone === "neutral" && "text-foreground",
         )} title={value}>

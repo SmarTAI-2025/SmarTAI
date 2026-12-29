@@ -65,7 +65,8 @@ export function ProblemRecognitionProgressPage() {
   const retrying = useRef(false);
   // The polled snapshot also owns recovery metadata; detail can predate the failure.
   const taskState = progressQuery.data ?? taskQuery.data;
-  const [retryFailure, setRetryFailure] = useJobRecoveryError(taskId, taskState?.last_failed_job_id);
+  const failedJobId = taskState?.last_failed_job_id;
+  const [retryFailure, setRetryFailure] = useJobRecoveryError(taskId, failedJobId);
   const status = taskState?.status as TaskStatus | undefined;
   const recognitionProviderId = providerChoice && providerChoice.taskId === taskId ? providerChoice.id : taskState?.question_recognition_provider_id ?? "";
   const enabledExperts = enabledStageProviders(expertsQuery.data, "recognition");
@@ -74,7 +75,9 @@ export function ProblemRecognitionProgressPage() {
     return <Navigate to={`/tasks/${taskId}/upload/problems`} replace />;
   }
 
-  if (taskState && status === "finalized") {
+  const otherStageFailed = status === "error" && failedJobId &&
+    (failedJobId === taskState?.parse_job_id || failedJobId === taskState?.grading_job_id);
+  if (taskState && (status === "finalized" || otherStageFailed)) {
     return <Navigate to={getTaskDestination(taskState)} replace />;
   }
 
@@ -136,10 +139,9 @@ export function ProblemRecognitionProgressPage() {
       savedStems: progressQuery.progress?.preparation_counts?.stems,
       phase: progressQuery.progress?.current_step ?? progressQuery.progress?.phase ?? "question_preparation",
       taskId,
-      jobId: taskState?.last_failed_job_id,
+      jobId: failedJobId,
       returnTo: `/tasks/${taskId}/problems/progress`,
     });
-    const failedJobId = taskState?.last_failed_job_id;
     const needsOcr = needsMaterialOcr({ error: taskState?.error, progress: progressQuery.progress });
     const openManualReview = async () => {
       if (!failedJobId || openingManual || manualPreparation.isPending || taskState?.workflow_revision === undefined) return;

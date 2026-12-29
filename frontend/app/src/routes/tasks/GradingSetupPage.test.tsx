@@ -78,6 +78,23 @@ describe("GradingSetupPage task-material picker", () => {
     expect(attachMaterial).not.toHaveBeenCalled();
   });
 
+  it("retries each failed materials list without uploading or clearing the chosen scope", async () => {
+    const reloadDocs = vi.fn(), reloadLibrary = vi.fn(), onChange = vi.fn();
+    (useKBDocs as unknown as ReturnType<typeof vi.fn>).mockReturnValue({ isError: true, refetch: reloadDocs });
+    (useCourseMaterials as unknown as ReturnType<typeof vi.fn>).mockReturnValue({ isError: true, refetch: reloadLibrary });
+    const user = userEvent.setup();
+    render(<MemoryRouter><KnowledgeSection locale="en-US" taskId="task-1" value="all_task_docs" onChange={onChange} /></MemoryRouter>);
+    await user.click(screen.getByRole("searchbox"));
+    expect(screen.queryAllByText(/No matching materials|No supplemental materials|0\/20 selected/)).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Reload library" }));
+    expect(reloadLibrary).toHaveBeenCalledOnce();
+    expect(reloadDocs).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Reload task materials" }));
+    expect(reloadDocs).toHaveBeenCalledOnce();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(attachMaterial).not.toHaveBeenCalled();
+  });
+
   it("keeps the picker interactive and confirms a library selection", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

@@ -39,6 +39,8 @@ const source = (status: SubmissionSourceOutcome["status"]): SubmissionSourceOutc
 function show() {
   const page = () => <I18nProvider><MemoryRouter initialEntries={["/tasks/T/submissions/progress"]}><Routes>
     <Route path="/tasks/:taskId/submissions/progress" element={<SubmissionRecognitionProgressPage />} />
+    <Route path="/tasks/:taskId/grading/progress" element={<h1>Grading recovery</h1>} />
+    <Route path="/tasks/:taskId/results" element={<h1>Results</h1>} />
     <Route path="/tasks/:taskId/submissions" element={<h1>作答校对页面</h1>} />
     <Route path="/tasks/:taskId/submissions/upload" element={<h1>作答上传页面</h1>} />
   </Routes></MemoryRouter></I18nProvider>;
@@ -59,6 +61,20 @@ beforeEach(() => {
 });
 
 describe("submission recognition completion", () => {
+  it("opens finalized results from the current snapshot while detail still shows recognition", async () => {
+    snapshot = { ...snapshot, status: "finalized" };
+    show();
+    expect(await screen.findByText("Results")).toBeVisible();
+  });
+
+  it("routes a later grading failure to its own recovery actions", async () => {
+    snapshot = { ...detail, status: "error", grading_job_id: "grading", last_failed_job_id: "grading" };
+    show();
+    expect(await screen.findByText("Grading recovery")).toBeVisible();
+    expect(retryRecognition).not.toHaveBeenCalled();
+    expect(manuallyComplete).not.toHaveBeenCalled();
+  });
+
   it.each(["zh-CN", "en-US"])("counts every current failure without promoting the first error (%s)", locale => {
     window.localStorage.setItem("smartai_locale", locale);
     const zh = locale === "zh-CN";
@@ -130,7 +146,8 @@ describe("submission recognition completion", () => {
       submission_sources: files, submission_source_summary: { uploaded: 31, parsed: 19, failed: 12, pending: 0, identity_needs_review: 0 } };
     show();
     expect(screen.getByText("12 份文件未完成识别")).toBeVisible();
-    expect(screen.getByText(/8 份在图片读取步骤中止，4 份识别处理超时/)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("8 份文件：图片读取未完成");
+    expect(screen.getByRole("alert")).toHaveTextContent("4 份文件：识别超时");
   });
 
   it.each(["submission_time_limit_reached", "submission_wall_time_limit_reached"])("offers retry and manual review with retained results after %s", async code => {

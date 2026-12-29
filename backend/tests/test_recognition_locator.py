@@ -259,6 +259,14 @@ def test_union_selection_budget_is_shared_across_targets():
     assert all(not location.selected_pages for location in result.locations)
 
 
+def test_excessive_candidates_for_one_target_do_not_drop_an_independent_hint():
+    index = [summary(detail(number, "1.2 Here\n"), ["1.2"]) for number in range(1, 26)]
+    result = locate(["1.2", "Q3"], index=index, hints={"Q3": [40]})
+    assert result.selection_limit_exceeded and result.selected_pages == [40]
+    assert result.locations[0].status == "needs_hint" and result.locations[0].selected_pages == []
+    assert result.locations[1].status == "hinted" and result.locations[1].selected_pages == [40]
+
+
 def test_excessive_matches_are_explicitly_ambiguous_with_bounded_evidence():
     result = locate(["1.2"], [detail(1, "1.2 repeated\n" * 100)])
     assert result.ambiguous_targets == ["1.2"]

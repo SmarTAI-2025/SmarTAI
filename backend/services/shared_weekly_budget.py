@@ -153,7 +153,7 @@ def _limit(config, now=None):
     return int(config.values["shared_pool_weekly_limit_cents"]) * (NANO_USD // 100)
 
 
-def _platform_funds(session, owner, moment, minimum):
+def _platform_funds(session, owner, moment, minimum, *, input_counted):
     config = read_business_config(session, owner)
     window = quota_window(config.values["shared_pool_quota_period"], moment)
     limit = _limit(config, moment)
@@ -166,6 +166,10 @@ def _platform_funds(session, owner, moment, minimum):
             # Only in-flight calls can free enough without touching unknown holds.
             can_wait = limit - spent - unknown_amount >= minimum
             raise ModelQuotaError("shared_pool_budget_pending" if can_wait else "shared_pool_usage_unavailable")
+        # A counted input's minimum is specific to this request. It cannot
+        # establish that the entire allowance is exhausted for other pages.
+        if input_counted and spent < limit:
+            raise ModelQuotaError("shared_pool_request_too_large")
         raise ModelQuotaError("shared_pool_weekly_limit_reached")
     return remaining
 
@@ -191,7 +195,8 @@ def reserve(owner, model, input_tokens, *, key_route, max_output_tokens=32768, n
                 raise ModelQuotaError("model_quota_owner_unavailable")
             # Demo admission already consumes the visitor quota. Apply only the
             # selected Demo Key's USD cap here, independently of teacher limits.
-            remaining = 2**63 - 1 if demo else _platform_funds(session, owner, moment, minimum)
+            remaining = 2**63 - 1 if demo else _platform_funds(
+                session, owner, moment, minimum, input_counted=price.input_counted)
             maximum, hold = reserve_key(session, key_route, price, minimum, remaining)
             charge_id = uuid4().hex
             session.add(Charge(id=charge_id, owner_id=owner, week=week, model=model, shared_key_id=key_route.id,

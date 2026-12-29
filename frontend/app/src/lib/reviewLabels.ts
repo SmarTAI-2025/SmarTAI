@@ -23,6 +23,10 @@ export function testCaseLabel(title: string | undefined, index: number, locale: 
   return title && !standard ? title : `${locale === "zh-CN" ? "样例" : "Example"} ${standard?.[1] ?? index + 1}`;
 }
 
+export const duplicateIdentityLabel = (locale: string) => locale === "zh-CN"
+  ? "学号重复，已加临时后缀。请在批改前核对并确认身份。"
+  : "A temporary suffix distinguishes duplicate IDs. Verify and confirm the identity before grading.";
+
 export const unclearAnswerLabel = (locale: string, confidence?: number) => locale === "zh-CN"
   ? `部分作答识别不清${confidence === undefined ? "" : `（置信度 ${confidence}）`}，建议对照原文件核对。`
   : `Some of the answer was unclear${confidence === undefined ? "" : ` (confidence ${confidence})`}. Check it against the original.`;
@@ -70,6 +74,7 @@ export function formatSubmissionFlag(flag: string, locale: string): string {
     submission_source_empty: ["源码文件为空，待补交。", "The source file is empty. A replacement is needed."],
     recognition_metadata_review: ["识别元信息待核对确认", "Confirm the recognition metadata"],
     recognition_paused: ["作答识别已暂停，可继续识别或人工补齐。", "Answer recognition is paused. Resume recognition or complete it manually."],
+    recognition_blank_review: ["本题识别为空白，建议对照原件核对是否漏读。", "This answer was read as blank. Check the original for missed work."],
     recognition_incomplete: ["作答识别不完整，请对照原文件补齐。", "The answer transcription is incomplete. Check the original and complete it."],
     manual_blank_confirmed: ["教师已确认未作答", "Teacher confirmed no answer"],
     parse_failed: ["作答解析未完成，请重试或对照原文件补齐。", "Answer parsing did not complete. Retry or complete the answer using the original."],

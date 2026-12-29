@@ -16,6 +16,7 @@ import pytest
 from backend.agents import incremental_question_preparation as inc
 from backend.api import task_preparation as api
 from backend.db import workflow_repository
+from backend.domain.confidence_policy import question_issue_blocks_progress
 from backend.domain.errors import LeaseLost, RecognitionError, ValidationError
 from backend.services import task_facade
 from backend.services.task_execution import stop_task_run
@@ -100,20 +101,26 @@ async def test_three_materials_reordered_numbers_gap_pause_and_manual_keep_every
                 assert {key: value for key, value in matching[0].items() if key != "severity"} == {
                     key: value for key, value in prior.items() if key != "severity"}
         blockers = task_facade.grading_readiness(task_id=task, owner_id=owner)["blocking_issues"]
-        # Current product contract makes optional reference-answer issues advisory.
-        # Its original issue must survive, but only an incomplete rubric blocks.
-        assert ("question_review_blocked" in blockers) is (broken_role == "rubric")
+        # Pausing before rule preparation leaves a separate confirmation gate.
+        # Check the incomplete source itself independently of that gate.
+        assert "question_review_blocked" in blockers
+        assert "question_manual_completion_required" not in blockers
         expected_severity = "blocking" if broken_role == "rubric" else "warning"
         for item in published.values():
+            assert item["rubric_confirmation_required"]
             partial = [issue for issue in item["preparation_issues"] if issue["code"] == "recognition_partial"]
             assert partial and all(issue["severity"] == expected_severity for issue in partial)
+            for issue in partial:
+                assert issue["field"] == ("rubric" if broken_role == "rubric" else "answer")
+                assert question_issue_blocks_progress(issue, item) is (broken_role == "rubric")
     assert model_calls == before_calls
     assert set(model_calls) == {"rubric", "reference_answer"}
     generate.assert_not_awaited()
     forbidden.assert_not_awaited()
     print("U3_CUSTOM " + json.dumps({"case": "three_material_gap_pause_manual", "broken_role": broken_role,
         "question_numbers": [v["number"] for v in published.values()], "retained_fields": 9,
-        "unresolved_issues_retained": True, "blocks_question_review": broken_role == "rubric", "manual_new_calls": 0}))
+        "unresolved_issues_retained": True, "source_blocks_review": broken_role == "rubric",
+        "rubric_confirmation_required": True, "manual_new_calls": 0}))
 
 
 @pytest.mark.asyncio
@@ -240,10 +247,20 @@ async def test_inflight_cancel_or_late_response_cannot_replace_manual_saved_cont
         assert saved_source_issues[0] in original['preparation_issues'], 'Existing source ambiguity must remain unchanged through manual recovery'
         original_issues = deepcopy(original['preparation_issues'])
         if arrival == 'late_after_edit':
+            from backend.tests.test_alternative_route import _edit_provider
+
             workflow = workflow_repository.get_workflow(task, owner_id=owner)
-            task_facade.update_problem(task_id=task, owner_id=owner, q_id='q1',
-                patch={'criterion': 'Teacher saved replacement rubric.', 'reference_answer': 'Teacher saved replacement answer.'},
+            criterion = 'Teacher saved replacement rubric.'
+            points = original['max_score']
+            rule = dict(
+                id=original['q_id'], label=original['number'], stem=original['stem'], total_pts=points,
+                parts=[dict(id='p1', total_pts=points, alternative={'deduct_per_error': 1},
+                            steps=[dict(id='s1', criterion=criterion, total_pts=points, source_quote='rubric:1')])])
+            provider = _edit_provider(monkeypatch, [json.dumps({'part_rubric': rule})])
+            await asyncio.to_thread(task_facade.update_problem, task_id=task, owner_id=owner, q_id='q1',
+                patch={'criterion': criterion, 'reference_answer': 'Teacher saved replacement answer.'},
                 expected_revision=workflow.workflow_revision)
+            assert len(provider.calls) == 1
         expected = deepcopy(task_facade.get_task(task_id=task, owner_id=owner)['problem_data'])
         revision = workflow_repository.get_workflow(task, owner_id=owner).workflow_revision
         refs = deepcopy(workflow_repository.get_operation(operation.operation_id, owner_id=owner).checkpoint['incremental_unit_artifacts'])
@@ -280,7 +297,8 @@ async def test_inflight_cancel_or_late_response_cannot_replace_manual_saved_cont
         assert calls == before_calls == ['first', 'second']
         forbidden.assert_not_awaited()
         print('U3_CUSTOM ' + json.dumps({'case': 'inflight_stop_manual', 'arrival': arrival,
-            'provider_calls': calls, 'manual_generation_calls': 0, 'stale_retry_status': retry.status_code,
+            'extraction_calls': calls, 'manual_handoff_calls': 0, 'stale_retry_status': retry.status_code,
+            'edit_rule_calls': len(provider.calls) if arrival == 'late_after_edit' else 0,
             'published_questions': len(expected), 'edited_content_retained': arrival == 'late_after_edit',
             'unresolved_issues_retained': True}))
     finally:

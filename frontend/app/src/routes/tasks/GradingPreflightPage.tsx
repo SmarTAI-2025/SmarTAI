@@ -92,6 +92,7 @@ export function GradingPreflightPage() {
     && selectedExperts.every((expert) => expert.enabled);
   const canStart = Boolean(
     taskId
+    && !taskQuery.isError && !setupQuery.isError
     && (isTaskAwaitingGrading(task?.status) || isRegrading)
     && setupResponse?.configured
     && setup

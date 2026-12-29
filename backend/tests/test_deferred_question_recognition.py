@@ -17,6 +17,42 @@ from pydantic import BaseModel
 
 
 @pytest.mark.asyncio
+async def test_only_explicit_preflight_can_revalidate_an_expired_source(monkeypatch):
+    from io import BytesIO
+    from fastapi import UploadFile
+    from backend.api import task_preparation as api
+    from backend.db import workflow_repository
+    from backend.tests.test_question_preparation_recovery import _RecoveryRegistry
+    from backend.tests.test_task_background_workflows import _BackgroundTasks, _seed_task
+
+    owner, task = _seed_task()
+    current = SimpleNamespace(id=owner)
+    registry = _RecoveryRegistry()
+    read = AsyncMock()
+    monkeypatch.setattr(api, "read_question_source", read)
+    args = dict(task_id=task, library_material_id=None, inline_text=None, role="problem",
+                structure_mode="organized", extraction_hint="", save_to_library=False,
+                recognition_provider_id="test-provider", defer_recognition=True,
+                current=current, registry=registry)
+    source = await api.preflight_problem_source(**args, stored_file_id=None,
+        file=UploadFile(filename="questions.txt", file=BytesIO(b"1. Explain the result.")))
+    token = source["source_token"]
+    stored = source["source"]["stored_file_id"]
+    workflow_repository.update_operation(token, owner_id=owner, expected_attempt=1, expires_at=1)
+    check = dict(task_id=task, current=current, stored_file_id=stored, prepared_id=token)
+    assert not api.check_problem_draft_reference(**check)["prepared"]
+    assert workflow_repository.get_operation(token, owner_id=owner).expires_at == 1
+    renewed = await api.preflight_problem_source(**args, file=None, stored_file_id=stored)
+    assert renewed["source_token"] == token
+    assert api.check_problem_draft_reference(**check)["prepared"]
+    started = await api.start_question_preparation(task_id=task,
+        request=api.StartQuestionPreparationRequest(source_tokens=[token], expected_workflow_revision=0,
+            recognition_provider_id="test-provider"), background_tasks=_BackgroundTasks(), current=current, registry=registry)
+    assert started["status"] == "started"
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_upload_saves_original_before_recognition_and_worker_reports_failure(monkeypatch):
     from io import BytesIO
     from fastapi import UploadFile

@@ -215,6 +215,35 @@ async def test_local_refusal_cannot_cancel_another_pages_selected_recheck(stage)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["render", "empty_limit"])
+async def test_failed_preparation_or_exhausted_empty_allowance_does_not_skip_other_patch(monkeypatch, reason):
+    from backend.domain.errors import PdfEvidenceError
+    from backend.recognition import recheck
+
+    initial, data, kwargs = await initial_read(Engine(initial=["", "[unclear]"]), pdf=True, pages=2)
+    render = recheck.read_pdf_evidence
+
+    async def read(data, command, **options):
+        if reason == "render" and command.page_number == 1:
+            raise PdfEvidenceError("pdf_evidence_timeout")
+        return await render(data, command, **options)
+
+    async def admit(kind):
+        return reason != "empty_limit" or kind != "empty_recovery"
+
+    monkeypatch.setattr(recheck, "read_pdf_evidence", read)
+    result = await recheck_recognition(initial, data, **kwargs, repair_admission=admit)
+    assert [request.page_number for request in kwargs["engine"].repairs] == [2]
+    assert result.document.coverage.failed_pages == [1]
+    assert result.document.pages[1].spans[0].final_text == kwargs["engine"].text
+    assert result.document.usage.total_calls == 3 and result.document.usage.empty_recovery_calls == 0
+    first, second = result.repair_execution.calls
+    assert first.result is None and second.result is not None
+    assert first.safe_error_code == ("pdf_evidence_timeout" if reason == "render" else "repair_empty_recovery_limit")
+    assert RecognitionAssemblyV1.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.asyncio
 async def test_shared_extra_limits_apply_to_actual_dispatches_not_just_selection():
     engine = Engine(initial=["", "", "", "[unclear]", "[unclear]", "[unclear]", "[unclear]", "[unclear]"])
     initial, data, kwargs = await initial_read(engine, pdf=True, pages=8)

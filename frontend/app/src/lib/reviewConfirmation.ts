@@ -365,22 +365,33 @@ export function studentIdentityInvalid(student: StudentSubmission): boolean {
   return [student.stu_id, student.stu_name].some(value => studentIdentityIssue(value) !== null);
 }
 
+export function duplicateIdentityReview(student: StudentSubmission, sources: SubmissionSourceOutcome[] = []): boolean {
+  if (!student.source_id || student.identity_status !== "needs_review" || studentIdentityInvalid(student)) return false;
+  const source = sources.find(item => item.source_id === student.source_id);
+  if (source?.reason_code !== "duplicate_student_identity") return false;
+  const filename = source.file_name.split(/[\\/]/).pop();
+  return student.stu_name !== filename && source.student_candidate !== filename;
+}
+
 export function studentIdentityReviewBlocked(student: StudentSubmission, sources: SubmissionSourceOutcome[] = []): boolean {
   if (studentIdentityInvalid(student)) return true;
-  const matching = sources.filter(source => source.source_id === student.source_id || source.student_candidate === student.stu_id);
+  // Confirming one original with the unsuffixed ID must not bind it to its sibling.
+  const matching = sources.filter(source => source.source_id === student.source_id
+    || (source.student_candidate === student.stu_id && (!student.source_id || source.reason_code !== "duplicate_student_identity")));
   return Boolean(student.source_id && student.identity_status !== "matched") || matching.some(source => source.resolution_status !== "identity_resolved"
     && (source.status === "identity_needs_review" || source.internal_status === "identity_conflict"));
 }
 export function submissionReviewBlockers(task: Task | undefined, locale: string, studentId?: string): ReviewBlocker[] {
-  return collectSubmissionBlockers(task, locale, studentId, false);
+  return collectSubmissionBlockers(task, locale, studentId, "next");
 }
 
-export function submissionConfirmationBlockers(task: Task | undefined, locale: string, studentId?: string): ReviewBlocker[] {
-  return collectSubmissionBlockers(task, locale, studentId, true);
+export function submissionConfirmationBlockers(task: Task | undefined, locale: string, studentId?: string, scope: "all" | "student" = "all"): ReviewBlocker[] {
+  return collectSubmissionBlockers(task, locale, studentId, scope);
 }
 
-function collectSubmissionBlockers(task: Task | undefined, locale: string, studentId: string | undefined, confirming: boolean): ReviewBlocker[] {
+function collectSubmissionBlockers(task: Task | undefined, locale: string, studentId: string | undefined, scope: "next" | "all" | "student"): ReviewBlocker[] {
   if (!task) return [];
+  const confirming = scope !== "next";
   const zh = locale === "zh-CN";
   const allStudents = Object.values(task.student_data ?? {});
   if (!allStudents.length) return [{ label: zh ? "请先添加学生或填写人数建立学生行" : "Add students or enter a student count first", href: `/tasks/${task.task_id}/submissions#student-count` }];
@@ -403,6 +414,7 @@ function collectSubmissionBlockers(task: Task | undefined, locale: string, stude
       href: `/tasks/${task.task_id}/students/${encodeURIComponent(item.stu_id)}?identity=edit`,
     }));
   });
+  if (scope === "student") return [...sourceIssues, ...identities];
   const answers = students.flatMap(item => item.stu_ans.filter(confirming ? answerReviewBlocked : answerReviewNextBlocked)
     .flatMap(answer => answerReviewNotes(answer, locale, true).filter(note => note.severity === "blocking").map(note => ({
       label: `${item.stu_name || item.stu_id} · ${zh ? `第 ${answer.number || answer.q_id} 题` : `Question ${answer.number || answer.q_id}`} · ${note.label}`,

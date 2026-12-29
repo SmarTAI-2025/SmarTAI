@@ -363,13 +363,7 @@ export function classifyRecoverableError(
   // Older jobs promoted the first file's reason. Keep independent workflow
   // errors such as a deadline or an interrupted commit separate.
   if (code === "submission_batch_incomplete" || (causes.size > 1 && causes.has(code))) {
-    const vision = failedSources.filter(source => source.reason_code === "provider_vision_not_supported").length;
-    const timeouts = failedSources.filter(source => source.reason_code === "recognition_timeout").length;
-    const specific = vision && timeouts && vision + timeouts === failedSources.length;
-    const summary = specific ? tx(locale,
-      `${vision} 份在图片读取步骤中止，${timeouts} 份识别处理超时。`,
-      `Image reading stopped for ${vision} files and recognition processing timed out for ${timeouts}.`)
-      : submissionFailureSummary(failedSources, locale);
+    const summary = submissionFailureSummary(failedSources, locale);
     const billing = causes.has("provider_submit_uncertain")
       ? tx(locale, "未收到结果的请求再次发送可能重复计费。", "Resending requests with unknown results may incur another charge. ") : "";
     return {
@@ -1401,13 +1395,7 @@ export function classifyRecoverableError(
       dailyQuotaExhausted: true, showUsageLinks: true, technicalDetails,
     };
   }
-  if (
-    apiError.status === 429
-    || code === "provider_rate_limited"
-    || normalized.includes("rate limit")
-    || normalized.includes("quota")
-    || normalized.includes("too many requests")
-  ) {
+  if (code === "provider_rate_limited") {
     const wait = retryAfterSeconds === undefined
       ? ""
       : tx(locale, ` 建议 ${formatWait(retryAfterSeconds, locale)}后重试。`, ` Retry in ${formatWait(retryAfterSeconds, locale)}.`);
@@ -1555,6 +1543,16 @@ export function classifyRecoverableError(
       actionKind: "refresh",
       tone: "warning",
       technicalDetails,
+    };
+  }
+
+  // Upload readers and analytics can also return 429 before any model call.
+  if (apiError.status === 429 || (!code && /rate limit|too many requests/.test(normalized))) {
+    return {
+      title: tx(locale, "本次请求暂时受限", "Request temporarily limited"),
+      description: tx(locale, "请稍后重试。", "Try again shortly."),
+      actionLabel: tx(locale, "重新尝试", "Try again"),
+      actionKind: "retry", tone: "warning", retryAfterSeconds, technicalDetails,
     };
   }
 

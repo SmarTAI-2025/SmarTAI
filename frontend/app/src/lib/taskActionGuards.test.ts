@@ -634,10 +634,25 @@ describe("background task failure guidance", () => {
       locale: "zh-CN", jobId: "active", submissionSources: sources as NonNullable<Parameters<typeof classifyRecoverableError>[1]>["submissionSources"],
     });
     expect(result.title).toBe("2 份文件未完成识别");
-    expect(result.description).toContain("1 份在图片读取步骤中止，1 份识别处理超时");
+    expect(result.description).toContain("1 份文件：图片读取未完成");
+    expect(result.description).toContain("1 份文件：识别超时");
   });
 
-  it("treats a bare rate-limit code like a 429 (retryable, with wait hint)", () => {
+  it.each(["zh-CN", "en-US"] as const)("only attributes rate limits to a model with provider evidence (%s)", locale => {
+    const limited = (code?: string) => classifyRecoverableError(
+      new APIError(429, "Too many requests", code ? { detail: { code } } : undefined, 12), { locale });
+    for (const code of ["source_docx_busy", "media_inspection_busy"]) {
+      expect(limited(code).title).toBe(classifyRecoverableError(code, { locale }).title);
+    }
+    for (const info of [limited("analytics_rate_limited"), limited()]) {
+      expect(info).toMatchObject({ actionKind: "retry", retryAfterSeconds: 12 });
+      expect(info.showUsageLinks).toBeFalsy();
+      expect(info.description).not.toMatch(/模型|服务商|model|provider/i);
+    }
+    expect(limited("provider_rate_limited").showUsageLinks).toBe(true);
+  });
+
+  it("treats a bare provider rate-limit code as retryable", () => {
     const info = classifyRecoverableError("provider_rate_limited", { locale: "en-US" });
 
     expect(info.actionKind).toBe("retry");
@@ -690,6 +705,34 @@ describe("background task failure guidance", () => {
     expect(info.title).toBe("批改结果保存失败");
     expect(info.description).toContain("结果未能完整保存");
     expect(info.actionKind).toBe("retry");
+  });
+
+  it("summarizes mixed failures by file count for the current job", () => {
+    const submissionSources = [
+      { job_id: "now", status: "failed", reason_code: "submission_parse_invalid" },
+      { job_id: "now", status: "failed", reason_code: "submission_archive_processing_unavailable" },
+      { job_id: "now", status: "failed", reason_code: "submission_archive_processing_unavailable" },
+      { job_id: "old", status: "failed", reason_code: "submission_parse_invalid" },
+    ] as import("@/types").SubmissionSourceOutcome[];
+    for (const sources of [submissionSources, [...submissionSources].reverse()]) {
+      const context = { submissionSources: sources, jobId: "now" };
+      const zh = classifyRecoverableError("submission_batch_incomplete", context);
+      const en = classifyRecoverableError("submission_batch_incomplete", { ...context, locale: "en-US" });
+      expect(zh.title).toBe("3 份文件未完成识别");
+      expect(zh.description).toBe("2 份文件：压缩包内文件暂时无法处理 · 1 份文件：作答识别结果未通过校验。 请查看每份文件的详情。");
+      expect(en.title).toBe("3 files need further processing");
+      expect(en.description).toBe("2 files: Archive member processing is temporarily unavailable · 1 file: Submission recognition results failed validation. See each file’s details.");
+      expect(zh.actionKind).toBe("retry");
+    }
+
+    const sameReason = classifyRecoverableError("submission_parse_invalid", {
+      jobId: "now",
+      submissionSources: submissionSources.slice(0, 3).map(source => ({
+        ...source, reason_code: "submission_parse_invalid",
+      })),
+    });
+    expect(sameReason.title).toBe("作答识别结果未通过校验");
+    expect(sameReason.description).toBe("请查看失败文件的提示，重试未通过的部分。");
   });
 
   it("explains an empty OCR result instead of using submission_parse_failed", () => {

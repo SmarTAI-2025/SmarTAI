@@ -358,6 +358,28 @@ describe("GradingPreflightPage regrade mode", () => {
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
   });
 
+  it("does not grade from cached settings behind a failed preflight and restores the countdown after recovery", async () => {
+    vi.useFakeTimers();
+    const setup = (useGradingSetup as unknown as () => any)();
+    const client = new QueryClient();
+    const page = () => <QueryClientProvider client={client}><MemoryRouter initialEntries={["/tasks/task-1/grading/preflight"]}><Routes>
+      <Route path="/tasks/:taskId/grading/preflight" element={<GradingPreflightPage />} />
+      <Route path="/tasks/:taskId/grading/progress" element={<div>Grading started</div>} />
+    </Routes></MemoryRouter></QueryClientProvider>;
+    const view = rtlRender(page());
+    act(() => { vi.advanceTimersByTime(5_000); });
+    vi.mocked(useGradingSetup).mockReturnValue({ ...setup, isError: true, error: new Error("read failed") });
+    view.rerender(page());
+    expect(screen.getByRole("alert")).toBeVisible();
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(mutateAsync).not.toHaveBeenCalled();
+    vi.mocked(useGradingSetup).mockReturnValue(setup);
+    view.rerender(page());
+    expect(screen.getByText(/10 seconds until automatic start/)).toBeVisible();
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(mutateAsync).toHaveBeenCalledOnce();
+  });
+
   it("keeps counting when advice arrives, but cancels when a blocker arrives", async () => {
     vi.useFakeTimers();
     const task = (useTask as unknown as () => any)();

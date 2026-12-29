@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager, contextmanager
 from backend.domain.errors import DomainError, RecognitionError
 from backend.llm.host_capacity import HostCapacity
 from backend.tools.class_zip_memory import (
-    LARGE_CLASS_ZIP, MEMORY_WAIT, READER_BYTES, MemoryWait, class_zip_memory_available, single_reader_available,
+    LARGE_CLASS_ZIP, MEMORY_WAIT, PDF_RENDERED, READER_BYTES, MemoryWait, can_overlap_pdf,
+    class_zip_memory_available, single_reader_available,
 )
 from backend.tools.file_processing import SUBMISSION_UPLOAD_MAX_BYTES
 
@@ -15,12 +16,13 @@ class ClassZipReaders:
 
     def __init__(self):
         self.active = 0
+        self.preparing = set()
         self.changed = asyncio.Condition()
         self.memory = MEMORY_WAIT.get() or MemoryWait()
         self.paused = False
 
     @asynccontextmanager
-    async def slot(self):
+    async def slot(self, *, pdf=False):
         from backend.llm.concurrency import read_memory
         from backend.services.submission_work_budget import current_budget, wait_for_admission
 
@@ -34,6 +36,8 @@ class ClassZipReaders:
                 if self.active:
                     memory = read_memory()
                     if memory and memory[0] >= max(512 * 1024**2, memory[1] // 4) + (self.active + 1) * READER_BYTES:
+                        break
+                    if pdf and memory and not self.preparing and can_overlap_pdf(*memory, self.active):
                         break
                 else:
                     # Do not charge a slow sibling's OCR/model time to memory.
@@ -49,10 +53,25 @@ class ClassZipReaders:
                 except TimeoutError:
                     pass
             self.active += 1
+            ticket = object()
+            self.preparing.add(ticket)
+
+        async def rendered():
+            # Concurrent pages inherit the same ticket. A late render cannot
+            # release another file or resurrect a cancelled reader.
+            async with self.changed:
+                if ticket in self.preparing:
+                    self.preparing.remove(ticket)
+                    self.changed.notify_all()
+
+        token = PDF_RENDERED.set(rendered) if pdf else None
         try:
             yield
         finally:
+            if token is not None:
+                PDF_RENDERED.reset(token)
             async with self.changed:
+                self.preparing.discard(ticket)
                 self.active -= 1
                 self.changed.notify_all()
 

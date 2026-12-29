@@ -70,6 +70,19 @@ def test_teacher_sees_frozen_channels_and_guest_sees_examples_only(monkeypatch):
     assert "stdout" not in rows[0] and "stdout" not in rows[1]
 
 
+def test_receipts_keep_source_numbers_in_execution_order_after_deduplication(monkeypatch):
+    result, records = bundle()
+    # A later teacher case can replace an earlier generated input in place.
+    plan = records["plan"]["value"]
+    plan["source_positions"] = [5, 2, 3, 4]
+    saved(records, runs.PREPARED, "plan", plan)
+    rows = judge_for(monkeypatch, result, records)["cases"]
+    assert [(r["case_number"], r["verdict"]) for r in rows] == [(5, "AC"), (2, "WA"), (3, "AC"), (4, "CE")]
+    plan["source_positions"][0] = 2
+    saved(records, runs.PREPARED, "plan", plan)
+    assert judge_for(monkeypatch, result, records) is None
+
+
 @pytest.mark.parametrize("damage", ["owner", "case_hash", "other_student", "different_revision", "plan_receipt", "missed_row"])
 def test_ambiguous_or_unverified_history_keeps_the_existing_summary(monkeypatch, damage):
     result, records = bundle()
