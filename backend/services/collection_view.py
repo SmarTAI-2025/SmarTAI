@@ -188,6 +188,9 @@ def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
         private_rubrics = ({q.q_id: q.criterion for q in questions}
                            if student_id and not head["show_prepared_rubric"] else {})
         maximum = sum(float(q.max_score) for q in questions)
+        # A late upload may still be editable, but the teacher can grade it immediately.
+        cutoff = collection.soft_due or collection.hard_due
+        require_confirmation = not collection.allow_student_grading and (not cutoff or time.time() < cutoff)
         for member, user, run, recognition in members:
             sid = member.student_id
             is_late = late(collection, member)
@@ -195,6 +198,8 @@ def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
             marks = results(grades.get(member.run_id, ()), bool(student_id), workflow.grading_setup or {}, private_rubrics)
             cap = round(maximum * factor, 6)
             earned = round(sum(m["score"] or 0 for m in marks), 6) if marks else None
+            confirmed = member.confirmed_revision == member.revision
+            can_edit = not locked(collection, member, editing=True)
             rows.append(dict(id=sid or member.email, name=(user.real_name or user.username) if user else "—",
                 number=user.student_number if user and user.real_name else member.email,
                 uploaded=member.uploaded_at, submitted=member.submitted_at, revision=member.revision,
@@ -203,7 +208,8 @@ def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
                 answers=answers.get(sid, []),
                 results=marks, late=is_late, factor=factor, cap=cap, raw_total=earned,
                 total=min(earned, cap) if earned is not None else None, review_until=member.review_until,
-                can_edit=not locked(collection, member, editing=True),
+                can_edit=can_edit, confirmed=confirmed,
+                needs_confirmation=require_confirmation and not confirmed and not run,
                 original_id=member.original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")

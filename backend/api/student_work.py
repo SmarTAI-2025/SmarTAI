@@ -13,7 +13,7 @@ from backend.auth import require_student
 from backend.db import file_repository, source_storage_repository as quota, workflow_repository as workflows
 from backend.db.models import (AssignmentRecord, CollectionMember, StoredFileRecord, TaskCollection, UserRecord)
 from backend.db.session import session_scope
-from backend.domain.errors import InvalidTransition, NotFound, SourceStorageQuotaExceeded, ValidationError, VersionConflict
+from backend.domain.errors import Forbidden, InvalidTransition, NotFound, SourceStorageQuotaExceeded, ValidationError, VersionConflict
 from backend.llm.registry import get_scoped_expert_registry
 from backend.services import collection_view, source_files, submission_uploads, task_facade
 from backend.services.stage_provider_routing import resolve_stage_provider_route, stage_provider_configuration_fingerprint
@@ -270,6 +270,28 @@ def answer(task_id: str, q_id: str, request: Answer, current=Depends(require_stu
         collection_student=current.id))
 
 
+@router.post("/{task_id}/confirm")
+def confirm(task_id: str, request: Version, current=Depends(require_student)):
+    """Confirm only the reviewed version. No model call, grading job or new submission time."""
+    def submit():
+        owner = _owner(task_id, current)
+        readiness = task_facade.grading_readiness(task_id=task_id, owner_id=owner, collection_student=current.id)
+        if issues := readiness["blocking_issues"]:
+            raise InvalidTransition(code=issues[0])
+        with session_scope() as session:
+            _, member = _access(session, task_id, current, lock=True)
+            if session.get(TaskCollection, task_id).allow_student_grading:
+                raise InvalidTransition(code="individual_grading_enabled")
+            if member.revision != request.revision:
+                raise VersionConflict(code="stale_revision")
+            if member.run_id or not member.recognition_id or session.get(
+                    workflows.WorkflowOperationRecord, member.recognition_id).status != "completed":
+                raise InvalidTransition(code="submission_not_ready")
+            member.confirmed_revision = request.revision
+            return {"status": "confirmed"}
+    return _domain(submit)
+
+
 def start(task_id, owner, sid, revision):
     workflow = workflows.get_live_workflow(task_id, owner_id=owner)
     return task_facade.start_task_grading(task_id=task_id, owner_id=owner,
@@ -280,6 +302,12 @@ def start(task_id, owner, sid, revision):
 @router.post("/{task_id}/grade")
 def grade(task_id: str, request: Version, current=Depends(require_student)):
     def begin():
-        start(task_id, _owner(task_id, current), current.id, request.revision)
+        with session_scope() as session:
+            owner, _ = _access(session, task_id, current)
+            # The teacher locks this choice at publication. Check it before any grading work.
+            if not session.scalar(select(TaskCollection.allow_student_grading).where(
+                    TaskCollection.assignment_id == task_id)):
+                raise Forbidden(code="teacher_grading_required")
+        start(task_id, owner, current.id, request.revision)
         return {"status": "queued"}
     return _domain(begin)

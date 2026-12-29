@@ -60,7 +60,8 @@ def test_issuance_requires_review_and_locks_teacher_input(monkeypatch):
         publish(task, owner, revision, "model", [], due, None, 1.1)
     result = publish(task, owner, revision, "model", ["a@example.edu"], due, due + 60, 0)
     assert len(result["code"]) == 12 and result["late_factor"] == 0
-    assert publish(task, owner, revision, "model", []) == result
+    assert result["allow_student_grading"] is False
+    assert publish(task, owner, revision, "model", [], allow_student_grading=True) == result
     assert task_facade.get_task(task_id=task, owner_id=owner)["collection"] == result
     with session_scope() as session:
         assert session.scalars(select(CollectionMember.email)).all() == ["a@example.edu"]

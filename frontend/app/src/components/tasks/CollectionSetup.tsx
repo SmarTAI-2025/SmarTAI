@@ -47,14 +47,27 @@ export function SubmissionCodePage() {
   </div>;
 }
 
-function FeedbackVisibility({ zh }: { zh: boolean }) {
-  return <p className="text-xs text-muted-foreground">{zh
-    ? "每位学生的作答批改完成后，即可在自己的批改详情中查看评分标准、评分步骤、专家评语、测试用例和引用的资料原件，无需等到截止时间。"
-    : "Once their work is graded, each student can see the rubric, scoring steps, expert comments, test cases and cited documents in their own results, even before the deadline."}</p>;
+export function gradingModeLabel(allow: boolean, zh: boolean) {
+  return allow ? (zh ? "允许学生自行批改" : "Allow students to start grading")
+    : (zh ? "教师统一批改" : "Only the teacher can start grading");
 }
 
-function Rules({ soft, hard, factor, prepared, rubric }: {
-  soft: number | null; hard: number | null; factor: number; prepared: boolean; rubric: boolean;
+function FeedbackVisibility({ zh }: { zh: boolean }) {
+  return <p className="text-xs leading-5 text-muted-foreground">{zh
+    ? "无论选择哪种方式，批改完成后，学生都能立即查看自己的评分标准、评分步骤、专家评语、测试用例和引用的资料原件。"
+    : "In either mode, once graded, students can immediately view the rubric, scoring steps, expert comments, test cases and cited documents for their own work."}</p>;
+}
+
+export function confirmationRule(soft: boolean, hard: boolean, zh: boolean) {
+  if (soft) return zh ? "从迟交开始时间起，未确认的作答也可批改，包括之后收到的迟交作答。"
+    : "Once the late period starts, you can also grade unconfirmed work, including new late submissions.";
+  if (hard) return zh ? "停止提交后，未确认的作答也可批改。"
+    : "Once submissions close, you can also grade unconfirmed work.";
+  return zh ? "未设截止时间，只有学生确认提交后才能批改。" : "Without a deadline, students must confirm their work before you can grade it.";
+}
+
+function Rules({ soft, hard, factor, prepared, rubric, allow }: {
+  soft: number | null; hard: number | null; factor: number; prepared: boolean; rubric: boolean; allow: boolean;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
@@ -66,6 +79,8 @@ function Rules({ soft, hard, factor, prepared, rubric }: {
       prepared && (zh ? "AI 整理的评分标准" : "Prepared rubric"),
       rubric && (zh ? "教师提交的评分标准原件" : "Original rubric"),
     ].filter(Boolean).join(" · ")}</p>
+    <p>{zh ? "批改方式" : "Grading"} · {gradingModeLabel(allow, zh)}</p>
+    {!allow && <p>{confirmationRule(!!soft, !!hard, zh)}</p>}
     <FeedbackVisibility zh={zh} />
   </div>;
 }
@@ -85,7 +100,7 @@ export function CollectionSetup({ task, student }: { task: Task; student: boolea
           ? (zh ? "已导入名单，名单外学生标注为旁听。" : "Roster imported. Other students are marked as guests.")
           : (zh ? "未导入名单，持码加入的学生均正常显示。" : "No roster. All students with the code are included.")}</p>
         <Rules soft={collection.soft_due} hard={collection.hard_due} factor={collection.late_factor}
-          prepared={collection.show_prepared_rubric} rubric={collection.show_rubric}/>
+          prepared={collection.show_prepared_rubric} rubric={collection.show_rubric} allow={collection.allow_student_grading}/>
         <Link className={action + " justify-self-end"} to={root + "/grading-setup"}>
           {zh ? "查看批改配置" : "View grading settings"}<ArrowRight size={16}/>
         </Link>
@@ -99,7 +114,7 @@ export function CollectionSetup({ task, student }: { task: Task; student: boolea
               <span className="grid size-20 place-items-center rounded-2xl bg-primary/10 text-primary"><Icon size={42} strokeWidth={1.6} /></span>
               <span className="mt-6 flex items-center gap-2 text-xl font-semibold">{self ? (zh ? "学生自行提交" : "Students submit") : (zh ? "教师统一上传" : "Teacher uploads")}<ArrowRight size={18} className="text-primary transition-transform group-hover:translate-x-1" /></span>
               <span className="mt-3 max-w-[280px] text-sm leading-6 text-muted-foreground">{self
-                ? (zh ? "生成作业码，学生各自上传、校对作答，可以自己启动批改。" : "Students upload and check their own work. They can request grading individually.")
+                ? (zh ? "学生凭作业码上传并校对作答。你可以统一批改，也可以允许学生自行启动批改。" : "Students upload and check their work using a code. You decide who can start grading.")
                 : (zh ? "上传已收齐的作答文件，由你统一校对和批改。" : "Upload collected files, review the recognized answers and grade the batch.")}</span>
             </Link>;
           })}
@@ -125,6 +140,7 @@ function PublishForm({ task }: { task: Task }) {
   };
   const [prepared, showPrepared] = useState(cached?.get("show_prepared_rubric") === "true");
   const [rubric, showRubric] = useState(cached?.get("show_rubric") === "true");
+  const [allow, setAllow] = useState(cached?.get("allow_student_grading") === "true");
   const navigate = useNavigate();
   const [soft, setSoft] = useState(() => localTime("soft_due"));
   const [hard, setHard] = useState(() => localTime("hard_due"));
@@ -142,6 +158,7 @@ function PublishForm({ task }: { task: Task }) {
       data.set("recognition_provider_id", provider);
       data.set("show_prepared_rubric", String(prepared));
       data.set("show_rubric", String(rubric));
+      data.set("allow_student_grading", String(allow));
       if (soft) {
         data.set("soft_due", String(Date.parse(soft) / 1000));
         data.set("late_factor", factor);
@@ -161,7 +178,7 @@ function PublishForm({ task }: { task: Task }) {
     return <section className="grid gap-5 rounded-xl border bg-card p-6">
       <h2 className="text-xl font-semibold">{zh ? "核对学生名单" : "Review roster"} · {emails.length}</h2>
       <Rules soft={soft ? Date.parse(soft)/1000 : null} hard={hard ? Date.parse(hard)/1000 : null}
-        factor={Number(factor)} prepared={prepared} rubric={rubric} />
+        factor={Number(factor)} prepared={prepared} rubric={rubric} allow={allow} />
       {!emails.length ? <p className="text-sm">{zh ? "未导入名单，持码加入的学生均正常显示。" : "No roster. All students with the code are included."}</p> :
         <div className="max-h-72 overflow-auto rounded-lg border"><table className="w-full text-left text-sm"><thead className="bg-muted"><tr><th className="p-3">#</th><th>{zh ? "学生注册邮箱" : "Student email"}</th></tr></thead>
           <tbody>{emails.map((email, i) => <tr key={email} className="border-t"><td className="p-3">{i+1}</td><td>{email}</td></tr>)}</tbody>
@@ -198,6 +215,23 @@ function PublishForm({ task }: { task: Task }) {
       <p className="text-xs text-muted-foreground">{zh ? "题目及题目原件始终可见，请检查文件中是否包含标答。以下选项只影响题目页。" : "Questions and their originals are always visible. Check for embedded answers. These options apply only to the questions page."}</p>
       <label className="flex items-center gap-2"><input type="checkbox" checked={prepared} onChange={e => showPrepared(e.target.checked)} />{zh ? "公开 AI 整理后的评分标准" : "Show prepared rubric"}</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={rubric} onChange={e => showRubric(e.target.checked)} />{zh ? "公开教师提交的评分标准文字或文件" : "Show original rubric text or files"}</label>
+    </fieldset>
+    <fieldset aria-labelledby="grading-mode" className="grid gap-3 rounded-xl border bg-card p-6 text-sm">
+      <h3 id="grading-mode" className="font-semibold">{zh ? "批改方式" : "Who can start grading"}</h3>
+      {[
+        (zh ? "你可以随时批改已确认提交的作答。" : "You can grade confirmed submissions at any time. ") + confirmationRule(!!soft, !!hard, zh),
+        zh ? "学生校对后可立即启动批改，更快查看评分步骤和反馈，便于学习。但其他同学可能在提交前就得知解题思路。" : "Students can get step-by-step feedback sooner, but solution strategies may reach classmates who have not submitted yet.",
+      ].map((hint, index) => {
+        const self = index === 1;
+        return <div key={index}>
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input type="radio" name="grading-mode" className="accent-primary" checked={allow === self}
+              aria-describedby={"grading-hint-" + index} onChange={() => setAllow(self)}/>
+            {gradingModeLabel(self, zh)}
+          </label>
+          <p id={"grading-hint-" + index} className="mt-1 pl-[21px] text-xs leading-5 text-muted-foreground">{hint}</p>
+        </div>;
+      })}
       <FeedbackVisibility zh={zh} />
     </fieldset>
     <label className="flex cursor-pointer flex-wrap items-center gap-4 rounded-xl border border-dashed bg-card p-6 hover:border-primary focus-within:ring-2">
