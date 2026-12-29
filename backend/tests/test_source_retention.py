@@ -14,10 +14,7 @@ from backend.tests.test_task_finalization_contract import _prepared_task
 from backend.tests.test_source_cleanup import _worker, _replacement_worker, _drain
 
 
-@pytest.fixture(autouse=True)
-def legacy_cleanup_generation(monkeypatch):
-    """Exercise collectors, leases and retries for legacy operations."""
-    monkeypatch.setattr(source_storage_repository, "RETAIN_TASK_ORIGINALS", False)
+pytestmark = pytest.mark.usefixtures("legacy_cleanup_generation")
 
 
 def _source(seeded, storage, *, kind="submission_source", name="answer.txt"):

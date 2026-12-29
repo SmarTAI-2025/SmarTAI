@@ -7,6 +7,7 @@ import { businessConfigQueryKey, formatSharedUsd, getBusinessConfig, saveBusines
 import { sharedQuotaPeriod, sharedQuotaPeriods } from "@/lib/sharedQuota";
 import { normalizeAPIError } from "@/api/client";
 import { Button } from "@/components/ui/Button";
+import { accountDescription } from "./adminUserLabels";
 import { Card, SectionHeader } from "@/components/ui/Card";
 
 const labels: Record<BusinessConfigKey, string> = {
@@ -218,7 +219,7 @@ export function AdminBusinessConfigPage() {
     <section id="user-quotas" aria-label="单独用户配额" className="scroll-mt-6 space-y-4">
       <Card className="space-y-4"><h2 className="text-lg font-semibold">为单个用户设置配额</h2><p className="text-sm text-muted-foreground">只覆盖此用户选中的存储或模型上限；留在继承状态的项目会随全局配置更新。</p>
         <form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }} className="flex flex-wrap items-end gap-2"><label className="grid flex-1 gap-2 text-sm">搜索用户名或邮箱<input className="h-10 rounded-md border bg-background px-3" value={search} maxLength={128} onChange={e => setSearch(e.target.value)} /></label><Button type="submit">搜索</Button></form>
-        {users.isPending ? <p role="status">用户加载中…</p> : users.isError ? <p role="alert">用户加载失败。<Button onClick={() => void users.refetch()}>重试用户列表</Button></p> : <label className="grid gap-2 text-sm">选择用户<select className="h-10 w-full rounded-md border bg-background px-3" value={ownerId} disabled={userDirty} onChange={e => setOwnerId(e.target.value)}><option value="">请选择用户</option>{ownerId && !items.some(u => u.id === ownerId) && <option value={ownerId}>已选用户：{ownerId}</option>}{items.map(u => <option key={u.id} value={u.id}>{u.username} · {u.email || "无邮箱"}</option>)}</select></label>}
+        {users.isPending ? <p role="status">用户加载中…</p> : users.isError ? <p role="alert">用户加载失败。<Button onClick={() => void users.refetch()}>重试用户列表</Button></p> : <label className="grid gap-2 text-sm">选择用户<select className="h-10 w-full rounded-md border bg-background px-3" value={ownerId} disabled={userDirty} onChange={e => setOwnerId(e.target.value)}><option value="">请选择用户</option>{ownerId && !items.some(u => u.id === ownerId) && <option value={ownerId}>已选用户：{ownerId}</option>}{items.map(u => <option key={u.id} value={u.id}>{u.username} · {accountDescription(u)}</option>)}</select></label>}
         {!users.isPending && !users.isError && !items.length && <p className="text-sm">没有匹配的用户。</p>}
         {users.data && !Array.isArray(users.data) && users.data.has_next && <p className="text-xs text-muted-foreground">仅列出前 25 项，请输入更精确的用户名或邮箱。</p>}
         {userDirty && <p className="text-sm text-amber-700">请先保存或放弃此用户的修改，再选择其他用户。</p>}
