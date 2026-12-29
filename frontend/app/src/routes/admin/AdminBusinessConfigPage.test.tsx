@@ -67,6 +67,16 @@ beforeEach(async () => {
   vi.mocked(adminListUsers).mockResolvedValue({ items: [{ id: "teacher", username: "teacher", email: "teacher@example.edu", role: "teacher", is_active: true, created_at: 0 }], page: 1, page_size: 25, total: 1, has_next: false });
 });
 
+it("distinguishes a student and teacher with the same username and email in the quota picker", async () => {
+  const shared = { username: "alex", email: "alex@example.edu", is_active: true, created_at: 0 };
+  vi.mocked(adminListUsers).mockResolvedValue([
+    { ...shared, id: "u1", role: "teacher" }, { ...shared, id: "u2", role: "student" },
+  ]);
+  mount();
+  expect(await screen.findByRole("option", { name: /alex.*教师.*alex@example.edu/ })).toHaveValue("u1");
+  expect(screen.getByRole("option", { name: /alex.*学生.*alex@example.edu/ })).toHaveValue("u2");
+});
+
 it("shows grouped effective values, sources and explicit empty/zero semantics", async () => {
   mount();
   expect(await screen.findByRole("heading", { name: "注册规则" })).toBeInTheDocument();
