@@ -9,7 +9,7 @@ import { useTask } from "@/api/hooks/tasks";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { CollectionProvider, type Work } from "@/components/tasks/CollectionContext";
 import { LiveReview } from "@/components/tasks/LiveReview";
-import { gradingModeLabel } from "@/components/tasks/CollectionSetup";
+import { confirmationRule, gradingModeLabel } from "@/components/tasks/CollectionSetup";
 import { CopyCode } from "@/components/tasks/CopyCode";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -70,6 +70,11 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
             if (window.confirm(message)) batch.mutate(Object.fromEntries(ready.map(r => [r.id, r.revision])));
           }}>{batch.isPending ? (zh ? "提交中…" : "Starting…") : (zh ? "批改剩余作答" : "Grade remaining work")}</Button>}</>}
     notice={<>
+        {grading && !row && !data.task.allow_student_grading && <p className="text-sm text-muted-foreground">
+          {zh ? "可随时批改已确认的作答。" : "You can grade confirmed submissions at any time. "}
+          {confirmationRule(!!data.task.soft_due, !!data.task.hard_due, zh)}
+          {zh ? "识别未完成或有红色复核项的作答将跳过。" : " Unfinished recognition and blocking review issues are skipped."}
+        </p>}
         {batch.isSuccess && <p role="status">{zh ? "已加入批改队列 " : "Queued "}{batch.data.queued.length} · {zh ? "需先处理 " : "Needs attention "}{batch.data.blocked.length}</p>}
         {batch.isError && <p role="alert" className="text-sm text-danger">{getAPIErrorCode(batch.error) === "collection_grading_basis_changed" ? (zh ? "模型或评分依据已变化，已暂停新批改。请恢复发码时的配置。" : "Restore the original model and grading inputs to continue.") : (zh ? "请刷新核对已加入队列的作答，再重试剩余部分。" : "Refresh and retry the remaining work.")}</p>}
 {row && !grading && !row.grading && row.locked && row.answers.some(answerReviewNextBlocked) && <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4 text-sm">

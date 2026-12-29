@@ -108,6 +108,27 @@ def test_unconfirmed_work_requires_finished_recognition_and_no_red_issues_even_a
     assert teacher.post(grade, json=versions).json() == {"blocked": ["first"], "queued": ["second"]}
 
 
+def test_soft_deadline_includes_both_on_time_and_new_late_work_without_confirmation(group):
+    owner, task, _, _ = group
+    with session_scope() as session:
+        settings = session.get(TaskCollection, task)
+        settings.allow_student_grading = False
+        settings.soft_due, settings.hard_due = time.time() + 300, time.time() + 600
+    first, path = submitted(group, "first")
+    assert first.get(path).json()["rows"][0]["needs_confirmation"]
+    with session_scope() as session:
+        session.get(CollectionMember, (task, "first@example.edu")).uploaded_at = time.time() - 120
+        session.get(TaskCollection, task).soft_due = time.time() - 60
+    second, _ = submitted(group, "second")
+    assert first.get(path).json()["rows"][0]["locked"]
+    late = second.get(path).json()["rows"][0]
+    assert late["late"] and late["can_edit"] and not late["needs_confirmation"]
+    teacher = client(owner)
+    url = f"/tasks/{task}/collection"
+    versions = {r["id"]: r["revision"] for r in teacher.get(url).json()["rows"]}
+    assert teacher.post(url + "/grade", json=versions).json()["queued"] == ["first", "second"]
+
+
 def test_teacher_can_start_before_deadlines_without_repeating_or_locking_unseen_changes(group, monkeypatch):
     owner, task, _, _ = group
     teacher = client(owner)
