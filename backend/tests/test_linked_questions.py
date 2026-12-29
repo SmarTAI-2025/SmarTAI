@@ -155,7 +155,7 @@ def test_grading_preserves_peer_original_and_frozen_question_basis(monkeypatch):
     with pytest.raises(DomainError) as locked:
         task_facade.update_problem(task_id=linked, owner_id=owner, q_id="q1", patch={"number": "changed"})
     assert locked.value.code == "linked_questions_locked"
-    assert file_repository.get_file(file_id=selected.stored.id, owner_id=owner).assignment_id == linked
+    assert file_repository.get_file(file_id=selected.stored.id, owner_id=owner).assignment_id == source
     later = reuse(owner, source)
     assert task(owner, later)["linked_questions_locked"]
     assert source_files.read_source_file_content(task_id=later, owner_id=owner, storage=storage,
