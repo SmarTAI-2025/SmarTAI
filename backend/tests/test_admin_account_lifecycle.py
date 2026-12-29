@@ -53,6 +53,20 @@ def test_read_only_and_revoke_are_separate_and_access_mutations_are_idempotent()
     assert client.get("/auth/me", headers=headers(teacher)).status_code == 401
 
 
+def test_student_cannot_change_login_scope_through_admin_role_updates():
+    client, teacher, admin, _ = accounts()
+    student = register_without_invite(username=teacher.username, email=teacher.email, role="student",
+                                      password_hash=hash_password("student-test-password"))
+    for role in ("admin", "teacher"):
+        response = client.patch(f"/admin/users/{student.id}/role", json={"role": role}, headers=headers(admin))
+        assert response.status_code == 409
+    for account in (teacher, student):
+        login = client.post("/auth/login", json={"username": teacher.username, "account_type": account.role,
+                                                 "password": f"{account.role}-test-password"})
+        assert login.status_code == 200
+        assert login.json()["user"]["id"] == account.id
+
+
 def test_self_restriction_demotion_and_nonadmin_authorization():
     client, user, admin, teacher = accounts()
     for access in ("read_only", "login_blocked"):

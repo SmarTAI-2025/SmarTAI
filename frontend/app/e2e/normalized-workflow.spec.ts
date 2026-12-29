@@ -25,8 +25,10 @@ test("production router opens the role-scoped workspaces and keeps retired route
   await loginAs(page, "student", "e2e-student", "/student");
   await expect(page).toHaveURL(/\/student/);
   await expect(
-    page.getByRole("heading", { name: "My assignments" }),
+    page.getByRole("heading", { name: "My work" }),
   ).toBeVisible({ timeout: 15000 });
+
+  await expect(page.getByLabel("Enter a submission code")).toBeVisible();
 
   await loginAs(page, "admin", "e2e-admin", "/admin");
   await expect(page).toHaveURL(/\/admin/);

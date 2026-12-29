@@ -1,3 +1,4 @@
+import "@/test/mockRegistrationPolicy";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
