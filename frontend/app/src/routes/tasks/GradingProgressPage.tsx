@@ -233,6 +233,17 @@ export function StudentGradingProgress() {
   const { work, taskId } = useCollection()!;
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
+  const row = work.rows[0];
+  if (row.confirmed && !row.grading) return <GradingFrame student title={zh ? "等待教师统一批改" : "Waiting for your teacher to start grading"}>
+    <PageState title={zh ? "作答已确认提交" : "Submission confirmed"}
+      description={(row.can_edit
+        ? (zh ? "在批改开始或作答锁定前，你可以返回修改。修改后请重新确认提交。" : "You can still edit until grading begins or your work locks. Confirm again after making changes.")
+        : (zh ? "作答已锁定，不能再修改或换文件。" : "Your answers are locked.")) +
+        (zh ? "批改完成后，这里会自动显示结果。你也可以稍后从「我的作业」查看。" : "Results will appear here automatically. You can also return later from My work.")}
+      action={zh ? "我的作业" : "My work"} href="/student"
+      secondaryAction={row.can_edit ? (zh ? "返回修改" : "Edit answers") : (zh ? "查看已提交作答" : "View submitted answers")}
+      secondaryHref={studentUrl(taskId, "answers")} />
+  </GradingFrame>;
   const progress = work.progress ?? null;
   const queue = deriveQueue(progress, work.questions.length, 1);
   const queued = work.rows[0].grading === "queued";

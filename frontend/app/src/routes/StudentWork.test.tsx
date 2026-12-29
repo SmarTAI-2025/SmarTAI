@@ -44,7 +44,7 @@ it("keeps the selected class while verifying identity, then waits for explicit c
   await waitFor(() => expect(postJSON).toHaveBeenLastCalledWith("/tasks/student-work/join", { code: head.code }));
 });
 
-function openWork(step: string, extraQuestions: object[] = [], row: Record<string, unknown> = {}, evidence: Record<string, unknown> = {}) {
+function openWork(step: string, extraQuestions: object[] = [], row: Record<string, unknown> = {}, evidence: Record<string, unknown> = {}, allowStudentGrading = false) {
   const id = "example";
   const root = "/tasks/student-work/" + id;
   vi.mocked(getJSON).mockImplementation(async path => {
@@ -52,7 +52,7 @@ function openWork(step: string, extraQuestions: object[] = [], row: Record<strin
     if (path in evidence) return evidence[path];
     if (path !== root) throw Error("Unexpected teacher request");
     return {
-      revision: 7, task: { id, name: "作业一", tags: [] },
+      revision: 7, task: { id, name: "作业一", tags: [], allow_student_grading: allowStudentGrading },
       questions: [{ q_id: "q1", number: "1", stem: "试写一个排序函数", type: "programming", max_score: 10,
         material_presence: { answer: true, tests: true, rubric: true }, criterion: "" }, ...extraQuestions],
       rows: [{ id: "self", number: "001", name: "同学甲", uploaded: 1, revision: 2, locked: true,
@@ -160,6 +160,35 @@ it.each([
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(destination === "answers" ? "作答校对总览" : "批改结果");
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(vi.mocked(getJSON).mock.calls.every(([path]) => path.startsWith("/tasks/student-work/"))).toBe(true);
+});
+
+it.each([false, true])("uses only the teacher-authorized grading action (self grading %s)", async allow => {
+  const row = { locked: false, can_edit: true, grading: null as string | null, confirmed: false, results: [] };
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.mocked(postJSON).mockImplementation(async () => {
+    if (allow) row.grading = "queued";
+    else row.confirmed = true;
+    return {};
+  });
+  openWork("answers", [], row, {}, allow);
+  fireEvent.click(await screen.findByRole("button", { name: allow ? "确认并开始批改" : "确认提交" }));
+  confirm.mockRestore();
+  await waitFor(() => expect(postJSON).toHaveBeenCalledWith("/tasks/student-work/example/" + (allow ? "grade" : "confirm"), { revision: 2 }));
+  expect(postJSON).toHaveBeenCalledTimes(1);
+  if (allow) {
+    expect(await screen.findByRole("heading", { name: "排队中" })).toBeVisible();
+  } else {
+    expect(await screen.findByRole("heading", { name: "等待教师统一批改" })).toBeVisible();
+    expect(screen.queryByText("确认并开始批改")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "返回修改" }));
+    expect(await screen.findByRole("link", { name: "查看提交状态" })).toBeVisible();
+  }
+});
+
+it("keeps a locked submission read-only while waiting for the teacher", async () => {
+  openWork("results", [], { confirmed: true, grading: null, results: [] });
+  expect(await screen.findByRole("link", { name: "查看已提交作答" })).toBeVisible();
+  expect(screen.queryByText("返回修改")).toBeNull();
 });
 
 it("shows a late cap only in the detail without reducing individual scores", async () => {

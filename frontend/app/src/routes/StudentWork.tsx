@@ -127,9 +127,11 @@ function PersonalWork({ task }: { task: string }) {
   const zh = useI18n().locale === "zh-CN";
   const requested = params.get("step");
   const query = useQuery({ queryKey: ["student-work", task], queryFn: () => getJSON<Work>(base + task), refetchInterval: q => q.state.data?.progress ? 1500 : 3000, retry: false });
-  const grade = useMutation({
-    mutationFn: (revision: number) => postJSON(base + task + "/grade", { revision }),
+  const selfGrading = query.data?.task.allow_student_grading;
+  const submit = useMutation({
+    mutationFn: (revision: number) => postJSON(base + task + (selfGrading ? "/grade" : "/confirm"), { revision }),
     onSuccess: async () => { await query.refetch(); set({ task, step: "results" }); },
+    onError: () => query.refetch(),
   });
   if (!query.data || query.isError) return <Link className={back} to="/student">{query.isLoading ? (zh ? "读取中…" : "Loading…") : (zh ? "作业已不可用，返回我的作业" : "Work unavailable. Go back")}</Link>;
   const work = query.data;
@@ -138,7 +140,7 @@ function PersonalWork({ task }: { task: string }) {
   if (requested === "upload" && recognizing(row)) return <Navigate replace to={url(task, "answers")} />;
   if (requested === "answers" && isGrading) return <Navigate replace to={url(task, "results")} />;
   const step = requested === "upload" || (requested === "answers" && row.uploaded)
-    ? requested : requested === "results" && row.grading ? "results" : "questions";
+    ? requested : requested === "results" && (row.grading || row.confirmed) ? "results" : "questions";
   const showRecognition = step === "answers" && row.recognition !== "completed";
   const showGrading = step === "results" && (isGrading || !row.results.length);
   const grading = step === "results";
@@ -148,10 +150,23 @@ function PersonalWork({ task }: { task: string }) {
         label: row.uploaded ? zh ? "查看作答" : "View answers" : zh ? "进入上传作答" : "Upload answers" }
     : grading ? { href: "/student", label: zh ? "我的作业" : "My work" }
     : row.grading ? { href: url(task, "results"), label: zh ? "查看批改结果" : "View results" }
-    : { disabled: blocked || grade.isPending || !row.answers.length, label: zh ? "确认并开始批改" : "Confirm and grade", onClick: () => {
-        if (window.confirm(zh ? "确认作答无误并开始批改？使用教师指定模型与教师额度。开始后无法再修改或换文件。" : "Start grading? Your answers will be locked.")) grade.mutate(row.revision);
+    : row.confirmed ? { href: url(task, "results"), label: zh ? "查看提交状态" : "View submission" }
+    : { disabled: blocked || submit.isPending || !row.answers.length,
+      label: selfGrading ? (zh ? "确认并开始批改" : "Confirm and grade") : (zh ? "确认提交" : "Confirm submission"), onClick: () => {
+        const message = selfGrading
+          ? (zh ? "确认作答无误并开始批改？使用教师指定模型与教师额度。开始后无法再修改或换文件。" : "Start grading? Your answers will be locked.")
+          : (zh ? "确认提交这份作答？教师可以随时开始批改，批改开始后无法修改或换文件。" : "Confirm submission? Your teacher can start grading at any time. Grading locks your work.");
+        if (window.confirm(message)) submit.mutate(row.revision);
       } };
   const notice = <>
+      {step === "answers" && !selfGrading && !row.grading && !blocked && <p role="status" className="mt-3 text-sm leading-6 text-muted-foreground">
+        {row.confirmed
+          ? (zh ? "已确认提交，等待教师统一批改。" : "Submitted. Waiting for your teacher to start grading.")
+          : row.needs_confirmation
+          ? (zh ? "请核对作答并点击「确认提交」，等待教师统一批改。" : "Check your answers and confirm submission for your teacher to grade.")
+          : (zh ? "教师现在可以统一批改，包括尚未确认的作答。" : "Your teacher can now grade work even without confirmation.")}
+        {row.can_edit && (zh ? "修改后请重新确认提交。" : "Confirm again after making changes.")}
+      </p>}
       {!grading && row.can_edit && row.review_until && <p role="status" className="text-sm text-primary">
         {zh ? "教师已允许你校对至 " : "You may correct recognition until "}{dateTime(row.review_until, zh ? "zh-CN" : "en-US")}
         {zh ? "。只能改识别文字，不能更换文件，原提交时间不变。" : ". The file and original submission time stay unchanged."}
@@ -159,11 +174,11 @@ function PersonalWork({ task }: { task: string }) {
       {grading && row.results.some(item => item.review_status === "pending") && <p className="text-sm text-muted-foreground">
         {zh ? "有题目待教师复核，你可以查看当前反馈。教师调整后，得分和评语会自动更新。" : "Some results are awaiting teacher review. Scores and feedback update automatically."}
       </p>}
-      {!grading && (grade.isError || blocked) && <p role="alert" className="text-sm text-danger">{blocked
+      {!grading && (submit.isError || blocked) && <p role="alert" className="text-sm text-danger">{blocked
         ? row.can_edit
           ? (zh ? "请先打开标红的题目，对照原件修正作答并保存。" : "Open each red question, check your original and save your corrections.")
           : (zh ? "作答已锁定。请联系教师授权限时校对，再处理标红的题目。" : "Contact your teacher for time to correct the marked answers.")
-        : (zh ? "暂时无法开始批改，请刷新核对作答或联系教师。" : "Unable to grade. Refresh or contact your teacher.")}</p>}
+        : (zh ? "操作未完成，请核对最新作答后重试，或联系教师。" : "Check your latest answers and try again, or contact your teacher.")}</p>}
   </>;
   return <CollectionProvider work={work} student step={step} next={next} refresh={query.refetch}
     actions={!grading && !row.locked && <Link className={back} to={url(task, "upload")}>{zh ? "重新上传" : "Replace file"}</Link>}

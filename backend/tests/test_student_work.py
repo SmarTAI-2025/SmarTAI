@@ -250,10 +250,13 @@ def test_graded_rubric_is_independent_of_question_visibility(group, monkeypatch,
     assert "reference_answer" not in question and "reference_answer" not in mark
 
 
-def test_only_own_finished_review_can_open_test_cases_and_cited_original(group, monkeypatch):
-    from backend.db.models import GradeResultRecord, KnowledgeChunkRecord, GradingRunRecord
+@pytest.mark.parametrize("self_grading", [False, True])
+def test_only_own_finished_review_can_open_test_cases_and_cited_original(group, monkeypatch, self_grading):
+    from backend.db.models import GradeResultRecord, KnowledgeChunkRecord, GradingRunRecord, TaskCollection
     from backend.tests.test_knowledge_retrieval_versions import document
     owner, task, code, _ = group
+    with session_scope() as session:
+        session.get(TaskCollection, task).allow_student_grading = self_grading
     path = root + "/" + task
     first, second = (client(sid, "student") for sid in ("first", "second"))
     for api, sid in ((first, "first"), (second, "second")):
@@ -261,7 +264,13 @@ def test_only_own_finished_review_can_open_test_cases_and_cited_original(group, 
         assert upload(api, path).is_success
         recognize(owner, task, sid)
         version = api.get(path).json()["rows"][0]["revision"]
-        assert api.post(path + "/grade", json={"revision": version}).is_success
+        if self_grading:
+            assert api.post(path + "/grade", json={"revision": version}).is_success
+        else:
+            assert api.post(path + "/confirm", json={"revision": version}).is_success
+            assert not api.get(path).json()["rows"][0]["results"]
+            response = client(owner).post(f"/tasks/{task}/collection/grade", json={sid: version})
+            assert response.json()["queued"] == [sid]
         with session_scope() as session:
             run = session.get(CollectionMember, (task, sid+"@example.edu")).run_id
         finish((task, owner), run, monkeypatch, failed=())

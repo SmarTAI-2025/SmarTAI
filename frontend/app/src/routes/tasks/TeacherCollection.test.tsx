@@ -22,7 +22,7 @@ vi.mock("@/api/client", async importOriginal => ({
         { ...row, name: "甲", id: "a", guest: true, confirmed: true },
         { ...row, name: "己", id: "f", needs_confirmation: true },
         { ...row, name: "乙", id: "b", uploaded: null, answers: [] },
-        { ...row, name: "己", id: "f", recognition: "running", answers: [] },
+        { ...row, name: "庚", id: "g", recognition: "running", answers: [] },
         { ...row, name: "丙", id: "c", grading: "running" },
         { ...row, name: "丁", id: "d", answers: [{ q_id: "q1", content: "", flag: ["recognition_failed"] }] },
         { ...row, name: "戊", id: "e", grading: "completed", results: [{ q_id: "q1", score: 8, max_score: 10 }] },
@@ -46,7 +46,7 @@ it.each([4, 6] as const)("reserves inert question cells while a student is not r
   const table = await screen.findByRole("table");
   expect(table).toHaveTextContent(step === 4 ? "提交状态" : "批改状态");
   expect(table).not.toHaveTextContent("总分");
-  for (const name of step === 4 ? ["乙", "己"] : ["乙", "己", "丙", "甲(旁听)"]) {
+  for (const name of step === 4 ? ["乙", "庚"] : ["乙", "庚", "己", "丙", "甲(旁听)"]) {
     const row = screen.getByText(name).closest("tr")!;
     expect(row.querySelector('[role="img"]')).toHaveTextContent("−");
     expect(row.querySelector("a,button")).toBeNull();
