@@ -70,8 +70,7 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
             if (window.confirm(message)) batch.mutate(Object.fromEntries(ready.map(r => [r.id, r.revision])));
           }}>{batch.isPending ? (zh ? "提交中…" : "Starting…") : (zh ? "批改剩余作答" : "Grade remaining work")}</Button>}</>}
     notice={<>
-        {grading && !row && !data.task.allow_student_grading && <p className="text-sm text-muted-foreground">
-          {zh ? "可随时批改已确认的作答。" : "You can grade confirmed submissions at any time. "}
+        {grading && !row && !data.task.allow_student_grading && <p className="mt-3 text-sm leading-6 text-muted-foreground">
           {confirmationRule(!!data.task.soft_due, !!data.task.hard_due, zh)}
           {zh ? "识别未完成或有红色复核项的作答将跳过。" : " Unfinished recognition and blocking review issues are skipped."}
         </p>}

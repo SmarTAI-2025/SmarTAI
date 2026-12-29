@@ -59,11 +59,10 @@ function FeedbackVisibility({ zh }: { zh: boolean }) {
 }
 
 export function confirmationRule(soft: boolean, hard: boolean, zh: boolean) {
-  if (soft) return zh ? "从迟交开始时间起，未确认的作答也可批改，包括之后收到的迟交作答。"
-    : "Once the late period starts, you can also grade unconfirmed work, including new late submissions.";
-  if (hard) return zh ? "停止提交后，未确认的作答也可批改。"
-    : "Once submissions close, you can also grade unconfirmed work.";
-  return zh ? "未设截止时间，只有学生确认提交后才能批改。" : "Without a deadline, students must confirm their work before you can grade it.";
+  if (!soft && !hard) return zh ? "未设截止时间，只有学生确认提交后才能批改。" : "Without a deadline, students must confirm their work before you can grade it.";
+  return (zh ? "已确认的作答可随时批改。" : "You can grade confirmed submissions at any time. ") + (soft
+    ? (zh ? "迟交开始后，未确认的作答也可批改，包括新收到的迟交作答。" : "Once the late period starts, you can also grade unconfirmed work, including new late submissions.")
+    : (zh ? "停止提交后，未确认的作答也可批改。" : "Once submissions close, you can also grade unconfirmed work."));
 }
 
 function Rules({ soft, hard, factor, prepared, rubric, allow }: {
@@ -189,7 +188,7 @@ function PublishForm({ task }: { task: Task }) {
           {zh ? "下一步，配置批改" : "Configure grading"}<ArrowRight size={16}/></Button></div>
     </section>;
   }
-  return <form onSubmit={e => { e.preventDefault(); if (!preview.isPending) preview.mutate(); }} className="grid gap-5">
+  return <form inert={preview.isPending} onSubmit={e => { e.preventDefault(); if (!preview.isPending) preview.mutate(); }} className="grid gap-5">
     <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{zh ? "学生自行提交" : "Student submissions"}</h2>
       </div>
     <StageProviderSelect allowByok onApplyingChange={setApplying} id="collect-provider" placeholder={zh ? "请选择推荐模型" : "Choose a recommendation"} label={zh ? "推荐作答识别模型" : "Recognition model"}
@@ -219,7 +218,7 @@ function PublishForm({ task }: { task: Task }) {
     <fieldset aria-labelledby="grading-mode" className="grid gap-3 rounded-xl border bg-card p-6 text-sm">
       <h3 id="grading-mode" className="font-semibold">{zh ? "批改方式" : "Who can start grading"}</h3>
       {[
-        (zh ? "你可以随时批改已确认提交的作答。" : "You can grade confirmed submissions at any time. ") + confirmationRule(!!soft, !!hard, zh),
+        confirmationRule(!!soft, !!hard, zh),
         zh ? "学生校对后可立即启动批改，更快查看评分步骤和反馈，便于学习。但其他同学可能在提交前就得知解题思路。" : "Students can get step-by-step feedback sooner, but solution strategies may reach classmates who have not submitted yet.",
       ].map((hint, index) => {
         const self = index === 1;
