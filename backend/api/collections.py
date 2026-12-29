@@ -99,12 +99,7 @@ def publish_collection(task_id: str, revision: int = Form(ge=0), recognition_pro
         _validate_grading_setup(TaskGradingSetup.model_validate(workflow.grading_setup), registry, current.id)
         route = resolve_stage_provider_route(owner_id=current.id, registry=registry,
                                              requested_route_id=recognition_provider_id)
-        emails = []
-        if roster:
-            body = roster.file.read(SUBMISSION_ROSTER_MAX_BYTES + 1)
-            if len(body) > SUBMISSION_ROSTER_MAX_BYTES:
-                raise HTTPException(413, detail={"code": "submission_roster_too_large"})
-            emails = parse_email_roster(body, roster.filename or "")
+        emails = roster_emails(roster)
         return publish(task_id, current.id, revision, route.route_id, emails, soft_due, hard_due, late_factor, show_prepared_rubric, show_rubric)
     except DomainError as exc:
         return domain_error_response(exc)
@@ -167,3 +162,84 @@ def clean_original(file_id: str, current=Depends(get_current_user)):
         row.unavailable_at = time.time()
         row.lifecycle_revision += 1
     return {"status": "deleted"}
+
+
+def roster_emails(roster):
+    if not roster:
+        return []
+    body = roster.file.read(SUBMISSION_ROSTER_MAX_BYTES + 1)
+    if len(body) > SUBMISSION_ROSTER_MAX_BYTES:
+        raise HTTPException(413, detail={"code": "submission_roster_too_large"})
+    return parse_email_roster(body, roster.filename or "")
+
+
+@router.post("/{task_id}/collection/preview")
+def preview(task_id: str, roster: UploadFile | None = File(None), current=Depends(require_teacher)):
+    try:
+        workflows.get_live_workflow(task_id, owner_id=current.id)
+        return {"emails": roster_emails(roster)}
+    except DomainError as exc:
+        return domain_error_response(exc)
+
+
+@router.get("/{task_id}/collection")
+def overview(task_id: str, current=Depends(require_teacher)):
+    from backend.services.collection_view import workspace
+    try:
+        return workspace(task_id, current.id)
+    except DomainError as exc:
+        return domain_error_response(exc)
+
+
+@router.post("/{task_id}/collection/grade")
+def grade_remaining(task_id: str, revisions: dict[str, int], current=Depends(require_teacher)):
+    from backend.api.student_work import start
+    from backend.services.collection_view import workspace
+    try:
+        view = workspace(task_id, current.id)
+        queued, blocked = [], []
+        for row in view["rows"]:
+            if row["grading"] or not row["uploaded"]:
+                continue
+            sid = row["id"]
+            # Only lock work the teacher actually saw when confirming the batch.
+            if revisions.get(sid) != row["revision"] or row["recognition"] != "completed":
+                blocked.append(sid)
+                continue
+            try:
+                start(task_id, current.id, sid, row["revision"])
+                queued.append(sid)
+            except DomainError as exc:
+                if exc.code in {"submission_recognition_blocked", "submission_not_ready", "stale_revision",
+                                "answers_required", "grading_request_conflict"}:
+                    blocked.append(sid)
+                    continue
+                raise
+        return {"queued": queued, "blocked": blocked}
+    except DomainError as exc:
+        return domain_error_response(exc)
+
+
+@router.post("/{task_id}/collection/{student_id}/review")
+def allow_correction(task_id: str, student_id: str, until: int = Form(), revision: int = Form(),
+                     current=Depends(require_teacher)):
+    from backend.services.collection_view import locked
+    from backend.services.task_facade import grading_readiness
+    try:
+        if until % 60 or until <= time.time() or until > 253402300740:
+            raise HTTPException(422, detail={"code": "invalid_deadlines"})
+        readiness = grading_readiness(task_id=task_id, owner_id=current.id, collection_student=student_id)
+        if "submission_recognition_blocked" not in readiness["blocking_issues"]:
+            raise InvalidTransition(code="no_required_review")
+        with session_scope() as session:
+            workflows._lock_live_assignment(session, assignment_id=task_id, owner_id=current.id)
+            member = session.scalar(select(CollectionMember).where(CollectionMember.assignment_id == task_id,
+                CollectionMember.student_id == student_id).with_for_update())
+            collection = session.get(TaskCollection, task_id)
+            if not collection or not member or member.run_id or not locked(collection, member) or member.revision != revision:
+                raise InvalidTransition(code="submission_locked")
+            member.review_until = until
+            member.revision += 1
+            return {"review_until": until}
+    except DomainError as exc:
+        return domain_error_response(exc)

@@ -545,7 +545,7 @@ function buildStudentSummary(
     const maxScore = safeNumber(correction.max_score);
     return score === null || maxScore <= 0 ? [] : [{ score, maxScore }];
   });
-  const totalScore = sum(resolvedScores.map((item) => item.score));
+  const totalScore = Math.min(result.total_cap ?? Infinity, sum(resolvedScores.map((item) => item.score)));
   const totalMax = sum(resolvedScores.map((item) => item.maxScore));
   const confidenceValues = corrections.map((correction) => confidenceValue(correction.confidence)).filter((value): value is number => value !== null);
   const lowConfidenceCount = corrections.filter(isLowConfidence).length;

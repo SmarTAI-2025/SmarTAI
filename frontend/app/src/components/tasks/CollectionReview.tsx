@@ -31,7 +31,7 @@ export function asResults(work: Work): TaskResultResponse {
   return { status: "completed", task_id: work.task.id,
     problem_data: Object.fromEntries(work.questions.map(q => [q.q_id, q])),
     student_data: Object.fromEntries(work.rows.map(r => [r.id, { stu_id: r.id, stu_name: r.name, stu_ans: r.answers }])),
-    results: work.rows.filter(r => r.results.length).map(r => ({ student_id: r.id, student_name: r.name, corrections: r.results })),
+    results: work.rows.filter(r => r.results.length).map(r => ({ student_id: r.id, student_name: r.name, total_cap: r.cap, corrections: r.results })),
   };
 }
 

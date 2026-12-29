@@ -354,6 +354,7 @@ export interface Correction {
 }
 
 export interface StudentResult {
+  total_cap?: number;
   student_id: string;
   student_name?: string;
   corrections: Correction[];
