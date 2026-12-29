@@ -5,7 +5,7 @@ import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AdminUserDetailPage } from "./AdminUserDetailPage";
 const mocks = vi.hoisted(() => ({ get: vi.fn(), request: vi.fn() }));
-vi.mock("@/api/client", () => ({ apiClient: mocks, normalizeAPIError: (e: { status?: number }) => ({ status: e.status ?? 0 }) }));
+vi.mock("@/api/client", () => ({ apiClient: mocks, normalizeAPIError: (e: unknown) => e }));
 vi.mock("@/api/hooks", () => ({ useCurrentUser: () => ({ data: { id: "manager" } }) }));
 const account = { id: "teacher", username: "alice", email: "alice@example.edu", role: "teacher", is_active: true, is_read_only: false };
 function mount() {
@@ -20,11 +20,27 @@ describe("administrator account actions", () => {
     expect(await screen.findByText(/学生.*alice@example.edu/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "授予管理员权限" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "禁止登录" })).toBeEnabled();
+    expect(screen.getByText(/删除学生账号及上传的原件.*作答和成绩会保留.*无法查看/)).toBeVisible();
+    for (const name of ["正常销户", "拉黑销户"]) {
+      expect(screen.getByRole("button", { name })).toBeEnabled();
+    }
   });
   it.each([["teacher", "授予管理员权限"], ["admin", "撤销管理员授权"]])("retains role controls for %s", async (role, label) => {
     mocks.get.mockResolvedValue({ data: { ...account, role } });
     mount();
     expect(await screen.findByRole("button", { name: label })).toBeEnabled();
+  });
+  it("keeps student closure available for retry after recognition", async () => {
+    mocks.get.mockResolvedValue({ data: { ...account, role: "student" } });
+    mocks.request.mockRejectedValueOnce({ status: 409, payload: { detail: { code: "submission_in_progress" } } });
+    mount();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "正常销户" }));
+    await user.type(screen.getByLabelText(/输入用户名/), "alice");
+    await user.type(screen.getByLabelText(/操作原因/), "test");
+    await user.click(screen.getByRole("button", { name: "确认操作" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("请等识别结束后再销户");
+    expect(screen.getByRole("button", { name: "确认操作" })).toBeEnabled();
   });
   it("cancel does not mutate and destructive confirmation requires exact username", async () => {
     mount(); const user = userEvent.setup(); await user.click(await screen.findByRole("button", { name: "正常销户" }));
@@ -54,7 +70,7 @@ describe("administrator account actions", () => {
   it("blacklist closure has explicit identity effect and navigates to durable progress", async () => {
     mocks.request.mockResolvedValue({ data: { closure_id: "record-1" } });
     mount(); const user = userEvent.setup(); await user.click(await screen.findByRole("button", { name: "拉黑销户" }));
-    expect(screen.getByText(/用户名释放，原邮箱仍禁止注册/)).toBeInTheDocument();
+    expect(screen.getByText(/用户名释放.*无法再注册教师或学生账号.*已有的其他账号不受影响/)).toBeInTheDocument();
     await user.type(screen.getByLabelText(/输入用户名/), "alice");
     await user.type(screen.getByLabelText(/操作原因/), "abuse confirmed");
     await user.click(screen.getByRole("button", { name: "确认操作" }));
