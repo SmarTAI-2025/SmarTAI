@@ -25,6 +25,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { Link, Navigate, useLocation, useNavigationType, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { normalizeAPIError } from "@/api/client";
+import { reviewResultPath } from "@/api/tasks";
 import { useTaskResult, useTaskFinalization, useUpdateCorrectionReview } from "@/api/hooks/tasks";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import {
@@ -703,6 +704,7 @@ export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, s
   onNavigate: (id: string) => void;
 }) {
   const displayScore = correction ? aiCorrectionScore(correction) : null;
+  const criterion = correction?.review_criterion ?? question.criterion;
   const finalScore = correction ? effectiveCorrectionScore(correction) : null;
   const validExperts = correction ? validExpertResults(correction) : [];
   const pausedMessage = correction ? pausedGradingMessage(correction, locale) : null;
@@ -795,7 +797,8 @@ export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, s
                 {correction.expert_results?.length ? (
                   <details open={Boolean(pausedMessage)} className="mt-3 text-xs text-muted-foreground">
                     <summary className="cursor-pointer font-semibold text-foreground">{tx(locale, "查看各专家批改结果", "View Expert Grading Details")}</summary>
-                    <ExpertResults key={correction.expert_results.map(expert => `${expert.provider_id}:${expert.provider}`).join("|")} locale={locale} experts={correction.expert_results} />
+                    <ExpertResults key={correction.expert_results.map(expert => `${expert.provider_id}:${expert.provider}`).join("|")} locale={locale} experts={correction.expert_results}
+                      resultPath={readOnly && correction.result_id ? reviewResultPath(taskId, correction.result_id, "student") : undefined} />
                   </details>
                 ) : null}
               </>
@@ -850,10 +853,10 @@ export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, s
           </section>
         </div>
 
-        {(!readOnly || question.criterion) && <section className="mt-4 rounded-[9px] bg-muted/45 px-4 py-3" aria-label={tx(locale, "评分标准", "Rubric")}>
+        <section className="mt-4 rounded-[9px] bg-muted/45 px-4 py-3" aria-label={tx(locale, "评分标准", "Rubric")}>
           <h3 className="text-[12px] font-bold text-foreground">{tx(locale, "评分标准", "Rubric")}</h3>
-          {question.criterion ? <MarkdownMath className="mt-1 text-[12px] leading-5 text-muted-foreground">{question.criterion}</MarkdownMath> : <EmptyText locale={locale} text="未提供评分标准。" en="No rubric was provided." />}
-        </section>}
+          {criterion ? <MarkdownMath className="mt-1 text-[12px] leading-5 text-muted-foreground">{criterion}</MarkdownMath> : <EmptyText locale={locale} text="未提供评分标准。" en="No rubric was provided." />}
+        </section>
       </div>
     </article>
   );
@@ -901,7 +904,7 @@ function ExpertMethod({ locale, expert }: { locale: Locale; expert: ExpertResult
     ? tx(locale, "另解批改", "Alternative solution") : tx(locale, "含另解批改", "Includes alternative solution")}</span>;
 }
 
-function ExpertResults({ locale, experts }: { locale: Locale; experts: ExpertResult[] }) {
+function ExpertResults({ locale, experts, resultPath }: { locale: Locale; experts: ExpertResult[]; resultPath?: string }) {
   const id = useId();
   const [active, setActive] = useState(0);
   const expert = experts[active];
@@ -924,7 +927,7 @@ function ExpertResults({ locale, experts }: { locale: Locale; experts: ExpertRes
       {!expert.error_kind ? <ScoringSteps locale={locale} steps={expert.steps} /> : null}
       {expert.knowledge_citations?.length ? <div className="mt-2 border-t pt-2">
         <p>{tx(locale, "检索参考（不等于结论已核实）", "Retrieved references (not verified support)")}</p>
-        {expert.knowledge_citations.map(citation => <KnowledgeCitationPreview key={citation.citation_id} citation={citation} />)}
+        {expert.knowledge_citations.map(citation => <KnowledgeCitationPreview key={citation.citation_id} citation={citation} resultPath={resultPath} />)}
       </div> : null}
     </div>
   </div>;

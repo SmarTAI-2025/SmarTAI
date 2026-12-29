@@ -44,11 +44,12 @@ it("keeps the selected class while verifying identity, then waits for explicit c
   await waitFor(() => expect(postJSON).toHaveBeenLastCalledWith("/tasks/student-work/join", { code: head.code }));
 });
 
-function openWork(step: string, extraQuestions: object[] = [], row: Record<string, unknown> = {}) {
+function openWork(step: string, extraQuestions: object[] = [], row: Record<string, unknown> = {}, evidence: Record<string, unknown> = {}) {
   const id = "example";
   const root = "/tasks/student-work/" + id;
   vi.mocked(getJSON).mockImplementation(async path => {
     if (path === root + "/files") return [];
+    if (path in evidence) return evidence[path];
     if (path !== root) throw Error("Unexpected teacher request");
     return {
       revision: 7, task: { id, name: "作业一", tags: [] },
@@ -57,7 +58,7 @@ function openWork(step: string, extraQuestions: object[] = [], row: Record<strin
       rows: [{ id: "self", number: "001", name: "同学甲", uploaded: 1, revision: 2, locked: true,
         can_edit: false, grading: "completed", raw_total: 8, total: 8, cap: 10, recognition: "completed",
         answers: [{ q_id: "q1", content: "return sorted(a)", flag: [], review_status: "confirmed" }],
-        results: [{ q_id: "q1", max_score: 10, score: 8, provisional_score: 6, teacher_score: 8, teacher_comment: "请补充复杂度", review_status: "confirmed", expert_results: [] }], ...row }],
+        results: [{ q_id: "q1", max_score: 10, score: 8, provisional_score: 6, teacher_score: 8, teacher_comment: "请补充复杂度", review_status: "confirmed", expert_results: [], review_criterion: "批改后可见的细则" }], ...row }],
     };
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -82,6 +83,7 @@ it("uses the question matrix and sidebar with availability only, no hidden mater
   expect(await screen.findByRole("complementary", { name: "题目导航" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /查看题目原文件/ })).toBeInTheDocument();
   expect(screen.queryByText(/标答|参考代码|本题满分与评分标准/)).toBeNull();
+  expect(screen.queryByText("批改后可见的细则")).toBeNull();
   expect(screen.getByPlaceholderText("输入题号或题目关键词")).toBeVisible();
   expect(screen.queryByRole("button", { name: /确认|修改/ })).toBeNull();
   expect(vi.mocked(getJSON).mock.calls.every(([path]) => path.startsWith("/tasks/student-work/"))).toBe(true);
@@ -103,12 +105,41 @@ it.each(["answers", "results"])("uses the full %s detail with read-only personal
   expect(screen.queryByText("查看结果分析")).toBeNull();
   expect(screen.queryByText(/左右切学生/)).toBeNull();
   if (step === "results") {
+    expect(screen.getByText("批改后可见的细则")).toBeVisible();
     const assessment = within(screen.getByRole("region", { name: "教师终评" }));
     expect(assessment.getByText("请补充复杂度")).toBeVisible();
     expect(assessment.getByText("8 / 10")).toBeVisible();
     expect(assessment.queryByRole("textbox")).toBeNull();
     expect(screen.getByText("6 / 10")).toBeVisible();
   }
+});
+
+it("opens expert feedback, hidden cases and references only through the student's own result", async () => {
+  const path = "/tasks/student-work/example/result/own";
+  const citation = { citation_id: "kb:c1", chunk_id: "c1", content_version: "v1", source_sha256: "abc", original_name: "讲义.xyz" };
+  const expert = { score: 6, max_score: 10, confidence: 0.97, steps: [{ step_no: 1, desc: "评分步骤一", score: 6, is_correct: true }] };
+  openWork("results&row=self", [], { results: [{
+    q_id: "q1", result_id: "own", programming_judge_available: true, max_score: 10, score: 6,
+    review_criterion: "排序正确得分", primary_provider_id: "two", expert_results: [
+      { ...expert, provider: "专家甲", provider_id: "one", comment: "甲的评语", knowledge_citations: [citation] },
+      { ...expert, provider: "专家乙", provider_id: "two", comment: "乙的评语" },
+    ],
+  }] }, {
+    [path + "/programming-cases"]: { programming_judge: { total_count: 1, cases: [{
+      case_number: 1, visibility: "hidden", input: "3 1 2", expected: "1 2 3", actual: "1 3 2", verdict: "WA",
+    }] } },
+    [path + "/citations/c1"]: { ...citation, content: "引用原文" },
+  });
+  expect(await screen.findByText("隐藏测试")).toBeVisible();
+  expect(screen.getByText("1 2 3")).toBeVisible();
+  expect(screen.getByText("乙的评语")).toBeVisible();
+  expect(screen.getByText("排序正确得分")).toBeVisible();
+  fireEvent.click(screen.getByText("查看各专家批改结果"));
+  expect(screen.getByText("甲的评语")).toBeVisible();
+  fireEvent.click(screen.getByText("讲义.xyz"));
+  expect(await screen.findByText("引用原文")).toBeVisible();
+  expect(vi.mocked(getJSON).mock.calls.every(([url]) => url.startsWith("/tasks/student-work/example"))).toBe(true);
+  expect(screen.getByRole("region", { name: "教师终评" }).querySelector("input, textarea, [contenteditable=true]")).toBeNull();
 });
 
 it.each([

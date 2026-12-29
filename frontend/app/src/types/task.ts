@@ -329,6 +329,7 @@ export interface ProgrammingJudge {
 }
 
 export interface Correction {
+  review_criterion?: string;
   result_id?: string;
   programming_judge_available?: boolean;
   primary_provider_id?: string;

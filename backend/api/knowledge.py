@@ -104,20 +104,24 @@ async def search_knowledge(request: KnowledgeSearchRequest, current: User = Depe
 
 @router.get("/documents/{document_id}/citations/{chunk_id}")
 def get_citation(document_id: str, chunk_id: str, current: User = Depends(get_task_user)):
+    try:
+        return read_citation(document_id, chunk_id, current.id)
+    except DomainError as exc:
+        return domain_error_response(exc)
+
+
+def read_citation(document_id, chunk_id, owner_id):
     from backend.db.knowledge_ingestion_repository import live_document
     from backend.db.models import KnowledgeChunkRecord
     from backend.db.session import session_scope
-    try:
-        with session_scope() as session:
-            doc = live_document(session, document_id, current.id)
-            chunk = session.get(KnowledgeChunkRecord, chunk_id)
-            if chunk is None or chunk.document_id != doc.id:
-                raise NotFound("knowledge_citation")
-            return dict(chunk_id=chunk.id, content=chunk.content, document_id=doc.id,
-                        content_version=chunk.content_version, source_sha256=doc.sha256,
-                        metadata=chunk.chunk_metadata, original_name=doc.original_name)
-    except DomainError as exc:
-        return domain_error_response(exc)
+    with session_scope() as session:
+        doc = live_document(session, document_id, owner_id)
+        chunk = session.get(KnowledgeChunkRecord, chunk_id)
+        if chunk is None or chunk.document_id != doc.id:
+            raise NotFound("knowledge_citation")
+        return dict(chunk_id=chunk.id, content=chunk.content, document_id=doc.id,
+                    content_version=chunk.content_version, source_sha256=doc.sha256,
+                    metadata=chunk.chunk_metadata, original_name=doc.original_name)
 
 
 @router.post("/documents", status_code=status.HTTP_201_CREATED)
@@ -266,15 +270,15 @@ async def _retry_gaps(document_id, current, recognition_route_id, expected_inges
 
 @router.get("/documents/{document_id}/download")
 def download_document(document_id: str, current: User = Depends(get_current_user)):
-    return _download_original(document_id, current)
+    return _download_original(document_id, current.id)
 
 
 @router.get("/documents/{document_id}/citations/{chunk_id}/download")
 def download_citation_original(document_id: str, chunk_id: str, current: User = Depends(get_task_user)):
-    return _download_original(document_id, current, chunk_id=chunk_id)
+    return _download_original(document_id, current.id, chunk_id=chunk_id)
 
 
-def _download_original(document_id, current, *, chunk_id=None):
+def _download_original(document_id, owner_id, *, chunk_id=None, expected_sha256=None):
     from backend.db.knowledge_storage_repository import visible_document_ids
     def current_document():
         if chunk_id is not None:
@@ -284,18 +288,18 @@ def _download_original(document_id, current, *, chunk_id=None):
             from backend.db.session import session_scope
             with session_scope() as session:
                 try:
-                    doc = live_document(session, document_id, current.id)
+                    doc = live_document(session, document_id, owner_id)
                 except DomainError:
                     return None
                 chunk = session.get(KnowledgeChunkRecord, chunk_id)
                 return _document(doc) if chunk is not None and chunk.document_id == doc.id else None
-        return get_document(document_id, current.id) if document_id in visible_document_ids(
-            current.id, include_task_only=False, document_ids=(document_id,)) else None
+        return get_document(document_id, owner_id) if document_id in visible_document_ids(
+            owner_id, include_task_only=False, document_ids=(document_id,)) else None
     document = current_document()
     if document is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Knowledge document not found")
-    stored = document_file(document, current.id)
-    if stored is None:
+    stored = document_file(document, owner_id)
+    if stored is None or (expected_sha256 and stored.sha256 != expected_sha256):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Knowledge file not found")
     try:
         stream = get_storage().open(stored.storage_key)

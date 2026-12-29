@@ -106,6 +106,40 @@ async def work(task_id: str, current=Depends(require_student)):
     return data
 
 
+@router.get("/{task_id}/result/{result_id}/programming-cases")
+def review_cases(task_id: str, result_id: str, current=Depends(require_student)):
+    return _domain(lambda: collection_view.review_cases(task_id, _owner(task_id, current), result_id,
+                                                       student_id=current.id))
+
+
+def _review_citation(task_id, result_id, chunk_id, current, download=False):
+    from backend.api.knowledge import read_citation, _download_original
+    owner = _owner(task_id, current)
+    result = collection_view.review_result(task_id, owner, result_id, student_id=current.id)
+    for expert in result.ai_expert_results or ():
+        for ref in expert.get("knowledge_citations") or ():
+            if ref.get("chunk_id") != chunk_id or not ref.get("document_id"):
+                continue
+            doc_id = ref["document_id"]
+            live = read_citation(doc_id, chunk_id, owner)
+            if not all(ref.get(k) and ref[k] == live[k] for k in ("content_version", "source_sha256")):
+                raise NotFound("knowledge_citation")
+            if download:
+                return _download_original(doc_id, owner, chunk_id=chunk_id, expected_sha256=ref["source_sha256"])
+            return {key: live[key] for key in ("content", "content_version", "source_sha256")}
+    raise NotFound("knowledge_citation")
+
+
+@router.get("/{task_id}/result/{result_id}/citations/{chunk_id}")
+def review_citation(task_id: str, result_id: str, chunk_id: str, current=Depends(require_student)):
+    return _domain(lambda: _review_citation(task_id, result_id, chunk_id, current))
+
+
+@router.get("/{task_id}/result/{result_id}/citations/{chunk_id}/download")
+def review_document(task_id: str, result_id: str, chunk_id: str, current=Depends(require_student)):
+    return _domain(lambda: _review_citation(task_id, result_id, chunk_id, current, download=True))
+
+
 @router.get("/{task_id}/files")
 def files(task_id: str, current=Depends(require_student)):
     return _domain(lambda: collection_view.materials(task_id, _owner(task_id, current), current.id))

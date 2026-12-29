@@ -223,6 +223,102 @@ def test_public_materials_are_allowlisted(group, prepared_visible, original_visi
             assert download.status_code == 404
 
 
+@pytest.mark.parametrize("prepared_visible,original_visible", [(False, False), (True, False), (False, True), (True, True)])
+def test_graded_rubric_is_independent_of_question_visibility(group, monkeypatch, prepared_visible, original_visible):
+    from backend.db.models import TaskCollection
+    owner, task, code, _ = group
+    with session_scope() as session:
+        settings = session.get(TaskCollection, task)
+        settings.show_prepared_rubric, settings.show_rubric = prepared_visible, original_visible
+    path = root + "/" + task
+    api = client("first", "student")
+    assert api.post(root + "/join", json=code).is_success
+    assert upload(api, path).is_success
+    recognize(owner, task, "first")
+    version = api.get(path).json()["rows"][0]["revision"]
+    assert api.post(path + "/grade", json={"revision": version}).is_success
+    assert "review_criterion" not in api.get(path).text
+    with session_scope() as session:
+        run = session.get(CollectionMember, (task, "first@example.edu")).run_id
+    finish((task, owner), run, monkeypatch, failed=())
+    graded = api.get(path).json()
+    question, = graded["questions"]
+    mark, = graded["rows"][0]["results"]
+    assert bool(question["criterion"]) == prepared_visible
+    criterion = collection_view.workspace(task, owner)["questions"][0]["criterion"]
+    assert criterion and (mark.get("review_criterion") or question["criterion"]) == criterion
+    assert "reference_answer" not in question and "reference_answer" not in mark
+
+
+def test_only_own_finished_review_can_open_test_cases_and_cited_original(group, monkeypatch):
+    from backend.db.models import GradeResultRecord, KnowledgeChunkRecord, GradingRunRecord
+    from backend.tests.test_knowledge_retrieval_versions import document
+    owner, task, code, _ = group
+    path = root + "/" + task
+    first, second = (client(sid, "student") for sid in ("first", "second"))
+    for api, sid in ((first, "first"), (second, "second")):
+        assert api.post(root + "/join", json=code).is_success
+        assert upload(api, path).is_success
+        recognize(owner, task, sid)
+        version = api.get(path).json()["rows"][0]["revision"]
+        assert api.post(path + "/grade", json={"revision": version}).is_success
+        with session_scope() as session:
+            run = session.get(CollectionMember, (task, sid+"@example.edu")).run_id
+        finish((task, owner), run, monkeypatch, failed=())
+    doc = document(owner, ["Cited course text"])
+    other = document(owner, ["Unrelated course text"], name="private.txt")
+    with session_scope() as session:
+        chunk = session.scalar(select(KnowledgeChunkRecord).where(KnowledgeChunkRecord.document_id == doc.id))
+        unrelated = session.scalar(select(KnowledgeChunkRecord.id).where(KnowledgeChunkRecord.document_id == other.id))
+        ref = dict(document_id=doc.id, content_version=chunk.content_version, source_sha256=doc.sha256,
+                   chunk_id=chunk.id, citation_id="kb:"+chunk.id, original_name=doc.original_name)
+        record = session.scalar(select(GradeResultRecord).where(GradeResultRecord.student_id == "second"))
+        result_id = record.id
+        step = dict(step_no=1, desc="Scoring step", score=8, is_correct=True, trace="private-trace")
+        record.ai_steps = [step]
+        record.ai_expert_results = [dict(provider="Expert", provider_id="model", score=8, max_score=10,
+            steps=[step], comment="Second student only", knowledge_citations=[ref], raw_output="private-output",
+            programming_evidence=dict(evidence_id="private-receipt", execution_status="executed"))]
+    data = second.get(path)
+    assert all(secret not in data.text for secret in ("private-output", "private-trace", "private-receipt"))
+    mark, = data.json()["rows"][0]["results"]
+    expert, = mark["expert_results"]
+    assert mark["steps"] == expert["steps"] and mark["steps"][0]["desc"] == "Scoring step"
+    assert expert["provider_id"] == mark["primary_provider_id"] != "model"
+    assert expert["knowledge_citations"][0]["chunk_id"] == ref["chunk_id"]
+    assert mark["programming_judge_available"] and mark["result_id"] == result_id
+    peer = first.get(path, params={"row": "second"})
+    assert [row["id"] for row in peer.json()["rows"]] == ["first"]
+    assert "Second student only" not in peer.text and result_id not in peer.text
+
+    def judge(requested_run, row, teacher, assignment, *, include_hidden):
+        assert include_hidden and requested_run == run and row.student_id == "second"
+        assert (teacher, assignment) == (owner, task)
+        return {"cases": [{"visibility": "hidden", "input": "test input"}]}
+    monkeypatch.setattr(collection_view, "programming_judge", judge)
+    prefix = path + "/result/" + result_id
+    cases = prefix + "/programming-cases"
+    citation = prefix + "/citations/" + ref["chunk_id"]
+    download = citation + "/download"
+    teacher_cases = f"/tasks/{task}/collection/result/{result_id}/programming-cases"
+    assert second.get(cases).json() == client(owner).get(teacher_cases).json()
+    assert "test input" in second.get(cases).text
+    assert second.get(citation).json()["content"] == "Cited course text"
+    assert second.get(download).content == b"Cited course text"
+    assert second.get(prefix + "/citations/" + unrelated + "/download").status_code == 404
+    assert first.get(teacher_cases).status_code == 403
+    for endpoint in (cases, citation, download):
+        assert first.get(endpoint).status_code == 404
+    with session_scope() as session:
+        session.get(KnowledgeChunkRecord, ref["chunk_id"]).content_version = "replaced"
+    assert second.get(citation).status_code == second.get(download).status_code == 404
+    with session_scope() as session:
+        session.get(KnowledgeChunkRecord, ref["chunk_id"]).content_version = ref["content_version"]
+        session.get(GradingRunRecord, run).status = "running"
+    for endpoint in (cases, citation, download):
+        assert second.get(endpoint).status_code == 404
+
+
 def test_replacement_uses_one_original_and_task_deletion_cascades(group, monkeypatch):
     from backend.db.models import TaskCollection, SubmissionRecord, AssignmentRecord
     from backend.storage import get_storage
