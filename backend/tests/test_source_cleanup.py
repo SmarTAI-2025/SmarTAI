@@ -59,6 +59,9 @@ from backend.storage.object import S3Storage
 from backend.tests.test_task_finalization_contract import _prepared_task
 
 
+pytestmark = pytest.mark.usefixtures("legacy_cleanup_generation")
+
+
 async def _drain(worker: WorkflowWorker) -> None:
     for _ in range(500):
         if worker.in_flight_count == 0:

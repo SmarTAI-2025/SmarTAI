@@ -14,6 +14,10 @@ import { PageDraftSession } from "@/hooks/usePageDraft";
 import { useSessionActivity } from "@/hooks/useSessionActivity";
 
 export function RequireTeacherSession({ children }: { children: ReactNode }) {
+  return <RequireWorkspaceSession>{children}</RequireWorkspaceSession>;
+}
+
+export function RequireWorkspaceSession({ children, student = false }: { children: ReactNode; student?: boolean }) {
   const currentUser = useCurrentUser();
   const expired = useSessionExpired();
   useSessionActivity(Boolean(currentUser.data) && !expired);
@@ -57,7 +61,8 @@ export function RequireTeacherSession({ children }: { children: ReactNode }) {
     );
   }
 
-  if (currentUser.data.role !== "teacher" && currentUser.data.role !== "admin") {
+  if (student && currentUser.data.role !== "student") return <Navigate to="/student/login" replace />;
+  if (!student && currentUser.data.role !== "teacher" && currentUser.data.role !== "admin") {
     return (
       <ResetSessionAndRedirect
         message={
@@ -81,5 +86,5 @@ function ResetSessionAndRedirect({ message, returnTo }: { message: string; retur
     queryClient.clear();
   }, [queryClient]);
 
-  return <Navigate to="/login" replace state={{ authError: message, from: returnTo }} />;
+  return <Navigate to={returnTo.startsWith("/student") ? "/student/login" : "/login"} replace state={{ authError: message, from: returnTo }} />;
 }

@@ -14,8 +14,9 @@ interface AccountMenuProps {
 
 /** Account actions intentionally kept out of the primary product navigation. */
 export function AccountMenu({ user, isSigningOut, onSignOut }: AccountMenuProps) {
-  const { t } = useI18n();
-  const roleLabel = user.role === "admin" ? t("adminRole") : t("teacherRole");
+  const { t, locale } = useI18n();
+  const personal = user.role === "student";
+  const roleLabel = personal ? (locale === "zh-CN" ? "学生" : "Student") : user.role === "admin" ? t("adminRole") : t("teacherRole");
 
   return (
     <HeaderPopover
@@ -48,13 +49,13 @@ export function AccountMenu({ user, isSigningOut, onSignOut }: AccountMenuProps)
           </div>
           <div className="border-y py-1">
             <MenuLink
-              to="/settings/account"
+              to={personal ? "/student/settings/account" : "/settings/account"}
               label={t("accountSettings")}
               icon={<Settings aria-hidden="true" size={16} />}
               onClick={close}
             />
             <MenuLink
-              to="/settings/byok"
+              to={personal ? "/student?models=1" : "/settings/byok"}
               label={t("modelsAndByok")}
               icon={<KeyRound aria-hidden="true" size={16} />}
               onClick={close}

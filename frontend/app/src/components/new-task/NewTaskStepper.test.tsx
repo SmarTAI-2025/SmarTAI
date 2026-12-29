@@ -121,3 +121,27 @@ describe("NewTaskStepper workflow guidance", () => {
     expect(screen.getByRole("link", { name: "Go to current step" })).toHaveAttribute("href", "/tasks/task-1/upload/problems");
   });
 });
+
+describe("Student submissions", () => {
+  it("keeps the code locked until grading settings are confirmed", async () => {
+    vi.mocked(useTask).mockReturnValue({ data: { status: "problems_ready" } } as ReturnType<typeof useTask>);
+    renderStepper({ currentStep: 5, collecting: true });
+    expect(screen.getByRole("link", { name: "Grading Settings" })).toHaveAttribute("aria-current", "step");
+    expect(screen.getByRole("link", { name: "Submission Settings" })).toHaveAttribute("href", "/tasks/task-1/submissions/upload?mode=student");
+    await userEvent.click(screen.getByRole("button", { name: "Share Code" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Complete Grading Settings before continuing to Share Code.");
+    expect(screen.queryByRole("link", { name: "Share Code" })).toBeNull();
+  });
+
+  it("places the published code between grading settings and submitted answers", () => {
+    vi.mocked(useTask).mockReturnValue({ data: { collection: { code: "TEST" } } } as ReturnType<typeof useTask>);
+    renderStepper({ currentStep: "code" });
+    const links = screen.getAllByRole("link");
+    expect(links.slice(3, 7).map(link => link.getAttribute("href"))).toEqual([
+      "/tasks/task-1/submissions/upload?mode=student", "/tasks/task-1/grading-setup",
+      "/tasks/task-1/submission-code", "/tasks/task-1/submissions",
+    ]);
+    expect(links[5]).toHaveAttribute("aria-current", "step");
+    expect(links[5]).toHaveAccessibleName("Share Code");
+  });
+});

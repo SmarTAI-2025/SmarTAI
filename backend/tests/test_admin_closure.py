@@ -131,13 +131,30 @@ async def test_closure_drains_real_task_and_knowledge_workers_before_releasing_i
     register_without_invite(username="teacher", email="teacher@example.edu", password_hash="unused")
 
 
-def test_legacy_student_closure_does_not_cascade_other_teachers_work():
-    client, user, admin, _ = accounts()
+@pytest.mark.parametrize("mode", ["normal", "blacklist"])
+def test_student_closure_keeps_same_email_teacher_and_scopes_registration(mode):
+    from backend.db.auth_repository import create_invite
+    from backend.db.models import InviteCodeRecord
+
+    client, teacher, admin, token = accounts()
+    student = register_without_invite(username=teacher.username, email=teacher.email,
+                                      password_hash="unused", role="student")
+    invites = {role: create_invite(invited_by="manager", email=teacher.email, role=role,
+                                   course_id=None, expires_in_hours=1).code for role in ("teacher", "student")}
+    response = client.post(f"/admin/users/{student.id}/closure", headers=headers(admin),
+                           json={"mode": mode, "confirm_username": student.username})
+    assert response.status_code == 202, response.text
+    assert process_one_closure(raise_errors=True)
+    assert client.get("/auth/me", headers=headers(token)).json()["id"] == teacher.id
     with session_scope() as session:
-        session.get(UserRecord, user.id).role = "student"
-    response = client.post(f"/admin/users/{user.id}/closure", json={"mode": "normal", "confirm_username": "teacher"}, headers=headers(admin))
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "account_has_shared_student_work"
-    with session_scope() as session:
-        assert session.get(UserRecord, user.id).is_active
-        assert session.scalar(select(AccountClosureRecord.id)) is None
+        assert session.get(UserRecord, student.id) is None
+        assert session.get(InviteCodeRecord, invites["teacher"]) is not None
+        assert session.get(InviteCodeRecord, invites["student"]) is None
+    if mode == "blacklist":
+        for role in ("teacher", "student"):
+            with pytest.raises(AuthRepositoryError, match="Registration unavailable"):
+                register_without_invite(username="new", email=teacher.email.upper(), role=role, password_hash="unused")
+    else:
+        replacement = register_without_invite(username=student.username, email=student.email,
+                                               password_hash="unused", role="student")
+        assert replacement.id != student.id

@@ -36,6 +36,7 @@ export function canTaskBeRegraded(status?: string | null): boolean {
 
 type TaskDestinationInput = Pick<TaskLite, "task_id" | "status" | "grading_setup_configured"> & Partial<Pick<
   TaskLite,
+  | "collection"
   | "last_failed_job_id"
   | "extract_job_id"
   | "parse_job_id"
@@ -51,6 +52,7 @@ type TaskReachabilityInput = Partial<TaskDestinationInput> & Partial<Pick<Task, 
 
 export function getTaskReachableStep(task?: TaskReachabilityInput | null): number {
   if (!task) return 0;
+  if (task.collection) return 7;
   switch (task.status) {
     case "draft":
       return (task.problem_count ?? 0) > 0 ? 2 : 1;
@@ -103,6 +105,7 @@ export function hasTaskReachedStep(task: TaskReachabilityInput | null | undefine
 
 export function getTaskDestination(task: TaskDestinationInput): string {
   const taskRoot = `/tasks/${task.task_id}`;
+  if (task.collection) return taskRoot + "/submissions";
   if (isTaskAwaitingGrading(task.status) && submissionRecognitionIncomplete(task)) return `${taskRoot}/submissions/progress`;
 
   switch (task.status) {

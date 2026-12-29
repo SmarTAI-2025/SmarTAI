@@ -174,3 +174,11 @@ def material_candidates_never_execute_code(request, monkeypatch):
         monkeypatch.setattr(module, name, forbidden)
     yield
     assert calls == []
+
+
+@pytest.fixture
+def legacy_cleanup_generation(monkeypatch):
+    """Exercise collectors, leases and retries for legacy operations."""
+    from backend.db import source_storage_repository
+
+    monkeypatch.setattr(source_storage_repository, "RETAIN_TASK_ORIGINALS", False)

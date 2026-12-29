@@ -116,6 +116,9 @@ def lock_question_edit(session, task_id, owner_id):
 
 
 def has_started_answers(session, workflow):
+    from backend.db.models import TaskCollection
+    if session.get(TaskCollection, workflow.assignment_id):
+        return True
     if workflow.parse_job_id or workflow.grading_job_id or workflow.presentation_status in {
         "parsing_submissions", "submissions_ready", "grading_setup", "grading", "graded", "finalized",
     }:
@@ -135,6 +138,9 @@ def before_input_publication(session, task_id, owner_id, stage, keep=(), *, work
             return release_originals(session, task_id, owner_id, reason="replaced", keep=keep)
         return set()
     if stage == "answers":
+        from backend.db.models import TaskCollection
+        if session.get(TaskCollection, task_id):
+            raise InvalidTransition(code="collection_inputs_locked")
         session.get(PreparedQuestionGroup, current.question_group_id).locked = True
         return set()
     if has_started_answers(session, current):
@@ -143,8 +149,9 @@ def before_input_publication(session, task_id, owner_id, stage, keep=(), *, work
     # become read-only when this task starts recognizing student answers.
     fresh = PreparedQuestionGroup(id=uuid.uuid4().hex, owner_id=owner_id, locked=False)
     session.add(fresh)
+    released = release_originals(session, task_id, owner_id, reason="replaced", keep=keep)
     current.question_group_id = fresh.id
-    return release_originals(session, task_id, owner_id, reason="replaced", keep=keep)
+    return released
 
 
 def require_editable(workflow):

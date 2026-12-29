@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { LocalDraftManager } from "./LocalDraftManager";
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), tasks: vi.fn(), remove: vi.fn(), owner: "teacher-a", listeners: new Set<(event?: Event) => void>() }));
-vi.mock("@/api/tasks", () => ({ listTasks: mocks.tasks }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), studentWork: vi.fn(), tasks: vi.fn(), remove: vi.fn(), owner: "teacher-a", listeners: new Set<(event?: Event) => void>() }));
+vi.mock("@/api/tasks", () => ({ listTasks: mocks.tasks, listStudentWork: mocks.studentWork }));
 vi.mock("@/hooks/useDraftProtection", () => ({ useDraftOwner: () => mocks.owner }));
 vi.mock("@/lib/pageDraftStore", () => ({
   listPageDrafts: mocks.list,
@@ -31,6 +31,15 @@ describe("saved draft list", () => {
     window.localStorage.removeItem("smartai_locale");
   });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it("reopens a student answer without requesting the teacher's task list", async () => {
+    mocks.list.mockResolvedValue([{ ...draft("one", DAY), scope: "answers:one:me:q%3A1" }]);
+    mocks.studentWork.mockResolvedValue([{ id: "one", name: "算法练习" }]);
+    render(view({ student: true }));
+    expect(await screen.findByText(/算法练习/)).toBeVisible();
+    expect(await screen.findByRole("link")).toHaveAttribute("href", "/student?task=one&step=answers&row=me&question=q%3A1");
+    expect(mocks.tasks).not.toHaveBeenCalled();
+  });
 
   it("shows five drafts with imminent expiry first, then recent saves, and links to the full history", async () => {
     mocks.list.mockResolvedValue([

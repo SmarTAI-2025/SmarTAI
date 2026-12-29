@@ -12,6 +12,11 @@ from backend.db.models import UserRecord
 from backend.db.session import session_scope
 
 
+def require_staff_role_change(current_role: str, requested_role: str):
+    if current_role not in ("teacher", "admin") or requested_role not in ("teacher", "admin"):
+        raise HTTPException(409, detail="Only teacher accounts can be granted administration")
+
+
 def lock_administration(session):
     if session.get_bind().dialect.name == "sqlite":
         session.execute(text("BEGIN IMMEDIATE"))

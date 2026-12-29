@@ -1,3 +1,5 @@
+import { CopyCode } from "@/components/tasks/CopyCode";
+import { COLLECTION_COLUMNS } from "@/components/history/historyPresentation";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -5,7 +7,7 @@ import { useExperts, useTaskHistory, useTasks } from "@/api/hooks";
 import { useTaskProgress } from "@/hooks/useTaskProgress";
 import { KnowledgeActivityPanel } from "@/components/knowledge-base/KnowledgeActivityPanel";
 import { DEFAULT_HISTORY_QUERY } from "@/components/history/historyQuery";
-import { TaskListActions, useTaskListDeletion, type TaskListDeletion } from "@/components/history/TaskListActions";
+import { TaskActionCells, TaskActionHeadings, TaskListActions, useTaskListDeletion, type TaskListDeletion } from "@/components/history/TaskListActions";
 import { formatHistoryEta, formatHistoryTime, taskCourseAndTags, TASK_LIST_COLUMNS } from "@/components/history/historyPresentation";
 import { GradingHistoryPanel } from "@/components/history/GradingHistoryPanel";
 import { LocalDraftManager } from "@/components/ui/LocalDraftManager";
@@ -251,7 +253,8 @@ function DashboardTaskTable({
   errorMessage: string | null;
   onRetry: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const showCodes = tasks.some(task => task.collection);
   const isDesktop = useMediaQuery("(min-width: 1280px)");
 
   const needsMetadata = tasks.some(task => task.course_id || task.tag_ids?.length);
@@ -265,14 +268,15 @@ function DashboardTaskTable({
         role="table"
         aria-label={t("dashboardAttentionTasks")}
         aria-busy={isLoading}
-        className={cn("w-full overflow-hidden rounded-[8px] border text-left [overflow-wrap:anywhere]", TASK_LIST_COLUMNS)}
+        className={cn("w-full overflow-hidden rounded-[8px] border text-left [overflow-wrap:anywhere]", showCodes ? COLLECTION_COLUMNS : TASK_LIST_COLUMNS)}
       >
         <div
           role="row"
           className="col-span-full grid grid-cols-subgrid min-h-[42px] items-center border-b text-[12px] font-semibold leading-[15px] text-muted-foreground"
         >
-          {DASHBOARD_TASK_HEADINGS.map(key => <div key={key} role="columnheader"
-            className={key === "historyColumnStage" || key === "historyColumnActions" ? "text-center" : "px-3"}>{t(key)}</div>)}
+          {DASHBOARD_TASK_HEADINGS.slice(0, -1).map(key => <div key={key} role="columnheader"
+            className={key === "historyColumnStage" ? "text-center" : "px-3"}>{t(key)}</div>)}
+          <TaskActionHeadings showCodes={showCodes}/>
         </div>
         <div role="rowgroup" className="col-span-full grid min-h-55 grid-cols-subgrid bg-card">
           {isLoading ? <DesktopLoadingRows label={t("loading")} /> : null}
@@ -293,7 +297,7 @@ function DashboardTaskTable({
             />
           ) : null}
           {!isLoading && !errorMessage
-            ? tasks.map((task) => <DesktopTaskRow key={task.task_id} task={task} courseTags={courseTags(task)} deletion={deletion} />)
+            ? tasks.map((task) => <DesktopTaskRow showCodes={showCodes} key={task.task_id} task={task} courseTags={courseTags(task)} deletion={deletion} />)
             : null}
           {!isLoading && !errorMessage && tasks.length > 0
             ? Array.from({ length: Math.max(0, 5 - tasks.length) }, (_, index) => (
@@ -354,7 +358,7 @@ function useDashboardTask(listedTask: TaskLite) {
   return selectTaskSnapshot(listedTask, data);
 }
 
-function DesktopTaskRow({ task: listedTask, courseTags, deletion }: DashboardTaskProps) {
+function DesktopTaskRow({ task: listedTask, courseTags, deletion, showCodes }: DashboardTaskProps & { showCodes: boolean }) {
   const { locale, t } = useI18n();
   const task = useDashboardTask(listedTask);
   const isProcessing = isTaskProcessing(task.status);
@@ -384,7 +388,7 @@ function DesktopTaskRow({ task: listedTask, courseTags, deletion }: DashboardTas
       </div>
       <div role="cell" className="min-w-0 px-1 text-center">
         <Link to={getTaskDestination(task)} className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <StatusPill status={task.status}>{t(STAGE_KEYS[task.status])}</StatusPill>
+          <StatusPill status={task.status}>{task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(STAGE_KEYS[task.status])}</StatusPill>
         </Link>
       </div>
       <div role="cell" className="px-3 tabular-nums text-muted-foreground">
@@ -399,10 +403,10 @@ function DesktopTaskRow({ task: listedTask, courseTags, deletion }: DashboardTas
           to={getTaskDestination(task)}
           className="block font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {t(ACTION_KEYS[task.status])}
+          {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status])}
         </Link>
       </div>
-      <div role="cell" className="flex justify-center"><TaskListActions task={task} deletion={deletion} /></div>
+      <TaskActionCells task={task} deletion={deletion} showCodes={showCodes}/>
     </div>
   );
 }
@@ -422,13 +426,14 @@ function MobileTaskCard({ task: listedTask, courseTags, deletion }: DashboardTas
             {courseTags && <p className="mt-1 text-xs text-muted-foreground">{courseTags}</p>}
             <p className="mt-1 text-xs text-muted-foreground">{formatTaskTime(task.updated_at, true, locale)}</p>
           </div>
-          <StatusPill status={task.status}>{t(STAGE_KEYS[task.status])}</StatusPill>
+          <StatusPill status={task.status}>{task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(STAGE_KEYS[task.status])}</StatusPill>
         </div>
         <div className="flex min-h-8 items-center justify-between gap-3 pr-[76px] text-xs text-muted-foreground">
           <span>{t("dashboardColumnProgress")}{t("dashboardLabelSeparator")}{progressValue}</span>
-          <span className="font-medium text-primary">{t(ACTION_KEYS[task.status])}</span>
+          <span className="font-medium text-primary">{task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(ACTION_KEYS[task.status])}</span>
         </div>
       </Link>
+      {task.collection && <CopyCode compact code={task.collection.code} />}
       <div className="absolute bottom-4 right-4"><TaskListActions task={task} deletion={deletion} /></div>
     </article>
   );

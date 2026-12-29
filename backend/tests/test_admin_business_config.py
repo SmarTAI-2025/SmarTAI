@@ -442,6 +442,7 @@ for line in sys.stdin:
         old = read()
         assert old["knowledge_storage_quota_bytes"] == 536870912
         new = {
+            "registration_invite_mode": "open",
             "allowed_email_domains": "edu.cn,edu,raffles-university.edu.my",
             "email_verification_expiry_seconds": 900,
             "email_verification_resend_seconds": 20,
@@ -469,6 +470,26 @@ for line in sys.stdin:
         except subprocess.TimeoutExpired:
             process.kill(); process.wait(timeout=5)
         process.stdout.close(); process.stderr.close()
+
+
+@pytest.mark.parametrize("target,other", [("student", "teacher"), ("teacher", "student")])
+def test_admin_assisted_reset_targets_selected_role_for_shared_email(client, monkeypatch, target, other):
+    from backend.api import admin
+    from backend.services.password_reset import confirm_password_reset
+
+    sender = Sender()
+    monkeypatch.setattr(admin, "get_email_sender", lambda: sender)
+    client.app.include_router(admin.router)
+    with session_scope() as session:
+        session.add(UserRecord(id="student", username="teacher", email="teacher@example.edu",
+                               role="student", password_hash="synthetic-unused-hash", is_active=True))
+    response = client.post(f"/admin/users/{target}/password-reset", headers=headers(), json={"reason": "support"})
+    assert response.status_code == 202
+    token = re.search(r"#token=([^\s]+)", sender.messages[0][1]).group(1)
+    confirm_password_reset(token, "new-account-password")
+    with session_scope() as session:
+        assert session.scalar(select(PasswordResetRequestRecord.user_id)) == target
+        assert session.get(UserRecord, other).password_hash == "synthetic-unused-hash"
 
 
 def test_admin_assisted_reset_cannot_bypass_live_email_limits(client, monkeypatch):
@@ -510,3 +531,32 @@ def test_sqlite_migration_upgrade_downgrade_upgrade(client, tmp_path, monkeypatc
         assert "business_configuration" in inspect(engine).get_table_names()
     finally:
         engine.dispose()
+
+
+def test_invitation_policy_is_global_and_verified_again_when_claiming(client):
+    from backend.api.auth import router as auth_router
+    from backend.db.models import RegistrationInviteRecord
+
+    client.app.include_router(auth_router)
+    path = "/auth/registration-policy"
+    assert client.get(path).json() == {"invite_required": True}
+    assert save(client, {"registration_invite_mode": "invalid"}).status_code == 422
+    assert save(client, {"registration_invite_mode": "open"}, user="teacher").status_code == 422
+    assert save(client, {"registration_invite_mode": "open"}).is_success
+    assert client.get(path).json() == {"invite_required": False}
+    assert client.get(path).headers["Cache-Control"] == "no-store"
+    sender = Sender()
+    for index, role in enumerate(("teacher", "student", "student")):
+        request_registration(account_type=role, username="newuser"+str(index//2),
+            email=f"new{index//2}@example.edu", password="synthetic-password",
+            source_ip="192.0.2.11", sender=sender)
+        token = re.search(r"#token=([^\s]+)", sender.messages[-1][1]).group(1)
+        if index == 2:
+            assert save(client, {"registration_invite_mode": None}).is_success
+            with pytest.raises(RegistrationError) as exc:
+                verify_registration(token)
+            assert exc.value.code == "registration_invite_required"
+        else:
+            assert verify_registration(token)["status"] == "registered"
+    with session_scope() as session:
+        assert session.scalar(select(RegistrationInviteRecord)) is None

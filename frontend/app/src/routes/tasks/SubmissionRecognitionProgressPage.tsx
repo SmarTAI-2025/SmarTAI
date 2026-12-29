@@ -1,3 +1,4 @@
+import { studentUrl, useCollection } from "@/components/tasks/CollectionContext";
 import { taskWorkspacePath } from "@/lib/frontierSession";
 import {
   AlertCircle,
@@ -224,6 +225,44 @@ export function SubmissionRecognitionProgressPage() {
 
   const progress = progressQuery.progress;
   const queued = progressQuery.data?.active_operation_status === "pending";
+  return <RecognitionProgress taskId={taskId} queued={queued} progress={progress}
+    progressPercent={progressQuery.percent} stale={progressQuery.isError}
+    controls={<TaskExecutionControls showModelWaits={false} taskId={taskId} state={progressQuery.data} progress={progress}
+        onChanged={() => Promise.all([taskQuery.refetch(), progressQuery.refetch()])} />}
+    outcome={<SubmissionSourceOutcomePanel
+        requiredOnly
+        summary={progressQuery.data?.submission_source_summary ?? taskQuery.data?.submission_source_summary}
+        sources={progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources}
+        locale={locale}
+        taskId={taskId}
+        className="mt-4"
+      />} />;
+}
+
+export function StudentRecognitionProgress() {
+  const { taskId, work, refresh } = useCollection()!;
+  const { t, locale } = useI18n();
+  const navigate = useNavigate();
+  const row = work.rows[0];
+  if (["failed", "cancelled", "error"].includes(row.recognition ?? "")) {
+    return <ProgressPageFrame title={t("submissionProgressFailedTitle")}>
+      <RecoveryState title={t("submissionProgressFailedTitle")}
+        description={row.locked ? (locale === "zh-CN" ? "作答已锁定，请联系教师。" : "Your work is locked. Contact your teacher.") : t("submissionProgressFailedDescription")}
+        primaryLabel={row.locked ? (locale === "zh-CN" ? "返回我的作业" : "Back to my work") : t("submissionProgressChooseAgain")}
+        onPrimary={() => navigate(row.locked ? "/student" : studentUrl(taskId, "upload"))}
+        secondaryLabel={t("submissionProgressRefresh")} onSecondary={() => void refresh()} />
+    </ProgressPageFrame>;
+  }
+  return <RecognitionProgress taskId={taskId} student progress={work.progress ?? null}
+    queued={row.recognition === "pending"} progressPercent={work.progress?.progress_percent ?? null} />;
+}
+
+function RecognitionProgress({ taskId, progress, queued, progressPercent, stale = false, student, controls, outcome }: {
+  taskId: string; progress: JobProgress | null; queued: boolean; progressPercent: number | null;
+  stale?: boolean; student?: boolean; controls?: ReactNode; outcome?: ReactNode;
+}) {
+  const { t, locale } = useI18n();
+  const navigate = useNavigate();
   const waitingLabel = queued ? (locale === "zh-CN" ? "排队中" : "Queued")
     : t("submissionProgressProcessing");
   const metrics = progress?.stage_metrics ?? {};
@@ -233,12 +272,11 @@ export function SubmissionRecognitionProgressPage() {
   const reviewIdentities = metric(metrics, "identities_needing_review");
   const answersSplit = metric(metrics, "answers_split");
   const hasDeterminateProgress = totalFiles > 0 && (!queued || processedFiles > 0);
-  const percent = hasDeterminateProgress ? progressQuery.percent : null;
+  const percent = hasDeterminateProgress ? progressPercent : null;
 
   return (
     <ProgressPageFrame title={t("submissionProgressTitle")}>
-      <TaskExecutionControls showModelWaits={false} taskId={taskId} state={progressQuery.data} progress={progress}
-        onChanged={() => Promise.all([taskQuery.refetch(), progressQuery.refetch()])} />
+      {controls}
       <section
         className="flex min-h-[430px] w-full flex-col rounded-[10px] border bg-card px-5 py-7 sm:px-10 sm:py-10"
         aria-live="polite"
@@ -248,7 +286,7 @@ export function SubmissionRecognitionProgressPage() {
           <div>
           <h2 className="text-[22px] font-bold leading-8 tracking-[-0.01em] text-foreground sm:text-2xl">
             {queued ? (locale === "zh-CN" ? "作答识别已排队" : "Submission recognition is queued")
-              : t("submissionProgressRecognizing")}
+              : student ? (locale === "zh-CN" ? "正在识别你的作答" : "Recognizing your answers") : t("submissionProgressRecognizing")}
           </h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
             {hasDeterminateProgress
@@ -283,11 +321,11 @@ export function SubmissionRecognitionProgressPage() {
           </span>
         </div>
 
-        {!queued && <RecognitionRequestStatus progress={progress} locale={locale} stale={progressQuery.isError} />}
+        {!queued && <RecognitionRequestStatus progress={progress} locale={locale} stale={stale} />}
 
         <div className="mt-8 grid min-h-0 flex-1 gap-6 md:grid-cols-[210px_minmax(0,1fr)] md:gap-16">
           <ol className="grid content-start gap-3" aria-label={t("submissionProgressStepsLabel")}>
-            {getRecognitionSteps(progress).map((step) => (
+            {getRecognitionSteps(progress, student).map((step) => (
               <RecognitionStepItem key={step.key} step={step} label={t(step.key)} />
             ))}
           </ol>
@@ -302,32 +340,24 @@ export function SubmissionRecognitionProgressPage() {
         </div>
       </section>
 
-      <SubmissionSourceOutcomePanel
-        requiredOnly
-        summary={taskState?.submission_source_summary}
-        sources={taskState?.submission_sources}
-        locale={locale}
-        taskId={taskId}
-        className="mt-4"
-      />
-
+      {outcome}
       <div className="mt-[30px] flex flex-col justify-end gap-3 sm:flex-row">
         <Button
           type="button"
           variant="secondary"
           className="h-10 w-full px-6 sm:w-auto sm:min-w-[130px]"
-          onClick={() => navigate(taskWorkspacePath(taskId))}
+          onClick={() => navigate(student ? "/student" : taskWorkspacePath(taskId))}
         >
-          {t("submissionProgressRunInBackground")}
+          {student ? (locale === "zh-CN" ? "返回我的作业" : "Back to my work") : t("submissionProgressRunInBackground")}
         </Button>
-        <Button
+        {!student && <Button
           type="button"
           variant="secondary"
           className="h-10 w-full px-6 sm:w-auto sm:min-w-[150px]"
           onClick={() => navigate(taskWorkspacePath(taskId, "/history"))}
         >
           {t("submissionProgressViewTasks")}
-        </Button>
+        </Button>}
       </div>
     </ProgressPageFrame>
   );
@@ -431,7 +461,7 @@ function RecoveryState({
   );
 }
 
-function getRecognitionSteps(progress: JobProgress | null): RecognitionStep[] {
+function getRecognitionSteps(progress: JobProgress | null, student = false): RecognitionStep[] {
   const currentStep = progress?.current_step;
   const finished = progress?.phase === "done" || currentStep === "completed";
   const consolidating = currentStep === "consolidating_submission_results";
@@ -442,11 +472,11 @@ function getRecognitionSteps(progress: JobProgress | null): RecognitionStep[] {
     { key: "submissionProgressStepFilesReceived", state: "done" },
     {
       key: "submissionProgressStepPrepareFiles",
-      state: finished || consolidating || recognizing ? "done" : preparing ? "active" : "pending",
+      state: finished || consolidating || recognizing ? "done" : preparing && !(student && progress?.phase === "pending") ? "active" : "pending",
     },
     {
       key: "submissionProgressStepIdentityMatching",
-      state: finished || consolidating ? "done" : recognizing ? "active" : "pending",
+      state: student || finished || consolidating ? "done" : recognizing ? "active" : "pending",
     },
     {
       key: "submissionProgressStepAnswerSplitting",

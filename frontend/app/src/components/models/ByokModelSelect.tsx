@@ -55,7 +55,7 @@ export function byokCatalogLabel(status: ByokConnection["catalog_status"], local
   }
 }
 
-const effortLabels: Record<ReasoningEffort, [string, string]> = {
+export const effortLabels: Record<ReasoningEffort, [string, string]> = {
   none: ["关闭", "Off"],
   minimal: ["极低", "Minimal"],
   low: ["低", "Low"],

@@ -136,11 +136,14 @@ def process_one_closure(*, raise_errors: bool = False, frontier_only: bool = Fal
                         raise ValueError("blacklist_requires_email")
                     if session.get(BlockedRegistrationEmailRecord, email) is None:
                         session.add(BlockedRegistrationEmailRecord(normalized_email=email, created_at=time.time()))
+                account_type = "student" if user.role == "student" else "teacher"
                 session.execute(delete(EmailVerificationRequestRecord).where(
+                    EmailVerificationRequestRecord.account_type == account_type,
                     (EmailVerificationRequestRecord.normalized_username == user.username)
                     | (EmailVerificationRequestRecord.normalized_email == email)))
                 if email:
-                    session.execute(delete(InviteCodeRecord).where(InviteCodeRecord.email == email))
+                    session.execute(delete(InviteCodeRecord).where(
+                        InviteCodeRecord.email == email, InviteCodeRecord.role == account_type))
                 if closure.mode == "frontier_demo":
                     session.execute(delete(AdminUsageEventRecord).where(AdminUsageEventRecord.user_id == user_id))
                 else:

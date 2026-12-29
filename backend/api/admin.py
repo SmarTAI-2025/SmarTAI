@@ -318,6 +318,7 @@ def admin_password_reset_assistance(
         if not record.email or not record.is_active:
             raise HTTPException(409, detail="An active account with an email is required")
         email = record.email
+        account_type = "student" if record.role == "student" else "teacher"
         # Reserve BEFORE network I/O. Retries/crashes never automatically send
         # a second email; a new explicit request remains subject to cooldown.
         pending = {"status": "reset_request_recorded", "user_id": user_id, "delivery": "unconfirmed"}
@@ -325,7 +326,10 @@ def admin_password_reset_assistance(
             action="password_reset_assistance_requested", reason=req.reason, note=req.note,
             idempotency_key=key, request_hash=request_hash, before_state=None, after_state=None, response_body=pending)
     try:
-        result = request_password_reset(email=email, source_ip=request.client.host if request.client else None, sender=get_email_sender())
+        result = request_password_reset(
+            email=email, account_type=account_type,
+            source_ip=request.client.host if request.client else None, sender=get_email_sender(),
+        )
         response_body = {"status": "reset_link_requested", "user_id": user_id, "delivery": result.get("status")}
     except PasswordResetError:
         response_body = {"status": "reset_request_recorded", "user_id": user_id, "delivery": "unconfirmed"}

@@ -1,3 +1,5 @@
+import { CollectionSetup } from "@/components/tasks/CollectionSetup";
+import { useSearchParams } from "react-router-dom";
 import { checkClassZip, CLASS_ZIP_UPLOAD_LIMIT } from "@/lib/classZip";
 import { enabledStageProviders } from "@/lib/modelPresentation";
 import { userFacingError } from "@/lib/taskActionGuards";
@@ -36,7 +38,7 @@ import { getTaskDestination, hasTaskReachedStep } from "@/lib/taskFlow";
 import type { SubmissionIdentityMode } from "@/types";
 
 const ARCHIVE_SUFFIXES = [".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2"] as const;
-const SUBMISSION_SUFFIXES = [
+export const SUBMISSION_SUFFIXES = [
   ...ARCHIVE_SUFFIXES,
   ".txt", ".md", ".markdown", ".docx", ".pdf", ".jpg", ".jpeg", ".png",
   ".bmp", ".tif", ".tiff", ".webp", ".py", ".c", ".cc", ".cpp",
@@ -61,6 +63,7 @@ export function AddSubmissionsPage() {
 function AddSubmissionsLoader() {
   const { taskId } = useParams();
   const { locale } = useI18n();
+  const [params] = useSearchParams();
   const hydrated = useRef(false);
   const taskQuery = useTask(taskId, { refetchOnMount: "always" });
   const inputQuery = useWorkflowInput(taskId, "submissions", Boolean(taskQuery.data?.parse_job_id));
@@ -69,6 +72,11 @@ function AddSubmissionsLoader() {
     if (taskQuery.isLoading || (taskQuery.isFetching && !taskQuery.isFetchedAfterMount) || inputQuery.isLoading || (inputQuery.isFetching && !inputQuery.isFetchedAfterMount)) return <div role="status"><LoaderCircle className="animate-spin" /></div>;
     if (inputQuery.isError) return <RecoverableActionState locale={locale} info={classifyRecoverableError(inputQuery.error, { locale })} workflowRecovery={{ retry: { label: locale === "zh-CN" ? "重新读取配置" : "Reload settings", onClick: () => void inputQuery.refetch() }, configurationHref: `/tasks/${taskId}/edit` }} />;
     hydrated.current = true;
+  }
+  const task = taskQuery.data;
+  if (task && hasTaskReachedStep(task, 3) && (task.collection ||
+      (!task.parse_job_id && !task.student_count && !task.grading_job_id && params.get("mode") !== "teacher"))) {
+    return <CollectionSetup task={task} student={params.get("mode") === "student"} />;
   }
   return <AddSubmissionsForm key={taskId} taskQuery={taskQuery} submittedInput={inputQuery.data?.input} />;
 }
@@ -81,7 +89,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   // Let the upload report offline errors immediately. A paused mutation
   // would otherwise send the entire form automatically on reconnect.
   const parseSubmissions = useParseSubmissions("always");
-  const submissionInputRef = useRef<HTMLInputElement>(null);
+
   const rosterInputRef = useRef<HTMLInputElement>(null);
   const submissionChooseRef = useRef<HTMLDivElement>(null);
   const rosterChooseRef = useRef<HTMLButtonElement>(null);
@@ -112,7 +120,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   const [identityMode, setIdentityMode] = draft.field("identityMode");
   const [recognitionProviderId, setRecognitionProviderId] = draft.field("recognitionProviderId");
   useImageRecoveryReturn(draft.protection.loaded, setRecognitionProviderId);
-  const [isDragging, setIsDragging] = useState(false);
+
   const [uploadPercent, setUploadPercent] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ input: typeof draft.value; error: unknown } | null>(null);
@@ -305,21 +313,12 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
     setMissingUpload(null);
   }
 
-  function handleSubmissionInput(event: ChangeEvent<HTMLInputElement>) {
-    selectSubmission(event.target.files?.[0]);
-    event.target.value = "";
-  }
 
   function handleRosterInput(event: ChangeEvent<HTMLInputElement>) {
     selectRoster(event.target.files?.[0]);
     event.target.value = "";
   }
 
-  function handleDrop(event: DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setIsDragging(false);
-    selectSubmission(event.dataTransfer.files?.[0]);
-  }
 
   async function handleStart() {
     if (checking.current || submitting.current || isPending || sessionChanged) return;
@@ -431,99 +430,22 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
   }
 
   return (
-    <div className="w-full max-w-[1300px]">
-      <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">{t("submissionUploadTitle")}</h1>
-
-      <NewTaskStepper currentStep={3} />
-      <div data-draft-width="900" className="mx-auto mt-[45px] w-full max-w-[900px]">
+    <SubmissionUploadLayout title={t("submissionUploadTitle")}>
         {usingOriginal && task?.submission_sources?.some(source => source.status === "failed" || source.status === "processing") ? <SubmissionSourceOutcomePanel sources={task.submission_sources} locale={locale} className="mb-6" /> : null}
         {!selectedFile && !hasStoredFile && draft.value.selectedFileName && !canRetryOriginal ? <p role="alert" className="mb-4 text-sm text-warning">{missingSubmissionMessage}</p> : null}
         {hasStoredFile && !selectedFile ? <p role="status" className="mb-4 text-sm text-muted-foreground">{requiresReupload ? reuploadMessage : localText(locale, "原文件与设置已恢复，可直接重试。", "Your file and settings are restored. You can retry.")}</p> : null}
-        <div
-          ref={submissionChooseRef}
-          className={cn(
-            "flex h-[230px] cursor-pointer flex-col items-center justify-center rounded-[12px] border bg-card px-6 text-center outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-            isDragging ? "border-primary bg-primary/[0.03]" : "border-primary",
-            isPending && "cursor-wait opacity-70",
-          )}
-          role="button"
-          tabIndex={0}
-          aria-label={t("submissionUploadChoose")}
-          aria-describedby={missingUpload === "submission" ? "submission-file-required" : undefined}
-          onClick={() => submissionInputRef.current?.click()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              submissionInputRef.current?.click();
-            }
-          }}
-          onDragEnter={(event) => {
-            event.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragOver={(event) => event.preventDefault()}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={handleDrop}
-        >
-          <input
-            ref={submissionInputRef}
-            type="file"
-            className="hidden"
-            accept={SUBMISSION_SUFFIXES.join(",")}
-            disabled={isPending}
-            onChange={handleSubmissionInput}
-          />
-          <span className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-primary/[0.14] text-primary">
-            <FileUp aria-hidden="true" className="h-6 w-6" />
-          </span>
-          <p className="mt-[14px] text-[18px] font-semibold leading-[22px] text-foreground">
-            {visibleFileName ?? t("submissionUploadDropTitle")}
-          </p>
-          <p className="mt-2 text-[13px] leading-5 text-muted-foreground">
-            {checkingZip ? localText(locale, "正在检查 ZIP 内的文件数量和大小…", "Checking the ZIP file count and size…") : selectedFile
-              ? `${formatFileSize(selectedFile.size)} · ${localText(locale, "文件已就绪", "File ready")} · ${t("submissionUploadOcrLimit")}`
-              : canRetryOriginal || hasStoredFile
-                ? requiresReupload ? localText(locale, "原文件已保留，请修正文件后重新上传。", "The original file is saved. Correct the files and upload again.")
-                  : localText(locale, "原文件已保留，无需重新选择。", "The original file is saved. No need to select it again.")
-              : t("submissionUploadFormats")}
-          </p>
-          <span className="mt-[17px] inline-flex h-10 min-w-[130px] items-center justify-center rounded-[8px] border bg-card px-4 text-[14px] font-semibold text-foreground">
-            {visibleFileName ? t("submissionUploadReplace") : t("submissionUploadChoose")}
-          </span>
-          {phase === "uploading" || phase === "waiting" ? (
-            <div className="mt-3 h-1 w-[min(300px,70%)] overflow-hidden rounded-full bg-muted" aria-label={`${uploadPercent}%`}>
-              <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${uploadPercent}%` }} />
-            </div>
-          ) : null}
-        </div>
-        {missingUpload === "submission" ? <p id="submission-file-required" role="alert" className="mt-2 text-sm text-danger">{missingSubmissionMessage}</p> : null}
-
-        <p className="mt-3 rounded-[8px] border border-blue-200 bg-blue-50/60 px-4 py-3 text-[12px] leading-5 text-blue-900 dark:border-blue-900 dark:bg-blue-950/20 dark:text-blue-100">
-          {t("submissionUploadFileContract")}
-        </p>
-
-        <StageProviderSelect
-          onApplyingChange={setApplyingModel}
-          allowByok
-          id="submission-recognition-provider"
-          label={localText(locale, "作答识别模型", "Submission recognition model")}
-          hint={localText(
-            locale,
-            "可直接开始识别。图片与扫描件需要模型支持图片输入。",
-            "You can start recognition directly. Images and scans need image input support.",
-          )}
-          experts={enabledExperts}
-          value={recognitionProviderId}
-          disabled={parseSubmissions.isPending || phase !== null || expertsQuery.isLoading}
-          locale={locale}
-          onChange={(providerId) => {
-            if (providerId !== recognitionProviderId && needsImageRecovery(failure?.error)) setFailure(null);
-            setRecognitionProviderId(providerId);
+        <SubmissionFilePicker selectedFile={selectedFile} visibleFileName={visibleFileName} selectSubmission={selectSubmission}
+          submissionChooseRef={submissionChooseRef} isPending={isPending} checkingZip={checkingZip}
+          missingUpload={missingUpload} missingSubmissionMessage={missingSubmissionMessage}
+          canRetryOriginal={canRetryOriginal} hasStoredFile={hasStoredFile} requiresReupload={requiresReupload}
+          phase={phase} uploadPercent={uploadPercent} enabledExperts={enabledExperts} recognitionProviderId={recognitionProviderId}
+          setApplyingModel={setApplyingModel} modelDisabled={parseSubmissions.isPending || phase !== null || expertsQuery.isLoading}
+          setRecognitionProviderId={(id) => {
+            if (id !== recognitionProviderId && needsImageRecovery(failure?.error)) setFailure(null);
+            setRecognitionProviderId(id);
             setFormError(null);
             setNeedsModel(false);
-          }}
-          className="mt-5"
-        />
+          }} />
 
         <section className="mt-10 flex min-h-[145px] flex-col rounded-[10px] border bg-card px-[29px] pb-5 pt-[27px] sm:h-[145px]">
           <h2 className="text-[18px] font-bold leading-[22px] text-foreground">
@@ -591,8 +513,8 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
           {showRosterError ? <p id="submission-roster-required" role="alert" className="mt-2 text-sm text-danger">{missingRosterMessage}</p> : null}
         </section>
 
-        <div className="mt-[31px] flex min-h-10 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 text-[13px] leading-5">
+        <SubmissionUploadAction
+          message={<>
             {actionError ? (
               <p id="submission-upload-action-message" role="alert" className="text-danger">
                 {actionError}
@@ -616,10 +538,7 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
                 </Link>
               </p>
             ) : null}
-          </div>
-          <button
-            type="button"
-            className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-[8px] bg-primary px-4 text-[14px] font-semibold leading-[18px] text-primary-foreground outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-[180px]"
+          </>}
             disabled={sessionChanged || checkingZip || isPending || (requiresReupload && !previous)}
             title={uploadDisabledReason ?? undefined}
             aria-describedby={actionError || hasExistingSubmissions || uploadDisabledReason ? "submission-upload-action-message" : undefined}
@@ -636,13 +555,151 @@ function AddSubmissionsForm({ taskQuery, submittedInput }: { taskQuery: ReturnTy
               : hasExistingSubmissions
                 ? t("submissionUploadOverwriteStart")
                 : t("submissionUploadStart")}
-          </button>
-        </div>
+        </SubmissionUploadAction>
         <ImageRecognitionRecovery error={recognitionError ?? (canRetryOriginal ? task?.error : undefined)} expert={enabledExperts.find(e => e.provider_id === recognitionProviderId)} returnTo={`/tasks/${taskId}/submissions/upload`} controller={draft.protection.controller} isCurrent={draft.protection.isCurrent} locale={locale} />
         <ManualReviewButton taskId={taskId} task={taskQuery.data} stage="submissions" />
         {recognitionError ? <RecoverableActionState usageContext={{ providerIds: [recognitionProviderId], providers: expertsQuery.data ?? [] }} info={classifyRecoverableError(recognitionError, { locale, taskId, returnTo: `/tasks/${taskId}/submissions/upload` })} locale={locale} compact className="mt-4" workflowRecovery={{ retry: { label: retryLabel, onClick: () => void handleStart(), busy: isPending }, configurationHref: `/tasks/${taskId}/submissions/upload` }} /> : null}
+    </SubmissionUploadLayout>
+  );
+}
+
+export function SubmissionUploadLayout({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="w-full max-w-[1300px]">
+      <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">{title}</h1>
+
+      <NewTaskStepper currentStep={3} />
+      <div data-draft-width="900" className="mx-auto mt-[45px] w-full max-w-[900px]">
+        {children}
       </div>
     </div>
+  );
+}
+
+export function SubmissionFilePicker({
+  selectedFile, visibleFileName = selectedFile?.name, selectSubmission, submissionChooseRef, isPending,
+  checkingZip, missingUpload, missingSubmissionMessage, canRetryOriginal, hasStoredFile, requiresReupload,
+  phase, uploadPercent, contract, enabledExperts, recognitionProviderId, setRecognitionProviderId, setApplyingModel, modelDisabled,
+}: {
+  selectedFile?: File | null; visibleFileName?: string | null; selectSubmission: (file?: File) => void;
+  submissionChooseRef?: React.RefObject<HTMLDivElement | null>; isPending: boolean; checkingZip?: boolean;
+  missingUpload?: string | null; missingSubmissionMessage?: string; canRetryOriginal?: boolean;
+  hasStoredFile?: boolean; requiresReupload?: boolean; phase?: UploadPhase | null; uploadPercent?: number;
+  contract?: React.ReactNode; enabledExperts: React.ComponentProps<typeof StageProviderSelect>["experts"];
+  recognitionProviderId: string; setRecognitionProviderId: (id: string) => void;
+  setApplyingModel: (pending: boolean) => void; modelDisabled: boolean;
+}) {
+  const { t, locale } = useI18n();
+  const submissionInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  function handleSubmissionInput(event: ChangeEvent<HTMLInputElement>) {
+    selectSubmission(event.target.files?.[0]);
+    event.target.value = "";
+  }
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setIsDragging(false);
+    selectSubmission(event.dataTransfer.files?.[0]);
+  }
+
+  return <>
+        <div
+          ref={submissionChooseRef}
+          className={cn(
+            "flex h-[230px] cursor-pointer flex-col items-center justify-center rounded-[12px] border bg-card px-6 text-center outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+            isDragging ? "border-primary bg-primary/[0.03]" : "border-primary",
+            isPending && "cursor-wait opacity-70",
+          )}
+          role="button"
+          tabIndex={0}
+          aria-label={t("submissionUploadChoose")}
+          aria-describedby={missingUpload === "submission" ? "submission-file-required" : undefined}
+          onClick={() => submissionInputRef.current?.click()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              submissionInputRef.current?.click();
+            }
+          }}
+          onDragEnter={(event) => {
+            event.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragOver={(event) => event.preventDefault()}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+        >
+          <input
+            ref={submissionInputRef}
+            type="file"
+            className="hidden"
+            accept={SUBMISSION_SUFFIXES.join(",")}
+            disabled={isPending}
+            onChange={handleSubmissionInput}
+          />
+          <span className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-primary/[0.14] text-primary">
+            <FileUp aria-hidden="true" className="h-6 w-6" />
+          </span>
+          <p className="mt-[14px] text-[18px] font-semibold leading-[22px] text-foreground">
+            {visibleFileName ?? t("submissionUploadDropTitle")}
+          </p>
+          <p className="mt-2 text-[13px] leading-5 text-muted-foreground">
+            {checkingZip ? localText(locale, "正在检查 ZIP 内的文件数量和大小…", "Checking the ZIP file count and size…") : selectedFile
+              ? `${formatFileSize(selectedFile.size)} · ${localText(locale, "文件已就绪", "File ready")} · ${t("submissionUploadOcrLimit")}`
+              : canRetryOriginal || hasStoredFile
+                ? requiresReupload ? localText(locale, "原文件已保留，请修正文件后重新上传。", "The original file is saved. Correct the files and upload again.")
+                  : localText(locale, "原文件已保留，无需重新选择。", "The original file is saved. No need to select it again.")
+              : t("submissionUploadFormats")}
+          </p>
+          <span className="mt-[17px] inline-flex h-10 min-w-[130px] items-center justify-center rounded-[8px] border bg-card px-4 text-[14px] font-semibold text-foreground">
+            {visibleFileName ? t("submissionUploadReplace") : t("submissionUploadChoose")}
+          </span>
+          {phase === "uploading" || phase === "waiting" ? (
+            <div className="mt-3 h-1 w-[min(300px,70%)] overflow-hidden rounded-full bg-muted" aria-label={`${uploadPercent}%`}>
+              <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${uploadPercent}%` }} />
+            </div>
+          ) : null}
+        </div>
+        {missingUpload === "submission" ? <p id="submission-file-required" role="alert" className="mt-2 text-sm text-danger">{missingSubmissionMessage}</p> : null}
+
+        <p className="mt-3 rounded-[8px] border border-blue-200 bg-blue-50/60 px-4 py-3 text-[12px] leading-5 text-blue-900 dark:border-blue-900 dark:bg-blue-950/20 dark:text-blue-100">
+          {contract ?? t("submissionUploadFileContract")}
+        </p>
+
+        <StageProviderSelect
+          onApplyingChange={setApplyingModel}
+          allowByok
+          id="submission-recognition-provider"
+          label={localText(locale, "作答识别模型", "Submission recognition model")}
+          hint={localText(
+            locale,
+            "可直接开始识别。图片与扫描件需要模型支持图片输入。",
+            "You can start recognition directly. Images and scans need image input support.",
+          )}
+          experts={enabledExperts}
+          value={recognitionProviderId}
+          disabled={modelDisabled}
+          locale={locale}
+          onChange={setRecognitionProviderId}
+          className="mt-5"
+        />
+  </>;
+}
+
+export function SubmissionUploadAction({ message, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { message: React.ReactNode }) {
+  return (
+        <div className="mt-[31px] flex min-h-10 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 text-[13px] leading-5">
+            {message}
+          </div>
+          <button
+            type="button"
+            className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-[8px] bg-primary px-4 text-[14px] font-semibold leading-[18px] text-primary-foreground outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-[180px]"
+            {...props}
+          >
+            {children}
+          </button>
+        </div>
   );
 }
 

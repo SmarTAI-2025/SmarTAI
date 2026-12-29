@@ -1,3 +1,4 @@
+import { useReviewTask } from "@/hooks/useReviewTask";
 import { sortQuestions } from "@/lib/questionOrder";
 import { CaseNumberPicker } from "@/components/tasks/CaseNumberPicker";
 import { programmingCaseInput } from "@/lib/programmingCaseInput";
@@ -29,7 +30,7 @@ import {
 } from "lucide-react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { useTask, useUpdateQuestionProvider } from "@/api/hooks/tasks";
+import { useUpdateQuestionProvider } from "@/api/hooks/tasks";
 import { useQuestionReview } from "@/hooks/useQuestionReview";
 import { useQuestionStemSaves, type QuestionFieldSave } from "@/hooks/useQuestionStemSaves";
 import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
@@ -65,13 +66,12 @@ function useManualEditor(problem: ProblemInfo, fields: string[]) {
 
 export function QuestionPreparationDetailPage() { const { taskId, jobId } = useParams(); return <QuestionPreparationDetailPageForm key={`${taskId}:${jobId ?? ""}`} />; }
 function QuestionPreparationDetailPageForm() {
-  const { taskId, questionId } = useParams();
+  const { collection, taskId, taskQuery, questionId } = useReviewTask({ refetchOnMount: "always", pollLinkedQuestions: true });
   const stableTaskId = taskId ?? "";
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
   const { locale, t } = useI18n();
-  const taskQuery = useTask(taskId, { refetchOnMount: "always", pollLinkedQuestions: true });
   const stemSaves = useQuestionStemSaves(stableTaskId, taskQuery.data?.workflow_revision,
     taskQuery.data?.status === "problems_ready");
   const updateModel = useUpdateQuestionProvider();
@@ -142,7 +142,7 @@ function QuestionPreparationDetailPageForm() {
         positionedPathRef.current = pathKey;
         const requestedAnchor = decodeURIComponent(location.hash.replace(/^#/, ""));
         if (requestedAnchor.startsWith("question-save-") && focusReviewLocation(requestedAnchor)) return;
-        if (requestedAnchor === questionAnchorId(target.q_id)) scrollQuestionIntoView(target.q_id, "auto");
+        if (requestedAnchor === questionAnchorId(target.q_id) || (target.material_presence && questionId && target !== filtered[0])) scrollQuestionIntoView(target.q_id, "auto");
       });
     });
     return () => {
@@ -224,7 +224,7 @@ function QuestionPreparationDetailPageForm() {
     scrollQuestionIntoView(targetId, "smooth");
   }
 
-  const overviewHref = `/tasks/${encodeURIComponent(taskId)}/questions${searchParams.size ? `?${searchParams.toString()}` : ""}`;
+  const overviewHref = collection?.overview ?? `/tasks/${encodeURIComponent(taskId)}/questions${searchParams.size ? `?${searchParams.toString()}` : ""}`;
   const pendingSaves = linkedSaveLocations(taskId, taskQuery.data?.problem_data, stemSaves.pending, locale);
   const patch = updateProblem.variables;
   if (confirmingProblem) {
@@ -330,8 +330,10 @@ function QuestionPreparationDetailPageForm() {
     <div className="w-full max-w-[1300px]">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">{tx(locale, "审核题目资料", "Review Question Materials")}</h1>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">{tx(locale, "连续浏览每道题的题干、标答和评分标准；只有编程题显示测试样例。", "Review each question, reference answer, and rubric together. Test cases appear only for programming questions.")}</p>
+          <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">{collection ? tx(locale, "查看题目资料", "View Question Materials") : tx(locale, "审核题目资料", "Review Question Materials")}</h1>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">{collection?.student
+            ? tx(locale, "逐题查看题目和分值。教师公开的评分标准也会显示在这里。", "View each question, its point value, and any scoring criteria your teacher has shared.")
+            : tx(locale, "连续浏览每道题的题干、标答和评分标准；只有编程题显示测试样例。", "Review each question, reference answer, and rubric together. Test cases appear only for programming questions.")}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="text-xs text-muted-foreground">{taskQuery.data?.name ?? ""}</span>
@@ -395,10 +397,10 @@ function QuestionPreparationDetailPageForm() {
       <div className="min-w-0">
       <TaskQueryBar className="mt-6" filter={smartFilter} taskId={taskId} locale={locale}
         label={tx(locale, "Ask SmarTAI：题目资料", "Ask SmarTAI: question materials")}
-        placeholder={tx(locale, "找出缺少标答的题目", "Find questions missing reference answers")} />
+        placeholder={collection?.student ? t("studentQuestionSearch") : tx(locale, "找出缺少标答的题目", "Find questions missing reference answers")} />
 
       {readOnly ? <p className="mt-4 rounded-[8px] border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-200">
-        {linkedLocked
+        {collection ? tx(locale, "题目资料仅供查看。点击“查看原文件”可对照教师公开的资料。", "Open the original to compare the materials your teacher shared.") : linkedLocked
           ? tx(locale, "关联任务已开始识别作答，题目和评分标准已锁定。", "Answer recognition has started in a linked task. Questions and scoring rules are locked.")
           : tx(locale, "当前任务已进入后续阶段，可浏览和确认复核，不能修改资料正文。", "This task has moved to a later stage. You can review and confirm materials; content editing is unavailable.")}
       </p> : null}
@@ -442,7 +444,7 @@ function QuestionPreparationDetailPageForm() {
 
           <div className="min-w-0 space-y-5">
             {filtered.map((problem, index) => (
-              <QuestionPackageCard
+              <QuestionPackageCard publicView={!!collection}
                 key={problem.q_id}
                 problem={problem}
                 index={index}
@@ -460,15 +462,15 @@ function QuestionPreparationDetailPageForm() {
                 onSaveText={saveText}
                 onSaveTests={saveTests}
                 onNavigate={scrollToQuestion}
-                onConfirm={linkedLocked ? undefined : (item) => void confirmReview([item])}
+                onConfirm={collection || linkedLocked ? undefined : (item) => void confirmReview([item])}
               />
             ))}
 
             <ReviewStageActions
               note={tx(locale, `共 ${problems.length} 道题`, `${problems.length} questions`)}
-              confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} busy={confirmingAll && confirming} disabled={savingQuestion || linkedLocked} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem) && !questionReviewResolved(problem)), true)} />}
+              confirmation={!collection && <ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} busy={confirmingAll && confirming} disabled={savingQuestion || linkedLocked} onClick={() => void confirmReview(problems.filter(problem => !questionReviewConfirmed(problem) && !questionReviewResolved(problem)), true)} />}
               back={{ href: overviewHref, label: tx(locale, "返回题目资料总览", "Back to Question Material Overview") }}
-              next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
+              next={collection?.next ?? { label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
                 if (hasDirty) { setShowUnsavedReview(true); return; }
                 const issues = questionReviewBlockers(problems, taskId, locale);
                 if (issues.length) setNextBlockers(issues);
@@ -499,7 +501,8 @@ function QuestionPreparationDetailPageForm() {
   );
 }
 
-function QuestionPackageCard({ problem, index, total, previous, next, readOnly, saving, confirming, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
+export function QuestionPackageCard({ publicView = false, problem, index, total, previous, next, readOnly, saving, confirming, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
+  publicView?: boolean;
   problem: ProblemInfo;
   index: number;
   total: number;
@@ -523,7 +526,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
   const shownType = typeSave?.status === "pending" || typeSave?.status === "running" || typeSave?.awaitingRefresh
     ? typeSave.type : problem.type;
   const binding = problem.programming_reference_binding;
-  const risks = questionReviewNotes(problem, locale, code => riskShortLabel(code, locale), { view: "detail" });
+  const risks = publicView ? [] : questionReviewNotes(problem, locale, code => riskShortLabel(code, locale), { view: "detail" });
   return (
     <article id={questionAnchorId(problem.q_id)} data-question-id={problem.q_id} className="scroll-mt-[86px] overflow-clip rounded-[10px] border bg-card">
       <header id={questionSaveAnchor(problem.q_id, "confirm")} className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
@@ -536,12 +539,12 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
             {risks.length ? <span tabIndex={0} title={risks.map(issue => issue.label).join("；")} className={cn("cursor-help rounded-full px-2.5 py-1 text-xs font-semibold", risks.some(issue => issue.severity === "blocking") ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-800")}>{tx(locale, `${risks.length} 项待确认`, `${risks.length} to confirm`)}</span> : null}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <p className="text-xs text-muted-foreground">{tx(locale, `筛选结果中的第 ${index + 1} / ${total} 题`, `${index + 1} of ${total}`)}</p>
+            <p className="text-xs text-muted-foreground">{tx(locale, publicView ? `第 ${index + 1} / ${total} 题` : `筛选结果中的第 ${index + 1} / ${total} 题`, `${index + 1} of ${total}`)}</p>
             <ReviewIssueNotes issues={risks} />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} resolved={questionReviewResolved(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />
+          {!publicView && <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} resolved={questionReviewResolved(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />}
           <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} />
         </div>
       </header>
@@ -554,12 +557,12 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
         </div>
         <EditableTextField fieldKey={`${problem.q_id}:stem`} label={tx(locale, "题目", "Question")} value={problem.stem} problem={problem} field="stem" readOnly={readOnly} saving={saving} stemSave={fieldSave("stem")} submittingStem={submittingField === "stem"} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
 
-        <div className="grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
-          <EditableTextField fieldKey={`${problem.q_id}:answer`} label={tx(locale, "标答 / 解题步骤", "Reference Answer / Solution Steps")} value={problem.reference_answer ?? ""} problem={problem} field="reference_answer" stemSave={fieldSave("reference_answer")} submittingStem={submittingField === "reference_answer"} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
-          <EditableScoringField fieldKey={`${problem.q_id}:scoring`} problem={problem} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveScoring} />
+        <div className={publicView ? "" : "grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0"}>
+          {!publicView && <EditableTextField fieldKey={`${problem.q_id}:answer`} label={tx(locale, "标答 / 解题步骤", "Reference Answer / Solution Steps")} value={problem.reference_answer ?? ""} problem={problem} field="reference_answer" stemSave={fieldSave("reference_answer")} submittingStem={submittingField === "reference_answer"} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />}
+          {(!publicView || problem.criterion) && <EditableScoringField publicView={publicView} fieldKey={`${problem.q_id}:scoring`} problem={problem} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveScoring} />}
         </div>
 
-        {programming ? (
+        {programming && !publicView ? (
           <section className="bg-slate-50/45 px-5 py-5 dark:bg-slate-950/15 sm:px-6">
             <h3 className="text-[15px] font-bold text-foreground">{tx(locale, "编程题校验", "Programming Validation")}</h3>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">{tx(locale, "按成熟 OJ 习惯查看公开样例、隐藏测试、输入、期望输出与解释。", "Review examples and hidden tests with explicit input, expected output, and explanation.")}</p>
@@ -579,14 +582,15 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
       </div>
 
       <footer className="flex items-center justify-between border-t px-5 py-3 sm:px-6">
-        <span className="text-xs text-muted-foreground">{tx(locale, "浏览态会渲染 LaTeX 或代码；点击修改可编辑源码。", "LaTeX and code are rendered while browsing; click Edit to edit the source.")}</span>
+        <span className="text-xs text-muted-foreground">{publicView ? tx(locale, "使用上一题、下一题浏览题目。", "Use Previous and Next to browse questions.") : tx(locale, "浏览态会渲染 LaTeX 或代码；点击修改可编辑源码。", "LaTeX and code are rendered while browsing; click Edit to edit the source.")}</span>
         <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} compact />
       </footer>
     </article>
   );
 }
 
-function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onDirtyChange, onSave }: {
+function EditableScoringField({ publicView, fieldKey, problem, readOnly, saving, locale, onDirtyChange, onSave }: {
+  publicView?: boolean;
   fieldKey: string;
   problem: ProblemInfo;
   readOnly: boolean;
@@ -732,9 +736,9 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-bold text-foreground">{tx(locale, "本题满分与评分标准", "Maximum Score and Rubric")}</h3>
           </div>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">{sourceLabel} · {programming
+          {!publicView && <p className="mt-1 text-xs leading-5 text-muted-foreground">{sourceLabel} · {programming
             ? tx(locale, "测试配分和代码配分的合计等于本题满分。", "Test points and code points add up to the question maximum.")
-            : tx(locale, "各小问满分之和应等于本题满分。扣分项按实际错误和规定的扣分上限结算。", "Subpart maxima add up to the question maximum. Deductions follow the errors found and the stated caps.")}</p>
+            : tx(locale, "各小问满分之和应等于本题满分。扣分项按实际错误和规定的扣分上限结算。", "Subpart maxima add up to the question maximum. Deductions follow the errors found and the stated caps.")}</p>}
         </div>
         {!readOnly ? <button type="button" disabled={saving} aria-label={tx(locale, `修改第 ${problem.number || "—"} 题满分与评分标准`, `Edit score and rubric for question ${problem.number || "—"}`)} onClick={() => { if (editing) localDraft.requestLeave(() => { localDraft.discardEdits(); setEditing(false); setError(null); }); else setEditing(true); }} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-45">
           {editing ? <X aria-hidden="true" className="h-3.5 w-3.5" /> : <Pencil aria-hidden="true" className="h-3.5 w-3.5" />}
@@ -810,7 +814,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
               {originalOpen && <MarkdownMath className="mt-2">{originalCriterion}</MarkdownMath>}
             </div>
           )}
-          <RubricPointStatus summary={savedSummary} locale={locale} />
+          {!publicView && <RubricPointStatus summary={savedSummary} locale={locale} />}
         </div>
       )}
       {legacyRubricNotes.length > 0 && <aside role="note" className="mt-4 rounded-md bg-amber-50 p-3 text-sm dark:bg-amber-950/30">

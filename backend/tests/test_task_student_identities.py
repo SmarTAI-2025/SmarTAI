@@ -153,7 +153,8 @@ def test_upgrade_preserves_existing_work_and_only_removes_safe_placeholders(tmp_
     command.downgrade(config, "0026_image_capability")
     assert _business_snapshot(engine, columns) == before
     with session_scope() as session:
-        restored = session.get(UserRecord, removable)
+        restored = session.execute(select(UserRecord.is_active, UserRecord.password_hash)
+            .where(UserRecord.id == removable)).one()
         assert restored.is_active is False
         assert restored.password_hash == "!disabled-imported-account"
     command.upgrade(config, "head")
@@ -170,6 +171,6 @@ def test_migration_accounts_for_every_remaining_user_foreign_key():
     }
     # These tables were created after the 0027 placeholder cleanup and
     # cannot appear in its historical SQL snapshot.
-    later_references = {("shared_model_charges", "owner_id"), ("byok_connections", "owner_id"),
+    later_references = {("collection_members", "student_id"), ("shared_model_charges", "owner_id"), ("byok_connections", "owner_id"),
                         ("byok_model_limits", "owner_id"), ("prepared_question_groups", "owner_id")}
     assert references == set(migration.USER_REFERENCES) | {("course_enrollments", "student_id")} | later_references

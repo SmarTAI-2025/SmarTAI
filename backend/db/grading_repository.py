@@ -248,6 +248,7 @@ def create_run_bundle(
     )
     from sqlalchemy.exc import IntegrityError
 
+    student_id = (input_manifest or {}).get("collection_student")
     run_id = _new_run_id()
     now = time.time()
     with session_scope() as session:
@@ -295,7 +296,25 @@ def create_run_bundle(
         )
         if assignment is None:
             raise NotFound("assignment")
-        if workflow_expected_revision is not None:
+        from backend.db.models import CollectionMember, TaskCollection
+        collection = session.get(TaskCollection, assignment_id)
+        if collection or student_id:
+            if not collection or not student_id or len(revision_ids) != 1 or not workflow:
+                raise InvalidTransition(code="collection_inputs_locked")
+            member = session.scalar(select(CollectionMember).where(
+                CollectionMember.assignment_id == assignment_id,
+                CollectionMember.student_id == student_id).with_for_update())
+            if not member or member.revision != input_manifest["member_revision"] or member.run_id:
+                raise VersionConflict(code="stale_revision")
+            from backend.db.workflow_repository import WorkflowOperationRecord
+            if not member.submitted_at or not member.recognition_id or session.get(
+                    WorkflowOperationRecord, member.recognition_id).status != "completed":
+                raise InvalidTransition(code="submission_not_ready")
+            current = session.scalar(select(SubmissionRecord.current_revision_id).where(
+                SubmissionRecord.assignment_id == assignment_id, SubmissionRecord.student_id == student_id))
+            if current != revision_ids[0] or workflow.grading_setup != setup:
+                raise VersionConflict(code="grading_inputs_changed")
+        elif workflow_expected_revision is not None:
             if workflow is None:
                 raise NotFound("workflow")
             if workflow.workflow_revision != workflow_expected_revision:
@@ -327,7 +346,7 @@ def create_run_bundle(
                 raise VersionConflict("workflow_revision_conflict", code="workflow_revision_conflict")
 
         record = GradingRunRecord(
-            id=run_id,
+            id=run_id, collection_student=student_id or "",
             assignment_id=assignment_id,
             teacher_id=teacher_id,
             status=education.GradingRunStatus.QUEUED.value,
@@ -347,6 +366,15 @@ def create_run_bundle(
             session.flush()
         except IntegrityError as exc:  # pragma: no cover - dialect-specific
             raise DuplicateActiveRun("active_run_exists") from exc
+
+        if student_id:
+            claimed = session.execute(update(CollectionMember).where(
+                CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
+                CollectionMember.run_id.is_(None), CollectionMember.revision == input_manifest["member_revision"],
+            ).values(run_id=run_id, revision=CollectionMember.revision + 1))
+            if claimed.rowcount != 1:
+                raise VersionConflict(code="stale_revision")
+            workflow.updated_at = now
 
         for revision_id in revision_ids:
             revision = session.get(SubmissionRevisionRecord, revision_id)
@@ -467,6 +495,7 @@ def bind_grading_request(*, assignment_id: str, teacher_id: str, request_id: str
             request_id=request_id, request_revision=request_revision,
         )
         active = session.scalar(select(GradingRunRecord).where(
+            GradingRunRecord.collection_student == "",
             GradingRunRecord.assignment_id == assignment_id,
             GradingRunRecord.teacher_id == teacher_id,
             GradingRunRecord.status.in_(["queued", "running"]),
@@ -1558,6 +1587,26 @@ def assignment_result_run_id(assignment_id: str, *, teacher_id: str | None = Non
         query = query.where(run.released_at.is_not(None)).order_by(run.released_at.desc())
     with session_scope() as session:
         return session.scalar(query.order_by(run.created_at.desc(), run.id.desc()).limit(1))
+
+
+def collection_results(session, runs, question_ids):
+    """Project authorized personal runs in one pass, preserving missing-score reviews."""
+    grouped = {run.id: [] for run in runs}
+    if not grouped:
+        return grouped
+    records = session.scalars(select(GradeResultRecord)
+        .where(GradeResultRecord.grading_run_id.in_(grouped.keys()))
+        .order_by(GradeResultRecord.q_id)).all()
+    for row in records:
+        grouped[row.grading_run_id].append(row)
+    reviews = _latest_reviews_by_result(session, [row.id for row in records])
+    for run in runs:
+        rows = grouped[run.id]
+        if question_ids.difference(row.question_id for row in rows):
+            rows.extend(_missing_result_records(session, run, rows))
+        grouped[run.id] = [_result_to_dto(row, reviews.get(row.id)) for row in rows
+                           if row.student_id == run.collection_student]
+    return grouped
 
 
 def list_results_for_review(assignment_id: str) -> list[education.GradeResultDTO]:

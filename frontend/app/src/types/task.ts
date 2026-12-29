@@ -89,6 +89,7 @@ export interface QuestionStemSave {
 }
 
 export interface ProblemInfo {
+  material_presence?: Record<"answer" | "rubric" | "tests", boolean>;
   q_id: string;
   number: string;
   type: string;
@@ -328,6 +329,7 @@ export interface ProgrammingJudge {
 }
 
 export interface Correction {
+  review_criterion?: string;
   result_id?: string;
   programming_judge_available?: boolean;
   primary_provider_id?: string;
@@ -354,13 +356,26 @@ export interface Correction {
 }
 
 export interface StudentResult {
+  total_cap?: number;
   student_id: string;
   student_name?: string;
   corrections: Correction[];
   student_answers?: StudentAnswerInfo[];
 }
 
+export interface TaskCollection {
+  code: string;
+  soft_due: number | null;
+  hard_due: number | null;
+  late_factor: number;
+  has_roster: boolean;
+  show_prepared_rubric: boolean;
+  allow_student_grading: boolean;
+  show_rubric: boolean;
+}
+
 export interface TaskLite {
+  collection?: TaskCollection;
   linked_questions_locked?: boolean;
   linked_question_replacement_locked?: boolean;
   task_id: string;

@@ -1210,7 +1210,8 @@ def generate_result_artifacts_atomic(
         frozen_source_file_ids = grading_run_source_file_ids_in_session(
             session, grading_run_id
         )
-        if frozen_source_file_ids is None:
+        from backend.db.source_storage_repository import RETAIN_TASK_ORIGINALS
+        if frozen_source_file_ids is None and not RETAIN_TASK_ORIGINALS:
             # Legacy runs have no immutable source manifest, so their fallback
             # cleanup snapshots every current task original.  Only that broad
             # compatibility path advances the global epoch to fence an object

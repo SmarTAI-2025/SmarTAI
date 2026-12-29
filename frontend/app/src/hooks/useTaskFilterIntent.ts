@@ -1,8 +1,9 @@
+import { useCollection } from "@/components/tasks/CollectionContext";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { interpretFilterIntent } from "@/api/analytics";
-import { parseLocalTaskFilter, supportsFilterIntent } from "@/lib/taskFilterIntent";
+import { EMPTY_FILTER_INTENT, parseLocalTaskFilter, supportsFilterIntent } from "@/lib/taskFilterIntent";
 import type { FilterIntentResult, FilterIntentSurface } from "@/types";
 
 interface Options {
@@ -22,11 +23,14 @@ interface Resolution {
 
 /** The server executes a scoped query; the caller selects records by stable IDs. */
 export function useTaskFilterIntent({ taskId, surface, resolveLocal, queryParam = "q", contextKey = "" }: Options) {
+  const personal = useCollection()?.student;
   const [params, setParams] = useSearchParams();
   const queryClient = useContext(QueryClientContext);
-  // Only exact, whole-command shortcuts run locally; no substring parser may
-  // decide that a compound instruction was fully understood.
-  const resolve = (value: string) => parseLocalTaskFilter(value, surface);
+  // Students can only search their authorized rows. Teacher queries still
+  // require an exact shortcut before bypassing the scoped server interpreter.
+  const resolve = (value: string) => personal && value.trim()
+    ? resolveLocal(value) ?? { ...EMPTY_FILTER_INTENT, recognized: false }
+    : parseLocalTaskFilter(value, surface);
   const conversationKey = ["ask-conversation", taskId, surface, contextKey];
   const previousQuestions = useRef<string[]>(queryClient?.getQueryData<string[]>(conversationKey) ?? []);
   useEffect(() => {
@@ -95,7 +99,7 @@ export function useTaskFilterIntent({ taskId, surface, resolveLocal, queryParam 
       if (local?.sort) writeQuery(text, local.sort);
       return;
     }
-    if (!taskId) return;
+    if (!taskId || personal) return;
     const abort = new AbortController();
     requestRef.current = { key: requestKey, abort };
     setState({ key: requestKey, result: null, pending: true, error: null, source: null });

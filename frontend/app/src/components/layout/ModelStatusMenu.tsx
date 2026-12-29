@@ -8,6 +8,7 @@ import { modelDisplayName, modelSecondaryLabel, sortByProvider } from "@/lib/mod
 import type { ExpertConfig } from "@/types";
 
 interface ModelStatusMenuProps {
+  personal?: boolean;
   experts: ExpertConfig[];
   enabledCount: number;
   isLoading: boolean;
@@ -18,6 +19,7 @@ interface ModelStatusMenuProps {
 
 /** Compact model readiness summary shown to the left of the account menu. */
 export function ModelStatusMenu({
+  personal,
   experts,
   enabledCount,
   isLoading,
@@ -136,7 +138,7 @@ export function ModelStatusMenu({
           </div>
 
           <Link
-            to="/settings/byok"
+            to={personal ? "/student?models=1" : "/settings/byok"}
             data-popover-focus
             onClick={close}
             className="mt-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"

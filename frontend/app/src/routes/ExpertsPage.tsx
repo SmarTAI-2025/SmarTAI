@@ -101,7 +101,7 @@ function isSharedModel(expert: ExpertConfig) {
   return expert.is_shared || expert.scope === "shared" || expert.provider_type === "platform";
 }
 
-export function ExpertsPage() {
+export function ExpertsPage({ student = false }: { student?: boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { locale } = useI18n();
@@ -496,14 +496,14 @@ export function ExpertsPage() {
           </ApiKeyCard>;
         })}
         {standalonePersonalModels.length > 0 && renderModels(standalonePersonalModels)}
-        <details className="group border-t">
+        {!student && <details className="group border-t">
           <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
             <ScanText aria-hidden="true" size={20} className="text-primary" />
             <span className="grow text-lg font-semibold">{zh ? "百度 Unlimited-OCR" : "Baidu Unlimited-OCR"}</span>
             <ChevronDown aria-hidden="true" size={16} className="group-open:rotate-180" />
           </summary>
           <BaiduOCRSettings locale={locale} />
-        </details>
+        </details>}
       </section>
 
       {confirmConnection ? <LibraryDialog
@@ -523,7 +523,7 @@ export function ExpertsPage() {
       ><p className="text-sm">{zh ? "此连接下的模型将无法继续调用。" : "Models from this connection will no longer be available."}</p></LibraryDialog> : null}
 
       <ModelQuotaCard />
-      <OfficialProviderLinks
+      <OfficialProviderLinks student={student}
         catalog={catalogQuery.data ?? []}
         loading={catalogQuery.isLoading}
         error={catalogQuery.isError}
@@ -1066,13 +1066,14 @@ function VerificationBadge({
   );
 }
 
-function OfficialProviderLinks({
+function OfficialProviderLinks({ student,
   catalog,
   loading,
   error,
   locale,
   onRetry,
 }: {
+  student: boolean;
   catalog: ProviderCatalogItem[];
   loading: boolean;
   error: boolean;
@@ -1102,7 +1103,7 @@ function OfficialProviderLinks({
       </div>
       {catalog.length ? (
         <div className="mt-3 grid auto-rows-fr gap-2 md:grid-cols-2 xl:grid-cols-4">
-          {sortByProvider([...catalog, {
+          {sortByProvider(student ? catalog : [...catalog, {
             provider_type: "baidu_unlimited_ocr",
             display_name: zh ? "百度 Unlimited-OCR" : "Baidu Unlimited-OCR",
             console_url: "https://console.bce.baidu.com/ai-engine/ocr/overview/index",

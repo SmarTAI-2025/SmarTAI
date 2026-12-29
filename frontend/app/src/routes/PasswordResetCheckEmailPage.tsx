@@ -22,7 +22,7 @@ export function PasswordResetCheckEmailPage() {
     );
     return () => window.clearTimeout(timer);
   }, [expiresAt]);
-  if (!marker) return <Navigate to="/forgot-password" replace />;
+  if (!marker) return <Navigate to={new URLSearchParams(window.location.search).get("as") === "student" ? "/forgot-password?as=student" : "/forgot-password"} replace />;
   return (
     <AuthFrame>
       <AuthCard>
@@ -60,14 +60,14 @@ export function PasswordResetCheckEmailPage() {
         <div className="mt-6 grid gap-3">
           <Link
             className="inline-flex h-11 w-full items-center justify-center rounded-md border bg-card px-3 text-sm font-medium text-foreground hover:bg-muted"
-            to="/forgot-password"
+            to={new URLSearchParams(window.location.search).get("as") === "student" ? "/forgot-password?as=student" : "/forgot-password"}
             onClick={clearPasswordResetRequestMarker}
           >
             {zh ? "重新申请" : "Request again"}
           </Link>
           <Link
             className="text-center text-sm font-semibold text-primary hover:underline"
-            to="/login"
+            to={new URLSearchParams(window.location.search).get("as") === "student" ? "/student/login" : "/login"}
             onClick={clearPasswordResetRequestMarker}
           >
             {zh ? "返回登录" : "Back to sign in"}

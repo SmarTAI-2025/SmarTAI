@@ -7,7 +7,7 @@ import { inferSourcePreviewKind } from "@/lib/sourcePreview";
 import { OriginalFilePreviewPanel } from "@/components/tasks/OriginalFilePreviewPanel";
 import { citationNeedsReview, type KnowledgeCitation } from "@/types/knowledgeCitation";
 
-export function KnowledgeCitationPreview({ citation }: { citation: KnowledgeCitation }) {
+export function KnowledgeCitationPreview({ citation, resultPath }: { citation: KnowledgeCitation; resultPath?: string }) {
   const frontier = useFrontierWorkspace();
   const { locale, t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -17,7 +17,8 @@ export function KnowledgeCitationPreview({ citation }: { citation: KnowledgeCita
   const [failed, setFailed] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const kind = inferSourcePreviewKind(citation.original_name);
-  const endpoint = `/knowledge/documents/${encodeURIComponent(citation.document_id)}/citations/${encodeURIComponent(citation.chunk_id)}`;
+  const root = resultPath ?? `/knowledge/documents/${encodeURIComponent(citation.document_id)}`;
+  const endpoint = `${root}/citations/${encodeURIComponent(citation.chunk_id)}`;
   const unit = locale === "zh-CN" ? ({ page: "页", section: "段", slide: "幻灯片" }[citation.unit ?? ""] ?? citation.unit)
     : citation.unit === "page" ? "p." : citation.unit;
   async function downloadOriginal() {

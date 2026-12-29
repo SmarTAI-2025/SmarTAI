@@ -436,6 +436,13 @@ def delete_task(*, task_id: str, owner_id: str) -> dict[str, Any]:
     return response
 
 
+def collection_fields(record):
+    return {"code": record.code, "soft_due": record.soft_due, "hard_due": record.hard_due,
+            "allow_student_grading": record.allow_student_grading,
+            "late_factor": record.late_factor, "has_roster": record.has_roster,
+            "show_prepared_rubric": record.show_prepared_rubric, "show_rubric": record.show_rubric}
+
+
 def list_tasks(*, owner_id: str) -> dict[str, dict]:
     with session_scope() as session:
         assignments = session.scalars(
@@ -569,6 +576,11 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         "created_at": assignment.created_at,
         "updated_at": max(assignment.updated_at, workflow.updated_at),
     }
+    from backend.db.models import TaskCollection
+    with session_scope() as session:
+        collection = session.get(TaskCollection, task_id)
+        if collection:
+            payload["collection"] = collection_fields(collection)
     if full:
         math_plans = _math_plans_for_projection(
             latest_run.id if latest_run else None, questions,
@@ -1414,8 +1426,12 @@ def _serialize_student_data(task_id: str, owner_id: str, submissions, questions)
     return output
 
 
-def _active_submissions(task_id: str, owner_id: str):
-    submissions = submission_repository.list_submissions(task_id, actor_id=owner_id)
+def _active_submissions(task_id: str, owner_id: str, *, collection_student: str | None = None):
+    if collection_student:
+        own = submission_repository.get_submission_for_student(task_id, student_id=collection_student)
+        submissions = [own] if own else []
+    else:
+        submissions = submission_repository.list_submissions(task_id, actor_id=owner_id)
     presentations = workflow_repository.list_student_presentations(task_id)
     inactive_ids = {
         student_id
@@ -5621,23 +5637,7 @@ async def async_task_state(*, task_id: str, owner_id: str) -> dict:
         and (payload.get("status") in {"grading", "grading_paused"} or grading_owns_failure)
     ):
         grading_progress = await asyncio.to_thread(_grading_progress, grading_job_id, owner_id)
-        # Borrow only a deduplicated running count from live units. Student,
-        # skill and internal step identifiers must stay server-side. Phase
-        # stays durable because the reporter finishes before persistence.
-        if ((reporter := get_reporter(grading_job_id)) is not None
-                and matches_claim(reporter, claims.get(grading_job_id))):
-            live = (await reporter.snapshot()).model_dump(mode="json")
-            if grading_progress.get("phase") == "grading":
-                grading_progress["running_units"] = len({
-                    (unit["student_id"], unit["q_id"]) for unit in live.get("active", [])
-                })
-            live_completed = live.get("completed_units")
-            if (
-                isinstance(live_completed, int)
-                and not isinstance(live_completed, bool)
-                and live_completed > grading_progress.get("completed_units", 0)
-            ):
-                grading_progress["completed_units"] = live_completed
+        await merge_live_grading_counts(grading_progress, grading_job_id, claims.get(grading_job_id))
         # A reporter can reach ``done`` before result persistence finishes.
         # Prefer the durable failed-run projection so clients never render a
         # stale success phase after the database marks the run failed.
@@ -5649,6 +5649,26 @@ async def async_task_state(*, task_id: str, owner_id: str) -> dict:
                 payload["active_operation"] = "grading"
     _project_recognition_progress(payload)
     return payload
+
+
+async def merge_live_grading_counts(grading_progress: dict, grading_job_id: str, claim) -> None:
+    # Borrow only a deduplicated running count from live units. Student,
+    # skill and internal step identifiers must stay server-side. Phase
+    # stays durable because the reporter finishes before persistence.
+    if ((reporter := get_reporter(grading_job_id)) is not None
+            and matches_claim(reporter, claim)):
+        live = (await reporter.snapshot()).model_dump(mode="json")
+        if grading_progress.get("phase") == "grading":
+            grading_progress["running_units"] = len({
+                (unit["student_id"], unit["q_id"]) for unit in live.get("active", [])
+            })
+        live_completed = live.get("completed_units")
+        if (
+            isinstance(live_completed, int)
+            and not isinstance(live_completed, bool)
+            and live_completed > grading_progress.get("completed_units", 0)
+        ):
+            grading_progress["completed_units"] = live_completed
 
 
 def _grading_progress(run_id: str, owner_id: str) -> dict:
@@ -5765,13 +5785,14 @@ def grading_readiness(
     task_id: str,
     owner_id: str,
     legacy_programming_bases=(),
+    collection_student: str | None = None,
 ) -> dict[str, list[str] | bool]:
     """Separate unusable inputs from review advice for preflight and grading."""
     workflow = workflow_repository.get_live_workflow(
         task_id, owner_id=owner_id
     )
     questions = assignment_repository.get_questions_by_assignment(task_id)
-    submissions = _active_submissions(task_id, owner_id)
+    submissions = _active_submissions(task_id, owner_id, collection_student=collection_student)
     presentations = workflow_repository.list_student_presentations(task_id)
     source_summary, source_rows = _submission_source_projection(workflow, owner_id, questions=questions)
 
@@ -6048,6 +6069,7 @@ def start_task_grading(
     request_id: str | None = None,
     retry_scope: str = "full_batch",
     retry_provider_id: str | None = None,
+    collection_student: str | None = None, member_revision: int | None = None,
 ) -> dict:
     if retry_provider_id is not None and retry_scope != "failed_only":
         raise ValidationError("A retry model requires failed-only grading.", code="grading_retry_unavailable")
@@ -6066,7 +6088,7 @@ def start_task_grading(
         request_revision=expected_workflow_revision,
     )
     if replay is not None:
-        if replay.status in {"queued", "running"} and (
+        if not collection_student and replay.status in {"queued", "running"} and (
             workflow.grading_job_id != replay.id or workflow.active_job_id != replay.id
         ):
             try:
@@ -6085,7 +6107,7 @@ def start_task_grading(
         raise InvalidTransition("grading_setup_required")
     if workflow.active_job_id and workflow.active_operation != "grading":
         raise InvalidTransition("The task is busy.", code="workflow_busy")
-    runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
+    runs = [] if collection_student else grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
     active = next((run for run in reversed(runs) if run.status in {"queued", "running"}), None)
     if active:
         workflow_repository.bind_existing_active_grading_run(
@@ -6120,13 +6142,14 @@ def start_task_grading(
                                   code="grading_inputs_changed") from exc
     legacy_programming_bases = {ref["q_id"] for ref in program_artifacts.values() if ref.get("q_id")}
     readiness = grading_readiness(task_id=task_id, owner_id=owner_id,
+        **({"collection_student": collection_student} if collection_student else {}),
         **({"legacy_programming_bases": legacy_programming_bases} if legacy_programming_bases else {}))
     blocking_issues = list(readiness["blocking_issues"])
     if blocking_issues:
         issue = blocking_issues[0]
         raise InvalidTransition(issue, code=issue)
     questions = assignment_repository.get_questions_by_assignment(task_id)
-    submissions = _active_submissions(task_id, owner_id)
+    submissions = _active_submissions(task_id, owner_id, collection_student=collection_student)
     presentations = workflow_repository.list_student_presentations(task_id)
     revisions = [
         submission_repository.get_revision(
@@ -6362,6 +6385,11 @@ def start_task_grading(
     # A new explicit full-batch intent reruns even identical inputs. HTTP
     # replays still bind to the original run above; failed-only retries reuse
     # valid scores, and legacy callers retain fingerprint-based reuse.
+    if collection_student:
+        from backend.services.collection_basis import require_basis
+        require_basis(task_id, run_setup, questions, input_manifest)
+        input_manifest.update(collection_student=collection_student, collection_task=task_id, member_revision=member_revision,
+            questions=[dict(id=q.id, q_id=q.q_id, type=q.type, version=q.version) for q in questions])
     input_manifest.update(
         grading_request_id=request_id,
         grading_request_revision=expected_workflow_revision,
@@ -6383,6 +6411,8 @@ def start_task_grading(
         )
         if replay is not None:
             return _grading_request_response(task_id, replay)
+        if collection_student:
+            raise
         concurrent_runs = grading_repository.list_runs_for_assignment(
             task_id,
             actor_id=owner_id,
@@ -6430,6 +6460,17 @@ def _inherited_primary_models(manifest: dict) -> dict[tuple[str, str], str]:
 
 
 def task_results(*, task_id: str, owner_id: str) -> dict:
+    from backend.db.models import TaskCollection
+    with session_scope() as session:
+        personal = session.get(TaskCollection, task_id) is not None
+    if personal:
+        from backend.services.collection_view import workspace
+        view = workspace(task_id, owner_id)
+        return dict(task_id=task_id, status="completed",
+            problem_data={q["q_id"]: q for q in view["questions"]},
+            student_data={r["id"]: dict(stu_id=r["id"], stu_name=r["name"], stu_ans=r["answers"]) for r in view["rows"]},
+            results=[dict(student_id=r["id"], student_name=r["name"] + ("(旁听)" if r["guest"] else ""),
+                corrections=r["results"], total_cap=r["cap"]) for r in view["rows"] if r["results"]])
     from backend.services.programming_judge_results import programming_overview
     from backend.services.math_final_feedback import final_result_feedback
     task = get_task(task_id=task_id, owner_id=owner_id, full=True)
@@ -7195,7 +7236,7 @@ def _save_problem_edit(*, task_id, owner_id, q_id, patch, expected_revision,
 
 def update_student_answer(
     *, task_id: str, owner_id: str, display_student_id: str,
-    q_id: str, patch: dict, expected_revision: int | None,
+    q_id: str, patch: dict, expected_revision: int | None, collection_student: str | None = None,
 ) -> dict:
     if (patch.get("answer_id") or patch.get("target_q_id")) and expected_revision is None:
         raise ValidationError("The saved workflow revision is required.", code="stale_revision")
@@ -7211,13 +7252,30 @@ def update_student_answer(
     target_payload: dict[str, Any] | None = None
     with session_scope() as session:
         workflow_row = workflow_repository.lock_workflow_revision(
-            session, assignment_id=task_id, owner_id=owner_id, expected_revision=expected_revision,
+            session, assignment_id=task_id, owner_id=owner_id, expected_revision=None if collection_student else expected_revision,
         )
         assignment = workflow_repository._lock_live_assignment(
             session, assignment_id=task_id, owner_id=owner_id
         )
         if workflow_row.active_job_id:
             raise InvalidTransition("The task is busy.", code="workflow_busy")
+        from backend.db.models import CollectionMember, TaskCollection
+        collection = session.get(TaskCollection, task_id)
+        if collection or collection_student:
+            if not collection or not collection_student or display_student_id != collection_student:
+                raise InvalidTransition(code="collection_inputs_locked")
+            member = session.scalar(select(CollectionMember).where(
+                CollectionMember.assignment_id == task_id, CollectionMember.student_id == collection_student,
+            ).with_for_update())
+            from backend.services.collection_view import locked
+            if not member or locked(collection, member, editing=True) or not member.recognition_id or session.get(
+                    workflow_repository.WorkflowOperationRecord, member.recognition_id).status != "completed":
+                raise InvalidTransition(code="submission_locked")
+            if member.revision != expected_revision:
+                raise VersionConflict(code="stale_revision")
+            member.revision += 1
+            if not member.review_until:
+                member.submitted_at = now
         presentation = session.scalar(
             select(workflow_repository.AssignmentStudentPresentationRecord).where(
                 workflow_repository.AssignmentStudentPresentationRecord.assignment_id
@@ -7237,6 +7295,8 @@ def update_student_answer(
             if retired is not None:
                 raise NotFound("submission")
         internal_id = presentation.student_id if presentation else display_student_id
+        if collection_student and internal_id != collection_student:
+            raise NotFound("submission")
         submission = session.scalar(select(SubmissionRecord).where(
             SubmissionRecord.assignment_id == task_id,
             SubmissionRecord.student_id == internal_id,
@@ -7387,7 +7447,7 @@ def update_student_answer(
                 session.add(review)
             review.review_status = str(patch["review_status"])
             review.updated_at = now
-            workflow_row.workflow_revision += 1
+            workflow_row.workflow_revision += 0 if collection_student else 1
             workflow_row.updated_at = now
             session.flush()
             match_problems = None
@@ -7409,7 +7469,7 @@ def update_student_answer(
                     "recognition_confidence": _answer_recognition_confidence(target.flag),
                     "review_status": review.review_status,
                 },
-                "workflow_revision": workflow_row.workflow_revision,
+                "workflow_revision": member.revision if collection_student else workflow_row.workflow_revision,
             }
 
         if assignment.status != education.AssignmentStatus.PUBLISHED.value:
@@ -7426,7 +7486,7 @@ def update_student_answer(
             id=f"rev_{uuid.uuid4().hex[:12]}",
             submission_id=submission.id,
             revision_number=next_number,
-            source=education.SubmissionRevisionSource.TEACHER_IMPORT.value,
+            source=current_revision.source if collection_student else education.SubmissionRevisionSource.TEACHER_IMPORT.value,
             file_name=current_revision.file_name,
             created_at=now,
         )
@@ -7512,10 +7572,10 @@ def update_student_answer(
         workflow_row.analysis_generated_at = None
         workflow_row.analysis_error_code = None
         workflow_row.error_code = None
-        workflow_row.workflow_revision += 1
+        workflow_row.workflow_revision += 0 if collection_student else 1
         workflow_row.updated_at = now
         session.flush()
-        workflow_revision = workflow_row.workflow_revision
+        workflow_revision = member.revision if collection_student else workflow_row.workflow_revision
         questions = _answer_review_questions(session, task_id)
         answer_payloads = _serialize_review_answers(updated_answers, updated_statuses, questions)
         target_payload = next(answer for answer in answer_payloads if answer.get("answer_id") == target.answer_key)
@@ -7612,7 +7672,15 @@ def update_correction_review(
 ) -> dict:
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     runs = grading_repository.list_runs_for_assignment(task_id, actor_id=owner_id)
-    candidate = _current_grading_run(workflow, runs)
+    from backend.db.models import CollectionMember, TaskCollection
+    def selected_run(session, state, available):
+        if not session.get(TaskCollection, task_id):
+            return _current_grading_run(state, available)
+        run_id = session.scalar(select(CollectionMember.run_id).where(
+            CollectionMember.assignment_id == task_id, CollectionMember.student_id == display_student_id))
+        return next((item for item in available if item.id == run_id), None)
+    with session_scope() as session:
+        candidate = selected_run(session, workflow, runs)
     if candidate is None:
         raise NotFound("grading_run")
 
@@ -7642,7 +7710,7 @@ def update_correction_review(
             GradingRunRecord.assignment_id == task_id,
             GradingRunRecord.teacher_id == owner_id,
         ).order_by(GradingRunRecord.created_at)).all()
-        current = _current_grading_run(workflow_row, runs)
+        current = selected_run(session, workflow_row, runs)
         if current is None or current.id != target_run.id:
             raise VersionConflict("workflow_revision_conflict")
         if workflow_row.active_job_id:

@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field, StrictInt, ValidationError as PydanticVal
 
 from backend.api.errors import domain_error_response
 from backend.analytics.admin_usage import track_usage_event
-from backend.auth import require_task_teacher as require_teacher
+from backend.auth import get_task_user, require_task_teacher as require_teacher
 from backend.db import (
     assignment_repository,
     grading_repository,
@@ -361,8 +361,15 @@ async def interpret_task_query(
     }
 
 
+def _storage_owner(user: User = Depends(get_task_user)) -> User:
+    # Only this account-level view is shared. Preserve the existing demo scope.
+    if user.role == "student" and user.auth_scope == "user":
+        return user
+    return require_teacher(user)
+
+
 @router.get("/source-storage/usage")
-def get_source_storage_usage(current: User = Depends(require_teacher)):
+def get_source_storage_usage(current: User = Depends(_storage_owner)):
     usage = source_storage_repository.source_quota_usage(current.id)
     return {
         **usage.as_dict(),
@@ -408,6 +415,10 @@ def get_source_file_content(
         )
     except DomainError as exc:
         return domain_error_response(exc)
+    return source_response(source)
+
+
+def source_response(source):
     disposition = "attachment" if source.mime_type == "application/octet-stream" else "inline"
     return Response(
         content=source.content,

@@ -1,3 +1,8 @@
+import { effortLabels } from "@/components/models/ByokModelSelect";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { collectionDraft, gradingModeLabel } from "@/components/tasks/CollectionSetup";
+import { postJSON } from "@/api/client";
+import { taskKeys } from "@/api/hooks/keys";
 import { useByokConnections } from "@/api/hooks/byok";
 import { ByokModelSelect } from "@/components/models/ByokModelSelect";
 import { KNOWLEDGE_SOURCE_EXTENSIONS, knowledgeUploadFormatHint, knowledgeUploadMaxBytes, sourceUploadValidationError } from "@/lib/sourceUploadPolicy";
@@ -68,6 +73,10 @@ function GradingSetupPageForm() {
   const { taskId } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const collecting = searchParams.get("for") === "collection";
+  const client = useQueryClient();
+  // Keep the reviewed roster in memory while the teacher configures grading.
+  useQuery({ queryKey: collectionDraft(taskId || ""), queryFn: skipToken });
   const { locale } = useI18n();
   const setupQuery = useGradingSetup(taskId);
   const byok = useByokConnections();
@@ -96,7 +105,7 @@ function GradingSetupPageForm() {
     ? getSafeTaskReturnTo(taskId, searchParams.get("returnTo"))
     : null;
   const setupHref = taskId ? getTaskGradingSetupHref(taskId, returnTo ?? undefined) : null;
-  const backHref = taskId ? returnTo ?? `/tasks/${taskId}/submissions` : "/";
+  const backHref = collecting ? "/tasks/" + taskId + "/submissions/upload?mode=student" : taskId ? returnTo ?? `/tasks/${taskId}/submissions` : "/";
   const pickerExperts = useMemo(() => sortByProvider(enabledStageProviders(response?.available_experts, "llm"))
     .map(({ verification_status: _status, scope: _scope, ...expert }) => expert), [response?.available_experts]);
   const canChooseModel = Boolean(connections?.length || pickerExperts.length);
@@ -168,7 +177,7 @@ function GradingSetupPageForm() {
   const saveBlockingIssue = response?.readiness.blocking_issues.find(
     (issue) => issue === "workflow_busy" || issue === "grading_setup_locked",
   );
-  const startBlockingIssue = saveBlockingIssue ?? response?.readiness.blocking_issues.find(
+  const startBlockingIssue = collecting ? saveBlockingIssue : saveBlockingIssue ?? response?.readiness.blocking_issues.find(
     (issue) => issue !== "grading_setup_required"
       && !(isRegrading && issue === "invalid_state"),
   );
@@ -225,6 +234,23 @@ function GradingSetupPageForm() {
 
     setActionError(null);
     if (localDraft.conflict) return;
+    const draft = collecting ? client.getQueryData<FormData>(collectionDraft(taskId)) : null;
+    if (collecting && !draft) {
+      setActionError(locale === "zh-CN" ? "请返回学生提交页面重新核对名单和截止时间。" : "Return to student submissions and check the roster again.");
+      return;
+    }
+    if (collecting) {
+      const zh = locale === "zh-CN";
+      const models = selectedExperts.map(model => {
+        const effort = model.reasoning_effort ? effortLabels[model.reasoning_effort][zh ? 0 : 1] : (zh ? "默认" : "Default");
+        return (model.display_name || model.model) + (zh ? " · 推理强度 " : " · Reasoning ") + effort;
+      });
+      const notice = zh
+        ? "确认全班使用此批改配置并生成作业码？发码后题目、评分依据、模型、推理强度和反馈设置将锁定，所有批改使用你的额度。"
+        : "Use these settings for the class and create a code? Questions, grading basis, models, reasoning and feedback settings will lock. Grading uses your quota.";
+      const mode = gradingModeLabel(draft?.get("allow_student_grading") === "true", zh);
+      if (!window.confirm(mode + "\n" + models.join("\n") + "\n\n" + notice)) return;
+    }
     setSavingServerKey(serverKey);
     try {
       const savedResponse = await saveSetup.mutateAsync({
@@ -233,17 +259,30 @@ function GradingSetupPageForm() {
         gradingSetup: cloneSetup(setup),
       });
       if (!localDraft.isCurrent()) return;
+      if (draft) {
+        draft.set("revision", String(savedResponse.workflow_revision));
+        await postJSON("/tasks/" + taskId + "/collection", draft);
+        client.removeQueries({queryKey: collectionDraft(taskId)});
+        void client.invalidateQueries({ queryKey: taskKeys.all, refetchType: "none" });
+      }
       appliedServerKeyRef.current = gradingEditorVersion(savedResponse);
       initialSetupRef.current = serializeSetup(savedResponse.grading_setup ?? setup);
       conflictServerKeyRef.current = null;
       setSyncNoticeKey(null);
       if (!await localDraft.clear({ setup, advancedOpen })) return;
       if (!localDraft.isCurrent()) return;
-      leave.discardAndLeave(() => navigate(`/tasks/${taskId}/grading/preflight`));
+      leave.discardAndLeave(() => {
+        navigate(collecting ? "/tasks/" + taskId + "/submission-code" : "/tasks/" + taskId + "/grading/preflight");
+        if (collecting) void client.invalidateQueries({ queryKey: taskKeys.all });
+      });
     } catch (error) {
       setSaveFailure(error);
       const normalized = normalizeAPIError(error);
       const code = getAPIErrorCode(normalized) ?? "";
+      if (collecting && code === "invalid_deadlines") {
+        setActionError(locale === "zh-CN" ? "提交时间已过或顺序有误。请返回上一步调整时间，名单会保留。" : "Return to the previous step to adjust deadlines. Your roster is kept.");
+        return;
+      }
       if (isWorkflowRevisionConflictCode(code)) {
         preserveSyncNoticeRef.current = true;
         setSyncNoticeKey("staleReloaded");
@@ -266,7 +305,7 @@ function GradingSetupPageForm() {
       <h1 className="min-h-9 break-words text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
         {gradingSetupText(locale, "title")}
       </h1>
-      <NewTaskStepper currentStep={5} />
+      <NewTaskStepper currentStep={5} collecting={collecting} />
 
       <section data-draft-width="1190" className="mx-auto mt-[35px] w-full max-w-[1190px] rounded-[12px] border bg-card px-5 pb-5 pt-5 sm:min-h-[620px] sm:px-10 sm:pb-6 sm:pt-6">
         {!taskId ? (
@@ -394,7 +433,7 @@ function GradingSetupPageForm() {
                 {gradingSetupText(locale, "backToPrevious")}
               </Link>
               <p className="text-center text-[13px] leading-5 text-muted-foreground">
-                {isRegrading
+                {collecting ? (locale === "zh-CN" ? "全班使用同一配置，生成作业码后不可修改" : "These settings will be locked for the whole class") : isRegrading
                   ? gradingSetupText(locale, "regradeFooterHint")
                   : (locale === "zh-CN" ? "设置会在进入批改摘要前保存" : "Settings are saved before the grading summary")}
               </p>
@@ -402,7 +441,7 @@ function GradingSetupPageForm() {
                 {isSaving ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
                 {isSaving
                   ? gradingSetupText(locale, "saving")
-                  : gradingSetupText(locale, isRegrading ? "saveRegradeAndContinue" : "saveAndContinue")}
+                  : collecting ? (locale === "zh-CN" ? "确认配置并生成作业码" : "Confirm and create code") : gradingSetupText(locale, isRegrading ? "saveRegradeAndContinue" : "saveAndContinue")}
                 {!isSaving ? <ChevronRight aria-hidden="true" className="h-4 w-4" /> : null}
               </button>
             </footer>

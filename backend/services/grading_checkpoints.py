@@ -186,6 +186,9 @@ class GradingCheckpoints:
         if (plan.input_fingerprint != math_rubric_fingerprint(problem)
                 or plan.max_score != problem.max_score):
             raise CheckpointWriteError("math_plan_input_mismatch")
+        if self.manifest.get("collection_task"):
+            from backend.services.collection_basis import require_material
+            require_material(self.manifest, "math_plan", problem.q_id, plan.model_dump(mode="json"))
         existing = self.math_plans.get(problem.q_id)
         if existing is not None:
             if existing.plan_id != plan.plan_id:

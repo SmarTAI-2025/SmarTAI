@@ -1,3 +1,5 @@
+import { ReviewSearchHint } from "@/components/tasks/ReviewSearchHint";
+import { useReviewTask } from "@/hooks/useReviewTask";
 import { ProgrammingCaseDetails } from "@/components/tasks/ProgrammingJudgeResults";
 import { ScoreRoundingNotes } from "@/components/tasks/ScoreRoundingNotes";
 import { userFacingError } from "@/lib/taskActionGuards";
@@ -17,14 +19,14 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
-  Keyboard,
   LoaderCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigationType, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { normalizeAPIError } from "@/api/client";
-import { useTask, useTaskResult, useTaskFinalization, useUpdateCorrectionReview } from "@/api/hooks/tasks";
+import { reviewResultPath } from "@/api/tasks";
+import { useTaskResult, useTaskFinalization, useUpdateCorrectionReview } from "@/api/hooks/tasks";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import {
   buildResultsModel,
@@ -66,22 +68,24 @@ function savedReviewDraft(correction?: Correction): ReviewDraft {
 /** R02: one student, every question, one continuous and auditable teacher-review workspace. */
 export function ReviewDetailPage() { const { taskId, studentId } = useParams(); return <ReviewDetailForm key={`${taskId}:${studentId}`} />; }
 function ReviewDetailForm() {
-  const { taskId, studentId, questionId } = useParams();
-  const { locale, t } = useI18n();
+  const { collection, taskId, taskQuery, studentId, questionId } = useReviewTask();
+  const row = collection?.row;
+  const maximum = collection?.work.questions.reduce((sum, q) => sum + q.max_score, 0);
+  const { locale } = useI18n();
   const navigate = useNavigate();
   const [blockedReviews, setBlockedReviews] = useState<ReviewBlocker[]>([]);
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const preserveScroll = useNavigationType() === "REPLACE" && location.state?.preserveScroll === true;
-  const taskQuery = useTask(taskId);
-  const resultQuery = useTaskResult(taskId);
+  const batchResults = useTaskResult(collection ? undefined : taskId);
+  const resultQuery = collection?.resultQuery ?? batchResults;
   const updateReview = useUpdateCorrectionReview();
-  const finalizationQuery = useTaskFinalization(taskId);
+  const finalizationQuery = useTaskFinalization(collection ? undefined : taskId);
   const model = useMemo(() => buildResultsModel(taskQuery.data, resultQuery.data, "id"), [resultQuery.data, taskQuery.data]);
   const student = model.students.find((item) => item.id === studentId) ?? null;
   const requestedQuestionId = questionId === "all" ? "" : questionId ?? "";
   const questionQuery = searchParams.get("question") ?? "";
-  const overviewHref = taskId
+  const overviewHref = collection ? collection.overview : taskId
     ? getSafeTaskReturnTo(taskId, searchParams.get("returnTo")) ?? `/tasks/${encodeURIComponent(taskId)}/review`
     : "/history";
 
@@ -163,6 +167,7 @@ function ReviewDetailForm() {
 
 
   const buildHref = useCallback((nextStudentId: string, nextQuestionId: string, preserveFilters = true) => {
+    if (collection) return collection.detail(nextStudentId, nextQuestionId);
     const nextParams = preserveFilters ? new URLSearchParams(searchParams) : new URLSearchParams();
     nextParams.delete("student");
     if (!preserveFilters) {
@@ -171,7 +176,7 @@ function ReviewDetailForm() {
     }
     const serialized = nextParams.toString();
     return `/tasks/${encodeURIComponent(taskId ?? "")}/review/${encodeURIComponent(nextStudentId)}/${encodeURIComponent(nextQuestionId)}${serialized ? `?${serialized}` : ""}`;
-  }, [searchParams, taskId]);
+  }, [collection, searchParams, taskId]);
 
   const navigateTo = useCallback((href: string) => navigate(href), [navigate]);
 
@@ -338,7 +343,7 @@ function ReviewDetailForm() {
   async function persistReview(question: QuestionSummary, expectedWorkflowRevision: number, confirm: boolean) {
     const prepared = prepareConfirmedReview(question);
     if (!prepared.ok) return prepared;
-    if (!taskId || !student) {
+    if (collection?.student || !taskId || !student) {
       return { ok: false as const, message: tx(locale, "缺少任务或学生信息。", "Task or student information is missing.") };
     }
     if (businessBusy.current || reviewDrafts.current.get(question.id)?.conflict) return { ok: false as const, message: tx(locale, "请先处理草稿冲突，或等待保存完成。", "Resolve the draft conflict or wait for saving to finish.") };
@@ -359,6 +364,7 @@ function ReviewDetailForm() {
         teacher_comment: prepared.teacherComment,
         confirm,
       });
+      if (collection && !batchSavingRef.current) await collection.refresh();
       if (!mounted.current || activeStudentKeyRef.current !== savingStudentKey) return { ok: false as const, message: tx(locale, "编辑页面已变化。", "The editor has changed.") };
       if (await reviewDrafts.current.get(question.id)?.clear(submittedDraft) === false) return { ok: false as const, message: tx(locale, "保存期间又有修改，当前输入已保留。", "Input changed while saving. Your current input is preserved.") };
       if (!mounted.current || activeStudentKeyRef.current !== savingStudentKey) return { ok: false as const, message: tx(locale, "编辑页面已变化。", "The editor has changed.") };
@@ -474,6 +480,7 @@ function ReviewDetailForm() {
       else toast.success(tx(locale, "该学生全部批改结果已确认。", "All grading results for this student are confirmed."));
     } finally {
       batchSavingRef.current = false;
+      if (collection) void collection.refresh();
       if (activeStudentKeyRef.current === savingStudentKey) setBatchProgress(null);
     }
   }
@@ -519,7 +526,7 @@ function ReviewDetailForm() {
   }
   return (
     <div className="w-full max-w-[1300px] pb-8">
-      {student?.corrections.map((correction) => {
+      {!collection?.student && student?.corrections.map((correction) => {
         const baseline = savedReviewDraft(correction);
         return <DraftField key={correction.q_id} id={correction.q_id} handles={reviewDrafts}
           scope={`results-review:${taskId}:${encodeURIComponent(studentId ?? "")}:${encodeURIComponent(correction.q_id)}`}
@@ -528,10 +535,20 @@ function ReviewDetailForm() {
       })}
       <div className="flex min-h-9 flex-col-reverse items-start justify-between gap-3 sm:flex-row sm:gap-5">
         <div className="min-w-0">
-          <h1 className="text-[28px] font-bold leading-9 tracking-[-0.02em] text-foreground sm:text-[30px]">
-            {tx(locale, `复核详情：${student?.name ?? "—"}`, `Review Detail: ${student?.name ?? "—"}`)}
-          </h1>
-          {student ? <p className="mt-1 text-[12px] text-muted-foreground">{student.id} · {tx(locale, "全部题目连续复核", "Continuous review of all questions")}</p> : null}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+            <h1 className="text-[28px] font-bold leading-9 tracking-[-0.02em] text-foreground sm:text-[30px]">
+              {tx(locale, `复核详情：${student?.name ?? "—"}`, `Review Detail: ${student?.name ?? "—"}`)}
+            </h1>
+            {row && row.raw_total != null && student && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-medium tabular-nums">
+              <span>{tx(locale, "总分", "Total")} <strong className="text-primary">{row.raw_total} / {formatScore(maximum)}</strong></span>
+              {row.late && <>
+                <span className="rounded-md bg-red-100 px-2 py-1 text-xs font-semibold text-red-700 dark:bg-red-950 dark:text-red-300">{tx(locale, "迟交", "Late")}</span>
+                <span className="text-muted-foreground">{tx(locale, "上限", "Cap")} {row.cap}</span>
+                <span>{tx(locale, "实际得分", "Final score")} <strong className="text-primary">{row.total} / {formatScore(maximum)}</strong></span>
+              </>}
+            </div>}
+          </div>
+          {student ? <p className="mt-1 text-[12px] text-muted-foreground">{collection?.number(student.id) ?? student.id} · {tx(locale, "全部题目连续复核", "Continuous review of all questions")}</p> : null}
         </div>
         {taskId ? (
           <Link to={overviewHref} className="inline-flex h-9 shrink-0 self-end items-center gap-1.5 rounded-[8px] border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted sm:self-auto">
@@ -562,25 +579,19 @@ function ReviewDetailForm() {
           <StudentNavigation
             className="mt-5"
             locale={locale}
-            current={{ id: student.id, primary: student.name, secondary: student.id }}
+            current={{ id: student.id, primary: student.name, secondary: collection?.number(student.id) ?? student.id }}
             previous={previousStudent}
             next={nextStudent}
             onSelect={goToStudent}
           />
           {savingReviews ? <p id="result-confirm-progress" role="status" className="mt-2 rounded-lg bg-primary/5 px-3 py-2 text-xs text-primary">{savingNavigationMessage}</p> : null}
 
-          {student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} jobId={taskQuery.data?.grading_job_id} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
+          {!collection && student.corrections.some(item => effectiveCorrectionScore(item) === null || pausedGradingMessage(item, locale)) ? <section className="mt-4 rounded-lg border bg-card p-4"><RetryFailedGrading taskId={taskId} jobId={taskQuery.data?.grading_job_id} revision={taskQuery.data?.workflow_revision ?? 0} locale={locale} paused={!collection && student.corrections.some(item => Boolean(pausedGradingMessage(item, locale)))} /></section> : null}
 
 
           <ResultQuestionQuery fixedOrder className="mt-3" locale={locale} taskId={taskId} filter={questionFilter}
             questions={visibleQuestions} onSelect={(id) => scrollToQuestion(id)} />
-          <div className="mt-1.5 grid gap-0.5 px-1 text-[11px] leading-5 text-muted-foreground">
-            <span>{tx(locale, "搜索当前学生的题目。", "Search this student’s questions.")}</span>
-            <span className="flex items-center gap-1.5 font-medium text-foreground/70">
-              <Keyboard aria-hidden="true" className="h-3.5 w-3.5" />
-              {t("answerReviewKeyboardHint")}
-            </span>
-          </div>
+          <ReviewSearchHint />
 
           {visibleQuestions.length ? (
             <div className="mt-4 grid items-start gap-4 lg:grid-cols-[clamp(180px,16vw,240px)_minmax(0,1fr)]">
@@ -604,7 +615,8 @@ function ReviewDetailForm() {
                       taskId={taskId}
                       active={activeQuestion?.id === question.id}
                       locale={locale}
-                      student={student}
+                      readOnly={collection?.student}
+                      student={collection ? { ...student, id: collection.number(student.id) } : student}
                       question={question}
                       correction={correction}
                       primaryProviderId={correction?.primary_provider_id ?? resultQuery.data?.primary_provider_id ?? undefined}
@@ -630,10 +642,10 @@ function ReviewDetailForm() {
           )}
 
           <ReviewStageActions className="mt-6"
-            note={tx(locale, "可以一次确认该学生其余待复核的批改结果。", "Confirm the remaining reviews for this student at once.")}
-            confirmation={<ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} resolved={dirtyQuestionIds.size === 0 && student.corrections.every(correction => isCorrectionReviewConfirmed(correction) || correctionReviewResolved(correction))} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
+            note={collection?.student ? undefined : tx(locale, "可以一次确认该学生其余待复核的批改结果。", "Confirm the remaining reviews for this student at once.")}
+            confirmation={!collection?.student && <ReviewConfirmButton locale={locale} all confirmed={dirtyQuestionIds.size === 0 && student.corrections.every(isCorrectionReviewConfirmed)} resolved={dirtyQuestionIds.size === 0 && student.corrections.every(correction => isCorrectionReviewConfirmed(correction) || correctionReviewResolved(correction))} busy={batchProgress !== null} disabled={savingReviews} onClick={() => void confirmStudentReviews()} />}
             back={{ href: overviewHref, label: tx(locale, "返回复核总览", "Back to Review Overview") }}
-            next={{ label: tx(locale, "查看结果分析", "View Results & Analysis"), pending: pendingSaves, onClick: () => {
+            next={collection?.next ?? { label: tx(locale, "查看结果分析", "View Results & Analysis"), pending: pendingSaves, onClick: () => {
               if (dirty) { toast.info(tx(locale, "请先保存修改后的分数和评语。", "Save your edited scores and comments first.")); return; }
               if (blockingReviewItems.length || !finalizationQuery.data?.ready_for_confirmation) {
                 if (blockingReviewItems.length) setBlockedReviews(blockingReviewItems.flatMap(item => correctionReviewNotes(item.correction, locale).filter(note => note.severity === "blocking").map(note => ({ label: `${item.student.name} · ${locale === "zh-CN" ? `第 ${item.question.label} 题` : `Question ${item.question.label}`} · ${note.label}`, href: buildHref(item.student.id, item.question.id, false) }))));
@@ -673,7 +685,8 @@ function StudentNavigation({ className, locale, current, previous, next, onSelec
   );
 }
 
-function ReviewQuestionCard({ taskId, active, locale, student, question, correction, primaryProviderId, draft, previous, next, dirty, saving, submitting, scoreError, saveError, onDraftChange, onSave, onConfirm, onNavigate }: {
+export function ReviewQuestionCard({ readOnly = false, taskId, active, locale, student, question, correction, primaryProviderId, draft, previous, next, dirty, saving, submitting, scoreError, saveError, onDraftChange, onSave, onConfirm, onNavigate }: {
+  readOnly?: boolean;
   taskId: string;
   active: boolean;
   locale: Locale;
@@ -695,6 +708,8 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
   onNavigate: (id: string) => void;
 }) {
   const displayScore = correction ? aiCorrectionScore(correction) : null;
+  const criterion = correction?.review_criterion ?? question.criterion;
+  const finalScore = correction ? effectiveCorrectionScore(correction) : null;
   const validExperts = correction ? validExpertResults(correction) : [];
   const pausedMessage = correction ? pausedGradingMessage(correction, locale) : null;
   const primaryExpert = validExperts.find(expert => expert.provider_id === primaryProviderId) ?? validExperts[0];
@@ -715,12 +730,12 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
             <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground dark:bg-slate-800">{questionTypeLabel(question.type, locale)}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <p className="text-[11px] text-muted-foreground">{tx(locale, "题目、作答、SmarTAI 结果和教师最终结果在同一卡片内连续复核。", "Review the question, student response, SmarTAI result, and teacher result in one card.")}</p>
+            <p className="text-[11px] text-muted-foreground">{readOnly ? tx(locale, "查看你的作答、得分和反馈。", "View your work, score and feedback.") : tx(locale, "题目、作答、SmarTAI 结果和教师终评在同一卡片内连续复核。", "Review the question, student response, SmarTAI result, and teacher result in one card.")}</p>
             {!alreadyConfirmed && correction ? <ReviewIssueNotes issues={correctionReviewNotes(correction, locale)} /> : null}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} resolved={Boolean(correction && !dirty && correctionReviewResolved(correction))} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={submitting && !dirty} disabled={!correction || saving || dirty} onClick={onConfirm} />
+          {!readOnly && <ReviewConfirmButton title={question.label} locale={locale} confirmed={alreadyConfirmed} resolved={Boolean(correction && !dirty && correctionReviewResolved(correction))} blocked={Boolean(correction && correctionReviewBlocked(correction))} busy={submitting && !dirty} disabled={!correction || saving || dirty} onClick={onConfirm} />}
           <QuestionButtons locale={locale} previous={previous} next={next} onSelect={onNavigate} />
         </div>
       </header>
@@ -730,7 +745,7 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
           <ContentBlock title={tx(locale, "题目", "Question")}>
             {question.stem ? <MarkdownMath className="text-[13px] leading-6 text-foreground">{question.stem}</MarkdownMath> : <EmptyText locale={locale} text="未提供题干。" en="No question stem was provided." />}
           </ContentBlock>
-          <ContentBlock title={tx(locale, "学生作答", "Student Response")} meta={`${student.id} · ${question.label}`}>
+          <ContentBlock title={readOnly ? tx(locale, "我的作答", "My answer") : tx(locale, "学生作答", "Student Response")} meta={`${student.id} · ${question.label}`}>
             {answer?.content ? <StudentAnswerContent answer={answer} question={question} className="text-[13px] leading-6 text-foreground" /> : <EmptyText locale={locale} text="未识别到这道题的作答。" en="No response was recognized for this question." />}
           </ContentBlock>
         </div>
@@ -739,7 +754,7 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
           <section className="min-w-0 rounded-[9px] border bg-background px-5 py-4" aria-labelledby={`smartai-result-${question.id}`}>
             <div className="flex items-center justify-between gap-3">
               <h3 id={`smartai-result-${question.id}`} className="text-[16px] font-bold text-foreground">{tx(locale, "SmarTAI 批改结果", "SmarTAI Grading Result")}</h3>
-              <span className="shrink-0 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-primary dark:bg-blue-950/50">
+              <ReviewScore>
                 {correction
                   ? displayScore === null
                     ? tx(locale, "无有效分数", "No valid score")
@@ -747,13 +762,13 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
                       ? tx(locale, `建议 ${formatScore(displayScore, correction.max_score)} / ${correction.max_score}，待复核`, `Suggested ${formatScore(displayScore, correction.max_score)} / ${correction.max_score}, pending review`)
                       : `${pausedMessage ? tx(locale, "暂定 ", "Provisional ") : ""}${formatScore(displayScore, correction.max_score)} / ${correction.max_score}`
                   : "— / —"}
-              </span>
+              </ReviewScore>
             </div>
             {pausedMessage ? <p className="mt-3 rounded-[7px] border border-blue-200 bg-blue-50 px-3 py-2 text-xs leading-6 text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-100">{pausedMessage}</p> : null}
             {correction ? (
               <>
                 {primaryExpert ? <p className="mt-3 break-words text-xs font-semibold text-foreground">{primaryExpert.provider}（{expertScoreSummary(primaryExpert)}, conf={primaryExpert.confidence?.toFixed(2) ?? "--"}）<ExpertMethod locale={locale} expert={primaryExpert} /></p> : null}
-                <MarkdownMath className="mt-3 text-[13px] leading-6 text-foreground">{(primaryExpert && !disputedScore ? primaryExpert.comment : correction.comment) || tx(locale, "SmarTAI 未返回文字说明。", "SmarTAI returned no written rationale.")}</MarkdownMath>
+                <ReviewComment>{(primaryExpert && !disputedScore ? primaryExpert.comment : correction.comment) || tx(locale, "SmarTAI 未返回文字说明。", "SmarTAI returned no written rationale.")}</ReviewComment>
                 <ScoringSteps locale={locale} steps={primaryExpert && !disputedScore ? primaryExpert.steps : correction.steps} />
                 {correction.programming_judge_available && correction.result_id ? <ProgrammingCaseDetails
                   key={correction.result_id} taskId={taskId} resultId={correction.result_id} locale={locale} active={active} /> : null}
@@ -786,20 +801,24 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
                 {correction.expert_results?.length ? (
                   <details open={Boolean(pausedMessage)} className="mt-3 text-xs text-muted-foreground">
                     <summary className="cursor-pointer font-semibold text-foreground">{tx(locale, "查看各专家批改结果", "View Expert Grading Details")}</summary>
-                    <ExpertResults key={correction.expert_results.map(expert => `${expert.provider_id}:${expert.provider}`).join("|")} locale={locale} experts={correction.expert_results} />
+                    <ExpertResults key={correction.expert_results.map(expert => `${expert.provider_id}:${expert.provider}`).join("|")} locale={locale} experts={correction.expert_results}
+                      resultPath={readOnly && correction.result_id ? reviewResultPath(taskId, correction.result_id, "student") : undefined} />
                   </details>
                 ) : null}
               </>
             ) : <EmptyText locale={locale} text="这道题没有可复核的批改结果。" en="No grading result is available for this question." />}
           </section>
 
-          <section className="flex min-h-[300px] flex-col rounded-[9px] border bg-background px-5 py-4" aria-labelledby={`teacher-result-${question.id}`}>
+          <section className={readOnly ? "min-w-0 rounded-[9px] border bg-background px-5 py-4" : "flex min-h-[300px] flex-col rounded-[9px] border bg-background px-5 py-4"} aria-labelledby={`teacher-result-${question.id}`}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 id={`teacher-result-${question.id}`} className="text-[16px] font-bold text-foreground">{tx(locale, "教师最终结果", "Teacher Final Result")}</h3>
+                <h3 id={`teacher-result-${question.id}`} className="text-[16px] font-bold text-foreground">{tx(locale, "教师终评", "Teacher assessment")}</h3>
+                {readOnly && correction?.review_status === "pending" && <span className="text-xs text-muted-foreground">{tx(locale, "待教师复核", "Awaiting teacher review")}</span>}
                 {scoreSource === "hard_failure" ? <span className="text-xs text-red-700">{tx(locale, "缺少有效分数 · 需处理", "Missing valid score · action required")}</span> : null}
               </div>
-              <label className="flex shrink-0 items-center gap-2 text-[11px] font-medium text-muted-foreground">
+              {readOnly ? <ReviewScore>
+                {correction && finalScore !== null ? `${formatScore(finalScore, correction.max_score)} / ${correction.max_score}` : "—"}
+              </ReviewScore> : <label className="flex shrink-0 items-center gap-2 text-[11px] font-medium text-muted-foreground">
                 <span>{tx(locale, "最终得分", "Final score")}</span>
                 <span className="flex h-9 items-center rounded-[8px] border bg-card focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
                   <input
@@ -813,36 +832,46 @@ function ReviewQuestionCard({ taskId, active, locale, student, question, correct
                   />
                   <span className="border-l px-2 text-xs font-semibold text-foreground">/ {correction ? correction.max_score : "—"}</span>
                 </span>
-              </label>
+              </label>}
             </div>
-            {scoreError ? <p className="mt-1 text-right text-xs font-medium text-red-500">{scoreError}</p> : null}
-            {!draft.score.trim() && correction && reviewConfirmationScore(correction, "") !== null ? <p className="mt-1 text-right text-xs text-muted-foreground">{tx(locale, `留空将采用 AI 分数 ${formatScore(reviewConfirmationScore(correction, "")!, correction.max_score)} 分；如需给零分，请输入 0。`, `Leaving this blank uses the AI score of ${formatScore(reviewConfirmationScore(correction, "")!, correction.max_score)}. Enter 0 to award zero points.`)}</p> : null}
-            <label className="mt-4 grid gap-1.5 text-xs font-medium text-muted-foreground">
-              {tx(locale, "补充评语（可选）", "Additional comment (optional)")}
-              <textarea
-                value={draft.comment}
-                onChange={(event) => onDraftChange({ comment: event.target.value })}
-                rows={5}
-                maxLength={4000}
-                disabled={!correction || saving}
-                placeholder={tx(locale, "记录改分依据，或补充给学生的反馈。", "Explain an override or add feedback for the student.")}
-                className="min-h-[126px] resize-y rounded-[8px] border bg-card px-3 py-2.5 text-sm leading-6 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-50"
-              />
-            </label>
-            {dirty && <div className="mt-3 flex justify-end">
-              <ReviewSaveButton locale={locale} dirty={dirty} pending={submitting} disabled={!correction || saving} onClick={onSave} />
-            </div>}
-            {saveError ? <p className="mt-3 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700" role="alert">{saveError}</p> : null}
+            {readOnly ? <ReviewComment>{correction?.teacher_comment?.trim() || tx(locale, "暂无补充评语", "No additional comment")}</ReviewComment> : <>
+              {scoreError ? <p className="mt-1 text-right text-xs font-medium text-red-500">{scoreError}</p> : null}
+              {!draft.score.trim() && correction && reviewConfirmationScore(correction, "") !== null ? <p className="mt-1 text-right text-xs text-muted-foreground">{tx(locale, `留空将采用 AI 分数 ${formatScore(reviewConfirmationScore(correction, "")!, correction.max_score)} 分；如需给零分，请输入 0。`, `Leaving this blank uses the AI score of ${formatScore(reviewConfirmationScore(correction, "")!, correction.max_score)}. Enter 0 to award zero points.`)}</p> : null}
+              <label className="mt-4 grid gap-1.5 text-xs font-medium text-muted-foreground">
+                {tx(locale, "补充评语（可选）", "Additional comment (optional)")}
+                <textarea
+                  value={draft.comment}
+                  onChange={(event) => onDraftChange({ comment: event.target.value })}
+                  rows={5}
+                  maxLength={4000}
+                  disabled={!correction || saving}
+                  placeholder={tx(locale, "记录改分依据，或补充给学生的反馈。", "Explain an override or add feedback for the student.")}
+                  className="min-h-[126px] resize-y rounded-[8px] border bg-card px-3 py-2.5 text-sm leading-6 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-50"
+                />
+              </label>
+              {dirty && <div className="mt-3 flex justify-end">
+                <ReviewSaveButton locale={locale} dirty={dirty} pending={submitting} disabled={!correction || saving} onClick={onSave} />
+              </div>}
+              {saveError ? <p className="mt-3 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700" role="alert">{saveError}</p> : null}
+            </>}
           </section>
         </div>
 
         <section className="mt-4 rounded-[9px] bg-muted/45 px-4 py-3" aria-label={tx(locale, "评分标准", "Rubric")}>
           <h3 className="text-[12px] font-bold text-foreground">{tx(locale, "评分标准", "Rubric")}</h3>
-          {question.criterion ? <MarkdownMath className="mt-1 text-[12px] leading-5 text-muted-foreground">{question.criterion}</MarkdownMath> : <EmptyText locale={locale} text="未提供评分标准。" en="No rubric was provided." />}
+          {criterion ? <MarkdownMath className="mt-1 text-[12px] leading-5 text-muted-foreground">{criterion}</MarkdownMath> : <EmptyText locale={locale} text="未提供评分标准。" en="No rubric was provided." />}
         </section>
       </div>
     </article>
   );
+}
+
+function ReviewScore({ children }: { children: ReactNode }) {
+  return <span className="shrink-0 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-primary dark:bg-blue-950/50">{children}</span>;
+}
+
+function ReviewComment({ children }: { children: string }) {
+  return <MarkdownMath className="mt-3 text-[13px] leading-6 text-foreground">{children}</MarkdownMath>;
 }
 
 function expertStepScores(expert: ExpertResult) {
@@ -879,7 +908,7 @@ function ExpertMethod({ locale, expert }: { locale: Locale; expert: ExpertResult
     ? tx(locale, "另解批改", "Alternative solution") : tx(locale, "含另解批改", "Includes alternative solution")}</span>;
 }
 
-function ExpertResults({ locale, experts }: { locale: Locale; experts: ExpertResult[] }) {
+function ExpertResults({ locale, experts, resultPath }: { locale: Locale; experts: ExpertResult[]; resultPath?: string }) {
   const id = useId();
   const [active, setActive] = useState(0);
   const expert = experts[active];
@@ -902,7 +931,7 @@ function ExpertResults({ locale, experts }: { locale: Locale; experts: ExpertRes
       {!expert.error_kind ? <ScoringSteps locale={locale} steps={expert.steps} /> : null}
       {expert.knowledge_citations?.length ? <div className="mt-2 border-t pt-2">
         <p>{tx(locale, "检索参考（不等于结论已核实）", "Retrieved references (not verified support)")}</p>
-        {expert.knowledge_citations.map(citation => <KnowledgeCitationPreview key={citation.citation_id} citation={citation} />)}
+        {expert.knowledge_citations.map(citation => <KnowledgeCitationPreview key={citation.citation_id} citation={citation} resultPath={resultPath} />)}
       </div> : null}
     </div>
   </div>;
