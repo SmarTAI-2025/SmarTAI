@@ -9,6 +9,7 @@ import { useTask } from "@/api/hooks/tasks";
 import { NewTaskStepper } from "@/components/new-task/NewTaskStepper";
 import { CollectionProvider, type Work } from "@/components/tasks/CollectionContext";
 import { LiveReview } from "@/components/tasks/LiveReview";
+import { gradingModeLabel } from "@/components/tasks/CollectionSetup";
 import { CopyCode } from "@/components/tasks/CopyCode";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -55,7 +56,7 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
   const grading = step !== 4;
   const row = data.rows.find(r => r.id === params.get("row"));
   const pending = data.rows.filter(r => r.uploaded && !r.grading);
-  const ready = pending.filter(r => r.answers.length && !r.answers.some(answerReviewNextBlocked));
+  const ready = pending.filter(r => !r.needs_confirmation && r.answers.length && !r.answers.some(answerReviewNextBlocked));
   const title = zh ? "批改配置" : "Grading settings";
   const saved = setup.data?.grading_setup;
   if (step !== 5) return <CollectionProvider work={data} student={false}
@@ -64,7 +65,7 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
       ? { label: zh ? "查看结果分析" : "View Results & Analysis", href: root + "/results" }
       : { label: zh ? "复核批改" : "Review grading", href: root + "/review" }}
     actions={<><CopyCode code={data.task.code}/>{grading && <Button disabled={batch.isPending || ready.length === 0} onClick={() => {
-            const message = zh ? "将锁定并批改 " + ready.length + " 份作答，使用你的模型额度。另有 " + (pending.length-ready.length) + " 份识别未完成或有红色复核项，暂时跳过。已开始批改的不会重复计费。确认继续？"
+            const message = zh ? "将锁定并批改 " + ready.length + " 份作答，使用你的模型额度。另有 " + (pending.length-ready.length) + " 份暂不符合批改条件，将跳过。已开始批改的不会重复计费。确认继续？"
               : "Lock and grade " + ready.length + " submissions using your quota? " + (pending.length-ready.length) + " are not ready and will be skipped.";
             if (window.confirm(message)) batch.mutate(Object.fromEntries(ready.map(r => [r.id, r.revision])));
           }}>{batch.isPending ? (zh ? "提交中…" : "Starting…") : (zh ? "批改剩余作答" : "Grade remaining work")}</Button>}</>}
@@ -94,7 +95,8 @@ function Live({ taskId, step }: { taskId: string; step: number }) {
           const expert = setup.data?.available_experts.find(m => m.provider_id === id);
           return <p key={id}>{expert?.display_name || expert?.model || id} · {zh ? "推理强度" : "Reasoning"} {expert?.reasoning_effort ? effortLabels[expert.reasoning_effort][zh ? 0 : 1] : (zh ? "默认" : "Default")}</p>;
         })}
-        <p className="text-sm text-muted-foreground">{zh ? "学生自行启动与教师统一启动使用相同的模型、题目、评分依据和参考资料。批改费用计入你的账号。" : "All grading uses the same settings, materials and your quota."}</p>
+        <p>{gradingModeLabel(data.task.allow_student_grading, zh)}</p>
+        <p className="text-sm text-muted-foreground">{zh ? "全班使用相同的模型、题目、评分依据和参考资料。批改费用计入你的账号。" : "All grading uses the same settings, materials and your quota."}</p>
       </section>
       <div className="flex justify-end gap-5 text-sm font-semibold text-primary">
         <Link className="inline-flex items-center gap-1" to={root + "/submission-code"}>

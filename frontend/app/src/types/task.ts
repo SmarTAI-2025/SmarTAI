@@ -369,6 +369,7 @@ export interface TaskCollection {
   late_factor: number;
   has_roster: boolean;
   show_prepared_rubric: boolean;
+  allow_student_grading: boolean;
   show_rubric: boolean;
 }
 

@@ -121,6 +121,8 @@ def workspace(task_id, owner_id, student_id=None):
             marks = results(grades.get(member.run_id, ()), bool(student_id), workflow.grading_setup or {})
             cap = round(maximum * factor, 6)
             earned = round(sum(m["score"] or 0 for m in marks), 6) if marks else None
+            confirmed = member.confirmed_revision == member.revision
+            can_edit = not locked(collection, member, editing=True)
             rows.append(dict(id=sid or member.email, name=(user.real_name or user.username) if user else "—",
                 number=user.student_number if user and user.real_name else member.email,
                 uploaded=member.uploaded_at, submitted=member.submitted_at, revision=member.revision,
@@ -129,7 +131,8 @@ def workspace(task_id, owner_id, student_id=None):
                 answers=answers.get(sid, []),
                 results=marks, late=is_late, factor=factor, cap=cap, raw_total=earned,
                 total=min(earned, cap) if earned is not None else None, review_until=member.review_until,
-                can_edit=not locked(collection, member, editing=True),
+                can_edit=can_edit, confirmed=confirmed,
+                needs_confirmation=not collection.allow_student_grading and not confirmed and can_edit,
                 original_id=member.original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")
