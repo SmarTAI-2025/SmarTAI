@@ -16,7 +16,8 @@ import { answerReviewNextBlocked } from "@/lib/reviewConfirmation";
 export function CollectionRoute({ step, children }: { step: number; children: React.ReactNode }) {
   const { taskId, studentId, questionId } = useParams();
   const task = useTask(taskId);
-  if (task.isLoading) return <LoaderCircle className="animate-spin"/>;
+  // The recovery page shares this query. Keep it mounted while it retries a failed initial read.
+  if (task.isLoading && !task.isFetched) return <LoaderCircle className="animate-spin"/>;
   if (!task.data?.collection || !taskId) return children;
   if (studentId) {
     const query = new URLSearchParams({ row: studentId, q: questionId ?? "" });

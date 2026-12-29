@@ -1614,6 +1614,7 @@ def test_postgres_completion_retains_failed_recognition_source(pg_database, tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_cleanup_generation")
 async def test_postgres_cleanup_rechecks_saved_inputs(pg_database, tmp_path, monkeypatch):
     from backend.tests.test_source_retention import (
         test_queued_cleanup_rechecks_missing_structured_input_before_delete,
