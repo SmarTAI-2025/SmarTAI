@@ -9,7 +9,7 @@ from backend.auth import require_admin
 from backend.db.auth_repository import revoke_all_refresh_sessions
 from backend.db.models import UserRecord
 from backend.models import User
-from backend.services.admin_transactions import administrator_transaction, protect_administrator
+from backend.services.admin_transactions import administrator_transaction, protect_administrator, require_staff_role_change
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -43,8 +43,7 @@ def update_account(user_id, req, current, idempotency_key, action):
             target.is_read_only = req.access == "read_only"
             revoke = req.access == "login_blocked"
         else:
-            if target.role not in ("teacher", "admin"):
-                raise HTTPException(409, detail="Only teacher accounts can be granted administration")
+            require_staff_role_change(target.role, req.role)
             if target.role == "admin" and req.role != "admin":
                 protect_administrator(session, current.id, target)
             if req.role == "admin" and (not target.is_active or target.is_read_only or not target.email):
