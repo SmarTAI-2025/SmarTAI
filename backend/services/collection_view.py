@@ -114,6 +114,9 @@ def workspace(task_id, owner_id, student_id=None):
         answers = _answers(session, task_id, ready, questions)
         grades = grading_repository.collection_results(session, runs, {q.id for q in questions})
         maximum = sum(float(q.max_score) for q in questions)
+        # A late upload may still be editable, but the teacher can grade it immediately.
+        cutoff = collection.soft_due or collection.hard_due
+        require_confirmation = not collection.allow_student_grading and (not cutoff or time.time() < cutoff)
         for member, user, run, recognition in members:
             sid = member.student_id
             is_late = late(collection, member)
@@ -132,7 +135,7 @@ def workspace(task_id, owner_id, student_id=None):
                 results=marks, late=is_late, factor=factor, cap=cap, raw_total=earned,
                 total=min(earned, cap) if earned is not None else None, review_until=member.review_until,
                 can_edit=can_edit, confirmed=confirmed,
-                needs_confirmation=not collection.allow_student_grading and not confirmed and can_edit,
+                needs_confirmation=require_confirmation and not confirmed and not run,
                 original_id=member.original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")
