@@ -19,10 +19,10 @@ import { correctionReviewBlocked, correctionReviewNotes } from "./resultsReviewM
 import { OriginalFilePreviewPanel } from "./OriginalFilePreviewPanel";
 
 export const base = "/tasks/student-work/";
-export interface Head extends TaskCollection { id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
+export interface Head extends TaskCollection { suggested_model?: string; id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
 export interface Row {
   id: string; name: string; number: string; uploaded?: number; submitted?: number; revision: number;
-  recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
+  recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; late: boolean; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
   answers: StudentAnswerInfo[]; results: Correction[];
 }
 export interface Work { task: Head; questions: ProblemInfo[]; rows: Row[]; revision: number }
@@ -41,11 +41,12 @@ export function Files({ task, student, row }: { task: string; student: boolean; 
   const [selected, setSelected] = useState<string>();
   const sources = useQuery({
     queryKey: ["collection-files", student, task, row?.original_id],
+    refetchInterval: selected ? 5000 : false,
     queryFn: async () => student ? getJSON<SourceFileDescriptor[]>(base + task + "/files")
       : Object.values((await getJSON<TaskSourceFiles>("/tasks/" + task + "/source-files")).submission_sources),
   });
   const files = sources.data?.filter(f => row ? f.file_id === row.original_id : !f.source_id?.startsWith("student-"));
-  const file = files?.find(f => f.file_id === selected);
+  const file = files?.find(f => f.file_id === selected && f.status === "available");
   const [url, setUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const preview = useQuery({
@@ -111,7 +112,7 @@ export function CollectionReview({ work, student, grading, refresh }: {
       <div className="flex flex-wrap items-center gap-3">
         <Link className="flex items-center gap-2 text-sm font-semibold text-primary" to={href()}><ArrowLeft size={16}/>{zh ? "返回总览" : "Overview"}</Link>
         <strong>{label(current)}</strong><span className="text-sm text-muted-foreground">{current.number}</span>
-        {current.factor !== 1 && <span className="text-sm text-amber-700">{zh ? "迟交总分上限倍率" : "Late multiplier"} × {current.factor}</span>}
+        {current.late && <span className="text-sm text-amber-700">{zh ? "迟交 · 整份作业最高分" : "Late · Overall score cap"} {Number((current.factor * 100).toFixed(2))}%</span>}
       </div>
       <Files task={work.task.id} student={student} row={current} />
       <Detail key={[current.id, question.q_id, grading].join("/")} work={work} row={current} question={question}
@@ -120,7 +121,9 @@ export function CollectionReview({ work, student, grading, refresh }: {
   }
   if (direction) rows.sort((a,b) => direction * status(a, grading, zh).localeCompare(status(b, grading, zh), locale));
   const queue: ReviewQueueEntry[] = [];
-  const matrix = <div className="min-h-[330px] min-w-0 overflow-auto rounded-[10px] border bg-card">
+  // On phones the student’s name and status are already above the matrix.
+  const compact = student ? "max-sm:[&_tr>*:nth-child(-n+3)]:hidden max-sm:[&_th]:py-3 sm:min-h-[330px]" : "min-h-[330px]";
+  const matrix = <div className={"min-w-0 overflow-auto rounded-[10px] border bg-card " + compact}>
     <table className="w-full whitespace-nowrap text-left text-sm">
       <thead className="bg-muted/60 text-xs text-muted-foreground"><tr>
         <th className="px-4 py-4">{zh ? "姓名" : "Name"}</th><th className="px-3">{zh ? "学号 / 邮箱" : "ID / email"}</th>
@@ -131,7 +134,7 @@ export function CollectionReview({ work, student, grading, refresh }: {
       </tr></thead>
       <tbody>{rows.map(row => <tr key={row.id} className="border-t hover:bg-muted/30">
         <td className="px-4 py-4 font-medium">{label(row)}</td><td className="px-3 text-muted-foreground">{row.number}</td>
-        <td className="px-3 text-xs font-semibold">{status(row, grading, zh)}{row.factor !== 1 && " × " + row.factor}</td>
+        <td className="px-3 text-xs font-semibold">{status(row, grading, zh)}{row.late && (zh ? " · 迟交" : " · Late")}</td>
         {grading && <td className="px-3 font-semibold">{row.total ?? "—"} / {row.cap}</td>}
         {work.questions.map(q => {
           const result = row.results.find(a => a.q_id === q.q_id);

@@ -36,10 +36,8 @@ def locked(collection, member, editing=False):
         and member.uploaded_at < collection.soft_due))
 
 
-def multiplier(collection, member):
-    if collection.soft_due and member.submitted_at and member.submitted_at >= collection.soft_due:
-        return collection.late_factor
-    return 1
+def late(collection, member):
+    return bool(collection.soft_due and member.submitted_at and member.submitted_at >= collection.soft_due)
 
 
 def results(run, personal):
@@ -51,8 +49,13 @@ def results(run, personal):
             continue
         reviewed = task_facade._serialize_correction(item)
         if personal:
+            # A new internal field on a teacher review must not become part of the student API.
+            reviewed = {key: reviewed[key] for key in (
+                "q_id", "type", "score", "provisional_score", "max_score", "confidence", "comment",
+                "synthesis_method", "requires_human_review", "review_reasons", "initial_review_reasons",
+                "teacher_score", "teacher_comment", "review_status", "reviewed_at",
+            )}
             reviewed.update(steps=[], expert_results=[], logs=None, hits=None)
-            reviewed.pop("result_id", None)
         output.append(reviewed)
     return output
 
@@ -80,10 +83,16 @@ def workspace(task_id, owner_id, student_id=None):
         if not collection:
             raise NotFound("task")
         head = metadata(session, collection)
+        # Public model IDs can be matched to a student's own options. Never send
+        # the ID of a private connection, provider or OCR credential.
+        suggested = workflow.submission_recognition_provider_id or ""
+        if student_id and suggested.startswith("sg_"):
+            head["suggested_model"] = suggested
         for member, user, run, recognition in session.execute(query.order_by(CollectionMember.email)):
             sid = member.student_id
             student = students.get(sid, {})
-            factor = multiplier(collection, member)
+            is_late = late(collection, member)
+            factor = collection.late_factor if is_late else 1
             if run and (run.collection_student != sid or run.assignment_id != task_id):
                 raise NotFound("run")
             marks = results(run, bool(student_id))
@@ -96,7 +105,7 @@ def workspace(task_id, owner_id, student_id=None):
                 recognition=recognition.status if recognition else None, grading=run.status if run else None,
                 locked=locked(collection, member), guest=bool(collection.has_roster and not member.on_roster),
                 answers=student.get("stu_ans", []) if recognition and recognition.status == "completed" else [],
-                results=marks, factor=factor, cap=cap, raw_total=earned,
+                results=marks, late=is_late, factor=factor, cap=cap, raw_total=earned,
                 total=min(earned, cap) if earned is not None else None, review_until=member.review_until,
                 can_edit=not locked(collection, member, editing=True),
                 original_id=member.original_id))
