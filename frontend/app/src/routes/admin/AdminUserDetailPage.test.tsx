@@ -14,6 +14,18 @@ function mount() {
 }
 beforeEach(() => { vi.resetAllMocks(); mocks.get.mockResolvedValue({ data: account }); });
 describe("administrator account actions", () => {
+  it("keeps students outside role changes without hiding account access controls", async () => {
+    mocks.get.mockResolvedValue({ data: { ...account, role: "student" } });
+    mount();
+    expect(await screen.findByText(/学生.*alice@example.edu/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "授予管理员权限" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "禁止登录" })).toBeEnabled();
+  });
+  it.each([["teacher", "授予管理员权限"], ["admin", "撤销管理员授权"]])("retains role controls for %s", async (role, label) => {
+    mocks.get.mockResolvedValue({ data: { ...account, role } });
+    mount();
+    expect(await screen.findByRole("button", { name: label })).toBeEnabled();
+  });
   it("cancel does not mutate and destructive confirmation requires exact username", async () => {
     mount(); const user = userEvent.setup(); await user.click(await screen.findByRole("button", { name: "正常销户" }));
     await user.type(screen.getByLabelText(/操作原因/), "test closure");
