@@ -95,6 +95,7 @@ async function setup(page: Page, locale: keyof typeof copy, uploadReceiver: Uplo
     throw new Error(`Unexpected request ${request.method()} ${path}`);
   });
   await page.goto(uploadPath);
+  if (!recoveryStatus) await page.getByRole("link", { name: locale === "zh-CN" ? /教师统一上传/ : /Teacher uploads/ }).click();
   await expect(page).toHaveTitle("SmarTAI");
   await expect(page.getByRole("heading", { name: copy[locale].title, exact: true })).toBeVisible();
   await expect(page.locator("#submission-recognition-provider")).toHaveValue("test-provider");

@@ -1,3 +1,4 @@
+import "@/test/mockRegistrationPolicy";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -8,7 +9,6 @@ import * as draftProtection from "@/hooks/useDraftProtection";
 import { createPendingRegistrationFlow, PENDING_REGISTRATION_STORAGE_KEY, savePendingRegistrationFlow } from "@/lib/registrationFlow";
 import { RegisterPage } from "@/routes/RegisterPage";
 
-vi.mock("@/api/client", async original => ({ ...await original<typeof import("@/api/client")>(), getJSON: vi.fn() }));
 vi.mock("@/api/hooks", () => ({ useRequestRegistration: vi.fn() }));
 vi.mock("@/api/auth", () => ({ checkRegistrationUsername: vi.fn() }));
 
