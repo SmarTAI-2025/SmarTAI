@@ -32,6 +32,37 @@ def completed(client):
     api._future.result(timeout=20)
     return client.get('/api/admin/maintenance/status').json()
 
+
+def test_running_plan_does_not_replace_failure_of_another_session(maintenance, monkeypatch):
+    import threading
+
+    client, scope = maintenance
+    old = payload(client)
+    started, finish = threading.Event(), threading.Event()
+
+    def simulated_reset(scope, *, fingerprint, **kwargs):
+        if fingerprint == old["fingerprint"]:
+            raise reset.ResetError("first_failed")
+        started.set()
+        finish.wait(15)
+        raise reset.ResetError("second_failed")
+
+    monkeypatch.setattr(api, "execute_reset", simulated_reset)
+    assert client.post("/api/admin/maintenance/execute", json=old).status_code == 202
+    first = completed(client)
+    assert first["error_code"] == "first_failed"
+    with TestClient(client.app, headers=dict(client.headers)) as other:
+        new = payload(other)
+        try:
+            assert other.post("/api/admin/maintenance/execute", json=new).status_code == 202
+            assert started.wait(5)
+            assert other.get("/api/admin/maintenance/status").json()["status"] == "running"
+            assert client.get("/api/admin/maintenance/status").json() == first
+        finally:
+            finish.set()
+        assert completed(other)["error_code"] == "second_failed"
+    assert rows(scope) == 1
+
 @pytest.mark.parametrize('environment',['test','production'])
 def test_same_protected_flow_and_post_wipe_cookie_status(maintenance,monkeypatch,environment):
     client,scope=maintenance

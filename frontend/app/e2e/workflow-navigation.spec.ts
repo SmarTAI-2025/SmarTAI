@@ -201,10 +201,12 @@ test("failed PDF uses the same required identity message in progress, queue and 
   const queue = page.getByRole("region", { name: "待复核队列" });
   const identityIssue = queue.getByText(instruction, { exact: true });
   await expect(identityIssue).toHaveClass(/text-red-700/);
+  const issueColor = await identityIssue.evaluate(el => getComputedStyle(el).color);
   await identityIssue.click();
   await expect(page).toHaveURL(/identity=edit/);
-  await expect(page.getByText(instruction, { exact: true })).toHaveClass(/text-red-700/);
   await expect(page.getByRole("textbox", { name: "学号", exact: true })).toHaveValue(filename);
+  // The detail message inherits its color. Wait for the form before comparing it with the queue.
+  await expect(page.getByText(instruction, { exact: true })).toHaveCSS("color", issueColor);
   const nameInput = page.getByRole("textbox", { name: "姓名", exact: true });
   await expect(nameInput).toHaveValue(filename);
   await nameInput.fill("测试学生");
@@ -278,6 +280,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) {
   test(`${stage}: one start click → progress → next page; history reopens without reload`, async ({ page }) => {
     const run = await fixture(page, stage);
     await page.goto(`/tasks/navigation-task/${paths[stage]}`);
+    if (stage === "submissions") await page.getByRole("link", { name: /教师统一上传/ }).click();
     if (stage !== "grading") {
       await page.locator('input[type="file"]').first().setInputFiles({ name: "synthetic.txt", mimeType: "text/plain", buffer: Buffer.from("1. What is 6 × 7?") });
       await expect(page.locator(stage === "problems" ? "#question-recognition-provider" : "#submission-recognition-provider")).toHaveValue("test-provider");

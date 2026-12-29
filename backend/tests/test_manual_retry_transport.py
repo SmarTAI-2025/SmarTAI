@@ -185,20 +185,21 @@ async def test_edit_retry_sends_current_request_and_commits_only_success(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_student_retry_sends_only_failed_member(monkeypatch):
+@pytest.mark.parametrize("failed", [1, 2])
+async def test_student_retry_sends_only_failed_member(monkeypatch, failed):
     from backend.api import tasks
     from backend.tests import test_class_zip_lifecycle as classes
 
     owner = SimpleNamespace(id=_seed_task()[0], auth_scope="user", role="teacher")
     task = classes.create(owner)
-    data, _ = classes.archive()
-    posts = {1: [], 2: []}
+    data, _ = classes.archive(3)
+    posts = {1: [], 2: [], 3: []}
 
     def upstream(req):
         body = json.loads(req.content)
         i = int(re.search(r"StudentCode([0-9]+)", body["messages"][-1]["content"]).group(1))
         posts[i].append(body)
-        if i == 2 and len(posts[i]) < 4:
+        if i == failed and len(posts[i]) < 4:
             return rejected()
         return response(json.dumps(dict(stu_id=f"S{i}", stu_name=f"Student{i}",
             stu_ans=[dict(q_id="q1", number="1", type="concept", content=f"Answer {i}", flag=[])])))
@@ -221,8 +222,8 @@ async def test_student_retry_sends_only_failed_member(monkeypatch):
             job = await tasks.retry_submission_recognition_endpoint(**args, job_id=job["job_id"], request=request)
             assert isinstance(job, dict), job.body
             await classes.run(case, job["job_id"])
-    check_repeat(posts[2])
-    assert len(posts[1]) == 1
+    check_repeat(posts[failed])
+    assert all(len(sent) == 1 for i, sent in posts.items() if i != failed)
     assert classes.state(case)["submission_source_summary"]["failed"] == 0
 
 
@@ -476,9 +477,9 @@ async def test_model_check_again_uses_a_fresh_request(monkeypatch, image, schedu
         provider = SafeRelayProvider(config.model_copy(update={"wire_protocol": "openai_chat_completions"}))
         provider._safe_async_client = http
         registry = SimpleNamespace(get=lambda _: provider)
+        monkeypatch.setattr(experts, "build_configured_provider", lambda *a, **kw: provider)
         if image:
             monkeypatch.setattr(experts, "make_image_challenge", lambda: (source_file()[0], "42"))
-            monkeypatch.setattr(experts, "build_configured_provider", lambda *a, **kw: provider)
             probe = experts.verify_provider_image
             assert (await probe(stored.id, current, registry))["image_capability_status"] != "passed"
             with pytest.raises(HTTPException) as limited:

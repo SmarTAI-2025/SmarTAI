@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.analytics.ask_workspace import project_task
 from backend.domain.grading_review import review_state
 from backend.services.result_artifacts import build_artifact_files
 
@@ -26,6 +27,8 @@ def test_reports_preserve_unicode_question_labels_in_natural_order():
     )
     reports = {item.artifact_id: item.content.decode() for item in files}
     expected = ["Q1. 8④", "Q1. ９³", "Q1. 10②"]
+    rows = project_task({"task_id": "labels"}, snapshot["payload"])["questions"]
+    assert ["Q" + row["number"] for row in rows] == expected
     for artifact in ("learning_report_md", "published_answers_md", "published_answers_tex"):
         positions = [reports[artifact].index(label) for label in expected]
         assert positions == sorted(positions)

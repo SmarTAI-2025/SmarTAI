@@ -159,6 +159,9 @@ def material_candidates_never_execute_code(request, monkeypatch):
         return
     from backend.tools import code_interpreter, grading_runner
     from backend.skills import programming
+    # Import the aliases before patching, so lazy imports cannot retain this
+    # test's forbidden callable after monkeypatch restores the original.
+    from backend.services import code_output_execution
     calls = []
 
     async def forbidden(*args, **kwargs):
@@ -167,7 +170,15 @@ def material_candidates_never_execute_code(request, monkeypatch):
 
     for module, name in ((code_interpreter, "run_sandbox"), (code_interpreter, "run_python_subprocess"),
                          (code_interpreter, "_run_case"), (grading_runner, "run_grading_request"),
-                         (programming, "run_sandbox")):
+                         (programming, "run_sandbox"), (code_output_execution, "run_sandbox")):
         monkeypatch.setattr(module, name, forbidden)
     yield
     assert calls == []
+
+
+@pytest.fixture
+def legacy_cleanup_generation(monkeypatch):
+    """Exercise collectors, leases and retries for legacy operations."""
+    from backend.db import source_storage_repository
+
+    monkeypatch.setattr(source_storage_repository, "RETAIN_TASK_ORIGINALS", False)

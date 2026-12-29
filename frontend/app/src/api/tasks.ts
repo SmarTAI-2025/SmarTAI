@@ -98,6 +98,10 @@ export function createTask({ idempotencyKey, authScope, ...body }: CreateTaskInp
   } as AuthAwareRequestConfig);
 }
 
+export function listStudentWork() {
+  return getJSON<{ id: string; name: string }[]>("/tasks/student-work/mine");
+}
+
 export function listTasks(): Promise<TaskListResponse> {
   return getJSON<TaskListResponse>("/tasks/");
 }
@@ -286,9 +290,17 @@ export function getTaskResult(taskId: string): Promise<TaskResultResponse> {
   return getJSON<TaskResultResponse>(`/tasks/${taskId}/result`);
 }
 
-export function getProgrammingCases(taskId: string, resultId: string, signal?: AbortSignal) {
+type ReviewScope = "student" | "collection" | "batch";
+
+export function reviewResultPath(taskId: string, resultId: string, scope: ReviewScope) {
+  const task = encodeURIComponent(taskId);
+  const root = scope === "student" ? `/tasks/student-work/${task}` : `/tasks/${task}${scope === "collection" ? "/collection" : ""}`;
+  return `${root}/result/${encodeURIComponent(resultId)}`;
+}
+
+export function getProgrammingCases(taskId: string, resultId: string, signal?: AbortSignal, scope: ReviewScope = "batch") {
   return getJSON<{ programming_judge: ProgrammingJudge | null }>(
-    `/tasks/${encodeURIComponent(taskId)}/result/${encodeURIComponent(resultId)}/programming-cases`, { signal },
+    `${reviewResultPath(taskId, resultId, scope)}/programming-cases`, { signal },
   );
 }
 

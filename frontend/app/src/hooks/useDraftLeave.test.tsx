@@ -61,6 +61,27 @@ it("storage failure stays, keeps the intended target and input, and retries exac
   await screen.findAllByText(/存储空间不足/); expect(screen.getByLabelText("name")).toHaveValue("keep"); expect(screen.queryByText("destination")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "暂存并离开" })); await screen.findByText("destination"); expect(write).toHaveBeenCalledTimes(2);
 });
+it.each(["save", "delete"])("keeps a draft %s error with the editor that initiated it", async action => {
+  const { router } = setup(); await ready();
+  const failure = new DOMException("full", "QuotaExceededError");
+  if (action === "save") {
+    type("editing");
+    vi.spyOn(store, "writePageDrafts").mockRejectedValueOnce(failure);
+    fireEvent.click(screen.getByRole("button", { name: "暂存" }));
+  } else {
+    vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+    vi.spyOn(store, "removePageDraft").mockRejectedValueOnce(failure);
+    fireEvent.click(screen.getByRole("button", { name: "删除本页草稿" }));
+  }
+  await screen.findByText(/存储空间不足/);
+  type("server");
+  fireEvent.click(screen.getByText("next"));
+  await screen.findByText("destination");
+  await act(async () => { await router.navigate(-1); });
+  await ready();
+  expect(screen.queryByText(/存储空间不足/)).toBeNull();
+  type("fresh"); await save();
+});
 it("edits during saving remain dirty; repeated navigation clicks do not replace the original intent", async () => {
   setup(); await ready(); type("snapshot"); let release!: () => void; const original = store.writePageDrafts;
   vi.spyOn(store, "writePageDrafts").mockImplementationOnce(async writes => { await new Promise<void>(resolve => { release = resolve; }); await original(writes); });
@@ -244,4 +265,26 @@ it("repeated blocked route clicks keep the first destination and resume only onc
   await screen.findByText("destination");
   expect(router.state.errors).toBeNull();
   expect(router.state.location.search).toBe("");
+});
+
+it("deletes a page draft without reopening untouched fields or repeating its notice", async () => {
+  const restored = vi.fn();
+  function Answer({ scope }: { scope: string }) {
+    const [value, setValue] = useState({ text: "" });
+    useDraftProtection({ scope, value, baseline: { text: "" }, version: "1",
+      onRestore: next => { restored(scope); setValue(next); } });
+    return <input aria-label={scope} value={value.text} onChange={e => setValue({ text: e.target.value })} />;
+  }
+  render(<PageDraftSession ownerId="student"><DraftLeaveProvider>
+    <Answer scope="q1" /><Answer scope="q2" /><Answer scope="q3" /><DraftActions />
+  </DraftLeaveProvider></PageDraftSession>);
+  await ready();
+  for (const name of ["q1", "q2"]) fireEvent.change(screen.getByLabelText(name), { target: { value: "correction" } });
+  await save();
+  vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: "删除本页草稿" }));
+  await waitFor(() => expect(screen.getByLabelText("q2")).toHaveValue(""));
+  await waitFor(() => expect(screen.getByLabelText("q1")).toHaveValue(""));
+  expect(restored).not.toHaveBeenCalledWith("q3");
+  expect(screen.getAllByText("已删除本页本地草稿。")).toHaveLength(1);
 });

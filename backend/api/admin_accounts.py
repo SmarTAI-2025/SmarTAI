@@ -9,7 +9,7 @@ from backend.auth import require_admin
 from backend.db.auth_repository import revoke_all_refresh_sessions
 from backend.db.models import UserRecord
 from backend.models import User
-from backend.services.admin_transactions import administrator_transaction, protect_administrator
+from backend.services.admin_transactions import administrator_transaction, protect_administrator, require_staff_role_change
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -43,6 +43,7 @@ def update_account(user_id, req, current, idempotency_key, action):
             target.is_read_only = req.access == "read_only"
             revoke = req.access == "login_blocked"
         else:
+            require_staff_role_change(target.role, req.role)
             if target.role == "admin" and req.role != "admin":
                 protect_administrator(session, current.id, target)
             if req.role == "admin" and (not target.is_active or target.is_read_only or not target.email):
@@ -106,12 +107,17 @@ def close_account(user_id: str, req: ClosureRequest, current: User = Depends(req
         if target is None:
             raise HTTPException(404, detail="User not found")
         protect_administrator(session, current.id, target)
-        from backend.db.models import SubmissionRecord, AssignmentRecord
-        shared_student_work = session.scalar(select(SubmissionRecord.id).join(
-            AssignmentRecord, SubmissionRecord.assignment_id == AssignmentRecord.id
-        ).where(SubmissionRecord.student_id == user_id, AssignmentRecord.teacher_id != user_id).limit(1))
-        if target.role == "student" or shared_student_work:
-            raise HTTPException(409, detail={"code": "account_has_shared_student_work", "message": "该账号可能参与其他教师的批改任务，请先处理相关任务后再销户。"})
+        if target.role == "student":
+            from backend.db.workflow_repository import student_recognition_in_progress
+            if student_recognition_in_progress(session, user_id):
+                raise HTTPException(409, detail={"code": "submission_in_progress"})
+        else:
+            from backend.db.models import SubmissionRecord, AssignmentRecord
+            shared_student_work = session.scalar(select(SubmissionRecord.id).join(
+                AssignmentRecord, SubmissionRecord.assignment_id == AssignmentRecord.id
+            ).where(SubmissionRecord.student_id == user_id, AssignmentRecord.teacher_id != user_id).limit(1))
+            if shared_student_work:
+                raise HTTPException(409, detail={"code": "account_has_shared_student_work", "message": "该账号可能参与其他教师的批改任务，请先处理相关任务后再销户。"})
         if req.confirm_username != target.username:
             raise HTTPException(400, detail="Enter the exact username to confirm closure")
         if req.mode == "blacklist" and not target.email:

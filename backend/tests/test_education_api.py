@@ -22,8 +22,8 @@ def _seed(username: str, role: str) -> str:
     return uid
 
 
-def _login(client: TestClient, username: str) -> str:
-    resp = client.post("/auth/login", json={"username": username, "password": "pass-pass"})
+def _login(client: TestClient, username: str, role: str = "teacher") -> str:
+    resp = client.post("/auth/login", json={"username": username, "account_type": role, "password": "pass-pass"})
     assert resp.status_code == 200, resp.text
     return resp.json()["token"]
 
@@ -47,7 +47,7 @@ def _other_teacher_client() -> tuple[TestClient, str]:
 def _student_client() -> tuple[TestClient, str]:
     _seed("s_api", "student")
     c = TestClient(app)
-    return c, _login(c, "s_api")
+    return c, _login(c, "s_api", "student")
 
 
 # ─── course ───────────────────────────────────────────────────────────────────
@@ -137,9 +137,11 @@ def test_add_questions_reorder_publish_flow():
     assert [q["q_id"] for q in listed] == ["q1", "q2"]
 
     # Reorder so q2 comes first.
-    c.post(f"/assignments/{a['id']}/questions/reorder", headers=_headers(tok), json={"ordered_q_ids": ["q2", "q1"]})
+    reordered = c.post(f"/assignments/{a['id']}/questions/reorder", headers=_headers(tok), json={"ordered_q_ids": ["q2", "q1"]})
+    assert reordered.status_code == 200
     listed = c.get(f"/assignments/{a['id']}/questions", headers=_headers(tok)).json()
     assert [q["q_id"] for q in listed] == ["q2", "q1"]
+    assert reordered.json() == listed
 
     # Publish with the correct version.
     pub = c.post(f"/assignments/{a['id']}/publish", headers=_headers(tok), json={"expected_version": 1})
@@ -186,7 +188,7 @@ def test_student_sees_only_enrolled_published_assignments():
     # Enroll s_see (its uid) via teacher, then a fresh client for s_see can see it.
     c.post(f"/courses/{course['id']}/enroll", headers=_headers(tok), json={"student_ids": [stu_uid]})
     c2 = TestClient(app)
-    stok2 = _login(c2, "s_see")
+    stok2 = _login(c2, "s_see", "student")
     listed2 = c2.get(f"/assignments?course_id={course['id']}", headers=_headers(stok2)).json()
     assert [x["id"] for x in listed2] == [a["id"]]
     assert listed2[0]["status"] == "published"
@@ -202,7 +204,7 @@ def test_student_global_assignment_list_includes_closed_results():
     c.post(f"/assignments/{a['id']}/publish", headers=_headers(tok), json={"expected_version": 1})
     c.post(f"/assignments/{a['id']}/close", headers=_headers(tok), json={"expected_version": 2})
     student = TestClient(app)
-    student_token = _login(student, "s_closed_list")
+    student_token = _login(student, "s_closed_list", "student")
     response = student.get("/assignments", headers=_headers(student_token))
     assert response.status_code == 200, response.text
     assert [(item["id"], item["status"]) for item in response.json()] == [(a["id"], "closed")]
@@ -223,7 +225,7 @@ def test_student_question_payload_excludes_teacher_only_fields():
     student_id = _seed("s_question_visibility", "student")
     client = TestClient(app)
     teacher_token = _login(client, "t_question_visibility")
-    student_token = _login(client, "s_question_visibility")
+    student_token = _login(client, "s_question_visibility", "student")
 
     course = client.post(
         "/courses", headers=_headers(teacher_token), json={"name": "Visibility"}
@@ -298,7 +300,7 @@ def _published_assignment_with_student():
     _seed("s_sub", "student")
     c = TestClient(app)
     tok = _login(c, "t_sub")
-    stok = _login(c, "s_sub")
+    stok = _login(c, "s_sub", "student")
     course = c.post("/courses", headers=_headers(tok), json={"name": "C"}).json()
     c.post(f"/courses/{course['id']}/enroll", headers=_headers(tok), json={"student_ids": [f"u_s_sub"]})
     a = c.post("/assignments", headers=_headers(tok), json={"course_id": course["id"], "name": "A"}).json()
@@ -332,7 +334,7 @@ def test_student_not_enrolled_cannot_submit():
     _seed("s_unenrolled", "student")
     c = TestClient(app)
     tok = _login(c, "t_sub2")
-    stok = _login(c, "s_unenrolled")
+    stok = _login(c, "s_unenrolled", "student")
     course = c.post("/courses", headers=_headers(tok), json={"name": "C"}).json()
     a = c.post("/assignments", headers=_headers(tok), json={"course_id": course["id"], "name": "A"}).json()
     c.post(f"/assignments/{a['id']}/questions", headers=_headers(tok),

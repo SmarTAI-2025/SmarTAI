@@ -1,3 +1,4 @@
+import { canRetryRecognition, studentUrl, useCollection } from "@/components/tasks/CollectionContext";
 import { taskWorkspacePath } from "@/lib/frontierSession";
 import {
   AlertCircle,
@@ -60,13 +61,16 @@ export function SubmissionRecognitionProgressPage() {
   const failedJobId = taskState?.last_failed_job_id ?? (incomplete ? taskState?.parse_job_id : null);
   const [retryError, setRetryError] = useJobRecoveryError(taskId, failedJobId);
   const providerId = providerChoice && providerChoice.taskId === taskId ? providerChoice.id : taskState?.submission_recognition_provider_id ?? "";
-  const uncertain = taskState?.error === "provider_submit_uncertain" || getAPIErrorCode(retryError) === "provider_submit_uncertain";
+  const currentSources = taskState?.submission_sources?.filter(source => !failedJobId || source.job_id === failedJobId);
+  const causes = new Set(currentSources?.filter(source => source.status === "failed").map(source => source.reason_code));
+  const uncertain = taskState?.error === "provider_submit_uncertain" || causes.has("provider_submit_uncertain")
+    || getAPIErrorCode(retryError) === "provider_submit_uncertain";
   const unread = hasUnstartedSubmissions(taskState);
   // Use the retry endpoint's classification of errors that need another upload;
   // mixed batches may still recover other files, including with another model.
   const requiresReupload = taskState?.error === "submission_retry_source_unavailable"
     || ["submission_retry_source_unavailable", "submission_retry_requires_reupload"].includes(getAPIErrorCode(retryError) ?? "")
-    || (!unread && submissionRequiresReupload(taskState?.submission_sources));
+    || (!unread && submissionRequiresReupload(currentSources));
   async function continueManually() {
     if (!taskId || !failedJobId || !taskState || openingManual || manualRecognition.isPending) return;
     setRetryError(null);
@@ -105,8 +109,10 @@ export function SubmissionRecognitionProgressPage() {
   if (taskId && status === "graded") {
     return <Navigate to={`/tasks/${taskId}/review`} replace />;
   }
-  if (taskId && taskQuery.data && status === "finalized") {
-    return <Navigate to={getTaskDestination(taskQuery.data)} replace />;
+  const otherStageFailed = status === "error" && failedJobId &&
+    (failedJobId === taskState?.extract_job_id || failedJobId === taskState?.grading_job_id);
+  if (taskState && (status === "finalized" || otherStageFailed)) {
+    return <Navigate to={getTaskDestination(taskState)} replace />;
   }
   if (taskId && status && isTaskAwaitingGrading(status) && !incomplete) {
     return <Navigate to={`/tasks/${taskId}/submissions`} replace />;
@@ -117,10 +123,8 @@ export function SubmissionRecognitionProgressPage() {
     try { await Promise.all([taskQuery.refetch(), progressQuery.refetch()]); }
     finally { setRefreshing(false); }
   };
-  const progressFailure = retryError ?? (unread ? taskState?.error : null) ?? progressQuery.progress?.error_detail
-    ?? [...(progressQuery.progress?.messages ?? [])].reverse().find((event) => event.level === "error")?.message
-    ?? taskState?.error
-    ?? taskState?.submission_sources?.find(source => source.status === "failed")?.reason_code
+  const progressFailure = retryError ?? taskState?.error ?? progressQuery.progress?.error_detail
+    ?? (causes.size > 1 ? "submission_batch_incomplete" : causes.values().next().value)
     ?? progressQuery.error
     ?? taskQuery.error;
 
@@ -155,8 +159,10 @@ export function SubmissionRecognitionProgressPage() {
     const paused = status === "submissions_paused";
     const info = classifyRecoverableError(progressFailure, {
       locale,
-      submissionSources: progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources,
-      providerFailures: progressQuery.progress?.provider_failures,
+      // A memory stop explains the unread files. Keep each attempted
+      // file's reason in the panel without replacing the stop notice.
+      submissionSources: retryError || (unread && taskState?.error === "submission_memory_busy") ? undefined : currentSources,
+      providerFailures: retryError ? undefined : progressQuery.progress?.provider_failures,
       phase: progressQuery.progress?.current_step ?? progressQuery.progress?.phase ?? "submission_recognition",
       jobId: failedJobId,
       taskId,
@@ -179,8 +185,8 @@ export function SubmissionRecognitionProgressPage() {
           {!paused && <SubmissionSourceOutcomePanel
             requiredOnly
             pendingNotStarted={unread}
-            summary={progressQuery.data?.submission_source_summary ?? taskQuery.data?.submission_source_summary}
-            sources={progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources}
+            summary={taskState?.submission_source_summary}
+            sources={currentSources}
             locale={locale}
             taskId={taskId}
             className="mt-4"
@@ -221,6 +227,50 @@ export function SubmissionRecognitionProgressPage() {
 
   const progress = progressQuery.progress;
   const queued = progressQuery.data?.active_operation_status === "pending";
+  return <RecognitionProgress taskId={taskId} queued={queued} progress={progress}
+    progressPercent={progressQuery.percent} stale={progressQuery.isError}
+    controls={<TaskExecutionControls showModelWaits={false} taskId={taskId} state={progressQuery.data} progress={progress}
+        onChanged={() => Promise.all([taskQuery.refetch(), progressQuery.refetch()])} />}
+    outcome={<SubmissionSourceOutcomePanel
+        requiredOnly
+        summary={taskState?.submission_source_summary}
+        sources={taskState?.submission_sources}
+        locale={locale}
+        taskId={taskId}
+        className="mt-4"
+      />} />;
+}
+
+export function StudentRecognitionProgress() {
+  const { taskId, work, refresh } = useCollection()!;
+  const { t, locale } = useI18n();
+  const navigate = useNavigate();
+  const row = work.rows[0];
+  if (["failed", "cancelled", "error"].includes(row.recognition ?? "")) {
+    const retry = canRetryRecognition(row);
+    const zh = locale === "zh-CN";
+    return <ProgressPageFrame title={t("submissionProgressFailedTitle")}>
+      <RecoveryState title={t("submissionProgressFailedTitle")}
+        description={retry
+          ? (zh ? "教师已授权重新识别原件。请先选择模型并确认费用，提交时间不变。" : "Your teacher allowed a retry. Choose a model and confirm the cost. Submission time stays unchanged.")
+          : row.locked && !row.original_id
+          ? (zh ? "原件已清理，无法重新识别。请联系教师。" : "The original has been removed. Recognition cannot be retried. Contact your teacher.")
+          : row.locked ? (zh ? "作答已锁定，请联系教师申请重新识别原件。" : "Your work is locked. Ask your teacher to allow a retry.") : t("submissionProgressFailedDescription")}
+        primaryLabel={retry ? (zh ? "重新识别原件" : "Recognize original again") : row.locked ? (zh ? "返回我的作业" : "Back to my work") : t("submissionProgressChooseAgain")}
+        onPrimary={() => navigate(row.locked && !retry ? "/student" : studentUrl(taskId, "upload"))}
+        secondaryLabel={t("submissionProgressRefresh")} onSecondary={() => void refresh()} />
+    </ProgressPageFrame>;
+  }
+  return <RecognitionProgress taskId={taskId} student progress={work.progress ?? null}
+    queued={row.recognition === "pending"} progressPercent={work.progress?.progress_percent ?? null} />;
+}
+
+function RecognitionProgress({ taskId, progress, queued, progressPercent, stale = false, student, controls, outcome }: {
+  taskId: string; progress: JobProgress | null; queued: boolean; progressPercent: number | null;
+  stale?: boolean; student?: boolean; controls?: ReactNode; outcome?: ReactNode;
+}) {
+  const { t, locale } = useI18n();
+  const navigate = useNavigate();
   const waitingLabel = queued ? (locale === "zh-CN" ? "排队中" : "Queued")
     : t("submissionProgressProcessing");
   const metrics = progress?.stage_metrics ?? {};
@@ -230,12 +280,11 @@ export function SubmissionRecognitionProgressPage() {
   const reviewIdentities = metric(metrics, "identities_needing_review");
   const answersSplit = metric(metrics, "answers_split");
   const hasDeterminateProgress = totalFiles > 0 && (!queued || processedFiles > 0);
-  const percent = hasDeterminateProgress ? progressQuery.percent : null;
+  const percent = hasDeterminateProgress ? progressPercent : null;
 
   return (
     <ProgressPageFrame title={t("submissionProgressTitle")}>
-      <TaskExecutionControls showModelWaits={false} taskId={taskId} state={progressQuery.data} progress={progress}
-        onChanged={() => Promise.all([taskQuery.refetch(), progressQuery.refetch()])} />
+      {controls}
       <section
         className="flex min-h-[430px] w-full flex-col rounded-[10px] border bg-card px-5 py-7 sm:px-10 sm:py-10"
         aria-live="polite"
@@ -245,7 +294,7 @@ export function SubmissionRecognitionProgressPage() {
           <div>
           <h2 className="text-[22px] font-bold leading-8 tracking-[-0.01em] text-foreground sm:text-2xl">
             {queued ? (locale === "zh-CN" ? "作答识别已排队" : "Submission recognition is queued")
-              : t("submissionProgressRecognizing")}
+              : student ? (locale === "zh-CN" ? "正在识别你的作答" : "Recognizing your answers") : t("submissionProgressRecognizing")}
           </h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
             {hasDeterminateProgress
@@ -280,11 +329,11 @@ export function SubmissionRecognitionProgressPage() {
           </span>
         </div>
 
-        {!queued && <RecognitionRequestStatus progress={progress} locale={locale} stale={progressQuery.isError} />}
+        {!queued && <RecognitionRequestStatus progress={progress} locale={locale} stale={stale} />}
 
         <div className="mt-8 grid min-h-0 flex-1 gap-6 md:grid-cols-[210px_minmax(0,1fr)] md:gap-16">
           <ol className="grid content-start gap-3" aria-label={t("submissionProgressStepsLabel")}>
-            {getRecognitionSteps(progress).map((step) => (
+            {getRecognitionSteps(progress, student).map((step) => (
               <RecognitionStepItem key={step.key} step={step} label={t(step.key)} />
             ))}
           </ol>
@@ -299,32 +348,24 @@ export function SubmissionRecognitionProgressPage() {
         </div>
       </section>
 
-      <SubmissionSourceOutcomePanel
-        requiredOnly
-        summary={progressQuery.data?.submission_source_summary ?? taskQuery.data?.submission_source_summary}
-        sources={progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources}
-        locale={locale}
-        taskId={taskId}
-        className="mt-4"
-      />
-
+      {outcome}
       <div className="mt-[30px] flex flex-col justify-end gap-3 sm:flex-row">
         <Button
           type="button"
           variant="secondary"
           className="h-10 w-full px-6 sm:w-auto sm:min-w-[130px]"
-          onClick={() => navigate(taskWorkspacePath(taskId))}
+          onClick={() => navigate(student ? "/student" : taskWorkspacePath(taskId))}
         >
-          {t("submissionProgressRunInBackground")}
+          {student ? (locale === "zh-CN" ? "返回我的作业" : "Back to my work") : t("submissionProgressRunInBackground")}
         </Button>
-        <Button
+        {!student && <Button
           type="button"
           variant="secondary"
           className="h-10 w-full px-6 sm:w-auto sm:min-w-[150px]"
           onClick={() => navigate(taskWorkspacePath(taskId, "/history"))}
         >
           {t("submissionProgressViewTasks")}
-        </Button>
+        </Button>}
       </div>
     </ProgressPageFrame>
   );
@@ -428,7 +469,7 @@ function RecoveryState({
   );
 }
 
-function getRecognitionSteps(progress: JobProgress | null): RecognitionStep[] {
+function getRecognitionSteps(progress: JobProgress | null, student = false): RecognitionStep[] {
   const currentStep = progress?.current_step;
   const finished = progress?.phase === "done" || currentStep === "completed";
   const consolidating = currentStep === "consolidating_submission_results";
@@ -439,11 +480,11 @@ function getRecognitionSteps(progress: JobProgress | null): RecognitionStep[] {
     { key: "submissionProgressStepFilesReceived", state: "done" },
     {
       key: "submissionProgressStepPrepareFiles",
-      state: finished || consolidating || recognizing ? "done" : preparing ? "active" : "pending",
+      state: finished || consolidating || recognizing ? "done" : preparing && !(student && progress?.phase === "pending") ? "active" : "pending",
     },
     {
       key: "submissionProgressStepIdentityMatching",
-      state: finished || consolidating ? "done" : recognizing ? "active" : "pending",
+      state: student || finished || consolidating ? "done" : recognizing ? "active" : "pending",
     },
     {
       key: "submissionProgressStepAnswerSplitting",

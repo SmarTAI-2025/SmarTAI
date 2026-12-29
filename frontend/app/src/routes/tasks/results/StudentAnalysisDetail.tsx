@@ -11,6 +11,7 @@ import {
   formatConfidence,
   formatPercent,
   formatScore,
+  studentNumber,
   type QuestionSummary,
   type ResultsModel,
   type StudentSummary,
@@ -144,7 +145,7 @@ export function StudentAnalysisDetail({ locale, taskId, studentId, model }: { lo
           <Link to={listHref} className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary hover:underline"><ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />{tx(locale, "返回学生分析总览", "Back to student overview")}</Link>
           <div className="mt-2 inline-flex max-w-full flex-wrap items-baseline gap-x-3 rounded-[10px] bg-primary/[0.07] px-4 py-2.5 ring-1 ring-inset ring-primary/10">
             <h2 className="max-w-full truncate text-[28px] font-extrabold tracking-[-0.025em] text-primary">{student.name}</h2>
-            <span className="max-w-full truncate text-[16px] font-bold text-primary/75">{student.id}</span>
+            <span className="max-w-full truncate text-[16px] font-bold text-primary/75">{studentNumber(student)}</span>
           </div>
           <p className="mt-1.5 text-[12px] text-muted-foreground">{tx(locale, "当前选中学生 · 连续题目视图", "Selected student · Continuous question view")}</p>
         </div>

@@ -1,5 +1,7 @@
+import { CopyCode } from "@/components/tasks/CopyCode";
+import { COLLECTION_COLUMNS } from "@/components/history/historyPresentation";
 import { SortableTableHead } from "@/components/ui/SortableTableHead";
-import { TaskListActions, type TaskListDeletion } from "./TaskListActions";
+import { TaskActionCells, TaskActionHeadings, type TaskListDeletion } from "./TaskListActions";
 import { taskCourseAndTags, TASK_LIST_COLUMNS } from "./historyPresentation";
 import { Link } from "react-router-dom";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -42,11 +44,12 @@ export function HistoryTaskTable({
   onFilter,
   onRetry,
 }: HistoryTaskTableProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const showCodes = tasks.some(task => task.collection);
   return (
     <section aria-label={t("historyTableRegion")} className="w-full">
       <div className="overflow-visible pb-2 md:overflow-x-auto">
-        <div role="table" aria-label={t("historyTableRegion")} aria-busy={isLoading} className={cn("min-w-0 text-left [overflow-wrap:anywhere]", TASK_LIST_COLUMNS)}>
+        <div role="table" aria-label={t("historyTableRegion")} aria-busy={isLoading} className={cn("min-w-0 text-left [overflow-wrap:anywhere]", showCodes ? COLLECTION_COLUMNS : TASK_LIST_COLUMNS)}>
           <div role="row" className="col-span-full grid grid-cols-subgrid min-h-[42px] items-center px-px text-[13px] font-semibold leading-4 text-muted-foreground">
             <SortableTableHead as="div" className="px-[14px]"
               direction={sort === "name_asc" ? "asc" : sort === "name_desc" ? "desc" : null}
@@ -65,8 +68,8 @@ export function HistoryTaskTable({
               direction={sort === "updated_asc" ? "asc" : sort === "updated_desc" ? "desc" : null}
               onSort={() => onFilter({ sort: sort === "updated_asc" ? "updated_desc" : "updated_asc" })}>{t("historyColumnUpdated")}</SortableTableHead>
             <div role="columnheader" className="hidden px-[14px] md:block">{t("historyColumnNext")}</div>
-            <div role="columnheader" className="text-center">{t("historyColumnActions")}</div>
-          </div>
+              <TaskActionHeadings showCodes={showCodes}/>
+        </div>
 
           <div role="rowgroup" className="col-span-full grid grid-cols-subgrid overflow-visible rounded-[8px] border bg-card">
             {isLoading ? <HistoryLoadingRows /> : null}
@@ -87,7 +90,7 @@ export function HistoryTaskTable({
               />
             ) : null}
             {!isLoading && !errorMessage ? tasks.map((task) => (
-              <HistoryTaskRow
+              <HistoryTaskRow showCodes={showCodes}
                 key={task.task_id}
                 task={task}
                 courses={courses}
@@ -103,11 +106,13 @@ export function HistoryTaskTable({
 }
 
 function HistoryTaskRow({
+  showCodes,
   task,
   courses,
   tags,
   deletion,
 }: {
+  showCodes: boolean;
   task: TaskLite;
   courses: HistoryCourseFacet[];
   tags: TaskTag[];
@@ -130,7 +135,7 @@ function HistoryTaskRow({
             {task.name}
           </Link>
           {task.needs_attention ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" title={t("historyNeedsAttention")} /> : null}
-        </div>
+        {task.collection && <span className="md:hidden"><CopyCode compact code={task.collection.code} /></span>}</div>
         <div className="mt-1 hidden min-w-0 items-center gap-1 overflow-visible md:flex">
           {task.semester_id ? (
             <span title={formatSemesterLabel(task.semester_id, t)} className="max-w-full rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 outline-none hover:border-primary/30 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -163,12 +168,12 @@ function HistoryTaskRow({
       </div>
 
       <div role="cell" className="min-w-0 px-1 py-2 text-center">
-        <Link to={destination} title={t(HISTORY_STAGE_KEYS[task.status])} className={cn("inline-flex min-h-7 max-w-full items-center justify-center rounded-full px-3 py-1 text-[13px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", historyStatusTone(task.status))}>
-          <span className="min-w-0">{t(HISTORY_STAGE_KEYS[task.status])}</span>
+        <Link to={destination} title={task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(HISTORY_STAGE_KEYS[task.status])} className={cn("inline-flex min-h-7 max-w-full items-center justify-center rounded-full px-3 py-1 text-[13px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", historyStatusTone(task.status))}>
+          <span className="min-w-0">{task.collection ? (locale === "zh-CN" ? "学生提交" : "Student submissions") : t(HISTORY_STAGE_KEYS[task.status])}</span>
         </Link>
         <div className="mt-1 flex min-w-0 items-center gap-1 md:hidden">
           <Link to={destination} className="min-w-0 flex-1 text-[11px] font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring">
-            {t(HISTORY_ACTION_KEYS[task.status])}
+            {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(HISTORY_ACTION_KEYS[task.status])}
           </Link>
         </div>
       </div>
@@ -177,13 +182,11 @@ function HistoryTaskRow({
       <div role="cell" className="hidden px-[14px] tabular-nums text-muted-foreground md:block">{formatHistoryEta(task.eta_seconds, locale)}</div>
       <div role="cell" className="hidden px-[14px] tabular-nums text-muted-foreground md:block">{formatHistoryTime(task.updated_at, locale)}</div>
       <div role="cell" className="hidden min-w-0 items-center gap-1 px-[14px] md:flex">
-          <Link to={destination} title={t(HISTORY_ACTION_KEYS[task.status])} className="min-w-0 flex-1 font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring">
-          {t(HISTORY_ACTION_KEYS[task.status])}
+          <Link to={destination} title={task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(HISTORY_ACTION_KEYS[task.status])} className="min-w-0 flex-1 font-medium text-muted-foreground outline-none hover:text-primary focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring">
+          {task.collection ? (locale === "zh-CN" ? "查看提交" : "View submissions") : t(HISTORY_ACTION_KEYS[task.status])}
         </Link>
       </div>
-      <div role="cell" className="flex justify-center">
-        <TaskListActions task={task} deletion={deletion} />
-      </div>
+      <TaskActionCells task={task} deletion={deletion} showCodes={showCodes}/>
     </div>
   );
 }

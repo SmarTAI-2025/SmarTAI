@@ -17,6 +17,7 @@ from backend.knowledge.service import ingest_document
 from backend.rag.chunker import chunk_spans
 from backend.services.knowledge_storage import persist_knowledge_upload
 from backend.storage import get_storage
+from backend.tests.test_recognition_response_timeouts import scheduler  # noqa: F401
 
 
 class Registry:
@@ -125,6 +126,20 @@ async def test_knowledge_rejects_mislabeled_content_before_storage(name, body, m
 
 
 @pytest.mark.asyncio
+async def test_first_page_structure_limit_does_not_hide_other_pages():
+    from backend.tools.pdf_evidence_worker import MAX_BLOCKS
+
+    with fitz.open(stream=pdf(2), filetype="pdf") as doc:
+        doc.update_stream(doc[0].get_contents()[0], b"0 0 m 10 10 l S\n" * (MAX_BLOCKS + 1))
+        who, doc_id, job_id = queued(doc.tobytes())
+    await KnowledgeIngestionWorker(registry_factory=lambda _: Registry()).run_once(job_id)
+    first, second = repo.manifest(doc_id, who)["pages"]
+    assert first["state"] == "failed" and first["error_code"] == "pdf_structure_limit_exceeded"
+    assert second["state"] in repo.GOOD_PAGES
+    assert "Chapter 2" in list_chunks([doc_id])[0].content
+
+
+@pytest.mark.asyncio
 async def test_pdf_batches_resume_native_evidence_and_paginated_manifest():
     who, doc_id, job_id = queued(pdf(25))
     worker = KnowledgeIngestionWorker(registry_factory=lambda _: Registry())
@@ -169,33 +184,130 @@ async def test_no_visual_route_keeps_native_text_searchable_without_complete_cov
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("code", ["provider_region_unsupported", "provider_auth_failed", "provider_quota_exceeded",
-                                  "provider_daily_quota_exceeded"])
-async def test_provider_wide_rejection_pauses_before_requesting_remaining_pages(code):
+@pytest.mark.parametrize("code", ["provider_unreachable", "provider_overloaded", "provider_rate_limited"])
+async def test_transient_page_problem_does_not_pause_later_pages(code):
     who, doc_id, job_id = queued(pdf(3))
     calls = []
+
+    async def read(request, *args, **kwargs):
+        number, = request.pages
+        calls.append(number)
+        usage = SimpleNamespace(patch_calls=0, empty_recovery_calls=0,
+            model_dump=lambda **_: dict(initial_calls=1, usage_complete=False))
+        return SimpleNamespace(assembly=None, artifact_ids=[], operation_usage=usage,
+                               safe_error_code=code if number == 1 else "ocr_empty_result")
+
+    await KnowledgeIngestionWorker(registry_factory=lambda _: Registry(), page_reader=read).run_once(job_id)
+    assert calls == [1, 2, 3]
+    assert [p["error_code"] for p in repo.manifest(doc_id, who)["pages"]] == [code, "ocr_empty_result", "ocr_empty_result"]
+    assert get_document(doc_id, who).ingestion_summary["usage"]["initial_calls"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,limit", [("provider_region_unsupported", 3), ("provider_auth_failed", 3),
+                                       ("provider_quota_exceeded", 1), ("provider_daily_quota_exceeded", 1)])
+async def test_provider_stop_preserves_local_reads_and_resume_retries_gaps(monkeypatch, code, limit):
+    from contextlib import asynccontextmanager
+    from backend.knowledge import ingestion
+    who, doc_id, job_id = queued(pdf(4))
+    calls = []
+
+    @asynccontextmanager
+    async def engine(**kwargs):
+        yield object()
+
+    monkeypatch.setattr(ingestion, "recognition_engine", engine)
     async def reject(request, *args, **kwargs):
         assert request.policy.timeout_mode == "response_only"
         assert request.policy.per_call_seconds == 180
-        calls.append(request.pages)
+        sent = kwargs["engine"] is not None
+        if sent:
+            calls.append(request.pages)
         usage = SimpleNamespace(patch_calls=0, empty_recovery_calls=0,
-            model_dump=lambda **_: dict(initial_calls=1, usage_complete=False))
-        return SimpleNamespace(assembly=None, artifact_ids=[], operation_usage=usage, safe_error_code=code)
+            model_dump=lambda **_: dict(initial_calls=int(sent), usage_complete=not sent))
+        return SimpleNamespace(assembly=None, artifact_ids=[], operation_usage=usage,
+                               safe_error_code=code if sent else "visual_capability_unavailable")
     worker = KnowledgeIngestionWorker(registry_factory=lambda _: Registry(), page_reader=reject)
     assert await worker.run_once(job_id)
     doc = get_document(doc_id, who)
     assert doc.ingestion_summary["status"] == "paused"
-    assert doc.ingestion_summary["processed_pages"] == 1
-    assert doc.ingestion_summary["error_code"] == code
+    assert doc.ingestion_summary["processed_pages"] == 4
+    assert not doc.ingestion_summary["error_code"]
     assert not await worker.run_once(job_id)
-    assert calls == [[1]]
-    assert [p["state"] for p in repo.manifest(doc_id, who)["pages"]] == ["failed", "unprocessed", "unprocessed"]
+    expected = [[i + 1] for i in range(limit)]
+    assert calls == expected
+    pages = repo.manifest(doc_id, who)["pages"]
+    assert [p["error_code"] for p in pages] == [code] * limit + [None] * (4 - limit)
+    assert all(p["model_skipped_reason"] == code for p in pages[limit:])
+    repo.cancel(doc_id, who)
+    assert get_document(doc_id, who).ingestion_summary["status"] == "cancelled"
     repo.resume(doc_id, who)
     resumed = get_document(doc_id, who).ingestion_summary["id"]
     assert resumed != job_id and await worker.run_once(resumed)
-    assert calls == [[1], [1]]
+    assert calls == expected * 2
     assert not await worker.run_once(resumed)
-    assert get_document(doc_id, who).ingestion_summary["usage"]["initial_calls"] == 1
+    assert get_document(doc_id, who).ingestion_summary["usage"]["initial_calls"] == limit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["single", "repeated", "quota", "unavailable"])
+async def test_knowledge_provider_stop_is_limited_to_visual_work(monkeypatch, scheduler, failure):
+    import httpx
+    from backend.api import knowledge
+    from backend.services import task_facade
+    from backend.tests.test_manual_retry_transport import Routes, response
+    from backend.tests.test_recognition_agent import pdf as mixed_pdf
+
+    who, posts = owner(), []
+    retrying = False
+    monkeypatch.setattr(repo, "BATCH_PAGES", 2)
+
+    def upstream(req):
+        posts.append(req.content)
+        if not retrying and (failure != "single" or len(posts) == 1):
+            if failure == "quota":
+                return httpx.Response(429, json={"error": {"message": "Daily quota exhausted"}})
+            return httpx.Response(401, json={"error": {"code": "invalid_api_key"}})
+        return response("Verified image contents.")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        routes = Routes(http)
+        monkeypatch.setattr(task_facade, "_registry_for_owner", lambda _: routes)
+        doc = await ingest_document(owner_id=who, original_name="book.pdf",
+            content=mixed_pdf([None, None, None, None, "Local text remains searchable."]),
+            registry=routes, recognition_route_id="luna")
+        job = doc.ingestion_summary["id"]
+
+        async def process(job_id):
+            for _ in range(4):
+                if not await KnowledgeIngestionWorker(registry_factory=lambda _: routes).run_once(job_id):
+                    break
+            return repo.manifest(doc.id, who)
+
+        if failure == "unavailable":
+            with monkeypatch.context() as missing:
+                missing.setattr(routes, "get", lambda _: None)
+                saved = await process(job)
+        else:
+            saved = await process(job)
+        pages = saved["pages"]
+        expected = {"single": 4, "repeated": 3, "quota": 1, "unavailable": 0}[failure]
+        assert len(posts) == saved["summary"]["usage"]["initial_calls"] == expected
+        assert pages[-1]["state"] in repo.GOOD_PAGES
+        assert any("Local text" in chunk.content for chunk in list_chunks([doc.id]))
+        assert all(page["state"] in repo.GOOD_PAGES for page in pages[1:4]) == (failure == "single")
+        assert saved["summary"]["status"] == ("partial" if failure == "single" else "paused")
+        assert not saved["summary"]["error_code"] and "model_skipped_reason" not in pages[-1]
+        for page in pages[expected:4]:
+            assert not page["error_code"] and page["model_skipped_reason"]
+            assert page["usage"]["initial_calls"] == 0
+        retrying = True
+        retry = await knowledge.retry_document(doc.id, current=SimpleNamespace(id=who),
+            expected_ingestion_id=job, recognition_route_id="luna")
+        restored = await process(retry["id"])
+        assert restored["summary"]["coverage_complete"]
+        assert len(posts) - expected == (1 if failure == "single" else 4)
+        assert restored["pages"][-1]["reused_page_id"]
 
 
 @pytest.mark.asyncio
@@ -213,6 +325,30 @@ async def test_economy_math_native_plan_and_executor_agree():
     assert "recognition_plan_changed" not in chunks[0].chunk_metadata["warning_codes"]
     assert chunks[0].chunk_metadata["error_code"] is None
     assert doc.ingestion_summary["usage"]["initial_calls"] == 0
+
+
+def test_late_cancel_cannot_stop_a_new_ingestion_of_the_same_document():
+    from fastapi.testclient import TestClient
+    from backend.auth import create_token
+    from backend.main import app
+
+    who, doc_id, first = queued()
+    client = TestClient(app, headers={"Authorization": "Bearer " + create_token(who, "teacher")})
+    path = f"/knowledge/documents/{doc_id}/cancel"
+    pause = {"expected_ingestion_id": first}
+    assert client.post(path, json=pause).is_success
+    assert repo.manifest(doc_id, who)["summary"]["status"] == "cancelled"
+    retry = repo.resume(doc_id, who, expected_ingestion_id=first, configuration={"policy_version": POLICY})
+    job = repo.claim_next(job_id=retry)
+    repo.initialize(job, 1)
+    late = client.post(path, json=pause)
+    assert late.status_code == 409 and late.json()["error"]["code"] == "stale_revision"
+    page = repo.next_pages(job)[0]
+    repo.prepare_page(job, page.id, batch_extra_remaining=0)
+    repo.finish_page(job, page.id, text="Current page", state="searchable", evidence={})
+    summary = repo.manifest(doc_id, who)["summary"]
+    assert summary["id"] == retry and summary["coverage_complete"]
+    client.close()
 
 
 def test_failed_new_version_keeps_published_chunks_and_cancel_fences():

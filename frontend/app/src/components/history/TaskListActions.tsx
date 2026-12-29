@@ -1,3 +1,4 @@
+import { CopyCode } from "@/components/tasks/CopyCode";
 import { Eye, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -40,6 +41,21 @@ export function useTaskListDeletion() {
 }
 
 export type TaskListDeletion = ReturnType<typeof useTaskListDeletion>;
+
+export function TaskActionHeadings({ showCodes }: { showCodes: boolean }) {
+  const { t, locale } = useI18n();
+  return <>
+    {showCodes && <div role="columnheader" className="hidden text-center md:block">{locale === "zh-CN" ? "作业码" : "Code"}</div>}
+    <div role="columnheader" className="text-center">{t("historyColumnActions")}</div>
+  </>;
+}
+
+export function TaskActionCells({ task, deletion, showCodes }: { task: TaskLite; deletion: TaskListDeletion; showCodes: boolean }) {
+  return <>
+    {showCodes && <div role="cell" className="hidden text-center md:block">{task.collection && <CopyCode code={task.collection.code} compact />}</div>}
+    <div role="cell" className="flex justify-center"><TaskListActions task={task} deletion={deletion} /></div>
+  </>;
+}
 
 export function TaskListActions({ task, deletion }: { task: TaskLite; deletion: TaskListDeletion }) {
   const taskName = task.name;

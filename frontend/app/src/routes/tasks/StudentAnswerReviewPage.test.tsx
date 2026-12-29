@@ -297,6 +297,18 @@ describe("StudentAnswerReviewPage review shortcuts", () => {
     await user.click(screen.getByRole("button", { name: "进入批改设置" }));
     expect(await screen.findByRole("alertdialog")).toHaveTextContent("作答内容缺失");
   });
+  it("only bulk-confirms eligible answers when another answer requires individual repair", async () => {
+    const student = taskData.student_data.S001;
+    student.stu_ans.push({ ...student.stu_ans[0], q_id: "Q2", number: "2", content: "", flag: ["recognition_failed"] });
+    renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "全部确认" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("作答内容缺失");
+    expect(mutations.answer).toHaveBeenCalledExactlyOnceWith({
+      taskId: "task-1", studentId: "S001", qId: "Q1", expectedWorkflowRevision: 3, reviewStatus: "confirmed",
+    });
+    expect(mutations.identity).not.toHaveBeenCalled();
+    expect(screen.queryByText("本学生身份与已有作答均已确认。")).toBeNull();
+  });
   it("opens the editable identity form from the queue and confirms unchanged values", async () => {
     taskData.student_data.S001.identity_status = "needs_review";
     const user = userEvent.setup();

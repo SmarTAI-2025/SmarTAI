@@ -444,8 +444,11 @@ class ProgrammingSkill(GradingSkill):
                     chunks = await kb_tool.retrieve_for_grading(
                         problem.stem, k=3, scope=self.task_id, provider=self.provider, reporter=self.reporter,
                     )
-                except TimeoutError:
-                    logger.warning("Textbook retrieval timed out. Grading with the recorded execution evidence.")
+                except Exception as exc:
+                    from backend.skills.math_grading import _critical_failure
+                    if _critical_failure(exc):
+                        raise
+                    logger.warning("Textbook retrieval failed. Grading with the recorded execution evidence.")
                 data = {**_teacher_material(problem), "submitted_source": run.code,
                         "execution": evidence.model_dump(exclude={"evidence_id"}), "case_examples": examples}
                 if answer.content != run.code:

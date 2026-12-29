@@ -25,6 +25,7 @@ const HARD_FAILURE_REASONS = new Set([
 
 export interface StudentSummary {
   id: string;
+  number?: string;
   name: string;
   corrections: Correction[];
   answers: StudentAnswerInfo[];
@@ -35,6 +36,11 @@ export interface StudentSummary {
   avgConfidence: number | null;
   lowConfidenceCount: number;
   reviewCount: number;
+}
+
+// A student number is a display value. Duplicate numbers must not merge records or routes.
+export function studentNumber(student: StudentSummary) {
+  return student.number || student.id;
 }
 
 export interface ReviewScoreSourceSummary {
@@ -95,9 +101,9 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse, stud
   );
 
   if (studentOrder === "id") {
-    students.sort((a, b) => compareStudentIds(a.id, b.id));
+    students.sort((a, b) => compareStudentIds(studentNumber(a), studentNumber(b)));
   } else {
-    students.sort((a, b) => compareStudentNames(a.name, b.name) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+    students.sort((a, b) => compareStudentNames(a.name, b.name) || studentNumber(a).localeCompare(studentNumber(b), undefined, { numeric: true }));
   }
 
   const qIds = new Set(problems.map((problem) => problem.q_id));
@@ -108,7 +114,9 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse, stud
   }
 
   const entriesByQuestion = new Map<string, QuestionEntry[]>();
+  const answersByStudent = new Map(submissions.map(s => [s.stu_id, s.stu_ans ?? []]));
   for (const student of students) {
+    answersByStudent.set(student.id, student.answers);
     for (const correction of student.corrections) {
       const entries = entriesByQuestion.get(correction.q_id) ?? [];
       entries.push({
@@ -120,9 +128,15 @@ export function buildResultsModel(task?: Task, result?: TaskResultResponse, stud
     }
   }
 
+  const responseCounts = new Map<string, number>();
+  for (const answers of answersByStudent.values()) {
+    for (const id of new Set(answers.filter(a => a.content?.trim()).map(a => a.q_id))) {
+      responseCounts.set(id, (responseCounts.get(id) ?? 0) + 1);
+    }
+  }
   const questions = Array.from(qIds)
     .sort((a, b) => compareQuestionIds(a, b, problemOrder))
-    .map((qId) => buildQuestionSummary(qId, rawProblems[qId], entriesByQuestion.get(qId) ?? []));
+    .map((qId) => buildQuestionSummary(qId, rawProblems[qId], entriesByQuestion.get(qId) ?? [], responseCounts.get(qId) ?? 0));
 
   const studentsWithResolvedScores = students.filter((student) => student.totalMax > 0);
   const classAverageScore = averageOrNull(studentsWithResolvedScores.map((student) => student.totalScore));
@@ -545,7 +559,7 @@ function buildStudentSummary(
     const maxScore = safeNumber(correction.max_score);
     return score === null || maxScore <= 0 ? [] : [{ score, maxScore }];
   });
-  const totalScore = sum(resolvedScores.map((item) => item.score));
+  const totalScore = Math.min(result.total_cap ?? Infinity, sum(resolvedScores.map((item) => item.score)));
   const totalMax = sum(resolvedScores.map((item) => item.maxScore));
   const confidenceValues = corrections.map((correction) => confidenceValue(correction.confidence)).filter((value): value is number => value !== null);
   const lowConfidenceCount = corrections.filter(isLowConfidence).length;
@@ -553,6 +567,7 @@ function buildStudentSummary(
 
   return {
     id: result.student_id,
+    number: result.student_number,
     name: String(result.student_name || submission?.stu_name || result.student_id),
     corrections,
     answers,
@@ -566,7 +581,7 @@ function buildStudentSummary(
   };
 }
 
-function buildQuestionSummary(qId: string, problem: ProblemInfo | undefined, entries: QuestionEntry[]): QuestionSummary {
+function buildQuestionSummary(qId: string, problem: ProblemInfo | undefined, entries: QuestionEntry[], count: number): QuestionSummary {
   const scores = entries
     .map((entry) => effectiveCorrectionScore(entry.correction))
     .filter((value): value is number => value !== null);
@@ -587,7 +602,7 @@ function buildQuestionSummary(qId: string, problem: ProblemInfo | undefined, ent
     stem: problem?.stem,
     criterion: problem?.criterion,
     entries,
-    count: entries.length,
+    count,
     avgScore: averageOrNull(scores),
     maxScore: maxScores.length ? Math.max(...maxScores) : 0,
     avgPercent: percents.length ? average(percents) : null,

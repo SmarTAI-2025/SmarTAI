@@ -428,6 +428,9 @@ def test_knowledge_only_layout_check_detects_flattened_columns_and_exponents():
     question_index = reply(body, detect_column_layout=True)["pages"]
     assert "layout" in question_index[0]["observation"]["risks"]
     assert "layout" not in question_index[2]["observation"]["risks"]
+    question_detail = reply(body, "detail", pages=[1, 3], detect_column_layout=True)["pages"]
+    assert [p["observation"] for p in question_detail] == [question_index[i]["observation"] for i in (0, 2)]
+    assert_error(reply(body, "detail", pages=[1], detect_column_layout="yes"), "pdf_invalid_request")
     columns = reply(body, "detail", pages=[1, 3], inspect_knowledge_layout=True)["pages"]
     assert columns[0]["reading_order_unverified"] and "reading_order_unverified" not in columns[1]
     assert columns[0]["native_text"] == reply(body, "detail", pages=[1])["pages"][0]["native_text"]

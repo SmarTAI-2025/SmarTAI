@@ -149,15 +149,20 @@ def create_invite(*, invited_by: str, email: str | None, role: str, course_id: s
     return record
 
 
-def _ensure_unique_identity(session, *, username: str, email: str) -> None:
+def identity_scope(role: str):
+    # The historical teacher sign-in also handles the private admin redirect.
+    return UserRecord.role == "student" if role == "student" else UserRecord.role != "student"
+
+
+def _ensure_unique_identity(session, *, username: str, email: str, role: str = "teacher") -> None:
     normalized_email = _canonical_email(email)
     from backend.db.models import BlockedRegistrationEmailRecord
     if normalized_email and session.get(BlockedRegistrationEmailRecord, normalized_email) is not None:
         raise AuthRepositoryError("Registration unavailable")
-    if session.scalar(select(UserRecord).where(UserRecord.username == username)) is not None:
+    if session.scalar(select(UserRecord).where(identity_scope(role), UserRecord.username == username)) is not None:
         raise AuthRepositoryError("Username already exists")
     if normalized_email and session.scalar(
-        select(UserRecord).where(func.lower(UserRecord.email) == normalized_email)
+        select(UserRecord).where(identity_scope(role), func.lower(UserRecord.email) == normalized_email)
     ) is not None:
         raise AuthRepositoryError("Email already exists")
 
@@ -189,7 +194,7 @@ def register_without_invite(*, username: str, email: str, password_hash: str,
     email = _canonical_email(email)
     now = time.time()
     with database_session() as session:
-        _ensure_unique_identity(session, username=username, email=email)
+        _ensure_unique_identity(session, username=username, email=email, role=role)
         return _persist_user(session=session, username=username, email=email,
                              password_hash=password_hash, role=role, now=now)
 
@@ -198,7 +203,6 @@ def register_with_invite(*, username: str, email: str, role: str, password_hash:
     email = _canonical_email(email)
     now = time.time()
     with database_session() as session:
-        _ensure_unique_identity(session, username=username, email=email)
         if not invite_code:
             raise AuthRepositoryError("Invitation code required")
         invite = session.scalar(select(InviteCodeRecord).where(InviteCodeRecord.code == invite_code).with_for_update())
@@ -209,6 +213,7 @@ def register_with_invite(*, username: str, email: str, role: str, password_hash:
         effective_role = invite.role
         if effective_role not in ("teacher", "student", "admin"):
             raise AuthRepositoryError("Invalid invite role")
+        _ensure_unique_identity(session, username=username, email=email, role=effective_role)
         user = _persist_user(session=session, username=username, email=email,
                              password_hash=password_hash, role=effective_role, now=now)
         # Flush the new user row before pointing the invite at it, so SQLite's
@@ -278,6 +283,7 @@ def authenticate_and_create_session(
     password: str,
     days: int,
     *,
+    account_type: str = "teacher",
     login_type: Literal["username", "email"] = "username",
     session_scope: Literal["public", "private-admin"] = "public",
 ) -> tuple[str, User, str] | None:
@@ -304,7 +310,7 @@ def authenticate_and_create_session(
     else:
         return None
     with database_session() as session:
-        user_ids = session.scalars(select(UserRecord.id).where(identity_filter).limit(2)).all()
+        user_ids = session.scalars(select(UserRecord.id).where(identity_scope(account_type), identity_filter).limit(2)).all()
     # Historical noncanonical duplicates must never select an arbitrary account.
     if len(user_ids) != 1:
         return None
@@ -323,7 +329,8 @@ def authenticate_and_create_session(
             else:
                 current_identity = user_record.username
             if (
-                current_identity != identity
+                (user_record.role == "student") != (account_type == "student")
+                or current_identity != identity
                 or not user_record.is_active
                 or not verify_password(password, user_record.password_hash)
             ):

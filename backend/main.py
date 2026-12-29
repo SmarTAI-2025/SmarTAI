@@ -96,8 +96,13 @@ def create_app() -> FastAPI:
     app.include_router(assignment_knowledge_router)
     app.include_router(experts_router)
     app.include_router(ocr_providers_router)
-    app.include_router(tasks_router)
-    app.include_router(task_preparation_router)
+    from backend.api.collections import router as collection_router, protect_published_inputs
+    from fastapi import Depends
+    app.include_router(collection_router)
+    from backend.api.student_work import router as student_work_router
+    app.include_router(student_work_router)
+    for task_router in (tasks_router, task_preparation_router):
+        app.include_router(task_router, dependencies=[Depends(protect_published_inputs)])
     app.include_router(materials_router)
     app.include_router(tags_router)
     app.include_router(analytics_router)
@@ -281,7 +286,9 @@ def create_app() -> FastAPI:
             run_durable_question_preparation,
         )
 
+        from backend.api.student_work import run_student_recognition
         worker = WorkflowWorker(handlers={
+            "student_recognition": run_student_recognition,
             "problem_extraction": run_durable_problem_extraction,
             "submission_recognition": run_durable_submission_recognition,
             "material_import": run_durable_material_import,

@@ -20,7 +20,7 @@ def no_model_or_storage(monkeypatch):
     pdf = AsyncMock(side_effect=AssertionError("JSON must not route to the PDF reader"))
     monkeypatch.setattr(question_sources, "recognition_engine", engine)
     monkeypatch.setattr(source_files, "persist_problem_source", store)
-    monkeypatch.setattr(question_sources, "read_pdf_evidence", pdf)
+    monkeypatch.setattr(question_sources, "read_question_pdf_batches", pdf)
     yield
     engine.assert_not_called()
     store.assert_not_called()

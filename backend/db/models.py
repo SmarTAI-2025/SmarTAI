@@ -18,9 +18,9 @@ import time
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
-    Boolean,
     Float,
     ForeignKey,
     Index,
@@ -44,8 +44,10 @@ class UserRecord(Base):
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
-    email: Mapped[str | None] = mapped_column(String(320), unique=True, nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(128), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    real_name: Mapped[str | None] = mapped_column(String(128))
+    student_number: Mapped[str | None] = mapped_column(String(128))
     # teacher | student | admin. Checked in SQL so a buggy insert cannot store
     # an unknown role even if the application layer skips validation.
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="teacher")
@@ -62,6 +64,8 @@ class UserRecord(Base):
     auth_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
 
     __table_args__ = (
+        Index("ix_users_username", "role", "username", unique=True),
+        Index("ix_users_email", "role", "email", unique=True),
         CheckConstraint(
             "role IN ('teacher', 'student', 'admin')", name="ck_users_role"
         ),
@@ -133,6 +137,7 @@ class EmailVerificationRequestRecord(Base):
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_type: Mapped[str] = mapped_column(String(16), nullable=False, default="teacher", server_default="teacher")
     normalized_username: Mapped[str] = mapped_column(String(128), nullable=False)
     normalized_email: Mapped[str] = mapped_column(String(320), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -521,6 +526,48 @@ class AssignmentRecord(Base):
     )
 
 
+class TaskCollection(Base):
+    __tablename__ = "task_collections"
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), primary_key=True)
+    code: Mapped[str] = mapped_column(String(16), unique=True)
+    soft_due: Mapped[int | None] = mapped_column(BigInteger)
+    hard_due: Mapped[int | None] = mapped_column(BigInteger)
+    late_factor: Mapped[float] = mapped_column(Float)
+    grading_basis: Mapped[str | None] = mapped_column(String(64))
+    show_prepared_rubric: Mapped[bool] = mapped_column(Boolean, default=False)
+    show_rubric: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_student_grading: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    has_roster: Mapped[bool] = mapped_column(Boolean)
+    published_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class CollectionEvidence(Base):
+    __tablename__ = "collection_evidence"
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("task_collections.assignment_id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    data: Mapped[dict | list] = mapped_column(JSON)
+
+
+class CollectionMember(Base):
+    """One membership per task. Answers, scores and originals stay in their existing tables."""
+    __tablename__ = "collection_members"
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("task_collections.assignment_id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), primary_key=True)
+    # Matches the task's submission and grading IDs even after login removal.
+    student_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    review_until: Mapped[int | None] = mapped_column(BigInteger)
+    confirmed_revision: Mapped[int | None] = mapped_column(Integer)
+    on_roster: Mapped[bool] = mapped_column(Boolean, default=False)
+    joined_at: Mapped[float | None] = mapped_column(Float)
+    uploaded_at: Mapped[float | None] = mapped_column(Float)
+    submitted_at: Mapped[float | None] = mapped_column(Float)
+    recognition_id: Mapped[str | None] = mapped_column(String(64))
+    original_id: Mapped[str | None] = mapped_column(ForeignKey("stored_files.id", ondelete="SET NULL"))
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("grading_runs.id", ondelete="SET NULL"))
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    __table_args__ = (UniqueConstraint("assignment_id", "student_id", name="uq_collection_member"),)
+
+
 class AssignmentQuestionRecord(Base):
     __tablename__ = "assignment_questions"
     __table_args__ = (
@@ -689,6 +736,8 @@ class GradingRunRecord(Base):
     teacher_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # Empty for ordinary class batches. Personal runs freeze just this student.
+    collection_student: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
     # queued -> running -> completed | partial_failed | failed | cancelled.
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
     # Durable lease: only the worker that claimed the row may write terminal
@@ -725,7 +774,7 @@ class GradingRunRecord(Base):
         # named unique index so the constraint is visible to tooling and tests.
         Index(
             "ux_grading_runs_active_per_assignment",
-            "assignment_id",
+            "assignment_id", "collection_student",
             unique=True,
             sqlite_where=text(
                 "status IN ('queued', 'running')"

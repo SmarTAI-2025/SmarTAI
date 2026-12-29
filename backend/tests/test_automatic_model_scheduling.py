@@ -127,7 +127,7 @@ async def test_ocr_and_text_requests_share_byok_admission_without_fixed_two_call
     from backend.recognition.runtime import RecognitionCapacity
     from backend.skills.recognition_reader import LLMRecognitionEngine
     from backend.tests.test_recognition_agent import pdf, request
-    from backend.tools.pdf_evidence import PdfIndexRequest, PdfPagesRequest, PdfRenderRequest, read_pdf_evidence
+    from backend.tools.pdf_evidence import PdfIndexRequest, PdfPagesRequest, PdfRenderRequest, pdf_layout_options, read_pdf_evidence
 
     monkeypatch.setattr("backend.llm.providers.get_scheduler", lambda: scheduler)
     release, started = asyncio.Event(), asyncio.Event()
@@ -152,8 +152,8 @@ async def test_ocr_and_text_requests_share_byok_admission_without_fixed_two_call
     # not whether OCR and text share BYOK admission.
     evidence = {}
     for command in (
-        PdfIndexRequest(detect_column_layout=req.purpose == "problems"),
-        PdfPagesRequest(pages=[1]),
+        PdfIndexRequest(**pdf_layout_options(req.purpose)),
+        PdfPagesRequest(pages=[1], **pdf_layout_options(req.purpose)),
         PdfRenderRequest(page_number=1),
     ):
         evidence[command.model_dump_json()] = await read_pdf_evidence(data, command)

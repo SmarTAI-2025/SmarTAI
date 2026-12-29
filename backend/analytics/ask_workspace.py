@@ -13,13 +13,14 @@ import re
 import sqlite3
 import time
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
 from backend.domain.confidence_policy import confidence_needs_attention, confidence_value
 
 from backend.domain.errors import NotFound
-from backend.domain.grading_review import number, overview_review_state, review_state, score
+from backend.domain.grading_review import number, overview_review_state, question_label_key, review_state, score
 from backend.services import task_facade
 
 MAX_SOURCE_ROWS = 100_000
@@ -36,6 +37,10 @@ def normalized(value: Any) -> str:
     return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
 
 
+def student_number(row: dict) -> str:
+    return row.get("student_number") or row["student_id"]
+
+
 def confidence(value: Any) -> float | None:
     return confidence_value(value)
 
@@ -48,7 +53,7 @@ def dumps(value: Any) -> str:
 # always include task_id: two different classes can both have student_id="001".
 SCHEMA: dict[str, dict[str, str]] = {
     "tasks": {"task_id": "TEXT", "name": "TEXT", "status": "TEXT", "course_id": "TEXT", "course_name": "TEXT", "semester_id": "TEXT", "created_at": "REAL", "updated_at": "REAL", "problem_count": "INTEGER", "student_count": "INTEGER", "workflow_revision": "INTEGER", "result_version": "INTEGER", "metadata": "TEXT"},
-    "students": {"task_id": "TEXT", "student_id": "TEXT", "student_name": "TEXT", "identity_status": "TEXT", "source_filename": "TEXT", "total_score": "REAL", "total_max": "REAL", "score_percent": "REAL", "avg_confidence": "REAL", "graded_count": "INTEGER", "unscored_count": "INTEGER", "low_confidence_count": "INTEGER", "review_count": "INTEGER", "pending_review_count": "INTEGER", "metadata": "TEXT"},
+    "students": {"task_id": "TEXT", "student_id": "TEXT", "student_name": "TEXT", "student_number": "TEXT", "identity_status": "TEXT", "source_filename": "TEXT", "total_score": "REAL", "total_max": "REAL", "score_percent": "REAL", "avg_confidence": "REAL", "graded_count": "INTEGER", "unscored_count": "INTEGER", "low_confidence_count": "INTEGER", "review_count": "INTEGER", "pending_review_count": "INTEGER", "metadata": "TEXT"},
     "questions": {"task_id": "TEXT", "q_id": "TEXT", "number": "TEXT", "order_index": "INTEGER", "type": "TEXT", "stem": "TEXT", "reference_answer": "TEXT", "criterion": "TEXT", "solution_code": "TEXT", "max_score": "REAL", "avg_score": "REAL", "avg_percent": "REAL", "avg_confidence": "REAL", "response_count": "INTEGER", "low_confidence_count": "INTEGER", "review_count": "INTEGER", "review_status": "TEXT", "metadata": "TEXT"},
     "answers": {"task_id": "TEXT", "student_id": "TEXT", "q_id": "TEXT", "content": "TEXT", "state": "TEXT", "review_status": "TEXT", "flags": "TEXT", "metadata": "TEXT"},
     "grades": {"task_id": "TEXT", "student_id": "TEXT", "q_id": "TEXT", "score": "REAL", "max_score": "REAL", "score_percent": "REAL", "points_lost": "REAL", "is_incorrect": "INTEGER", "is_scored": "INTEGER", "ai_score": "REAL", "teacher_score": "REAL", "confidence": "REAL", "comment": "TEXT", "teacher_comment": "TEXT", "requires_review": "INTEGER", "reviewed": "INTEGER", "review_status": "TEXT", "review_reasons": "TEXT", "synthesis_method": "TEXT", "metadata": "TEXT"},
@@ -66,8 +71,8 @@ def _mean(values: list[float | None]) -> float | None:
     return sum(valid) / len(valid) if valid else None
 
 
-def _question_order(value: dict) -> tuple:
-    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"(\d+)", str(value.get("number") or value.get("q_id") or "")))
+def _question_order(value: dict) -> list[int | str]:
+    return question_label_key(str(value.get("number") or value.get("q_id") or ""))
 
 
 def project_task(task: dict, result: dict, *, review_overview: bool = False) -> dict[str, list[dict]]:
@@ -91,6 +96,8 @@ def project_task(task: dict, result: dict, *, review_overview: bool = False) -> 
         all_students.setdefault(sid, {"stu_id": sid, "stu_name": item.get("student_name") or sid, "stu_ans": item.get("student_answers") or []})
     task_meta = {k: task.get(k) for k in ("needs_attention", "final_result_dirty", "analysis_status", "problem_file_name", "submission_file_name", "kb_doc_count")}
     tables["tasks"].append({**{k: task.get(k) for k in SCHEMA["tasks"]}, "task_id": tid, "result_version": task.get("final_result_version", 0), "metadata": dumps(task_meta)})
+    response_counts = Counter()
+    low_by_question = Counter()
     for sid, student in all_students.items():
         sid = str(student.get("stu_id") or sid)
         item = by_student.get(sid, {})
@@ -100,6 +107,7 @@ def project_task(task: dict, result: dict, *, review_overview: bool = False) -> 
         corrections = item.get("corrections") or []
         seen = set()
         student_grades = []
+        low_count = 0
         for c in corrections:
             qid = str(c["q_id"])
             if qid in seen:
@@ -119,25 +127,42 @@ def project_task(task: dict, result: dict, *, review_overview: bool = False) -> 
                      "review_reasons": dumps(c.get("review_reasons") or []), "synthesis_method": c.get("synthesis_method"),
                      "metadata": dumps({k: c.get(k) for k in ("hits", "logs", "is_score", "initial_review_reasons", "reviewed_at")})}
             tables["grades"].append(grade); student_grades.append(grade)
+            vote_confidences = []
             for i, e in enumerate(experts):
-                tables["expert_results"].append({"task_id": tid, "student_id": sid, "q_id": qid, "expert_index": i, "expert_name": e.get("expert_name") or e.get("model"), "score": number(e.get("score")), "confidence": confidence(e.get("confidence")), "comment": e.get("comment"), "metadata": dumps(e)})
+                # Failure placeholders belong in the audit payload only.
+                vote = None if e.get("error_kind") else number(e.get("score"))
+                vote_confidence = confidence(e.get("confidence")) if vote is not None else None
+                if vote is not None and maximum is not None and 0 <= vote <= maximum and maximum > 0:
+                    vote_confidences.append(vote_confidence)
+                tables["expert_results"].append({"task_id": tid, "student_id": sid, "q_id": qid, "expert_index": i, "expert_name": e.get("expert_name") or e.get("model"), "score": vote, "confidence": vote_confidence, "comment": e.get("comment"), "metadata": dumps(e)})
+            saved = (teacher is not None and maximum is not None and 0 <= teacher <= maximum and maximum > 0
+                     and c.get("review_status") in {"edited", "confirmed"})
+            if not saved and any(confidence_needs_attention(v) for v in (vote_confidences or [conf])):
+                low_count += 1
+                low_by_question[qid] += 1
             for i, step in enumerate(c.get("steps") or []):
                 tables["grading_steps"].append({"task_id": tid, "student_id": sid, "q_id": qid, "step_index": i, "metadata": dumps(step)})
         valid = [g for g in student_grades if g["score"] is not None]
         total = sum(g["score"] for g in valid)
+        cap = number(item.get("total_cap"))
+        if cap is not None:
+            total = min(total, cap)
         maximum = sum(g["max_score"] or 0 for g in valid)
         tables["students"].append({"task_id": tid, "student_id": sid, "student_name": name,
+            "student_number": student.get("student_number") or item.get("student_number"),
             "identity_status": student.get("identity_status"), "source_filename": student.get("source_filename"),
             "total_score": total if valid else None, "total_max": maximum if valid else None,
             "score_percent": total / maximum * 100 if maximum > 0 else None,
             "avg_confidence": _mean([g["confidence"] for g in student_grades]), "graded_count": len(valid), "unscored_count": len(student_grades) - len(valid),
-            "low_confidence_count": sum(not g["reviewed"] and confidence_needs_attention(g["confidence"]) for g in student_grades),
+            "low_confidence_count": low_count,
             "review_count": sum(g["requires_review"] for g in student_grades),
             "pending_review_count": sum(g["requires_review"] and not g["reviewed"] for g in student_grades),
             "metadata": dumps({"identity_match_method": student.get("identity_match_method")})})
         answers = {str(a["q_id"]): a for a in (student.get("stu_ans") or item.get("student_answers") or [])}
         for qid in dict.fromkeys([*questions, *answers]):
             a = answers.get(qid); content = (a or {}).get("content") or ""
+            if content.strip():
+                response_counts[qid] += 1
             state = "missing" if a is None else "reviewed" if a.get("review_status") == "confirmed" else "empty" if not content.strip() else "flagged" if a.get("flag") else "recognized"
             tables["answers"].append({"task_id": tid, "student_id": sid, "q_id": qid, "content": content, "state": state,
                 "review_status": (a or {}).get("review_status"), "flags": dumps((a or {}).get("flag") or []), "metadata": dumps({"number": (a or {}).get("number"), "type": (a or {}).get("type")})})
@@ -145,8 +170,8 @@ def project_task(task: dict, result: dict, *, review_overview: bool = False) -> 
         qid = str(q["q_id"]); grades = [g for g in tables["grades"] if g["q_id"] == qid]
         tables["questions"].append({**{k: q.get(k) for k in SCHEMA["questions"]}, "task_id": tid, "q_id": qid, "order_index": index,
             "avg_score": _mean([g["score"] for g in grades]), "avg_percent": _mean([g["score_percent"] for g in grades]),
-            "avg_confidence": _mean([g["confidence"] for g in grades]), "response_count": len(grades), "review_count": sum(g["requires_review"] for g in grades),
-            "low_confidence_count": sum(not g["reviewed"] and confidence_needs_attention(g["confidence"]) for g in grades),
+            "avg_confidence": _mean([g["confidence"] for g in grades]), "response_count": response_counts[qid], "review_count": sum(g["requires_review"] for g in grades),
+            "low_confidence_count": low_by_question[qid],
             "metadata": dumps({k: q.get(k) for k in ("max_score_source", "max_score_review_status", "material_provenance", "ai_completion_provenance", "knowledge_points")})})
         for issue in q.get("preparation_issues") or []:
             tables["preparation_issues"].append({"task_id": tid, "q_id": qid, **{k: issue.get(k) for k in ("code", "field", "severity", "status", "message")}})
@@ -263,7 +288,9 @@ def resolve_entity(snapshot: Snapshot, kind: str, text: str, *, field: str | Non
                 states = {i + 1 for i in states if i < len(v) and (token == "_" or v[i] == literal)}
             if not states: return False
         return len(v) in states
-    candidates = [r for r in snapshot.tables[table] if matches(r.get(chosen))]
+    # Student numbers can repeat. Match the visible number, keep stable keys for joins and navigation.
+    candidates = [r for r in snapshot.tables[table]
+                  if matches(student_number(r) if chosen == "student_id" else r.get(chosen))]
     return EntityMatch(kind, text, [{"task_id": r["task_id"], key: r[key], label: r.get(label)}
                                    for r in candidates], chosen, operator, needle)
 
@@ -296,7 +323,10 @@ class QueryWorkspace:
             self.connection.execute(f'CREATE TABLE "{name}" ({definitions})')
             names = list(columns)
             marks = ",".join("?" for _ in names)
-            self.connection.executemany(f'INSERT INTO "{name}" VALUES ({marks})', ([row.get(c) for c in names] for row in snapshot.tables[name]))
+            rows = snapshot.tables[name]
+            if name == "students":
+                rows = (dict(r, student_number=student_number(r)) for r in rows)
+            self.connection.executemany(f'INSERT INTO "{name}" VALUES ({marks})', ([row.get(c) for c in names] for row in rows))
             if "student_id" in columns:
                 self.connection.execute(f'CREATE INDEX "{name}_student" ON "{name}" (task_id, student_id)')
             if "q_id" in columns:

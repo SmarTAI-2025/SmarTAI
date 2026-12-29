@@ -199,7 +199,9 @@ export function useDraftProtection<T extends object>({ scope, value, onRestore, 
       incarnation.current += 1;
       load.current = await readPageDraft(owner, scope, codecRef.current);
       saved.current = null; cleared.current = null; setSavedAt(null); setConflict(null);
-      latest.current.onRestore(latest.current.baseline ?? initialValue.current);
+      // Restoring an untouched field would also open its editor.
+      const reset = latest.current.baseline ?? initialValue.current;
+      if (draftFingerprint(latest.current.value) !== draftFingerprint(reset)) latest.current.onRestore(reset);
       setNotice("deleted");
     },
     prepare: () => {

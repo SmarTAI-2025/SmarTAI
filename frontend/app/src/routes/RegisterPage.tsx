@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { Link, useNavigate } from "react-router-dom";
 import { useRequestRegistration } from "@/api/hooks";
 import { checkRegistrationUsername } from "@/api/auth";
-import { getAPIErrorCode } from "@/api/client";
+import { getAPIErrorCode, getJSON } from "@/api/client";
 import { RegistrationDomainDialog } from "@/components/auth/RegistrationDomainDialog";
 import { AuthFlowHeader } from "@/components/auth/AuthFlowHeader";
 import { AuthCard, AuthError, AuthFrame, AuthPasswordInput } from "@/components/auth/AuthFrame";
@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n/I18nProvider";
 import { formatCooldown, rateLimitDelay, useRetryCooldown } from "@/hooks/useRetryCooldown";
 import { localizedRegistrationRequestError } from "@/lib/authErrors";
+import { accountLinks, useStudentEntry } from "@/lib/authNavigation";
 import { SUPPORT_EMAIL } from "@/lib/supportContact";
 import { createPendingRegistrationFlow, getPendingRegistrationFlowRequestId, savePendingRegistrationFlow } from "@/lib/registrationFlow";
 
@@ -23,6 +24,8 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
+  const [student, setStudent] = useState(useStudentEntry());
+  const links = accountLinks(student);
   const requestRegistration = useRequestRegistration();
   const cooldown = useRetryCooldown();
   const submitting = useRef(false);
@@ -32,6 +35,14 @@ export function RegisterPage() {
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [inviteRequired, setInviteRequired] = useState(true);
+  useEffect(() => {
+    const abort = new AbortController();
+    void getJSON<{ invite_required: boolean }>("/auth/registration-policy", { signal: abort.signal })
+      .then(policy => { if (!abort.signal.aborted) setInviteRequired(policy.invite_required !== false); })
+      .catch(() => {}); // Keep the verification requirement if the policy is unavailable.
+    return () => abort.abort();
+  }, []);
   const [formError, setFormError] = useState<string | null>(null);
   const inputProtection = useDraftProtection({ scope: "credential:RegisterPage", value: { username, email, password, confirmation }, baseline: { username: "", email: "", password: "", confirmation: "" }, secret: true, onRestore: (draft) => { setUsername(draft.username); setEmail(draft.email); setPassword(draft.password); setConfirmation(draft.confirmation); } });
   const [domainRejected, setDomainRejected] = useState(false);
@@ -60,7 +71,7 @@ export function RegisterPage() {
     const version = ++checkVersion.current;
     setUsernameCheck("checking");
     try {
-      const available = await checkRegistrationUsername(value, controller.signal);
+      const available = await checkRegistrationUsername(value, controller.signal, student);
       if (version === checkVersion.current) setUsernameCheck(available ? "available" : "taken");
     } catch (error) {
       if (version !== checkVersion.current) return;
@@ -85,7 +96,7 @@ export function RegisterPage() {
       setFormError(validationError);
       return;
     }
-    if (!inviteCode.trim()) {
+    if (inviteRequired && !inviteCode.trim()) {
       setFormError(zh ? "请输入邀请码。" : "Enter an invitation code.");
       return;
     }
@@ -99,7 +110,8 @@ export function RegisterPage() {
         username: normalizedUsername,
         email: normalizedEmail,
         password,
-        invite_code: inviteCode.trim(),
+        invite_code: inviteRequired ? inviteCode.trim() : "",
+        ...(student && { account_type: "student" }),
       });
       if (!active.current) return;
       const flow = createPendingRegistrationFlow(normalizedEmail, response);
@@ -113,7 +125,7 @@ export function RegisterPage() {
       const pendingRequestId = getPendingRegistrationFlowRequestId();
       await inputProtection.clear();
       if (!active.current || getPendingRegistrationFlowRequestId() !== pendingRequestId) return;
-      navigate("/register/check-email", { replace: true });
+      navigate(links.registerCheckEmail, { replace: true });
     } catch (error) {
       if (!active.current) return;
       requestRegistration.reset();
@@ -121,6 +133,7 @@ export function RegisterPage() {
       setPassword("");
       setConfirmation("");
       const code = getAPIErrorCode(error);
+      if (code === "registration_invite_required") setInviteRequired(true);
       if (code === "registration_email_domain_not_allowed") {
         setDomainRejected(true);
       } else {
@@ -138,7 +151,7 @@ export function RegisterPage() {
         <AuthFlowHeader
           icon={MailCheck}
           eyebrow={zh ? "学校邮箱验证" : "School email verification"}
-          title={zh ? "创建教师账号" : "Create teacher account"}
+          title={student ? (zh ? "创建学生账号" : "Create student account") : zh ? "创建教师账号" : "Create teacher account"}
           description={zh
             ? "填写信息后，通过学校邮箱完成验证。"
             : "Complete the form, then verify your university email."}
@@ -148,6 +161,26 @@ export function RegisterPage() {
         />
 
         <form className="mt-6 grid gap-3.5" onSubmit={handleSubmit}>
+          <fieldset disabled={requestRegistration.isPending} className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1">
+            <legend className="sr-only">{zh ? "注册身份" : "Account type"}</legend>
+            {[false, true].map((asStudent) => (
+              <label key={String(asStudent)} className={"cursor-pointer rounded px-3 py-2 text-center text-sm font-medium focus-within:ring-2 focus-within:ring-ring " + (student === asStudent ? "bg-card text-primary shadow-sm" : "text-muted-foreground")}>
+                <input className="sr-only" type="radio" name="account-type" checked={student === asStudent}
+                  onChange={() => {
+                    checkVersion.current++;
+                    checkAbort.current?.abort();
+                    checkedUsername.current = "";
+                    setUsernameCheck("idle");
+                    setFormError(null);
+                    // The same form stays open. Changing roles must not trigger its draft-leave dialog.
+                    window.history.replaceState(window.history.state, "", accountLinks(asStudent).register);
+                    setStudent(asStudent);
+                  }} />
+                {asStudent ? (zh ? "学生" : "Student") : (zh ? "教师" : "Teacher")}
+              </label>
+            ))}
+          </fieldset>
+          <p className="-mt-1 text-xs text-muted-foreground">{zh ? "教师和学生账号相互独立，可以使用同一个邮箱分别注册。" : "Teacher and student accounts are separate. You may use the same email for both."}</p>
           <Field label={zh ? "用户名" : "Username"}>
             <Input
               aria-label={zh ? "用户名" : "Username"}
@@ -200,7 +233,7 @@ export function RegisterPage() {
               {zh ? "。" : " from that address."}
             </p>
           </div>
-          <Field label={zh ? "邀请码" : "Invitation code"}>
+          {inviteRequired && <Field label={zh ? "邀请码" : "Invitation code"}>
             <Input
               aria-label={zh ? "邀请码" : "Invitation code"}
               className="h-11 w-full"
@@ -213,7 +246,7 @@ export function RegisterPage() {
               value={inviteCode}
               onChange={(event) => setInviteCode(event.target.value)}
             />
-          </Field>
+          </Field>}
           <div className="grid gap-3.5 sm:grid-cols-2">
             <Field label={zh ? "设置密码" : "Password"}>
               <AuthPasswordInput
@@ -258,7 +291,7 @@ export function RegisterPage() {
 
         <div className="mt-5 border-t pt-5 text-center text-sm text-muted-foreground">
           {zh ? "已有账号？" : "Already have an account?"}{" "}
-          <Link className="font-semibold text-primary hover:underline" to="/login">
+          <Link className="font-semibold text-primary hover:underline" to={links.login}>
             {zh ? "返回登录" : "Back to sign in"}
           </Link>
         </div>

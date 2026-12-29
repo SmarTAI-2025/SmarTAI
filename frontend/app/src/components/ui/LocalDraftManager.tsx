@@ -2,13 +2,18 @@ import { draftErrorCode, draftMessage } from "@/lib/draftMessages";
 import { useI18n } from "@/i18n/I18nProvider";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { listTasks } from "@/api/tasks";
+import { listStudentWork, listTasks } from "@/api/tasks";
 import { useDraftOwner } from "@/hooks/useDraftProtection";
 import { listPageDrafts, removePageDraft, subscribeDraftChanges } from "@/lib/pageDraftStore";
-export function draftDestination(scope: string) {
+export function draftDestination(scope: string, student = false) {
   let parts: string[];
   try { parts = scope.split(":").map(decodeURIComponent); } catch { return null; }
   const [kind, taskId, objectId] = parts;
+  if (student) {
+    const [, , row, question] = parts;
+    if (kind !== "answers" || !taskId || !row || !question) return null;
+    return "/student?" + new URLSearchParams({ task: taskId, step: "answers", row, question });
+  }
   const task = `/tasks/${encodeURIComponent(taskId ?? "")}`;
   if (["answers", "results-review"].includes(kind)) {
     const [, , studentId, questionId] = parts;
@@ -32,12 +37,13 @@ function draftLabel(row: DraftSummary, taskNames: Record<string, string>, zh: bo
 const EXPIRING_SOON_MS = 2 * 24 * 60 * 60 * 1000;
 type DraftSummary = Awaited<ReturnType<typeof listPageDrafts>>[number];
 type LocalDraftManagerProps = {
+  student?: boolean;
   libraryOnly?: boolean;
   maxItems?: number;
   showViewAll?: boolean;
 };
 
-export function LocalDraftManager({ libraryOnly = false, maxItems, showViewAll = false }: LocalDraftManagerProps) {
+export function LocalDraftManager({ student = false, libraryOnly = false, maxItems, showViewAll = false }: LocalDraftManagerProps) {
   const { locale, t } = useI18n();
   const zh = locale === "zh-CN";
   const owner = useDraftOwner();
@@ -56,8 +62,11 @@ export function LocalDraftManager({ libraryOnly = false, maxItems, showViewAll =
         if (!disposed && current === request) setSnapshot({ owner, rows: [], taskNames: {}, error: draftErrorCode(failure), loading: false });
       });
       // Local drafts remain usable offline; name lookup must not delay them.
-      void listTasks().then(tasks => {
-        const taskNames = Object.fromEntries(Object.values(tasks).map(task => [task.task_id, task.name]));
+      const names = student
+        ? listStudentWork().then(tasks => tasks.map(task => [task.id, task.name]))
+        : listTasks().then(tasks => Object.values(tasks).map(task => [task.task_id, task.name]));
+      void names.then(entries => {
+        const taskNames = Object.fromEntries(entries);
         if (!disposed && current === request) setSnapshot(previous => ({ ...previous, taskNames }));
       }).catch(() => {});
     }
@@ -70,7 +79,7 @@ export function LocalDraftManager({ libraryOnly = false, maxItems, showViewAll =
     });
     window.addEventListener("focus", refresh);
     return () => { disposed = true; unsubscribe(); window.removeEventListener("focus", refresh); };
-  }, [owner]);
+  }, [owner, student]);
   const rows = snapshot.owner === owner ? snapshot.rows : [];
   const error = snapshot.owner === owner ? snapshot.error : "";
   const loading = Boolean(owner) && (snapshot.owner !== owner || snapshot.loading);
@@ -100,7 +109,7 @@ export function LocalDraftManager({ libraryOnly = false, maxItems, showViewAll =
       <p className="mt-2">{zh ? "草稿仅供当前账号使用。提交、退出登录、切换账号或登录过期后会清理，请及时保存需要保留的内容。" : "Drafts belong to this account. Submission, sign-out, account changes, and session expiry clear them. Save work you need to keep."}</p>
     </details>
     {loading ? <p role="status" className="mt-3 text-sm text-muted-foreground">{t("loading")}</p> : !visible.length && !error ? <p className="mt-3 text-sm text-muted-foreground">{zh ? "没有有效的本地草稿。" : "No valid local drafts."}</p> : <ul className="mt-3 space-y-2">{visible.map((row) => {
-      const destination = draftDestination(row.scope);
+      const destination = draftDestination(row.scope, student);
       const expiringSoon = row.expires - currentTime <= EXPIRING_SOON_MS;
       return <li key={row.scope} className="flex flex-wrap items-center justify-between gap-3 border-t py-2 text-sm">
         <div className="min-w-0 flex-1 break-words">

@@ -9,7 +9,7 @@ interface CourseLibraryTableProps {
   groups: CourseMaterialGroup[];
   locale: Locale;
   isLoading: boolean;
-  hasError: boolean;
+  loadError: string | null;
   query: string;
   showGroups: boolean;
   onOpenGroup: (group: CourseMaterialGroup) => void;
@@ -26,7 +26,7 @@ export function CourseLibraryTable({
   groups,
   locale,
   isLoading,
-  hasError,
+  loadError,
   query,
   showGroups,
   onOpenGroup,
@@ -53,18 +53,19 @@ export function CourseLibraryTable({
             </tr>
           </thead>
           <tbody>
-            {isLoading ? (
-              <MessageRow message={zh(locale) ? "正在读取课程资料…" : "Loading course materials…"} />
-            ) : hasError ? (
+            {loadError ? (
               <tr>
-                <td colSpan={7} className="h-48 px-5 text-center">
-                  <p className="text-sm text-muted-foreground">{zh(locale) ? "课程资料暂时无法读取。" : "Course materials could not be loaded."}</p>
+                <td colSpan={7} className="px-5 py-4 text-center">
+                  <p role="alert" className="text-sm text-muted-foreground">{loadError}</p>
                   <button type="button" className="mt-3 rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted" onClick={onRetry}>
                     {zh(locale) ? "重新加载" : "Retry"}
                   </button>
                 </td>
               </tr>
-            ) : rows === 0 ? (
+            ) : null}
+            {isLoading && !rows ? (
+              <MessageRow message={zh(locale) ? "正在读取课程资料…" : "Loading course materials…"} />
+            ) : !loadError && rows === 0 ? (
               <MessageRow message={query ? (zh(locale) ? "没有匹配的文件或分组" : "No files or groups match") : (zh(locale) ? "还没有课程资料，先上传一份文件" : "No course materials yet. Upload a file to begin.")} />
             ) : (
               <>

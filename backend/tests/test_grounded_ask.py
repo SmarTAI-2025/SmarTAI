@@ -76,6 +76,36 @@ def test_chart_without_name_reference_keeps_each_actual_identity(snapshot):
     assert result["chart"]["traces"][0]["name"] == "Alex Chen (DEMO-001) · score"
 
 
+def test_collection_numbers_match_all_students_but_never_replace_detail_keys():
+    task, result = payload()
+    result["results"][0].update(student_number="003", total_cap=0)
+    result["results"][1].update(student_number="003", total_cap=18)
+    result["results"][2].update(student_number="DEMO-001")
+    snapshot = Snapshot.from_payloads([(task, result)], "task")
+    refs = {"references": [{"kind": "student", "text": "003", "field": "student_id", "operator": "exact"}]}
+    selected = run(snapshot, "学号为003", refs, {"result_kind": "students", "sql":
+        "SELECT student_id,total_score FROM students ORDER BY student_id"})
+    assert selected["data"]["rows"] == [["DEMO-001", 0], ["DEMO-002", 18]]
+    for surface in ("submission_review", "review_overview", "student_analysis"):
+        provider = Provider()
+        result = asyncio.run(ask(task_id="task", owner_id="teacher", question="003",
+            surface=surface, provider=provider, snapshot=snapshot))
+        assert result["selection"]["ids"] == ["DEMO-001", "DEMO-002"]
+        assert not provider.calls
+    chart = run(snapshot, "003", refs, {"result_kind": "chart", "sql":
+        "SELECT student_id,q_id,score FROM grades ORDER BY student_id,q_id",
+        "chart": {"type": "bar", "x": "q_id", "y": ["score"]}}, surface="chart")["chart"]
+    assert chart["title"] == "Alex Chen (003)、Maya Lin (003)"
+    assert chart["traces"][0]["y"] == [5, 8, 7, 4]
+    assert len(chart["traces"]) == 2
+    scoped = asyncio.run(ask(task_id="task", owner_id="teacher", question="该生", surface="student_analysis",
+        context_student_id="DEMO-001", provider=Provider({}, {"result_kind": "students",
+            "sql": "SELECT student_id FROM students"}), snapshot=snapshot))
+    assert scoped["selection"]["ids"] == ["DEMO-001"]
+    matched = resolve_entity(snapshot, "student", "DEMO-001", field="student_id", operator="exact")
+    assert [r["student_id"] for r in matched.rows] == ["DEMO-003"]
+
+
 def test_mismatched_model_student_name_is_not_echoed(snapshot):
     result = run(snapshot, "Maya的成绩", {"references": [{"kind": "student", "text": "Maya"}]},
         {"result_kind": "table", "sql": "SELECT student_id,'Alex' AS student_name,total_score FROM students"})
@@ -184,6 +214,36 @@ def test_ask_uses_the_overview_queue_policy_only_on_that_surface(monkeypatch, su
     assert response["recognized"]
     assert response["selection"]["ids"] == (["DEMO-001"] if pending else [])
     assert json.dumps((task, result), sort_keys=True) == original
+
+
+def test_ask_counts_nonblank_answers_independently_of_grading():
+    task, result = payload()
+    result["results"] = result["results"][:1]
+    task["student_data"]["DEMO-001"]["stu_ans"][0]["content"] = "  "
+    task["student_data"]["DEMO-002"]["stu_ans"].pop(0)
+    db = QueryWorkspace(Snapshot.from_payloads([(task, result)], "task"))
+    try:
+        assert db.execute("SELECT response_count FROM questions ORDER BY order_index")["rows"] == [[2], [4], [4], [4]]
+    finally:
+        db.close()
+
+
+def test_ask_keeps_failed_experts_for_audit_without_scoring_them():
+    task, result = payload()
+    result["results"][0]["corrections"][0]["expert_results"] = [
+        {"score": 0, "confidence": 0, "error_kind": "parse_failed"},
+        {"score": 0, "confidence": .4}, {"score": 5, "confidence": .9},
+    ]
+    result["results"][1]["corrections"][0].update(teacher_score=4, review_status="edited", confidence=.2)
+    db = QueryWorkspace(Snapshot.from_payloads([(task, result)], "task"))
+    try:
+        assert db.execute("SELECT score,confidence FROM expert_results ORDER BY expert_index")["rows"] == [
+            [None, None], [0, .4], [5, .9],
+        ]
+        assert db.execute("SELECT low_confidence_count FROM questions WHERE q_id='Q1'")["rows"] == [[1]]
+        assert db.execute("SELECT low_confidence_count FROM students ORDER BY student_id")["rows"] == [[1], [0], [0], [0]]
+    finally:
+        db.close()
 
 
 def test_answer_review_state_keeps_confirmed_blanks_distinct_from_pending_and_missing():

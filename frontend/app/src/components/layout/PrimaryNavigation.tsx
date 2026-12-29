@@ -9,6 +9,7 @@ import { isFrontierTaskPath, taskWorkspacePath } from "@/lib/frontierSession";
 interface PrimaryNavigationProps {
   className?: string;
   mobile?: boolean;
+  personal?: boolean;
   onNavigate?: () => void;
 }
 
@@ -16,6 +17,7 @@ interface PrimaryNavigationProps {
 export function PrimaryNavigation({
   className,
   mobile = false,
+  personal = false,
   onNavigate,
 }: PrimaryNavigationProps) {
   const { t, locale } = useI18n();
@@ -38,7 +40,10 @@ export function PrimaryNavigation({
   );
   return (
     <nav aria-label={t("primaryNavigation")} className={className}>
-      {PRIMARY_NAVIGATION.map((item) => (
+      {personal ? <NavLink to="/student" end onClick={onNavigate}
+        className={({ isActive }) => cn(linkClass, isActive && "bg-primary/[0.08] font-semibold text-primary")}>
+        {locale === "zh-CN" ? "我的作业" : "My work"}
+      </NavLink> : PRIMARY_NAVIGATION.map((item) => (
         <NavLink
           key={item.to}
           to={item.to}
@@ -56,7 +61,7 @@ export function PrimaryNavigation({
           {t(item.labelKey)}
         </NavLink>
       ))}
-      <UserGuideLink className={linkClass} onNavigate={onNavigate} />
+      {!personal && <UserGuideLink className={linkClass} onNavigate={onNavigate} />}
     </nav>
   );
 }

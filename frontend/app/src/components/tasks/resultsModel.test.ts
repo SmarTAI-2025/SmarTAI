@@ -13,6 +13,7 @@ import {
   formatConfidence,
   reviewConfirmationScore,
   reviewReasonLabel,
+  studentNumber,
   summarizeReviewScoreSources,
   scoringRows,
   formatScoringRow,
@@ -89,6 +90,35 @@ function correction(patch: Partial<Correction> = {}): Correction {
 }
 
 describe("review score presentation", () => {
+  it("uses roster numbers for display and ordering, preserving distinct accounts and legacy IDs", () => {
+    const result = { task_id: "T", status: "completed" as const, results: [
+      { student_id: "a", student_number: "002", corrections: [] },
+      { student_id: "b", student_number: "001", corrections: [] },
+      { student_id: "c", student_number: "001", corrections: [] },
+      { student_id: "003", corrections: [] },
+    ] };
+    const { students } = buildResultsModel(undefined, result, "id");
+    expect(students.map(studentNumber)).toEqual(["001", "001", "002", "003"]);
+    expect(students.map(student => student.id)).toEqual(["b", "c", "a", "003"]);
+  });
+
+  it("counts nonblank responses separately from grade rows and preserves zero scores", () => {
+    const answer = (content: string) => ({ q_id: "q1", number: "1", type: "concept", flag: [], content });
+    const result = { task_id: "T", status: "completed" as const, student_data: {
+      d: { stu_id: "d", stu_name: "D", stu_ans: [answer("ungraded")] },
+    }, results: [
+      { student_id: "a", corrections: [correction({ score: 0, provisional_score: 0 })],
+        student_answers: [answer(" ")] },
+      { student_id: "b", corrections: [correction({ score: 8 })],
+        student_answers: [answer("answer")] },
+      { student_id: "c", corrections: [correction({ score: 4 })] },
+    ] };
+    const [question] = buildResultsModel(undefined, result).questions;
+    expect(question.count).toBe(2);
+    expect(question.entries).toHaveLength(3);
+    expect(question.avgScore).toBe(4);
+  });
+
   it("shows a residual math concern as optional despite high confidence and clears it after confirmation", () => {
     const pending = correction({
       score: 8, provisional_score: 8, confidence: .95,

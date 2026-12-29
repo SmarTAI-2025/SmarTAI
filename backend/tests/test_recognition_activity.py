@@ -11,6 +11,21 @@ from backend.progress.recognition_activity import observe_recognition, public_pr
 from backend.progress.tracker import get_or_create_reporter, remove_reporter
 
 
+@pytest.mark.asyncio
+async def test_preparation_completion_does_not_write_after_package_commit():
+    op = Obj(operation_type="question_preparation", operation_id="done-test", update_progress=AsyncMock())
+    reporter = get_or_create_reporter(op.operation_id)
+    try:
+        async with observe_recognition(op):
+            await reporter.set_phase("extracting")
+            op.update_progress.assert_awaited_once()
+            await reporter.set_phase("done")
+            op.update_progress.assert_awaited_once()
+            assert (await reporter.snapshot()).phase == "done"
+    finally:
+        remove_reporter(op.operation_id)
+
+
 def private_snapshot():
     return {
         "job_id": "recognition-test", "phase": "parsing", "workflow": "question_preparation",

@@ -14,6 +14,9 @@ from backend.tests.test_task_finalization_contract import _prepared_task
 from backend.tests.test_source_cleanup import _worker, _replacement_worker, _drain
 
 
+pytestmark = pytest.mark.usefixtures("legacy_cleanup_generation")
+
+
 def _source(seeded, storage, *, kind="submission_source", name="answer.txt"):
     return file_repository.save_file(storage=storage, owner_id=seeded["owner_id"],
         kind=kind, original_name=name, content=name.encode(), content_type="text/plain",

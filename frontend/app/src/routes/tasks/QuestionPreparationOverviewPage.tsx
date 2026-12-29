@@ -1,3 +1,6 @@
+import { useReviewTask } from "@/hooks/useReviewTask";
+import { useCollection } from "@/components/tasks/CollectionContext";
+import { materialStatus } from "@/lib/taskPreparationFilter";
 import { sortQuestions, compareQuestionLabels } from "@/lib/questionOrder";
 import { linkedSaveLocations } from "@/lib/questionSaveLocation";
 import { useQuestionStemSaves } from "@/hooks/useQuestionStemSaves";
@@ -5,7 +8,7 @@ import { questionSaveError } from "@/lib/questionSaveError";
 import { questionIssueCodeLabel as issueCodeLabel } from "@/lib/reviewLabels";
 import { getTaskDestination } from "@/lib/taskFlow";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
-import { questionIssueNeedsReview, questionReviewConfirmed, questionReviewResolved, questionReviewIssues, questionReviewNextBlocked, questionReviewNotes, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
+import { questionReviewConfirmed, questionReviewResolved, questionReviewIssues, questionReviewNextBlocked, questionReviewNotes, questionReviewBlockers, recognitionIssueLabel, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { MatrixViewLink } from "@/components/tasks/MatrixViewLink";
 import { MatrixQueueWorkspace } from "@/components/tasks/MatrixQueueWorkspace";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
@@ -14,8 +17,8 @@ import { groundedRows, hasGroundedOrder } from "@/lib/groundedAsk";
 import { SortButton as HeaderSortButton, SortableTableHead, useColumnSort, sortColumnRows, directionFor, type ColumnSort } from "@/components/ui/SortableTableHead";
 import { CheckCircle2, ChevronRight, Filter, Plus, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useAddTaskQuestion, useDeleteTaskQuestion, useManuallyCompleteQuestionPreparation, useTask } from "@/api/hooks/tasks";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { useAddTaskQuestion, useDeleteTaskQuestion, useManuallyCompleteQuestionPreparation } from "@/api/hooks/tasks";
 import { useQuestionReview } from "@/hooks/useQuestionReview";
 import { toast } from "sonner";
 import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
@@ -44,7 +47,7 @@ type MatrixSortDirection = "asc" | "desc";
 type MaterialField = "stem" | "answer" | "rubric" | "tests";
 
 export function QuestionPreparationOverviewPage() {
-  const { taskId } = useParams();
+  const { collection, taskId, taskQuery } = useReviewTask({ refetchOnMount: "always", pollLinkedQuestions: true });
   const navigate = useNavigate();
   const createRows = useManuallyCompleteQuestionPreparation();
   const addQuestion = useAddTaskQuestion();
@@ -56,10 +59,9 @@ export function QuestionPreparationOverviewPage() {
   const [countError, setCountError] = useState(false);
   const [nextBlockers, setNextBlockers] = useState<ReviewBlocker[]>([]);
   const [searchParams, setSearchParams] = useSearchParams();
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   // Progress polls /state independently. Revalidate detail before its cached
   // running status can send the completed task straight back to progress.
-  const taskQuery = useTask(taskId, { refetchOnMount: "always", pollLinkedQuestions: true });
   const stemSaves = useQuestionStemSaves(taskId ?? "", taskQuery.data?.workflow_revision, taskQuery.data?.status === "problems_ready");
   const readingCompletion = taskQuery.isFetching && ["draft", "extracting_problems"].includes(taskQuery.data?.status ?? "");
   const { confirm, confirming, confirmingProblem, updateProblem, failure, blocked, clearBlocked } = useQuestionReview(taskId ?? "", taskQuery.data?.workflow_revision, locale);
@@ -137,7 +139,8 @@ export function QuestionPreparationOverviewPage() {
       <h1 className="text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
         {tx(locale, "题目资料总览", "Question Material Overview")}
       </h1>
-      {deletingQuestion ? <UnsavedChangesDialog title={tx(locale, "删除题目？", "Delete question?")} description={tx(locale, `将从当前复核矩阵移除第 ${deletingQuestion.number || "—"} 题。`, `Remove question ${deletingQuestion.number || "—"} from the current review matrix.`)} stayLabel={tx(locale, "取消", "Cancel")} leaveLabel={deleteQuestion.isPending ? tx(locale, "正在删除…", "Deleting…") : tx(locale, "删除", "Delete")} saving={rowBusy} onStay={() => { if (!rowBusy) setDeletingQuestion(null); }} onLeave={() => void changeQuestionRow(deletingQuestion)}>
+      {deletingQuestion ? <UnsavedChangesDialog title={tx(locale, "删除题目？", "Delete question?")} description={tx(locale, `将从当前复核矩阵移除第 ${deletingQuestion.number || "—"} 题。`, `Remove question ${deletingQuestion.number || "—"} from the current review matrix.`)} stayLabel={tx(locale, "取消", "Cancel")} leaveLabel={deleteQuestion.isPending ? tx(locale, "正在删除…", "Deleting…") : tx(locale, "删除", "Delete")} saving={rowBusy}
+        onStay={() => { if (!rowBusy) { setRowError(false); setDeletingQuestion(null); } }} onLeave={() => void changeQuestionRow(deletingQuestion)}>
         {rowError ? <p role="alert" className="text-sm text-danger">{tx(locale, "修改失败，请刷新后重试。", "Could not update rows. Refresh and retry.")}</p> : null}
       </UnsavedChangesDialog> : null}
       {rowError && !deletingQuestion ? <p role="alert" className="mt-3 text-sm text-danger">{tx(locale, "修改失败，请刷新后重试。", "Could not update rows. Refresh and retry.")}</p> : null}
@@ -155,7 +158,7 @@ export function QuestionPreparationOverviewPage() {
 
         <TaskQueryBar className="mt-4" filter={smartFilter} taskId={taskId} locale={locale}
           label={tx(locale, "Ask SmarTAI：题目资料", "Ask SmarTAI: question materials")}
-          placeholder={tx(locale, "按满分升序，或找出缺少标答的题目", "Sort by maximum score, or find missing reference answers")} />
+          placeholder={collection?.student ? t("studentQuestionSearch") : tx(locale, "按满分升序，或找出缺少标答的题目", "Sort by maximum score, or find missing reference answers")} />
 
         {failure ? <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50/40 p-4 text-sm">
         <p>{tx(locale, `已确认 ${failure.completed} 道题；请核对第 ${failure.problem.number || "—"} 题。`, `${failure.completed} questions confirmed. Review question ${failure.problem.number || "—"}.`)}</p>
@@ -166,7 +169,7 @@ export function QuestionPreparationOverviewPage() {
 
         {taskQuery.data?.linked_questions_locked && <p className="mt-3 text-sm text-muted-foreground">{tx(locale, "关联任务已开始识别作答，题目和评分标准已锁定。", "Answer recognition has started in a linked task. Questions and scoring rules are locked.")}</p>}
         {confirmStatus && <p id="question-confirm-progress" role="status" className="mt-3 text-sm">{confirmStatus}</p>}
-        <MatrixQueueWorkspace className="mt-4" queue={<QuestionReviewQueue confirmation={<ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} disabled={taskQuery.data?.linked_questions_locked} busy={confirming || updateProblem.isPending} onClick={async () => {
+        <MatrixQueueWorkspace className="mt-4" queue={<QuestionReviewQueue confirmation={collection ? null : <ReviewConfirmButton locale={locale} all confirmed={problems.every(questionReviewConfirmed)} resolved={problems.every(problem => questionReviewConfirmed(problem) || questionReviewResolved(problem))} disabled={taskQuery.data?.linked_questions_locked} busy={confirming || updateProblem.isPending} onClick={async () => {
               if (await confirm(problems.filter(problem => questionReviewIssues(problem).length > 0 && !questionReviewNextBlocked(problem, { confirming: true }) && rows.some(row => row.problem.q_id === problem.q_id)))) toast.success(tx(locale, "题目资料已确认。", "Question materials confirmed."));
             }} />} risks={allRisks.filter(row => rows.some(item => item.problem.q_id === row.problem.q_id))} taskId={taskId ?? ""} locale={locale} />} matrix={<div className="overflow-hidden rounded-[10px] border bg-card">
           {taskQuery.isLoading || readingCompletion ? (
@@ -184,7 +187,7 @@ export function QuestionPreparationOverviewPage() {
               sortKey={preserveGroundedOrder ? undefined : sortKey}
               sortDirection={sortDirection}
               onSort={toggleSort}
-              onDelete={canEditRows ? setDeletingQuestion : undefined}
+              onDelete={canEditRows ? (problem) => { setRowError(false); setDeletingQuestion(problem); } : undefined}
               busy={rowBusy}
             />
           ) : !problems.length && taskQuery.data?.manual_question_count_required && taskQuery.data.extract_job_id ? (
@@ -212,8 +215,8 @@ export function QuestionPreparationOverviewPage() {
               ? `显示 ${rows.length} / ${problems.length} 道题 · 作业总分 ${formatScore(totalMaxScore)} · ${reviewCount} 个复核项`
               : `Showing ${rows.length} of ${problems.length} questions · ${formatScore(totalMaxScore)} total points · ${reviewCount} review items`}
 
-            back={{ disabled: !firstQuestionId, href: firstQuestionId ? `/tasks/${taskId}/questions/${encodeURIComponent(firstQuestionId)}/content` : undefined, label: tx(locale, "查看题目详情", "View Question Details") }}
-            next={{ label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
+            back={{ disabled: !firstQuestionId, href: firstQuestionId ? collection?.detail(undefined, firstQuestionId) ?? `/tasks/${taskId}/questions/${encodeURIComponent(firstQuestionId)}/content` : undefined, label: tx(locale, "查看题目详情", "View Question Details") }}
+            next={collection?.next ?? { label: tx(locale, "进入上传作答", "Continue to Upload Submissions"), pending: pendingSaves, onClick: () => {
               const issues = questionReviewBlockers(problems, taskId, locale);
               if (issues.length) setNextBlockers(issues);
               else navigate(`/tasks/${taskId}/submissions/upload`);
@@ -253,6 +256,7 @@ function QuestionMatrix({ rows, taskId, locale, sortKey, sortDirection, onSort, 
   sortDirection: MatrixSortDirection;
   onSort: (key: MatrixSortKey) => void;
 }) {
+  const collection = useCollection();
   return (
     <div className="h-[330px] overflow-auto overscroll-contain">
       <table className="w-full min-w-[860px] border-collapse text-left text-[13px]">
@@ -285,7 +289,7 @@ function QuestionMatrix({ rows, taskId, locale, sortKey, sortDirection, onSort, 
               <td className="px-3 py-3"><MaterialStatus problem={problem} field="tests" locale={locale} /></td>
               <td className="px-3 py-3"><AttentionStatus problem={problem} locale={locale} /></td>
               <td className="px-5 py-3 text-right"><div className="flex items-center justify-end gap-1">
-                <MatrixViewLink iconOnly to={`/tasks/${taskId}/questions/${encodeURIComponent(problem.q_id)}/content#question-${encodeURIComponent(problem.q_id)}`} locale={locale} />
+                <MatrixViewLink iconOnly to={collection?.detail(undefined, problem.q_id) ?? `/tasks/${taskId}/questions/${encodeURIComponent(problem.q_id)}/content#question-${encodeURIComponent(problem.q_id)}`} locale={locale} />
                 {onDelete ? <button type="button" title={tx(locale, "删除", "Delete")} aria-label={tx(locale, "删除", "Delete")} disabled={busy} onClick={() => onDelete(problem)} className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-danger/10 hover:text-danger disabled:opacity-50"><Trash2 aria-hidden="true" className="h-4 w-4" /></button> : null}
               </div></td>
             </tr>
@@ -315,11 +319,9 @@ function RiskMetric({ label, value, tone }: { label: string; value: number; tone
 
 function MaterialStatus({ problem, field, locale }: { problem: ProblemInfo; field: MaterialField; locale: string }) {
   const status = getMaterialStatus(problem, field, locale);
-  const reason = status.tone === "danger" ? questionQueueReasons(problem, locale, "blocking")
-    : status.tone === "warning" ? questionQueueReasons(problem, locale, "advisory") : "";
   return (
     <span
-      title={reason || status.detail}
+      title={status.detail}
       className={cn(
         "inline-flex min-w-[82px] items-center justify-center gap-1 rounded-full px-3 py-1 text-xs font-semibold",
         status.tone === "success" && "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300",
@@ -335,11 +337,12 @@ function MaterialStatus({ problem, field, locale }: { problem: ProblemInfo; fiel
 }
 
 function MaxScoreStatus({ problem, locale }: { problem: ProblemInfo; locale: string }) {
-  const needsReview = problem.max_score_review_status !== "confirmed";
-  const maxScoreIssues = (problem.preparation_issues ?? []).filter(issue => issue.field === "max_score" && questionIssueNeedsReview(issue));
-  const blocking = problem.rubric_point_summary?.is_valid === false || maxScoreIssues.some(issue => issue.severity === "blocking");
-  const reason = blocking ? questionQueueReasons(problem, locale, "blocking")
-    : maxScoreIssues.length ? questionQueueReasons(problem, locale, "advisory") : "";
+  const needsReview = !problem.material_presence && problem.max_score_review_status !== "confirmed";
+  const maxScoreIssues = questionReviewIssues(problem).filter(issue => issue.field === "max_score");
+  const invalidPoints = problem.rubric_point_summary?.is_valid === false;
+  const blocking = invalidPoints || maxScoreIssues.some(issue => issue.severity === "blocking");
+  const reason = invalidPoints ? tx(locale, "请核对评分标准的配分与满分。", "Check the rubric points against the maximum score.")
+    : fieldIssueDetails(maxScoreIssues, locale);
   const source = problem.max_score_source ?? "legacy";
   const sourceLabel = {
     default_10: tx(locale, "系统默认分值", "System default score"),
@@ -382,6 +385,11 @@ function MatrixEmpty({ filtered, locale }: { filtered: boolean; locale: string }
   );
 }
 
+function fieldIssueDetails(issues: PreparationIssue[], locale: string) {
+  const labels = issues.map(issue => recognitionIssueLabel(issue, locale) ?? issueCodeLabel(issue.code, locale));
+  return [...new Set(labels)].join(locale === "zh-CN" ? "；" : " · ");
+}
+
 function getMaterialStatus(problem: ProblemInfo, field: MaterialField, locale: string): { label: string; detail: string; tone: "success" | "warning" | "danger" | "neutral" } {
   const issueField = field === "tests" ? "programming_tests" : field;
   const issues = questionReviewIssues(problem).filter(issue => issue.field === issueField || (field === "stem" && issue.field === "source"));
@@ -389,7 +397,7 @@ function getMaterialStatus(problem: ProblemInfo, field: MaterialField, locale: s
     const blocking = issues.some((issue) => issue.severity === "blocking");
     return {
       label: blocking ? tx(locale, "需处理", "Action needed") : tx(locale, "待复核", "Needs review"),
-      detail: issues.map((issue) => (recognitionIssueLabel(issue, locale) ?? issueCodeLabel(issue.code, locale))).join("；"),
+      detail: fieldIssueDetails(issues, locale),
       tone: blocking ? "danger" : "warning",
     };
   }
@@ -398,15 +406,14 @@ function getMaterialStatus(problem: ProblemInfo, field: MaterialField, locale: s
     return { label: tx(locale, "不适用", "N/A"), detail: tx(locale, "非编程题无需测试样例", "Test cases are not required for non-programming questions"), tone: "neutral" };
   }
 
-  const valueReady = field === "stem"
-    ? Boolean(problem.stem?.trim())
-    : field === "answer"
-      ? Boolean(problem.reference_answer?.trim())
-      : field === "rubric"
-        ? Boolean(problem.criterion?.trim())
-        : Boolean(problem.test_cases?.length);
+  const valueReady = materialStatus(problem, field) !== "missing";
+  if (!valueReady && problem.material_presence) return { label: tx(locale, "未提供", "Missing"), detail: tx(locale, "本项资料尚未提供", "This material was not provided"), tone: "neutral" };
   if (!valueReady) return { label: problem.review_status === "confirmed" ? tx(locale, "已确认", "Confirmed") : tx(locale, "建议处理", "Suggested review"), detail: tx(locale, "本项资料尚未提供", "This material was not provided"), tone: problem.review_status === "confirmed" ? "success" : "warning" };
 
+  if (problem.material_presence && field !== "stem") return {
+    label: tx(locale, "已准备", "Ready"), tone: "success",
+    detail: field === "rubric" && problem.criterion ? tx(locale, "可在详情查看", "Available in details") : tx(locale, "仅显示是否已提供", "Availability only"),
+  };
   if (field === "stem") return { label: tx(locale, "已识别", "Recognized"), detail: tx(locale, "题目正文已识别", "Question text recognized"), tone: "success" };
   const provenanceKey = field === "answer" ? "reference_answer" : field === "rubric" ? "criterion" : "test_cases";
   const material = problem.material_provenance?.[provenanceKey];

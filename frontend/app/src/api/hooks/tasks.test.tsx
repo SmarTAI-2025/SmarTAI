@@ -13,17 +13,23 @@ import type {
 import { taskKeys } from "./keys";
 import {
   useTask,
+  useTaskFinalization,
+  useTaskResultArtifacts,
   useUpdateStudentAnswer,
   useGenerateTaskResultArtifacts,
+  useRetrySubmissionRecognition,
   useStartGrading,
   useUpdateCorrectionReview,
 } from "./tasks";
 
 vi.mock("@/api/tasks", () => ({
   getTask: vi.fn(),
+  getTaskFinalization: vi.fn(),
+  getTaskResultArtifacts: vi.fn(),
   updateStudentAnswer: vi.fn(),
   generateTaskResultArtifacts: vi.fn(),
   startGrading: vi.fn(),
+  retrySubmissionRecognition: vi.fn(),
   updateCorrectionReview: vi.fn(),
 }));
 
@@ -31,6 +37,45 @@ const tasksApi = await import("@/api/tasks");
 
 describe("task report and review cache", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("polls collection report readiness and refreshes the index only on report changes", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      const taskId = "collection";
+      const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+      let current = { task_id: taskId, collection_ready_count: 0, final_result_version: 0,
+        available_result_versions: 0, final_result_dirty: false } as TaskFinalizationResponse;
+      vi.mocked(tasksApi.getTaskFinalization).mockImplementation(async () => current);
+      vi.mocked(tasksApi.getTaskResultArtifacts).mockImplementation(async () => ({
+        task_id: taskId, current_result_version: current.final_result_version, versions: [], analysis_status: "not_generated",
+      }));
+      const { result, rerender, unmount } = renderHook((live: boolean) => ({
+        summary: useTaskFinalization(taskId, { live }),
+        index: useTaskResultArtifacts(taskId),
+      }), { wrapper, initialProps: true });
+      const advance = async (changes: Partial<TaskFinalizationResponse>) => {
+        current = { ...current, ...changes };
+        await act(async () => { await vi.advanceTimersByTimeAsync(3_050); });
+      };
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      await advance({ collection_ready_count: 1 });
+      expect(result.current.summary.data?.collection_ready_count).toBe(1);
+      expect(tasksApi.getTaskResultArtifacts).toHaveBeenCalledTimes(1);
+      await advance({ final_result_version: 2, available_result_versions: 2 });
+      expect(result.current.index.data?.current_result_version).toBe(2);
+      await advance({ collection_ready_count: 2, final_result_dirty: true });
+      await advance({ available_result_versions: 1 });
+      await advance({});
+      expect(tasksApi.getTaskResultArtifacts).toHaveBeenCalledTimes(4);
+      rerender(false);
+      await advance({ collection_ready_count: 3 });
+      expect(tasksApi.getTaskFinalization).toHaveBeenCalledTimes(6);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps a newer grading confirmation when an earlier save arrives late", async () => {
     const client = new QueryClient();
@@ -202,11 +247,14 @@ describe("grading run cache", () => {
       task_id: "task-1",
       status: "graded",
       grading_job_id: "old-run",
+      progress_percent: 100,
     } as Task);
     client.setQueryData<TaskStateSnapshot>(taskKeys.state("task-1"), {
       task_id: "task-1",
       status: "graded",
       grading_job_id: "old-run",
+      progress: { job_id: "old-run", phase: "done" },
+      progress_percent: 100,
     } as TaskStateSnapshot);
     vi.mocked(tasksApi.startGrading).mockResolvedValue({
       status: "started",
@@ -228,14 +276,47 @@ describe("grading run cache", () => {
     expect(client.getQueryData<Task>(taskKeys.detail("task-1"))).toMatchObject({
       status: "grading",
       grading_job_id: "new-run",
+      progress_percent: null,
     });
     expect(client.getQueryData<TaskStateSnapshot>(taskKeys.state("task-1"))).toMatchObject({
       status: "grading",
       grading_job_id: "new-run",
+      progress: null,
+      progress_percent: null,
     });
   });
 });
 
+it("keeps saved answers but never carries old failures into a new recognition job or resets a live replay", async () => {
+  const client = new QueryClient();
+  const taskId = "recognition";
+  const old = { task_id: taskId, status: "error", workflow_revision: 7, parse_job_id: "old",
+    last_failed_job_id: "old", error: "submission_batch_incomplete",
+    submission_sources: [{ job_id: "old", status: "failed" }], submission_source_summary: { failed: 1 } };
+  const saved = { S1: { stu_ans: [{ q_id: "q1", content: "teacher edit" }] } };
+  client.setQueryData(taskKeys.detail(taskId), { ...old, student_data: saved });
+  client.setQueryData(taskKeys.state(taskId), { ...old, progress: { job_id: "old", error_detail: old.error } });
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  const { result } = renderHook(() => useRetrySubmissionRecognition(), { wrapper });
+  const input = { taskId, jobId: "old", recognitionProviderId: "model", expectedWorkflowRevision: 7 };
+  vi.mocked(tasksApi.retrySubmissionRecognition)
+    .mockResolvedValueOnce({ status: "started", job_id: "new", workflow_revision: 8 })
+    .mockResolvedValueOnce({ status: "already_running", job_id: "new", workflow_revision: 8 });
+  await act(async () => { await result.current.mutateAsync(input); });
+  for (const key of [taskKeys.state(taskId), taskKeys.detail(taskId)]) {
+    const cache = client.getQueryData<TaskStateSnapshot>(key)!;
+    expect(cache).toMatchObject({ status: "parsing_submissions", parse_job_id: "new", last_failed_job_id: null, error: null });
+    expect(cache.submission_sources).toBeUndefined();
+    expect(cache.submission_source_summary).toBeUndefined();
+  }
+  expect(client.getQueryData<Task>(taskKeys.detail(taskId))?.student_data).toEqual(saved);
+  expect(client.getQueryData(taskKeys.state(taskId))).toMatchObject({ progress: null, active_job_id: "new", workflow_revision: 8 });
+  const live = { status: "parsing_submissions", parse_job_id: "new", active_job_id: "new", workflow_revision: 8,
+    progress: { job_id: "new", completed_units: 2 }, submission_sources: [{ job_id: "new", status: "parsed" }] };
+  client.setQueryData(taskKeys.state(taskId), live);
+  await act(async () => { await result.current.mutateAsync(input); });
+  expect(client.getQueryData(taskKeys.state(taskId))).toEqual(live);
+});
 
 describe("answer review revision fences", () => {
   it("keeps a newer saved task when an older task read arrives late", async () => {

@@ -1,3 +1,5 @@
+import { StudentIdentity } from "@/components/auth/StudentIdentity";
+import { OriginalStorage } from "@/components/tasks/OriginalStorage";
 import { LocalDraftManager } from "@/components/ui/LocalDraftManager";
 import { HardDrive, Languages, LoaderCircle, MonitorCog, ShieldCheck } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -21,10 +23,12 @@ export function SettingsPage() {
   const { theme, setTheme } = useTheme();
   const userQuery = useCurrentUser();
   const user = userQuery.data;
+  const student = user?.role === "student";
+  const personalAccount = student || user?.role === "teacher";
   const sourceUsageQuery = useQuery({
     queryKey: ["source-storage", "usage"],
     queryFn: getSourceStorageUsage,
-    enabled: user?.role === "teacher",
+    enabled: personalAccount,
     refetchInterval: (query) => {
       const usage = query.state.data;
       return usage && (usage.cleanup_pending_count > 0 || usage.retrying_cleanup_count > 0)
@@ -48,8 +52,8 @@ export function SettingsPage() {
           )}
         </p>
       </header>
-      <LocalDraftManager />
-      {user?.role === "teacher" && <div className="mt-7"><ModelQuotaCard /></div>}
+      <LocalDraftManager student={student} />
+      {personalAccount && <div className="mt-7"><ModelQuotaCard /></div>}
 
       <section
         aria-labelledby="account-profile-title"
@@ -92,9 +96,10 @@ export function SettingsPage() {
             divided
           />
         </dl>
+        {student && <StudentIdentity />}
       </section>
 
-      {user?.role === "teacher" ? (
+      {personalAccount ? (
         <section
           aria-labelledby="source-storage-title"
           className="mt-5 overflow-hidden rounded-[10px] border bg-card"
@@ -139,6 +144,8 @@ export function SettingsPage() {
                     style={{ width: `${usagePercent(sourceUsage.used_bytes, sourceUsage.limit_bytes)}%` }}
                   />
                 </div>
+                {sourceUsage.used_bytes >= sourceUsage.limit_bytes && <p role="alert" className="text-sm text-danger">{tx(locale, "空间已满，请清理原件后再上传。", "Storage is full. Remove originals before uploading.")}</p>}
+                <OriginalStorage formatBytes={formatBytes} />
                 {Boolean(sourceUsage.temporary_zip_cleanup_bytes) && (
                   <p className="mt-3 text-[11px] leading-4 text-muted-foreground">
                     {tx(locale,

@@ -248,6 +248,7 @@ def create_run_bundle(
     )
     from sqlalchemy.exc import IntegrityError
 
+    student_id = (input_manifest or {}).get("collection_student")
     run_id = _new_run_id()
     now = time.time()
     with session_scope() as session:
@@ -295,7 +296,29 @@ def create_run_bundle(
         )
         if assignment is None:
             raise NotFound("assignment")
-        if workflow_expected_revision is not None:
+        from backend.db.models import CollectionMember, TaskCollection
+        collection = session.get(TaskCollection, assignment_id)
+        if collection or student_id:
+            if not collection or not student_id or len(revision_ids) != 1 or not workflow:
+                raise InvalidTransition(code="collection_inputs_locked")
+            member = session.scalar(select(CollectionMember).where(
+                CollectionMember.assignment_id == assignment_id,
+                CollectionMember.student_id == student_id).with_for_update())
+            parent_id = input_manifest.get("retry_from_run_id")
+            if not member or member.revision != input_manifest["member_revision"] or member.run_id != parent_id:
+                raise VersionConflict(code="stale_revision")
+            # A review saved while building the retry must be included in the next snapshot.
+            if parent_id and workflow.workflow_revision != workflow_expected_revision:
+                raise VersionConflict(code="stale_revision")
+            from backend.db.workflow_repository import WorkflowOperationRecord
+            if not member.submitted_at or not member.recognition_id or session.get(
+                    WorkflowOperationRecord, member.recognition_id).status != "completed":
+                raise InvalidTransition(code="submission_not_ready")
+            current = session.scalar(select(SubmissionRecord.current_revision_id).where(
+                SubmissionRecord.assignment_id == assignment_id, SubmissionRecord.student_id == student_id))
+            if current != revision_ids[0] or workflow.grading_setup != setup:
+                raise VersionConflict(code="grading_inputs_changed")
+        elif workflow_expected_revision is not None:
             if workflow is None:
                 raise NotFound("workflow")
             if workflow.workflow_revision != workflow_expected_revision:
@@ -327,7 +350,7 @@ def create_run_bundle(
                 raise VersionConflict("workflow_revision_conflict", code="workflow_revision_conflict")
 
         record = GradingRunRecord(
-            id=run_id,
+            id=run_id, collection_student=student_id or "",
             assignment_id=assignment_id,
             teacher_id=teacher_id,
             status=education.GradingRunStatus.QUEUED.value,
@@ -347,6 +370,15 @@ def create_run_bundle(
             session.flush()
         except IntegrityError as exc:  # pragma: no cover - dialect-specific
             raise DuplicateActiveRun("active_run_exists") from exc
+
+        if student_id:
+            claimed = session.execute(update(CollectionMember).where(
+                CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
+                CollectionMember.run_id == parent_id, CollectionMember.revision == input_manifest["member_revision"],
+            ).values(run_id=run_id, revision=CollectionMember.revision + 1))
+            if claimed.rowcount != 1:
+                raise VersionConflict(code="stale_revision")
+            workflow.updated_at = now
 
         for revision_id in revision_ids:
             revision = session.get(SubmissionRevisionRecord, revision_id)
@@ -467,6 +499,7 @@ def bind_grading_request(*, assignment_id: str, teacher_id: str, request_id: str
             request_id=request_id, request_revision=request_revision,
         )
         active = session.scalar(select(GradingRunRecord).where(
+            GradingRunRecord.collection_student == "",
             GradingRunRecord.assignment_id == assignment_id,
             GradingRunRecord.teacher_id == teacher_id,
             GradingRunRecord.status.in_(["queued", "running"]),
@@ -639,6 +672,21 @@ def _clone_released_run_for_review_in_session(session, source) -> GradingRunReco
     return clone
 
 
+def failed_collection_run(assignment_id, teacher_id, student_id, revision):
+    """Only the failed personal run seen by the teacher may be retried."""
+    from backend.db.models import CollectionMember
+    with session_scope() as session:
+        run = session.scalar(select(GradingRunRecord)
+            .join(CollectionMember, CollectionMember.run_id == GradingRunRecord.id)
+            .where(CollectionMember.assignment_id == assignment_id, CollectionMember.student_id == student_id,
+                   CollectionMember.revision == revision, GradingRunRecord.assignment_id == assignment_id,
+                   GradingRunRecord.teacher_id == teacher_id, GradingRunRecord.collection_student == student_id,
+                   GradingRunRecord.status.in_(("failed", "partial_failed"))))
+        if not run:
+            raise VersionConflict(code="stale_revision")
+        return _run_to_dto(run)
+
+
 def get_run(run_id: str, *, actor_id: str | None = None) -> education.GradingRunDTO:
     with session_scope() as session:
         statement = (
@@ -682,7 +730,8 @@ def list_runs_for_assignment(assignment_id: str, *, actor_id: str) -> list[educa
 
 
 def claim_lease(run_id: str, *, worker_id: str, lease_seconds: int,
-                allow_owned: bool = True, queued_only: bool = False) -> education.GradingRunDTO:
+                allow_owned: bool = True, queued_only: bool = False,
+                expired_only: bool = False) -> education.GradingRunDTO:
     """Atomically claim or reclaim a run's lease.
 
     The conditional UPDATE matches a run that is either never-leased, or whose
@@ -704,6 +753,10 @@ def claim_lease(run_id: str, *, worker_id: str, lease_seconds: int,
                     education.GradingRunStatus.QUEUED.value,
                     education.GradingRunStatus.RUNNING.value,
                 ]),
+                # Admission can open between the initial claim and recovery.
+                # Never report a queued first attempt as interrupted.
+                ((GradingRunRecord.status == education.GradingRunStatus.RUNNING.value)
+                 & (GradingRunRecord.lease_expiry < now)) if expired_only else True,
                 # Execution cannot renew a live lease, even with the same id.
                 (
                     (GradingRunRecord.lease_owner.is_(None))
@@ -1171,6 +1224,19 @@ def programming_receipt_refs(run_id):
                               .where(GradingRunSetupRecord.grading_run_id == run_id)) or {}
 
 
+def programming_retry_parent(run_id, assignment_id, owner_id):
+    """Follow only the frozen retry chain within this teacher's assignment."""
+    from backend.db.workflow_repository import GradingRunSetupRecord as Setup
+
+    with session_scope() as session:
+        return session.scalar(
+            select(Setup.input_manifest["retry_from_run_id"].as_string())
+            .join(GradingRunRecord, GradingRunRecord.id == Setup.grading_run_id)
+            .where(Setup.grading_run_id == run_id, GradingRunRecord.assignment_id == assignment_id,
+                   GradingRunRecord.teacher_id == owner_id)
+        )
+
+
 def frozen_programming_question(run_id, question_id):
     """Legacy prepared plans predate source ordinals; only the frozen question is authoritative."""
     from backend.db.workflow_repository import GradingRunSetupRecord
@@ -1514,8 +1580,64 @@ def list_results_for_run(run_id: str, *, include_missing: bool = False) -> list[
         return [_result_to_dto(r, reviews.get(r.id)) for r in records]
 
 
+def assignment_result_run_id(assignment_id: str, *, teacher_id: str | None = None,
+                             released_only: bool = False) -> str | None:
+    """Use the selected generation. Only legacy assignments can fall back to history."""
+    from backend.db.workflow_repository import AssignmentWorkflowRecord as Workflow
+
+    run = GradingRunRecord
+    query = (
+        select(run.id)
+        .join(AssignmentRecord, AssignmentRecord.id == run.assignment_id)
+        .outerjoin(Workflow, Workflow.assignment_id == run.assignment_id)
+        .where(
+            run.assignment_id == assignment_id,
+            run.teacher_id == AssignmentRecord.teacher_id,
+            AssignmentRecord.deletion_requested_at.is_(None),
+            Workflow.assignment_id.is_(None) | (Workflow.owner_id == run.teacher_id),
+            Workflow.assignment_id.is_(None) | (Workflow.grading_job_id == run.id)
+            | (Workflow.grading_job_id.is_(None) & Workflow.presentation_status.in_(
+                education.LEGACY_GRADING_RESULT_STATUSES)),
+        )
+    )
+    if teacher_id is not None:
+        query = query.where(run.teacher_id == teacher_id)
+    if released_only:
+        query = query.where(run.released_at.is_not(None)).order_by(run.released_at.desc())
+    with session_scope() as session:
+        return session.scalar(query.order_by(run.created_at.desc(), run.id.desc()).limit(1))
+
+
+def collection_results(session, runs, question_ids, *, review_ids=None):
+    """Project authorized personal runs in one pass, preserving missing-score reviews."""
+    grouped = {run.id: [] for run in runs}
+    if not grouped:
+        return grouped
+    records = session.scalars(select(GradeResultRecord)
+        .where(GradeResultRecord.grading_run_id.in_(grouped.keys()))
+        .order_by(GradeResultRecord.q_id)).all()
+    for row in records:
+        grouped[row.grading_run_id].append(row)
+    if review_ids is None:
+        reviews = _latest_reviews_by_result(session, [row.id for row in records])
+    else:
+        # A downloaded report must use the decisions that existed when it was generated.
+        reviews = {r.grade_result_id: r for r in session.scalars(
+            select(TeacherReviewRecord).where(TeacherReviewRecord.id.in_(review_ids)))}
+    for run in runs:
+        rows = grouped[run.id]
+        if question_ids.difference(row.question_id for row in rows):
+            rows.extend(_missing_result_records(session, run, rows))
+        grouped[run.id] = [_result_to_dto(row, reviews.get(row.id)) for row in rows
+                           if row.student_id == run.collection_student]
+    return grouped
+
+
 def list_results_for_review(assignment_id: str) -> list[education.GradeResultDTO]:
-    """Failed/needs_review results across the latest runs of an assignment."""
+    """Only the current generation contributes to the review queue."""
+    run_id = assignment_result_run_id(assignment_id)
+    if run_id is None:
+        return []
     with session_scope() as session:
         records = session.scalars(
             select(GradeResultRecord)
@@ -1527,6 +1649,7 @@ def list_results_for_review(assignment_id: str) -> list[education.GradeResultDTO
             )
             .where(
                 GradingRunRecord.assignment_id == assignment_id,
+                GradingRunRecord.id == run_id,
                 AssignmentRecord.deletion_requested_at.is_(None),
                 GradeResultRecord.result_status.in_(
                     education.REVIEW_QUEUE_RESULT_STATUSES

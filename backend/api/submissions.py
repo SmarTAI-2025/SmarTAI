@@ -140,7 +140,8 @@ async def submit_upload(current: User = Depends(require_student),
         )
     except DomainError as exc:
         return domain_error_response(exc)
-    track_usage_event(event_name="submission_created", user_id=current.id, role=current.role, dimensions={"source": "upload"})
+    track_usage_event(event_name="submission_created", created_id=rev.id, user_id=current.id,
+                      role=current.role, dimensions={"source": "upload"})
     return _serialize_revision(rev)
 
 
@@ -175,7 +176,8 @@ async def teacher_upload(
         )
     except DomainError as exc:
         return domain_error_response(exc)
-    track_usage_event(event_name="submission_created", user_id=current.id, role=current.role, dimensions={"source": "teacher_upload"})
+    track_usage_event(event_name="submission_created", created_id=rev.id, user_id=current.id,
+                      role=current.role, dimensions={"source": "teacher_upload"})
     return _serialize_revision(rev)
 
 

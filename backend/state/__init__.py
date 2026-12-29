@@ -107,7 +107,7 @@ class _UserStore:
 
     def get_by_username(self, username: str) -> Optional[User]:
         with session_scope() as session:
-            record = session.scalar(select(UserRecord).where(UserRecord.username == username))
+            record = session.scalar(select(UserRecord).where(UserRecord.username == username, UserRecord.role != "student"))
             return _user_from_record(record) if record else None
 
 

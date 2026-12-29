@@ -80,7 +80,7 @@ def _validate_request(request: object) -> dict:
     operation = request["operation"]
     allowed = {
         "index": {"operation", "start_page", "window_pages", "targets", "inspect_knowledge_layout", "detect_column_layout"},
-        "detail": {"operation", "pages", "verify_program_text", "inspect_knowledge_layout"},
+        "detail": {"operation", "pages", "verify_program_text", "inspect_knowledge_layout", "detect_column_layout"},
         "render": {"operation", "page_number", "region", "scale"},
         "export_pages": {"operation", "pages"},
         "contact_sheet": {"operation", "pages", "tile_long_edge"},
@@ -93,11 +93,11 @@ def _validate_request(request: object) -> dict:
             or not isinstance(request.get("pages"), list) or len(request["pages"]) != 1):
         raise EvidenceFailure("pdf_invalid_request")
     if (type(request.get("inspect_knowledge_layout", False)) is not bool
-            or request.get("inspect_knowledge_layout") and request.get("verify_program_text")):
+            or type(request.get("detect_column_layout", False)) is not bool
+            or (request.get("inspect_knowledge_layout") or request.get("detect_column_layout"))
+            and request.get("verify_program_text")):
         raise EvidenceFailure("pdf_invalid_request")
     if operation == "index":
-        if type(request.get("detect_column_layout", False)) is not bool:
-            raise EvidenceFailure("pdf_invalid_request")
         result["start_page"] = _integer(request.get("start_page", 1), 1, MAX_PAGES)
         result["window_pages"] = _integer(request.get("window_pages", 500), 1, 500)
         targets = request.get("targets", [])
@@ -481,6 +481,7 @@ def _process(request: dict, body: bytes) -> dict:
             raise EvidenceFailure("pdf_page_out_of_range")
         if operation == "detail":
             pages = [_page_evidence(document[n - 1], [], detail=True,
+                                    detect_column_layout=request.get("detect_column_layout", False),
                                     inspect_knowledge_layout=request.get("inspect_knowledge_layout", False))
                      for n in numbers]
             if request.get("verify_program_text"):

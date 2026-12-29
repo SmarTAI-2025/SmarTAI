@@ -303,7 +303,7 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
                 # calls a provider: an interrupted paid call is not reversible.
                 reclaimed = await run_in_threadpool(grading_repository.claim_lease,
                     run_id=run_id, worker_id=worker_id,
-                    lease_seconds=settings.grading_lease_seconds, allow_owned=False,
+                    lease_seconds=settings.grading_lease_seconds, allow_owned=False, expired_only=True,
                 )
                 cancel_replaced_local(run_id, previous)
                 from backend.services.workflow_deadlines import policy
@@ -394,6 +394,9 @@ async def process_run(*, run_id: str, worker_id: str, registry=None, language: s
         questions = _questions_for_run(
             assignment_id=run.assignment_id, frozen_setup=frozen_setup,
         )
+        if frozen_setup and (frozen_setup.input_manifest or {}).get("collection_student"):
+            from backend.services.collection_basis import require_basis
+            require_basis(run.assignment_id, frozen_setup.setup, questions, frozen_setup.input_manifest)
         from backend.services.math_grading_context import ensure_run_math_version
         ensure_run_math_version(
             run_id=run_id, worker_id=worker_id, questions=questions, frozen_setup=frozen_setup,

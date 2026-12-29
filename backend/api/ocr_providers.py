@@ -60,7 +60,10 @@ def _not_found() -> HTTPException:
     )
 
 
-def _credential_changed() -> HTTPException:
+def _credential_changed(original: OCRCredentialMetadata) -> HTTPException:
+    current = get_baidu_unlimited_ocr_credential_metadata(original.owner_id, original.id)
+    if current and current.updated_at == original.updated_at:
+        return HTTPException(status.HTTP_409_CONFLICT, detail={"code": "expert_verification_superseded"})
     return HTTPException(
         status.HTTP_409_CONFLICT,
         detail={"code": "ocr_credential_changed"},
@@ -263,6 +266,7 @@ async def verify_baidu_unlimited_ocr_credential(
             detail={"code": "provider_credentials_unavailable"},
         ) from None
 
+    checked_at = time.time()
     try:
         # This call must only exchange AK/SK for an access token.  Its return
         # value is intentionally discarded so a token can never reach the API.
@@ -272,17 +276,17 @@ async def verify_baidu_unlimited_ocr_credential(
         )
     except Exception as exc:
         error_code = _safe_verification_code(exc)
-        checked_at = time.time()
         updated = set_baidu_unlimited_ocr_verification(
             current.id,
             credential_id,
             expected_updated_at=credential.metadata.updated_at,
+            previous_checked_at=credential.metadata.last_checked_at,
             verification_status="failed",
             checked_at=checked_at,
             error_code=error_code,
         )
         if not updated:
-            raise _credential_changed() from None
+            raise _credential_changed(credential.metadata) from None
         logger.warning(
             "OCR credential verification failed; provider_type=%s "
             "exception_type=%s code=%s",
@@ -295,16 +299,16 @@ async def verify_baidu_unlimited_ocr_credential(
             detail={"code": error_code},
         ) from None
 
-    checked_at = time.time()
     updated = set_baidu_unlimited_ocr_verification(
         current.id,
         credential_id,
         expected_updated_at=credential.metadata.updated_at,
+        previous_checked_at=credential.metadata.last_checked_at,
         verification_status="credentials_verified",
         checked_at=checked_at,
     )
     if not updated:
-        raise _credential_changed()
+        raise _credential_changed(credential.metadata)
     return {
         "status": "credentials_verified",
         "credential_id": credential_id,

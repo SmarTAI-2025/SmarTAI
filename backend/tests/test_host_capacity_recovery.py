@@ -244,6 +244,41 @@ def test_configured_recovery_wait_is_used_by_actual_scheduler(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["ready", "model", "rpm", "cooldown"])
+async def test_one_broken_route_cannot_reject_unrelated_waiters(tmp_path, fault):
+    import asyncio
+    from backend.llm.concurrency import ModelScheduler
+    from backend.tests.test_automatic_model_scheduling import call
+
+    capacity = HostCapacity(tmp_path / "permits")
+    scheduler = ModelScheduler(host_capacity=capacity, memory_reader=lambda: None)
+    if fault in {"rpm", "cooldown"}:
+        state_path(capacity, fault).mkdir()
+    if fault == "model":
+        (capacity.directory / f"model-{hashlib.sha256(b'key').hexdigest()}-0.lock").mkdir()
+    sent = []
+
+    def broken_ready():
+        raise RuntimeError("unavailable route")
+
+    async def send(key):
+        ready = broken_ready if key == "key" and fault == "ready" else None
+        async with scheduler.lease(**call(key, rpm=6, ready=ready), model_limit=1):
+            sent.append(key)
+
+    outcomes = await asyncio.wait_for(asyncio.gather(
+        send("key"), send("healthy"), send("other"), return_exceptions=True), 2)
+    assert isinstance(outcomes[0], RuntimeError)
+    assert sent == ["healthy", "other"] and outcomes[1:] == [None, None]
+    assert not scheduler.queue and not scheduler.pending
+    assert scheduler.active == scheduler.memory_active == 0
+    assert not scheduler.budgets["key"].starts
+    assert all(not budget.requests for budget in scheduler.budgets.values())
+    with capacity.try_acquire_idle():
+        pass  # The failing route returned its host permit.
+
+
+@pytest.mark.asyncio
 async def test_huge_timestamp_does_not_fail_other_queued_groups(tmp_path, monkeypatch):
     import asyncio
     from backend.llm.concurrency import ModelScheduler

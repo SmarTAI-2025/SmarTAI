@@ -5,13 +5,20 @@ from dataclasses import replace
 from types import SimpleNamespace
 from backend.services.submission_page_window import preparing_page
 from backend.services.submission_work_budget import create_work_task, gather_work
-from backend.domain.errors import RecognitionError
+from backend.domain.errors import PdfEvidenceError, RecognitionError
 from backend.llm.image_capability import image_quality_failure
 from backend.recognition.local_limits import bounded_recognition_progress
 from backend.recognition.formula_panel import PRINTED_FORMULA_POLICY, MATH_REGION_POLICIES
 from backend.recognition.models import RecognitionCoverageV1, RecognitionUsageV1
 from backend.services.recognition_timeouts import apply_source_timeout_profile
+from backend.services.recognition_runs import page_read_errors
 from backend.skills.recognition_reader import PROMPT_VERSION
+
+
+_LOCAL_INDEX_ERRORS = {
+    "pdf_character_limit_exceeded", "pdf_structure_limit_exceeded",
+    "pdf_evidence_timeout", "pdf_processing_failed", "pdf_response_too_large",
+}
 
 
 def printed_formula_summary(pages):
@@ -99,7 +106,6 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
     if (request.purpose not in TEACHER_OCR_PURPOSES or (options.get("retry_key") and not fresh_retry)
             or not request.policy.enable_repair
             or run.status != "needs_review" or not run.assembly
-            or run.safe_error_code not in {None, "provider_content_blocked", "provider_recitation_blocked"}
             or not getattr(getattr(options.get("engine"), "capabilities", None), "bounded_output_tokens", False)):
         return run
 
@@ -111,11 +117,21 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
     batch = run.assembly.raw.read_batch
     if not batch or not run.operation_usage.usage_complete or any(unit.submission_may_exist for unit in batch.units):
         return run
+    if run.safe_error_code is not None:
+        from backend.recognition.runtime import local_read_failure
+        # Require settled, page-specific evidence for every stop before using
+        # the existing allowance for a different, confirmed clipped response.
+        local = set(batch.local_page_errors.values())
+        local.update(teacher_page_error(unit) for unit in batch.units if local_read_failure(unit.candidate))
+        if (run.safe_error_code not in local | {"question_source_incomplete"} or not local
+                or set(run.assembly.raw.stop_codes + batch.stop_codes) - local):
+            return run
     if keys and request.policy.timeout_mode != "response_only" and reserve_recovery:
         if not await reserve_recovery("empty_recovery", len(keys)):
             keys = ()
     ceiling = getattr(options.get("engine"), "page_output_ceiling", 32768)
-    deferred = {}
+    deferred = {page: reason for page, reason in batch.local_page_errors.items()
+                if page in document.coverage.failed_pages}
     for unit, record in zip(batch.units, batch.provenance, strict=True):
         if record.identity.key in keys:
             continue
@@ -138,8 +154,18 @@ async def _read_with_truncation_recovery(service, request, content, *, reserve_r
         "repair_admission": skip_additional_patches,
         **({"recover_retry_truncation": True} if fresh_retry else {}),
     })
-    prior_code = run.safe_error_code if run.safe_error_code in deferred.values() else None
-    return replace(retried, deferred_page_errors=tuple(deferred.items()), safe_error_code=retried.safe_error_code or prior_code,
+    code = retried.safe_error_code
+    if deferred and retried.assembly and retried.assembly.document and code != "provider_submit_uncertain":
+        remaining = {cause for page, cause in deferred.items()
+                     if page in retried.assembly.document.coverage.failed_pages
+                     and cause != "teacher_page_recovery_budget_exhausted"}
+        if remaining:
+            if code:
+                remaining.add(code)
+            if teacher_output_diagnostics(retried)[1]:
+                remaining.add("teacher_page_output_truncated")
+            code = next(iter(remaining)) if len(remaining) == 1 else "question_source_incomplete"
+    return replace(retried, deferred_page_errors=tuple(deferred.items()), safe_error_code=code,
                    current_usage=RecognitionUsageV1(**_usage([run, retried], "current_usage")),
                    operation_usage=RecognitionUsageV1(**_usage([run, retried], "operation_usage")),
                    artifact_ids=tuple(dict.fromkeys((*run.artifact_ids, *retried.artifact_ids))))
@@ -153,7 +179,9 @@ def teacher_output_diagnostics(run):
     reasons = {page: "teacher_page_output_truncated" for unit in getattr(batch, "units", ())
                if not getattr(unit, "submission_may_exist", False) and getattr(unit.candidate, "finish_reason", None) == "length"
                for page in unit.page_numbers if page in failed}
-    reasons.update((page, cause) for page, cause in getattr(run, "deferred_page_errors", ()) if page in failed)
+    local = getattr(batch, "local_page_errors", {})
+    reasons.update((page, cause) for page, cause in getattr(run, "deferred_page_errors", ())
+                   if page in failed and page not in local)
     only_clipped = (failed and reasons.keys() == failed and not coverage.unprocessed_pages and not run.safe_error_code
                     and all(cause in {"teacher_page_output_truncated", "teacher_page_recovery_budget_exhausted"}
                             for cause in reasons.values()))
@@ -242,19 +270,25 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                 await progress.set_current_step("recognition_recheck", message=f"Retrying truncated submission page {batch[0]}")
                 run = await read(_longer_submission_read(scoped))
 
+            if run.status == "already_running":
+                raise RecognitionError("recognition_already_running")
         except RecognitionError as exc:
             # A failed independent batch must not suppress later pages. These
             # pages are recorded as failed, never automatically resubmitted.
+            code = "provider_submit_uncertain" if exc.submission_may_exist else exc.code
             failed_pages.update(batch)
-            failure_codes.append(exc.code)
-            page_errors.extend(dict(page=number, error_code=exc.code, status_code=None) for number in batch)
+            failure_codes.append(code)
+            page_errors.extend(dict(page=number, error_code=code, status_code=None) for number in batch)
             return
-        if run.status == "already_running":
-            raise RecognitionError("recognition_already_running")
         runs.append(_receipt(run))
         document = run.assembly.document if run.assembly else None
         if document is None:
             code = run.safe_error_code or "recognition_artifact_unavailable"
+            # A local index can fail before learning the page count. Only split
+            # a window with evidence that it never reached a provider.
+            if (len(batch) > 1 and code in _LOCAL_INDEX_ERRORS and run.assembly is not None
+                    and run.assembly.raw.total_pages is None and not run.operation_usage.total_calls):
+                return True
             failed_pages.update(batch)
             failure_codes.append(code)
             page_errors.extend(dict(page=number, error_code=code, status_code=None) for number in batch)
@@ -288,24 +322,10 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         if run.safe_error_code or document.coverage.failed_pages:
             failure_codes.append(code)
         read_batch = getattr(getattr(run.assembly, "raw", None), "read_batch", None)
-        unassigned_failures = set(document.coverage.failed_pages)
-        for unit in getattr(read_batch, "units", []):
-            candidate = unit.candidate
-            refused = (getattr(candidate, "finish_reason", None) == "refused"
-                       or "provider_refused" in getattr(candidate, "warning_codes", ()))
-            if code == "submission_page_output_truncated":
-                page_errors.extend(dict(page=number, error_code=code, status_code=None) for number in unit.page_numbers)
-                unassigned_failures.difference_update(unit.page_numbers)
-            elif candidate.status == "error" or refused:
-                cause = candidate.safe_error_code or ("provider_content_blocked" if refused else "recognition_response_invalid")
-                page_errors.extend(dict(page=number, error_code=cause, status_code=candidate.upstream_status_code)
-                                   for number in unit.page_numbers if number in document.coverage.failed_pages)
-                unassigned_failures.difference_update(unit.page_numbers)
-        # Local rendering stops before a model read unit exists. Earlier failed
-        # reads in this batch retain their own page diagnostics.
-        if "pdf_render_limit_exceeded" in getattr(read_batch, "stop_codes", ()):
-            page_errors.extend(dict(page=number, error_code="pdf_render_limit_exceeded", status_code=None)
-                               for number in sorted(unassigned_failures))
+        if code == "submission_page_output_truncated":
+            page_errors.extend(dict(page=number, error_code=code, status_code=None) for number in document.coverage.failed_pages)
+        else:
+            page_errors.extend(page_read_errors(run.assembly))
         pending = document.coverage.unprocessed_pages
         if native_partial:
             failed_pages.update(pending)
@@ -326,17 +346,46 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
                 failure_codes.append(code)
             batches[0:0] = [[number] for number in sorted(safe_to_start)]
 
+    async def inspect_window(window):
+        try:
+            native, panels = await service.inspect_page_window(scoped_request(window), content, engine=engine,
+                authorized_owner_id=request.source.owner_id, binding=binding, rebuild_invalid=retry_key is not None)
+            panel_pages.update(panels)
+            return native, window
+        except (PdfEvidenceError, RecognitionError) as exc:
+            # The index is local. Isolate a failed window before any model
+            # dispatch, keeping one shared repair allowance for its pages.
+            if exc.code not in _LOCAL_INDEX_ERRORS and exc.code not in {
+                    "recognition_timeout", "recognition_artifact_invalid", "recognition_artifact_unavailable"}:
+                raise
+            if len(window) == 1:
+                failed_pages.update(window)
+                failure_codes.append(exc.code)
+                page_errors.append(dict(page=window[0], error_code=exc.code, status_code=None))
+                return False, []
+        ready = []
+        for number in window:
+            _, checked = await inspect_window([number])
+            ready.extend(checked)
+        return False, ready
+
     while batches:
         window = batches.pop(0)
+        budget_pages = window
         native = False
         if incremental and not image and hasattr(service, "inspect_page_window"):
-            native, panel_numbers = await service.inspect_page_window(scoped_request(window), content, engine=engine,
-                authorized_owner_id=request.source.owner_id, binding=binding)
-            panel_pages.update(panel_numbers)
+            native, window = await inspect_window(window)
+            if not window:
+                continue
         if not incremental or (native and not any(page in restored for page in window)):
-            await process(window)
-            continue
-        scoped = [scoped_request([page]) for page in window]
+            split = await process(window)
+            if not split:
+                continue
+            if engine is None:
+                batches[0:0] = [[number] for number in window]
+                continue
+            # Visual reads below still share this window's repair allowance.
+        scoped = [scoped_request([page]) for page in budget_pages]
         used = (await service.saved_page_extras(scoped, engine=engine, prompt_version=PROMPT_VERSION,
             authorized_owner_id=request.source.owner_id, binding=binding, retry_key=retry_key,
             **({"fresh_failed_retry": True} if fresh_failed_retry else {}))
@@ -346,6 +395,8 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
         allowance_lock = asyncio.Lock()
 
         async def admit(kind, count=1):
+            if used.get("extras_unverified"):
+                return False
             async with allowance_lock:
                 if kind.startswith("math_region:"):
                     key = kind.removeprefix("math_region:")
@@ -383,14 +434,18 @@ async def read_question_pdf_batches(*, service, request, content, engine, total_
     text = "\n\n".join(span.final_text for number in sorted(pages)
                         for span in pages[number].spans if span.final_text)
     incomplete = bool(failed_pages or unprocessed_pages or failure_codes)
+    failure_codes.extend(item["error_code"] for item in page_errors if item["error_code"] and
+                         item["error_code"] != "teacher_page_recovery_budget_exhausted")
     error_code = ("provider_submit_uncertain" if "provider_submit_uncertain" in failure_codes
-                  else failure_codes[0] if failure_codes else "question_source_incomplete") if incomplete else None
+                  else failure_codes[0] if len(set(failure_codes)) == 1 else "question_source_incomplete") if incomplete else None
     if error_code == "teacher_page_output_truncated" and (unprocessed_pages or len(set(failure_codes)) > 1):
         error_code = "question_source_incomplete"
     diagnostics = dict(total_pages=total_pages, processed_pages=sorted(pages), failed_pages=sorted(failed_pages),
                        unprocessed_pages=sorted(unprocessed_pages), page_errors=page_errors)
     if not text.strip() or (incomplete and not (allow_partial or allow_native_partial)):
-        raise RecognitionError(("provider_vision_not_supported" if allow_native_partial and not text.strip() else error_code) or (
+        if allow_native_partial and not text.strip() and error_code in {None, "visual_capability_unavailable"}:
+            error_code = "provider_vision_not_supported"
+        raise RecognitionError(error_code or (
             image_quality_failure("ocr_empty_result", documents[-1] if documents else None)),
             failed_pages=sorted(failed_pages | unprocessed_pages), processed_pages=sorted(pages),
             page_diagnostics=diagnostics)

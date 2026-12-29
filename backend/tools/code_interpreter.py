@@ -368,19 +368,26 @@ async def run_sandbox(
     notifications = []
     notification_lock = asyncio.Lock()
     stopped = False
+    return_unavailable = False
 
     async def notify(result):
         async with notification_lock:
             await on_case_complete(result)
 
     async def run_cases():
-        nonlocal stopped
+        nonlocal stopped, return_unavailable
         try:
             for index, case in remaining:
                 async with dispatch:
                     if stopped:
                         return
-                    result = await _run_case(code, case, per_case_timeout, memory_mb, **native_options)
+                    try:
+                        result = await _run_case(code, case, per_case_timeout, memory_mb, **native_options)
+                    except FunctionReturnUnavailable:
+                        # Only this input's result was uncheckable. Finish the
+                        # independent cases, but never score an incomplete suite.
+                        return_unavailable = True
+                        continue
                 result.case_index = index
                 result.case_id = case_ids[index]
                 results[index] = result
@@ -429,6 +436,8 @@ async def run_sandbox(
                 raise outcome from failure
         raise
 
+    if return_unavailable:
+        raise FunctionReturnUnavailable()
     ordered = [results[index] for index in range(len(test_cases))]
     passed = sum(1 for r in ordered if r.passed)
     total = len(ordered)

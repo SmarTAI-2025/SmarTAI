@@ -1,3 +1,4 @@
+import { QuestionPreparationOverviewPage, QuestionPreparationDetailPage, SubmissionReviewOverviewPage, StudentAnswerReviewPage, ReviewOverviewPage, ReviewDetailPage } from "@/routes/tasks/reviewPages";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigationType } from "react-router-dom";
@@ -6,7 +7,10 @@ import { AppShell } from "@/components/layout/AppShell";
 import { useI18n } from "@/i18n/I18nProvider";
 import { Providers } from "@/providers/Providers";
 import { WorkflowTimeoutsProvider } from "@/providers/WorkflowTimeouts";
-import { StudentUnavailablePage } from "@/routes/StudentUnavailablePage";
+import { RequireWorkspaceSession } from "@/components/auth/RequireTeacherSession";
+const SubmissionCodePage = React.lazy(() => import("@/components/tasks/CollectionSetup").then(m => ({ default: m.SubmissionCodePage })));
+const CollectionRoute = React.lazy(() => import("@/routes/tasks/TeacherCollection").then(m => ({ default: m.CollectionRoute })));
+const StudentWork = React.lazy(() => import("@/routes/StudentWork").then(module => ({ default: module.StudentWork })));
 import { RouteRecoveryPage } from "@/routes/RouteRecoveryPage";
 import "@/styles/globals.css";
 
@@ -50,20 +54,8 @@ const AddSubmissionsPage = React.lazy(() =>
 const SubmissionRecognitionProgressPage = React.lazy(() =>
   import("@/routes/tasks/SubmissionRecognitionProgressPage").then((module) => ({ default: module.SubmissionRecognitionProgressPage })),
 );
-const SubmissionReviewOverviewPage = React.lazy(() =>
-  import("@/routes/tasks/SubmissionReviewOverviewPage").then((module) => ({ default: module.SubmissionReviewOverviewPage })),
-);
-const StudentAnswerReviewPage = React.lazy(() =>
-  import("@/routes/tasks/StudentAnswerReviewPage").then((module) => ({ default: module.StudentAnswerReviewPage })),
-);
 const ProblemRecognitionProgressPage = React.lazy(() =>
   import("@/routes/tasks/ProblemRecognitionProgressPage").then((module) => ({ default: module.ProblemRecognitionProgressPage })),
-);
-const QuestionPreparationOverviewPage = React.lazy(() =>
-  import("@/routes/tasks/QuestionPreparationOverviewPage").then((module) => ({ default: module.QuestionPreparationOverviewPage })),
-);
-const QuestionPreparationDetailPage = React.lazy(() =>
-  import("@/routes/tasks/QuestionPreparationDetailPage").then((module) => ({ default: module.QuestionPreparationDetailPage })),
 );
 const QuestionMaterialImportPage = React.lazy(() =>
   import("@/routes/tasks/QuestionMaterialImportPage").then((module) => ({ default: module.QuestionMaterialImportPage })),
@@ -83,12 +75,6 @@ const GradingPreflightPage = React.lazy(() =>
 const GradingProgressPage = React.lazy(() =>
   import("@/routes/tasks/GradingProgressPage").then((module) => ({ default: module.GradingProgressPage })),
 );
-const ReviewOverviewPage = React.lazy(() =>
-  import("@/routes/tasks/ReviewOverviewPage").then((module) => ({ default: module.ReviewOverviewPage })),
-);
-const ReviewDetailPage = React.lazy(() =>
-  import("@/routes/tasks/ReviewDetailPage").then((module) => ({ default: module.ReviewDetailPage })),
-);
 
 function RouteFallback() {
   const { t } = useI18n();
@@ -107,7 +93,11 @@ function routeElement(element: React.ReactNode) {
 import { LocalizedDraftLeaveProvider as DraftLeaveProvider } from "@/hooks/useDraftLeave";
 
 function PublicRouteLayout() {
-  const { pathname, state } = useLocation();
+  const { pathname, state, search } = useLocation();
+  const params = new URLSearchParams(search);
+  const view = pathname === "/student" || params.has("row")
+    ? [pathname, ...["task", "step", "models", "row", "focus"].map(key => params.get(key))].join("/")
+    : pathname;
   const previousPath = React.useRef<string | null>(null);
   const preserveScroll = useNavigationType() === "REPLACE" && state?.preserveScroll === true;
   React.useLayoutEffect(() => {
@@ -116,10 +106,10 @@ function PublicRouteLayout() {
     return () => { window.history.scrollRestoration = previous; };
   }, []);
   React.useLayoutEffect(() => {
-    if (previousPath.current === pathname) return;
-    previousPath.current = pathname;
+    if (previousPath.current === view) return;
+    previousPath.current = view;
     if (!preserveScroll && !window.location.hash) window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-  }, [pathname, preserveScroll]);
+  }, [view, preserveScroll]);
   return <DraftLeaveProvider><Outlet /></DraftLeaveProvider>;
 }
 
@@ -134,7 +124,15 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
   { path: "/forgot-password", element: routeElement(<ForgotPasswordPage />) },
   { path: "/forgot-password/check-email", element: routeElement(<PasswordResetCheckEmailPage />) },
   { path: "/reset-password", element: routeElement(<ResetPasswordPage />) },
-  { path: "/student", element: <StudentUnavailablePage /> },
+  { path: "/student/login", element: routeElement(<LoginPage key="student" student />) },
+  {
+    path: "/student",
+    element: <RequireWorkspaceSession student><AppShell /></RequireWorkspaceSession>,
+    children: [
+      { index: true, element: routeElement(<StudentWork />) },
+      { path: "settings/account", element: routeElement(<SettingsPage />) },
+    ],
+  },
   {
     errorElement: <RouteRecoveryPage />,
     element: (
@@ -151,10 +149,11 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
       { path: "tasks/:taskId/edit", element: routeElement(<NewTaskPage />) },
       { path: "tasks/:taskId", element: routeElement(<TaskEntryRedirect />) },
       { path: "tasks/:taskId/upload/problems", element: routeElement(<AddProblemsPage />) },
+      { path: "tasks/:taskId/submission-code", element: routeElement(<SubmissionCodePage />) },
       { path: "tasks/:taskId/submissions/upload", element: routeElement(<AddSubmissionsPage />) },
       { path: "tasks/:taskId/submissions/progress", element: routeElement(<SubmissionRecognitionProgressPage />) },
-      { path: "tasks/:taskId/submissions", element: routeElement(<SubmissionReviewOverviewPage />) },
-      { path: "tasks/:taskId/students/:studentId", element: routeElement(<StudentAnswerReviewPage />) },
+      { path: "tasks/:taskId/submissions", element: routeElement(<CollectionRoute step={4}><SubmissionReviewOverviewPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/students/:studentId", element: routeElement(<CollectionRoute step={4}><StudentAnswerReviewPage /></CollectionRoute>) },
       { path: "tasks/:taskId/problems/progress", element: routeElement(<ProblemRecognitionProgressPage />) },
       { path: "tasks/:taskId/questions", element: routeElement(<QuestionPreparationOverviewPage />) },
       { path: "tasks/:taskId/questions/import", element: routeElement(<QuestionMaterialImportPage />) },
@@ -164,11 +163,11 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
       { path: "tasks/:taskId/questions/ai-complete/*", element: routeElement(<NotFoundPage />) },
       { path: "tasks/:taskId/questions/:questionId", element: <Navigate to="content" replace /> },
       { path: "tasks/:taskId/questions/:questionId/:section", element: routeElement(<QuestionPreparationDetailPage />) },
-      { path: "tasks/:taskId/grading-setup", element: routeElement(<GradingSetupPage />) },
-      { path: "tasks/:taskId/grading/preflight", element: routeElement(<GradingPreflightPage />) },
-      { path: "tasks/:taskId/grading/progress", element: routeElement(<GradingProgressPage />) },
-      { path: "tasks/:taskId/review", element: routeElement(<ReviewOverviewPage />) },
-      { path: "tasks/:taskId/review/:studentId/:questionId", element: routeElement(<ReviewDetailPage />) },
+      { path: "tasks/:taskId/grading-setup", element: routeElement(<CollectionRoute step={5}><GradingSetupPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/grading/preflight", element: routeElement(<CollectionRoute step={5}><GradingPreflightPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/grading/progress", element: routeElement(<CollectionRoute step={6}><GradingProgressPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/review", element: routeElement(<CollectionRoute step={6}><ReviewOverviewPage /></CollectionRoute>) },
+      { path: "tasks/:taskId/review/:studentId/:questionId", element: routeElement(<CollectionRoute step={6}><ReviewDetailPage /></CollectionRoute>) },
       { path: "tasks/:taskId/results", element: routeElement(<FinalResultsWorkspacePage />) },
       { path: "tasks/:taskId/results/questions", element: routeElement(<FinalResultsWorkspacePage />) },
       { path: "tasks/:taskId/results/students", element: routeElement(<FinalResultsWorkspacePage />) },

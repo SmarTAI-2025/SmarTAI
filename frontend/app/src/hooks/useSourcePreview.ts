@@ -1,3 +1,4 @@
+import { useCollection } from "@/components/tasks/CollectionContext";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getTaskSourceFiles,
@@ -32,6 +33,7 @@ export function useSourcePreview({
   hasFileChoices?: boolean;
   refreshTask?: () => Promise<unknown>;
 }) {
+  const student = useCollection()?.student;
   const [catalogState, setCatalogState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [catalog, setCatalog] = useState<TaskSourceFiles | null>(null);
   const [catalogScopeKey, setCatalogScopeKey] = useState<string | null>(null);
@@ -39,7 +41,7 @@ export function useSourcePreview({
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const catalogMismatchRecoveryTaskRef = useRef<string | null>(null);
   const refreshTaskRef = useRef(refreshTask);
-  const requestedCatalogScopeKey = `${taskId ?? "no-task"}:${workflowRevision ?? "unknown-revision"}`;
+  const requestedCatalogScopeKey = `${student ? "personal" : "task"}:${taskId ?? "no-task"}:${workflowRevision ?? "unknown-revision"}`;
 
   useEffect(() => {
     refreshTaskRef.current = refreshTask;
@@ -64,7 +66,7 @@ export function useSourcePreview({
       };
     }
     setCatalogState("loading");
-    void getTaskSourceFiles(taskId, workflowRevision)
+    void (student ? getTaskSourceFiles(taskId, workflowRevision, true) : getTaskSourceFiles(taskId, workflowRevision))
       .then((nextCatalog) => {
         if (cancelled) return;
         catalogMismatchRecoveryTaskRef.current = null;
@@ -94,7 +96,7 @@ export function useSourcePreview({
     return () => {
       cancelled = true;
     };
-  }, [catalogAttempt, requestedCatalogScopeKey, taskId, workflowRevision]);
+  }, [student, catalogAttempt, requestedCatalogScopeKey, taskId, workflowRevision]);
 
   const materialSources = catalog?.task_id === taskId && catalogScopeKey === requestedCatalogScopeKey
     ? catalog?.material_sources : undefined;
@@ -203,7 +205,7 @@ export function useSourcePreview({
     }
 
     setLoadState("loading");
-    void loadSourcePreviewFile(taskId, descriptor)
+    void (student ? loadSourcePreviewFile(taskId, descriptor, true) : loadSourcePreviewFile(taskId, descriptor))
       .then(async (blob) => {
         if (cancelled) return;
         if (descriptor.preview_kind === "text") {
@@ -240,15 +242,17 @@ export function useSourcePreview({
       cancelled = true;
       releaseResource();
     };
-  }, [attempt, catalogErrorCode, catalogState, descriptor, isOpen, releaseResource, sourceKey, taskId, triggerState]);
+  }, [student, attempt, catalogErrorCode, catalogState, descriptor, isOpen, releaseResource, sourceKey, taskId, triggerState]);
 
   useEffect(() => () => releaseResource(), [releaseResource]);
 
+  const storageUnavailable = descriptor?.unavailable_reason === "storage_unavailable";
+  const canOpenPanel = multipleFiles || storageUnavailable;
   const openPreview = useCallback(() => {
-    if (!multipleFiles && (triggerState === "unavailable" || triggerState === "cleanup_pending")) return;
+    if (!canOpenPanel && (triggerState === "unavailable" || triggerState === "cleanup_pending")) return;
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setIsOpen(true);
-  }, [triggerState, multipleFiles]);
+  }, [triggerState, canOpenPanel]);
 
   const closePreview = useCallback(() => {
     setIsOpen(false);
@@ -256,12 +260,12 @@ export function useSourcePreview({
   }, []);
 
   const retryPreview = useCallback(() => {
-    if (catalogState === "error") {
+    if (catalogState === "error" || storageUnavailable) {
       setCatalogAttempt((current) => current + 1);
       return;
     }
     setAttempt((current) => current + 1);
-  }, [catalogState]);
+  }, [catalogState, storageUnavailable]);
 
   const previewStateIsCurrent = previewStateSourceKey === sourceKey;
 
@@ -271,7 +275,7 @@ export function useSourcePreview({
     previewKind,
     materialSources,
     materialChoiceId: selectedMaterial ? `${selectedMaterial.role}:${selectedMaterial.source_id ?? selectedMaterial.file_id}` : undefined,
-    triggerState: multipleFiles ? "ready" as const : triggerState,
+    triggerState: canOpenPanel ? "ready" as const : triggerState,
     unavailableReason,
     isOpen,
     loadState: previewStateIsCurrent ? loadState : isOpen ? "loading" : "idle",

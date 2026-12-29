@@ -242,6 +242,8 @@ export function questionReviewNextBlocked(problem: ProblemInfo, { confirming = f
 }
 
 export function questionReviewIssues(problem: ProblemInfo): PreparationIssue[] {
+  // Published material is read-only. Withheld fields are not preparation errors.
+  if (problem.material_presence) return [];
   const confirmed = problem.review_status === "confirmed";
   const issues: PreparationIssue[] = (problem.preparation_issues ?? []).flatMap(issue => {
     // The aggregate handoff marker repeats field-specific checks below.
@@ -277,6 +279,7 @@ export function questionReviewIssues(problem: ProblemInfo): PreparationIssue[] {
 /** Detail copy derives missing fields from the current row, not stale failure markers. */
 export function questionReviewNotes(problem: ProblemInfo, locale: string, fallbackLabel: (code: string) => string,
   { splitMissingFields = false, view = "overview" }: { splitMissingFields?: boolean; view?: "overview" | "detail" } = {}) {
+  if (problem.material_presence) return [];
   const issues = questionReviewIssues(problem);
   const missing = [
     [!problem.number?.trim(), "题号", "question number"],
@@ -382,15 +385,18 @@ export function studentIdentityReviewBlocked(student: StudentSubmission, sources
     && (source.status === "identity_needs_review" || source.internal_status === "identity_conflict"));
 }
 export function submissionReviewBlockers(task: Task | undefined, locale: string, studentId?: string): ReviewBlocker[] {
-  return collectSubmissionBlockers(task, locale, studentId, false);
+  return collectSubmissionBlockers(task, locale, studentId, "next");
 }
 
-export function submissionConfirmationBlockers(task: Task | undefined, locale: string, studentId?: string): ReviewBlocker[] {
-  return collectSubmissionBlockers(task, locale, studentId, true);
+type AnswerDetailLink = (studentId: string, questionId: string) => string;
+
+export function submissionConfirmationBlockers(task: Task | undefined, locale: string, studentId?: string, scope: "all" | "student" = "all", detail?: AnswerDetailLink): ReviewBlocker[] {
+  return collectSubmissionBlockers(task, locale, studentId, scope, detail);
 }
 
-function collectSubmissionBlockers(task: Task | undefined, locale: string, studentId: string | undefined, confirming: boolean): ReviewBlocker[] {
+function collectSubmissionBlockers(task: Task | undefined, locale: string, studentId: string | undefined, scope: "next" | "all" | "student", detail?: AnswerDetailLink): ReviewBlocker[] {
   if (!task) return [];
+  const confirming = scope !== "next";
   const zh = locale === "zh-CN";
   const allStudents = Object.values(task.student_data ?? {});
   if (!allStudents.length) return [{ label: zh ? "请先添加学生或填写人数建立学生行" : "Add students or enter a student count first", href: `/tasks/${task.task_id}/submissions#student-count` }];
@@ -413,10 +419,12 @@ function collectSubmissionBlockers(task: Task | undefined, locale: string, stude
       href: `/tasks/${task.task_id}/students/${encodeURIComponent(item.stu_id)}?identity=edit`,
     }));
   });
+  if (scope === "student") return [...sourceIssues, ...identities];
   const answers = students.flatMap(item => item.stu_ans.filter(confirming ? answerReviewBlocked : answerReviewNextBlocked)
     .flatMap(answer => answerReviewNotes(answer, locale, true).filter(note => note.severity === "blocking").map(note => ({
       label: `${item.stu_name || item.stu_id} · ${zh ? `第 ${answer.number || answer.q_id} 题` : `Question ${answer.number || answer.q_id}`} · ${note.label}`,
-      href: `/tasks/${task.task_id}/students/${encodeURIComponent(item.stu_id)}?question=${encodeURIComponent(answer.answer_id ?? answer.q_id)}`,
+      href: detail?.(item.stu_id, answer.answer_id ?? answer.q_id)
+        ?? `/tasks/${task.task_id}/students/${encodeURIComponent(item.stu_id)}?question=${encodeURIComponent(answer.answer_id ?? answer.q_id)}`,
     }))));
   return [...sourceIssues, ...identities, ...answers];
 }

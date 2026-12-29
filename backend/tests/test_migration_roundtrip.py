@@ -21,6 +21,34 @@ from alembic.script import ScriptDirectory
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_published_codes_keep_grading_mode_but_new_codes_default_to_teacher(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+    url = f"sqlite:///{tmp_path / 'grading-mode.db'}"
+    cfg = _alembic_config(url, monkeypatch)
+    command.upgrade(cfg, "0053_personal_runs")
+    engine = create_engine(url)
+    insert = text("INSERT INTO task_collections (assignment_id, code, late_factor, show_prepared_rubric, "
+                  "show_rubric, has_roster, published_at) VALUES (:id, :id, 1, false, false, false, 1)")
+    with engine.begin() as connection:
+        connection.execute(insert, {"id": "old"})
+        connection.execute(text("INSERT INTO collection_members "
+                                "(assignment_id, email, student_id, on_roster, revision) "
+                                "VALUES ('old', 'old@example.edu', 'closed', true, 1)"))
+    command.upgrade(cfg, "head")
+    with engine.begin() as connection:
+        connection.execute(insert, {"id": "new"})
+        assert connection.execute(text("SELECT code, allow_student_grading FROM task_collections ORDER BY code")).all() == [
+            ("new", False), ("old", True)]
+        assert connection.scalar(text("SELECT student_id FROM collection_members")) == "closed"
+    with pytest.raises(RuntimeError, match="losing task history"):
+        command.downgrade(cfg, "0053_personal_runs")
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM collection_members"))
+    engine.dispose()
+    with pytest.raises(RuntimeError, match="grading restriction"):
+        command.downgrade(cfg, "0053_personal_runs")
+
+
 def test_answer_identity_backfills_existing_rows_and_refuses_lossy_downgrade(tmp_path, monkeypatch):
     from sqlalchemy import create_engine, text
     url = f"sqlite:///{tmp_path / 'answer-identity.db'}"
@@ -57,7 +85,7 @@ def test_branch_upgrades_preserve_existing_users(previous_head, tmp_path, monkey
     command.upgrade(cfg, "head")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT password_hash, auth_version FROM users WHERE id='existing'")).one() == ("legacy-hash", 0)
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0050_demo_shared_keys"]
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["0055_collection_identity"]
     assert {
         "admin_audit_logs", "admin_usage_events", "knowledge_ingestions", "business_configuration",
         "user_storage_configuration", "byok_connections", "shared_keys",
@@ -309,7 +337,7 @@ def test_mail_migrations_extend_provider_routing_as_one_head(tmp_path, monkeypat
     script = ScriptDirectory.from_config(cfg)
 
     assert [revision.revision for revision in script.get_revisions("heads")] == [
-        "0050_demo_shared_keys"
+        "0055_collection_identity"
     ]
 
     command.upgrade(cfg, "0012_provider_routing_pref")

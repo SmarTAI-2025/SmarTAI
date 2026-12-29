@@ -185,6 +185,10 @@ class RecognitionActivity:
                     # Keep recovery fields intact. Only messages are projected here;
                     # the API projects the complete snapshot independently.
                     snapshot = (await reporter.snapshot()).model_dump(mode="json")
+                    # Question packages and their terminal snapshot are committed
+                    # together before the local reporter announces completion.
+                    if snapshot.get("phase") == "done" and self.operation.operation_type == "question_preparation":
+                        return
                     await self.operation.update_progress(snapshot)
         except Exception:
             logger.warning("Recognition progress could not be saved", exc_info=False)

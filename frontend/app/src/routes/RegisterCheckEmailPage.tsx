@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { InlineNotice } from "@/components/ui/InlineNotice";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localizedRegistrationRequestError } from "@/lib/authErrors";
+import { accountLinks, useStudentEntry } from "@/lib/authNavigation";
 import {
   clearPendingRegistrationFlow,
   isCurrentPendingRegistrationFlow,
@@ -20,6 +21,7 @@ import {
 
 export function RegisterCheckEmailPage() {
   const navigate = useNavigate();
+  const links = accountLinks(useStudentEntry());
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
   const resendRegistration = useResendRegistration();
@@ -68,7 +70,7 @@ export function RegisterCheckEmailPage() {
             stepsLabel={zh ? "注册进度" : "Registration progress"}
             currentStep={2}
           />
-          <Button className="mt-6 h-11 w-full" onClick={() => navigate("/register", { replace: true })}>
+          <Button className="mt-6 h-11 w-full" onClick={() => navigate(links.register, { replace: true })}>
             {zh ? "重新填写" : "Start again"}
           </Button>
         </AuthCard>
@@ -136,7 +138,7 @@ export function RegisterCheckEmailPage() {
   function restartRegistration() {
     active.current = false;
     if (flow && isCurrentPendingRegistrationFlow(flow.requestId)) clearPendingRegistrationFlow();
-    navigate("/register", { replace: true });
+    navigate(links.register, { replace: true });
   }
 
   return (

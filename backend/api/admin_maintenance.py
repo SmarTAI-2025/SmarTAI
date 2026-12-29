@@ -154,7 +154,8 @@ def reset_status(request: Request, response: Response):
             return {"status": "completed", **receipt}
         active = _read_json(scope.maintenance_dir / "active-reset.json")
         failure = _read_json(scope.maintenance_dir / f"failure-{fingerprint}.json")
-        if _future is not None and not _future.done():
+        if (_future is not None and not _future.done()
+                and (_read_json(scope.maintenance_dir / "authorized-reset.json") or {}).get("fingerprint") == fingerprint):
             return {"fingerprint": fingerprint, "status": "running", "phase": active.get("phase", "validating") if active else "validating", "files_remaining": active.get("files_remaining") if active else None}
         value = active if active and active["fingerprint"] == fingerprint else failure
         return {"fingerprint": fingerprint, "status": "failed" if value else "interrupted", "phase": value.get("phase", "failed") if value else "interrupted", "error_code": value.get("error_code", "reset_interrupted_resume_same_plan") if value else "reset_interrupted_resume_same_plan"}

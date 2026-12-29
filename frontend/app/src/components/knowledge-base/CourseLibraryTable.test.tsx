@@ -39,7 +39,7 @@ describe("CourseLibraryTable", () => {
         groups={[]}
         locale="zh-CN"
         isLoading={false}
-        hasError={false}
+        loadError={null}
         query=""
         showGroups
         onOpenGroup={vi.fn()}

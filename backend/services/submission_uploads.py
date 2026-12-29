@@ -6,12 +6,19 @@ import hashlib
 import json
 import uuid
 
+from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from backend.agents.ingest_agent import SubmissionSourceInput, parse_student_answer_sources
 from backend.db import assignment_repository, file_repository, submission_repository, workflow_repository
 from backend.db import submission_upload_repository
-from backend.domain.errors import DomainError, ValidationError
+from backend.domain.errors import (
+    DomainError, LeaseLost, PdfEvidenceError, RecognitionError, SourceStorageIntegrityFailed,
+    SourceStorageQuotaExceeded, SourceStorageReservationConflict, SourceStorageWriteFailed, ValidationError,
+)
+from backend.domain.source_outcomes import submission_failure_code
+from backend.llm.provider_errors import CONFIGURATION_FAILURES, CONTENT_FAILURES
+from backend.services.background_errors import classify_background_error
 from backend.services.recognition_artifacts import RecognitionArtifactBindingV1
 from backend.services.question_sources import read_question_source
 from backend.services.programming_submission_mapping import is_source_file, native_source
@@ -29,10 +36,9 @@ MAX_CANDIDATE_BYTES = 4 * 1024 * 1024
 
 # The retained upload endpoint has no duplicate-charge acknowledgement. Only
 # clear its dispatch checkpoint after a definite rejection or a returned answer.
-_KNOWN_PARSER_FAILURES = {
+_KNOWN_PARSER_FAILURES = CONFIGURATION_FAILURES | CONTENT_FAILURES | {
     "provider_daily_quota_exceeded", "provider_quota_exceeded", "provider_zero_quota", "provider_rate_limited",
-    "provider_auth_failed", "provider_permission_denied", "provider_region_unsupported",
-    "provider_model_not_found", "provider_model_or_endpoint_not_found", "provider_request_rejected",
+    "provider_capacity_unavailable", "provider_request_rejected",
     "provider_credentials_unavailable", "shared_pool_disabled", "shared_pool_weekly_limit_reached",
     "shared_pool_daily_limit_reached", "shared_pool_sol_daily_limit_reached", "shared_pool_request_too_large",
     "shared_pool_budget_pending",
@@ -71,7 +77,8 @@ def individual_upload_limit(filename, actor_id):
 
 
 async def recognize_submission_upload(*, assignment_id, student_id, actor_id, source,
-                                      filename, content, content_type, provider, registry=None):
+                                      filename, content, content_type, provider, registry=None,
+                                      lease=None, original=None, recognition_route=None):
     from backend.services.submissions import _build_answers, _problem_store
 
     if not content or len(content) > individual_upload_limit(filename, actor_id):
@@ -89,28 +96,43 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
     questions = await run_in_threadpool(assignment_repository.get_questions_by_assignment, assignment_id=assignment_id)
     if not questions:
         raise ValidationError("Assignment has no questions")
-    problems = _problem_store(questions)
-    route = StageProviderRoute(route_id=provider.provider_id, kind="llm", provider=provider)
-    fingerprint = stage_provider_configuration_fingerprint(owner_id=actor_id, route=route, registry=registry)
-    input_hash = _digest(dict(sha256=hashlib.sha256(content).hexdigest(), filename=filename,
-                             student_id=student_id, actor_id=actor_id, source=source,
-                             route=fingerprint, questions=problems, version=1))
-    await run_in_threadpool(workflow_repository.ensure_workflow, assignment_id=assignment_id, owner_id=teacher_id)
+    def problem_store(items):
+        problems = _problem_store(items)
+        if original:
+            for problem in problems.values():
+                problem.pop("test_cases", None)
+                problem.pop("criterion", None)
+        return problems
+
+    problems = problem_store(questions)
+    route = recognition_route or StageProviderRoute(route_id=provider.provider_id, kind="llm", provider=provider)
     await run_in_threadpool(submission_repository.create_submission, assignment_id, student_id=student_id)
-    operation, _ = await run_in_threadpool(
-        workflow_repository.create_operation, assignment_id=assignment_id, owner_id=teacher_id,
-        operation_type="submission_upload_v2", input_hash=input_hash, retry_existing=False,
-        payload=dict(student_id=student_id, actor_id=actor_id),
-    )
-    if operation.terminal_summary:
-        if operation.status == "completed":
-            return await run_in_threadpool(submission_repository.get_revision,
-                                            operation.terminal_summary["revision_id"], actor_id=actor_id)
-        raise ValidationError("Upload needs review before another attempt.",
-                              code=operation.terminal_summary.get("error_code", "submission_parse_failed"))
-    worker_id = "submission-upload-" + uuid.uuid4().hex
-    operation = await run_in_threadpool(workflow_repository.claim_operation, operation.id,
-                                        owner_id=teacher_id, worker_id=worker_id, lease_seconds=960)
+    if lease:
+        operation = await run_in_threadpool(workflow_repository.get_operation,
+            lease.operation_id, owner_id=teacher_id)
+        if operation.lease_token != lease.lease_token or operation.attempt != lease.attempt:
+            raise ValidationError(code="lease_lost")
+        worker_id = lease.worker_id
+    else:
+        fingerprint = stage_provider_configuration_fingerprint(owner_id=actor_id, route=route, registry=registry)
+        input_hash = _digest(dict(sha256=hashlib.sha256(content).hexdigest(), filename=filename,
+                                 student_id=student_id, actor_id=actor_id, source=source,
+                                 route=fingerprint, questions=problems, version=1))
+        await run_in_threadpool(workflow_repository.ensure_workflow, assignment_id=assignment_id, owner_id=teacher_id)
+        operation, _ = await run_in_threadpool(
+            workflow_repository.create_operation, assignment_id=assignment_id, owner_id=teacher_id,
+            operation_type="submission_upload_v2", input_hash=input_hash, retry_existing=False,
+            payload=dict(student_id=student_id, actor_id=actor_id),
+        )
+        if operation.terminal_summary:
+            if operation.status == "completed":
+                return await run_in_threadpool(submission_repository.get_revision,
+                                                operation.terminal_summary["revision_id"], actor_id=actor_id)
+            raise ValidationError("Upload needs review before another attempt.",
+                                  code=operation.terminal_summary.get("error_code", "submission_parse_failed"))
+        worker_id = "submission-upload-" + uuid.uuid4().hex
+        operation = await run_in_threadpool(workflow_repository.claim_operation, operation.id,
+                                            owner_id=teacher_id, worker_id=worker_id, lease_seconds=960)
     storage = get_storage()
     reporter = ProgressReporter(operation.id)
 
@@ -127,7 +149,11 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
         async with asyncio.timeout(900):
             revision_id = await run_in_threadpool(submission_upload_repository.stage_revision,
                 operation=operation, student_id=student_id, source=source, filename=filename)
-            operation = await run_in_threadpool(workflow_repository.get_operation, operation.id, owner_id=teacher_id)
+            staged = await run_in_threadpool(workflow_repository.get_operation, operation.id, owner_id=teacher_id)
+            # Refresh the checkpoint without adopting another worker's claim.
+            if staged.lease_token != operation.lease_token or staged.attempt != operation.attempt:
+                raise LeaseLost("lease_lost")
+            operation = staged
             binding = RecognitionArtifactBindingV1(link="submission_revision", business_id=revision_id)
             fence = dict(fence_operation_id=operation.id, fence_operation_attempt=operation.attempt,
                          fence_lease_token=operation.lease_token)
@@ -154,10 +180,12 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                 if not raw_sources or (len(raw_sources) > 24 and not project):
                     raise ValidationError("A single student upload supports up to 24 source files.",
                                           code="submission_upload_limit_exceeded")
-                originals = await run_in_threadpool(file_repository.list_files,
+                originals = [original] if original else await run_in_threadpool(file_repository.list_files,
                     owner_id=actor_id, submission_revision_id=revision_id)
 
                 async def persist_original(name, data, media_type):
+                    if original:
+                        return original
                     digest = hashlib.sha256(data).hexdigest()
                     existing = next((item for item in originals if item.kind == "submission"
                                      and item.original_name == name and item.sha256 == digest
@@ -180,22 +208,55 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                     raise ValidationError(PROJECT_MESSAGE, code=MULTIPLE_SOURCE_FILES)
                 native = False
                 texts = []
-                for item in raw_sources:
+                failures = []
+                read_keys = (operation.checkpoint or {}).get("read_keys", {})
+                next_keys = dict(read_keys)
+                for index, item in enumerate(raw_sources, 1):
                     if item.pre_error_code or item.content is None:
-                        raise ValidationError("One upload source cannot be read.",
-                                              code=item.pre_error_code or "submission_source_empty")
-                    stored = await persist_original(item.filename, item.content, item.content_type)
+                        failures.append(dict(index=index, code=item.pre_error_code or "submission_source_empty"))
+                        continue
+                    try:
+                        stored = await persist_original(item.filename, item.content, item.content_type)
+                    except (SourceStorageWriteFailed, SourceStorageIntegrityFailed,
+                            SourceStorageQuotaExceeded, SourceStorageReservationConflict) as exc:
+                        if len(raw_sources) == 1:
+                            raise
+                        failures.append(dict(index=index, code=exc.code))
+                        continue
                     await reporter.set_current_step("recognizing_submission_source", message="Reading submitted work")
-                    result = await read_question_source(owner_id=teacher_id, task_id=assignment_id,
-                        content=item.content, filename=item.filename, content_type=item.content_type,
-                        route=route, registry=registry, stored_file_id=stored.id, purpose="submissions",
-                        reporter=reporter, binding=binding)
+                    try:
+                        result = await read_question_source(owner_id=teacher_id, task_id=assignment_id,
+                            content=item.content, filename=item.filename, content_type=item.content_type,
+                            **({"model_owner_id": actor_id} if original else {}),
+                            route=route, registry=registry, stored_file_id=stored.id, purpose="submissions",
+                            reporter=reporter, binding=binding, retry_key=read_keys.get(stored.id))
+                    except (RecognitionError, PdfEvidenceError, HTTPException) as exc:
+                        code = ("provider_submit_uncertain" if getattr(exc, "submission_may_exist", False)
+                                else classify_background_error(exc, "submission_parse_failed"))
+                        # Only a later upload can retry this file. Keep the same
+                        # child for successful reads and unresolved dispatches.
+                        if isinstance(exc, RecognitionError) and code not in {
+                                "provider_submit_uncertain", "recognition_already_running"}:
+                            next_keys[stored.id] = worker_id
+                        if len(raw_sources) == 1:
+                            if next_keys != read_keys:
+                                await checkpoint("submission_read_failed", read_keys=next_keys)
+                            raise
+                        failures.append(dict(index=index, code=code))
+                        continue
                     if len(raw_sources) == 1:
                         native = await run_in_threadpool(native_source, item.filename, result.text, problems) is not None
                     texts.append(result.text if native else f"[Source file: {item.filename}]\n{result.text}")
                     if sum(map(len, texts)) > MAX_TRANSCRIPT_CHARS:
                         raise ValidationError("Submission text exceeds the parse budget; it was not truncated.",
                                               code="submission_upload_limit_exceeded")
+                if failures:
+                    # The archive describes a single revision. Never pass a
+                    # partial transcript to the parser or publish it as complete.
+                    if next_keys != read_keys:
+                        await checkpoint("submission_read_failed", read_keys=next_keys)
+                    raise ValidationError("One or more upload sources could not be read.",
+                        code=submission_failure_code(f["code"] for f in failures), details={"sources": failures})
                 if not native:
                     await checkpoint("submission_parser_pending", parser_pending=True)
                 parsed = (await parse_student_answer_sources(
@@ -203,33 +264,45 @@ async def recognize_submission_upload(*, assignment_id, student_id, actor_id, so
                         raw_sources[0].filename if native else filename, "text/plain", "\n\n".join(texts))],
                     problems, provider, reporter=reporter, single_attempt=True,
                 ))[0]
-                if parsed.student is None or parsed.unknown_question_ids:
+                try:
+                    if parsed.student is None or parsed.unknown_question_ids:
+                        raise ValidationError("Answers could not be mapped reliably.",
+                                              code=parsed.stable_error_code or "no_matching_answer")
+                    raw_answers = parsed.student.get("stu_ans") or []
+                    answers = _build_answers({q.q_id: q for q in questions}, raw_answers, native_mapping=native)
+                    if len({a["q_id"] for a in answers}) != len(answers):
+                        raise ValidationError("Duplicate question mapping.", code="no_matching_answer")
+                    if original:
+                        found = {a["q_id"] for a in answers}
+                        answers.extend(_build_answers({q.q_id: q for q in questions}, [
+                            {"q_id": q.q_id, "flag": ["recognition_manual_pending"]}
+                            for q in questions if q.q_id not in found]))
+                    data = json.dumps(answers, ensure_ascii=False).encode()
+                    if len(data) > MAX_CANDIDATE_BYTES:
+                        raise ValidationError("Parsed answers exceed the evidence budget.", code="submission_upload_limit_exceeded")
+                except ValidationError:
+                    # Local validation of a returned answer cannot leave a dispatch pending.
                     if not native and (parsed.status != "parse_failed" or parsed.stable_error_code in _KNOWN_PARSER_FAILURES):
                         await checkpoint("submission_parser_failed", parser_pending=False)
-                    raise ValidationError("Answers could not be mapped reliably.",
-                                          code=parsed.stable_error_code or "no_matching_answer")
-                raw_answers = parsed.student.get("stu_ans") or []
-                answers = _build_answers({q.q_id: q for q in questions}, raw_answers, native_mapping=native)
-                if len({a["q_id"] for a in answers}) != len(answers):
-                    raise ValidationError("Duplicate question mapping.", code="no_matching_answer")
-                data = json.dumps(answers, ensure_ascii=False).encode()
-                if len(data) > MAX_CANDIDATE_BYTES:
-                    raise ValidationError("Parsed answers exceed the evidence budget.", code="submission_upload_limit_exceeded")
-                candidate = await run_in_threadpool(file_repository.save_file, storage=storage,
-                    owner_id=teacher_id, kind="submission_parse_candidate_v1", original_name=candidate_name,
-                    content=data, content_type="application/json", submission_revision_id=revision_id, **fence)
-                await checkpoint("submission_candidate_ready", candidate_id=candidate.id, single_source_checked=True)
+                    raise
+                if not original:
+                    candidate = await run_in_threadpool(file_repository.save_file, storage=storage,
+                        owner_id=teacher_id, kind="submission_parse_candidate_v1", original_name=candidate_name,
+                        content=data, content_type="application/json", submission_revision_id=revision_id, **fence)
+                    await checkpoint("submission_candidate_ready", candidate_id=candidate.id, single_source_checked=True)
             current_questions = await run_in_threadpool(assignment_repository.get_questions_by_assignment,
                                                          assignment_id=assignment_id)
-            if _digest(_problem_store(current_questions)) != _digest(problems):
+            if _digest(problem_store(current_questions)) != _digest(problems):
                 raise ValidationError("Questions changed during recognition.", code="recognition_plan_changed")
             await reporter.set_current_step("publishing_submission", message="Saving recognized answers")
             return await run_in_threadpool(submission_upload_repository.publish_revision,
                 operation=operation, student_id=student_id, answers=answers,
                 expected_questions=[(question.id, question.version) for question in questions])
     finally:
-        try:
-            await asyncio.shield(run_in_threadpool(workflow_repository.release_operation,
-                operation.id, owner_id=teacher_id, worker_id=worker_id, lease_token=operation.lease_token))
-        except DomainError:
-            pass
+        # The worker owns external leases until it records success or terminal failure.
+        if lease is None:
+            try:
+                await asyncio.shield(run_in_threadpool(workflow_repository.release_operation,
+                    operation.id, owner_id=teacher_id, worker_id=worker_id, lease_token=operation.lease_token))
+            except DomainError:
+                pass

@@ -368,7 +368,7 @@ async def interpret_history_query(
     unresolved = deterministic["unresolved"]
     source: Literal["deterministic", "llm", "hybrid"] = "deterministic"
 
-    llm_rate_limited = False
+    admission_message = None
     llm_disabled = False
     if unresolved and provider is not None:
         if not settings.history_query_llm_enabled:
@@ -383,12 +383,15 @@ async def interpret_history_query(
             from sqlalchemy.exc import SQLAlchemyError
             try:
                 admit_model_call(owner_id, "history")
-            except (ModelQuotaError, SQLAlchemyError):
+            except (ModelQuotaError, SQLAlchemyError) as exc:
                 provider = None
-                llm_rate_limited = True
-            if llm_rate_limited:
+                code = str(exc) if isinstance(exc, ModelQuotaError) else None
+                admission_message = {
+                    "history_query_daily_limit_reached": "历史查询的模型日额度已用完，将于 UTC 00:00 重置。",
+                    "history_query_cooldown": "历史查询的模型调用尚在冷却中，请稍后重试。",
+                }.get(code, "暂时无法核实历史查询的模型额度，请稍后重试。")
                 await reporter._emit_message(
-                    "HistoryQueryAgent: per-owner cooldown/daily limit; using deterministic fallback",
+                    "HistoryQueryAgent: model call not admitted; using deterministic fallback",
                     "warn",
                 )
 
@@ -494,8 +497,8 @@ async def interpret_history_query(
         # Free-text search is always available without a model. Structured
         # conditions already parsed above remain active alongside it.
         filters.q = unresolved[:120]
-        if llm_rate_limited:
-            explanation += " 模型日额度已用完或尚在冷却中；日额度于 UTC 00:00 重置，可等待、联系管理员调整，或继续关键词搜索。"
+        if admission_message:
+            explanation += f" {admission_message}剩余文本按普通关键词搜索。"
         elif llm_disabled:
             explanation += " 模型增强当前关闭，剩余文本按普通关键词搜索。"
         else:

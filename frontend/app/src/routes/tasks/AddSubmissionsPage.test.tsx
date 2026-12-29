@@ -81,7 +81,7 @@ function renderPage(taskId = "task-1", owner = "submission-teacher") {
     { path: "/tasks/:taskId/submissions/upload", element: <AddSubmissionsPage /> },
     { path: "/tasks/:taskId/submissions/progress", element: <div>progress page</div> },
     { path: "/settings/byok", element: <div>BYOK</div> },
-  ] }], { initialEntries: [`/tasks/${taskId}/submissions/upload`] });
+  ] }], { initialEntries: [`/tasks/${taskId}/submissions/upload?mode=teacher`] });
   return { ...render(<PageDraftSession ownerId={owner}><RouterProvider router={router} /></PageDraftSession>), router };
 }
 
@@ -237,6 +237,33 @@ describe("AddSubmissionsPage OCR uploads", () => {
     expect(screen.getByRole("link", { name: "审核题目资料" })).toHaveAttribute("href", "/tasks/task-1/questions");
     expect(screen.queryByText(/若仍失败，请联系管理员/)).not.toBeInTheDocument();
     expect(screen.getByText("answer.txt")).toBeInTheDocument();
+  });
+
+  it("keeps a failed request's recovery actions with the file and model that produced it", async () => {
+    const { container } = renderPage();
+    const input = container.querySelector('input[type="file"]')!;
+    const model = screen.getByRole("combobox", { name: "配置名称" });
+    await waitFor(() => expect(model).toHaveValue("provider-default"));
+    const file = new File(["first"], "answer.png");
+    fireEvent.change(input, { target: { files: [file] } });
+    const failure = new APIError(422, "failed", { detail: { code: "image_recognition_unconfirmed" } });
+    mutateAsync.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    const start = screen.getByRole("button", { name: "submissionUploadStart" });
+    fireEvent.click(start);
+    await screen.findByRole("button", { name: "暂存并更换模型" });
+    fireEvent.change(model, { target: { value: "provider-new" } });
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "暂存并更换模型" })).toBeNull();
+    fireEvent.click(start);
+    await screen.findByRole("button", { name: "暂存并更换模型" });
+    const replacement = new File(["second"], "answer.png");
+    fireEvent.change(input, { target: { files: [replacement] } });
+    expect(screen.queryByRole("button", { name: "暂存并更换模型" })).toBeNull();
+    fireEvent.click(start);
+    await screen.findByText("progress page");
+    expect(mutateAsync.mock.calls.map(([request]) => [request.file, request.recognitionProviderId]))
+      .toEqual([[file, "provider-default"], [file, "provider-new"], [replacement, "provider-new"]]);
+    expect(mutateAsync.mock.calls[2][0].file).toBe(replacement);
   });
 
   it("clears the pixel-limit warning when a replacement submission is selected", async () => {
@@ -806,7 +833,7 @@ it("keeps unsubmitted local files through task navigation but clears after a nor
   const { container, router } = renderPage("task-a");
   fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["answer"], "local-answer.txt")] } });
   await saveDraft();
-  await act(async () => { await router.navigate("/tasks/task-b/submissions/upload"); });
+  await act(async () => { await router.navigate("/tasks/task-b/submissions/upload?mode=teacher"); });
   expect(screen.queryByText("local-answer.txt")).not.toBeInTheDocument();
   await act(async () => { await router.navigate(-1); });
   await waitFor(() => expect(screen.getByText("local-answer.txt")).toBeInTheDocument());

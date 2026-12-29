@@ -18,6 +18,7 @@ import {
   formatConfidence,
   formatPercent,
   formatScore,
+  studentNumber,
   type QuestionSummary,
   type ResultsModel,
   type StudentSummary,
@@ -193,7 +194,7 @@ function StudentDesktopMatrix({ locale, taskId, questions, rows, returnQuery, co
 function StudentMatrixRow({ locale, taskId, questions, row, returnQuery }: { locale: Locale; taskId: string; questions: QuestionSummary[]; row: StudentAnalysisRow; returnQuery: string }) {
   return (
     <tr className="hover:bg-slate-50/60">
-      <td className="sticky left-0 z-[5] bg-card px-4 py-3 group-hover:bg-slate-50"><strong className="block truncate text-[12px] text-foreground">{row.student.name}</strong><span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{row.student.id}</span></td>
+      <td className="sticky left-0 z-[5] bg-card px-4 py-3 group-hover:bg-slate-50"><strong className="block truncate text-[12px] text-foreground">{row.student.name}</strong><span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{studentNumber(row.student)}</span></td>
       <td className="px-3 py-3 text-[11px] font-semibold text-foreground">{formatScore(row.student.totalScore, row.student.totalMax)} / {String(row.student.totalMax)}</td>
       <td className="px-3 py-3 text-[12px] font-bold text-primary">{formatPercent(row.student.percent)}</td>
       <td className="px-3 py-3"><PassBadge locale={locale} percent={row.student.percent} /></td>
@@ -216,7 +217,7 @@ function QuestionScoreLink({ locale, taskId, studentId, question, correction, re
 function StudentMobileCards({ locale, taskId, questions, rows, returnQuery }: { locale: Locale; taskId: string; questions: QuestionSummary[]; rows: StudentAnalysisRow[]; returnQuery: string }) {
   return <div className="grid gap-3 border-t p-4 lg:hidden">{rows.map((row) => (
     <article key={row.student.id} className="min-w-0 rounded-[9px] border p-3.5">
-      <div className="flex items-start justify-between gap-3"><div className="min-w-0"><strong className="block truncate text-[14px] text-foreground">{row.student.name}</strong><span className="text-[11px] text-muted-foreground">{row.student.id}</span></div><Link to={studentDetailHref(taskId, row.student.id, null, returnQuery)} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-primary">{tx(locale, "详情", "Details")}<ArrowRight aria-hidden="true" className="h-3 w-3" /></Link></div>
+      <div className="flex items-start justify-between gap-3"><div className="min-w-0"><strong className="block truncate text-[14px] text-foreground">{row.student.name}</strong><span className="text-[11px] text-muted-foreground">{studentNumber(row.student)}</span></div><Link to={studentDetailHref(taskId, row.student.id, null, returnQuery)} className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-primary">{tx(locale, "详情", "Details")}<ArrowRight aria-hidden="true" className="h-3 w-3" /></Link></div>
       <div className="mt-3 grid grid-cols-3 gap-2"><SmallFact label={tx(locale, "总分", "Total")} value={`${formatScore(row.student.totalScore, row.student.totalMax)} / ${String(row.student.totalMax)}`} /><SmallFact label={tx(locale, "得分率", "Rate")} value={formatPercent(row.student.percent)} /><SmallFact label={tx(locale, "平均置信度", "Confidence")} value={formatConfidence(row.student.avgConfidence)} /></div>
       <div className="mt-3 flex flex-wrap items-center gap-2"><PassBadge locale={locale} percent={row.student.percent} /><ReviewBadge locale={locale} row={row} /></div>
       <div className="mt-3 w-full min-w-0 overflow-x-auto pb-1" tabIndex={0} aria-label={tx(locale, `${row.student.name} 的逐题得分，可横向滚动`, `${row.student.name}'s per-question scores, horizontally scrollable`)}>
@@ -313,7 +314,7 @@ function matchesSemanticPlan(row: StudentAnalysisRow, plan: SemanticStudentPlan)
   if (plan.avgConfidenceBelow !== null && (confidence === null || confidence >= plan.avgConfidenceBelow)) return false;
   if (plan.reviewState && row.reviewState !== plan.reviewState) return false;
   if (plan.disagreement && row.disagreementCount === 0) return false;
-  const haystack = normalizeText(`${row.student.id} ${row.student.name}`);
+  const haystack = normalizeText(`${studentNumber(row.student)} ${row.student.name}`);
   return plan.terms.every((term) => haystack.includes(term));
 }
 
@@ -358,7 +359,7 @@ function studentQueryNeedsIntentFallback(plan: SemanticStudentPlan, rows: Studen
   if (!plan.conditions.length) return true;
   if (!plan.terms.length) return false;
   return !rows.some((row) => {
-    const haystack = normalizeText(`${row.student.id} ${row.student.name}`);
+    const haystack = normalizeText(`${studentNumber(row.student)} ${row.student.name}`);
     return plan.terms.every((term) => haystack.includes(term));
   });
 }
@@ -400,7 +401,7 @@ function matchesConfidenceFilter(student: StudentSummary, filter: ConfidenceFilt
 
 function compareStudentHeader(left: StudentAnalysisRow, right: StudentAnalysisRow, sort: ColumnSort): number {
   const value = (row: StudentAnalysisRow): string | number | null => {
-    if (sort.key === "student") return row.student.name || row.student.id;
+    if (sort.key === "student") return row.student.name || studentNumber(row.student);
     if (sort.key === "total") return row.student.totalScore;
     if (sort.key === "rate") return row.student.percent;
     if (sort.key === "status") return row.student.percent === null ? null : row.student.percent >= 60 ? 1 : 0;
@@ -414,7 +415,7 @@ function compareStudentHeader(left: StudentAnalysisRow, right: StudentAnalysisRo
 function compareRows(left: StudentAnalysisRow, right: StudentAnalysisRow, sort: SortMode): number {
   const direction = sort.endsWith("_desc") ? "desc" : "asc";
   if (sort === "student" || sort.startsWith("name_")) return direction === "asc" ? compareStudents(left.student, right.student) : compareStudents(right.student, left.student);
-  const value = (row: StudentAnalysisRow) => sort.startsWith("id_") ? row.student.id
+  const value = (row: StudentAnalysisRow) => sort.startsWith("id_") ? studentNumber(row.student)
     : sort.startsWith("score_") ? row.student.percent
       : sort.startsWith("confidence_") ? normalizeConfidence(row.student.avgConfidence) : row.requiredReviewCount;
   return compareValues(value(left), value(right), direction) || compareStudents(left.student, right.student);
@@ -445,7 +446,7 @@ function normalizeSortMode(value: string | null): SortMode {
 function normalizeConfidence(value: number | null | undefined): number | null { return confidenceValue(value); }
 function averageOrNull(values: number[]): number | null { return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null; }
 function medianOrNull(values: number[]): number | null { if (!values.length) return null; const sorted = [...values].sort((a, b) => a - b); const middle = Math.floor(sorted.length / 2); return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2; }
-function compareStudents(left: StudentSummary, right: StudentSummary): number { return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }) || left.id.localeCompare(right.id, undefined, { numeric: true, sensitivity: "base" }); }
+function compareStudents(left: StudentSummary, right: StudentSummary): number { return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }) || studentNumber(left).localeCompare(studentNumber(right), undefined, { numeric: true, sensitivity: "base" }); }
 function nullable(value: number | null, fallback: number): number { return typeof value === "number" && Number.isFinite(value) ? value : fallback; }
 function clampNumber(value: number, min: number, max: number): number { return Math.max(min, Math.min(max, value)); }
 function normalizeText(value: string): string { return value.normalize("NFKC").trim().toLocaleLowerCase(); }

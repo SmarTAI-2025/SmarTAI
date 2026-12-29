@@ -24,8 +24,8 @@ export function resolvePreparationQuery(problems: ProblemInfo[], raw: string): F
 
 export function materialStatus(problem: ProblemInfo, field: NonNullable<FilterIntentResult["material_field"]>) {
   if (field === "tests" && !isProgrammingProblem(problem)) return null;
-  const present = field === "stem" ? !!problem.stem?.trim() : field === "answer" ? !!problem.reference_answer?.trim()
-    : field === "rubric" ? !!problem.criterion?.trim() : !!problem.test_cases?.length;
+  const present = field === "stem" ? !!problem.stem?.trim() : problem.material_presence?.[field] ?? (field === "answer" ? !!problem.reference_answer?.trim()
+    : field === "rubric" ? !!problem.criterion?.trim() : !!problem.test_cases?.length);
   if (!present) return "missing";
   if (field === "stem") return "recognized";
   const key = field === "answer" ? "reference_answer" : field === "rubric" ? "criterion" : "test_cases";

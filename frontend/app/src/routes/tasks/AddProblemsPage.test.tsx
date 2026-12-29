@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider, Outlet } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { APIError } from "@/api/client";
+import { toast } from "sonner";
 import * as client from "@/api/client";
 import { PageDraftSession } from "@/hooks/usePageDraft";
 import { rememberImageReturn } from "@/lib/imageRecoveryNavigation";
@@ -19,6 +20,7 @@ const preflightMutateAsync = vi.hoisted(() => vi.fn());
 const startMutateAsync = vi.hoisted(() => vi.fn());
 const taskRefetch = vi.hoisted(() => vi.fn());
 const expertsRefetch = vi.hoisted(() => vi.fn());
+const library = vi.hoisted(() => ({ isError: false, refetch: vi.fn() }));
 const taskState = vi.hoisted(() => ({ status: "draft", last_failed_job_id: null as string | null, extract_job_id: null as string | null }));
 const capabilityState = vi.hoisted(() => ({
   available: true,
@@ -58,6 +60,7 @@ vi.mock("@/api/hooks", () => ({
     refetch: expertsRefetch,
   }),
   useProblemSourceLibrary: () => ({
+    ...library,
     data: { items: [] },
     isFetching: false,
   }),
@@ -139,6 +142,8 @@ beforeEach(async () => {
   startMutateAsync.mockReset();
   taskRefetch.mockReset();
   expertsRefetch.mockReset();
+  library.isError = false;
+  library.refetch.mockReset();
   preflightMutateAsync.mockResolvedValue({ source_token: "source-1" });
   startMutateAsync.mockResolvedValue({ status: "started", job_id: "job-1" });
   taskRefetch.mockResolvedValue({ data: { status: "error" } });
@@ -146,6 +151,18 @@ beforeEach(async () => {
 });
 
 describe("AddProblemsPage source limits", () => {
+  it("distinguishes a failed library read from an empty search and retries only that list", async () => {
+    const user = userEvent.setup();
+    library.isError = true;
+    renderPage();
+    await user.click(screen.getByRole("button", { name: "课程资料库" }));
+    expect(screen.queryByText("没有匹配资料")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重新读取资料库" }));
+    expect(library.refetch).toHaveBeenCalledOnce();
+    expect(preflightMutateAsync).not.toHaveBeenCalled();
+    expect(startMutateAsync).not.toHaveBeenCalled();
+  });
+
   it("has one source slot per role across upload, library and text entry", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -408,6 +425,48 @@ describe("AddProblemsPage workflow recovery", () => {
     fireEvent.click(screen.getByRole("link", { name: "返回进度并重试" }));
     expect(await screen.findByText("Preparation started")).toBeInTheDocument();
     expect(preflightMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("attempts each source, keeps separate errors and starts only with the full set of valid tokens", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await uploadProblemFile(user);
+    for (const [tab, add] of [[/2\. 评分标准/, "添加评分标准"], [/3\. 标答/, "添加标答"]] as const) {
+      await user.click(screen.getByRole("button", { name: tab }));
+      await user.click(screen.getByRole("button", { name: add }));
+      await user.upload(screen.getByLabelText("选择文件"), new File([add], add + ".pdf", { type: "application/pdf" }));
+    }
+    preflightMutateAsync
+      .mockRejectedValueOnce(new APIError(0, "Network Error"))
+      .mockResolvedValueOnce({ source_token: "rubric", source: { stored_file_id: "saved-rubric" } })
+      .mockRejectedValueOnce(new APIError(503, "failed", { detail: { code: "source_persistence_failed" } }))
+      .mockResolvedValueOnce({ source_token: "questions" })
+      .mockResolvedValueOnce({ source_token: "answers" });
+    const start = screen.getByRole("button", { name: /^(直接)?开始准备题目$/ });
+    await user.click(start);
+    await waitFor(() => expect(preflightMutateAsync).toHaveBeenCalledTimes(3));
+    expect(startMutateAsync).not.toHaveBeenCalled();
+    expect(await screen.findByRole("heading", { name: /题目来源/ })).toBeVisible();
+    expect(screen.getByRole("heading", { name: /标答来源/ })).toBeVisible();
+    await user.click(start);
+    await screen.findByText("Preparation started");
+    expect(preflightMutateAsync.mock.calls.map(([input]) => input.role)).toEqual([
+      "problem", "rubric", "reference_answer", "problem", "reference_answer",
+    ]);
+    expect(startMutateAsync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourceTokens: ["questions", "rubric", "answers"] }));
+  });
+
+  it("keeps refresh available if the task read failed even when cached data exists", async () => {
+    const user = userEvent.setup();
+    startMutateAsync.mockRejectedValueOnce(new APIError(409, "busy", { detail: { code: "workflow_busy" } }));
+    taskRefetch.mockResolvedValueOnce({ isError: true, data: { status: "extracting_problems" } });
+    renderPage();
+    await uploadProblemFile(user);
+    await user.click(screen.getByRole("button", { name: /^(直接)?开始准备题目$/ }));
+    await user.click(await screen.findByRole("button", { name: "刷新任务状态" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: "刷新任务状态" })).toBeEnabled();
+    expect(startMutateAsync).toHaveBeenCalledOnce();
   });
 
   it("refreshes the server snapshot and dismisses a stale workflow-busy warning", async () => {

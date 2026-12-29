@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.auth import hash_password
 from backend.config import settings
-from backend.db.auth_repository import AuthRepositoryError, _ensure_unique_identity, _persist_user
+from backend.db.auth_repository import AuthRepositoryError, identity_scope, _ensure_unique_identity, _persist_user
 from backend.db.models import EmailVerificationRequestRecord, RegistrationInviteRecord, UserRecord
 from backend.db.session import session_scope
 from backend.services.business_config import read_business_config
@@ -30,14 +30,14 @@ class RegistrationError(ValueError):
         self.retry_after = retry_after
 
 
-def _check_resend_cooldown(session: Session, email: str, now: float, cooldown: int) -> None:
+def _check_resend_cooldown(session: Session, email: str, now: float, cooldown: int, account_type: str) -> None:
     # Recalculate from the latest active attempt so an administrator's change
     # applies to existing flows. A failed resend can explicitly release its
     # predecessor by setting resend_available_at to that row's created_at.
     record = EmailVerificationRequestRecord
     latest = session.scalar(
         select(func.max(record.created_at)).where(
-            record.normalized_email == email,
+            record.normalized_email == email, record.account_type == account_type,
             record.superseded_at.is_(None),
             record.verified_at.is_(None),
             record.delivery_status != "failed",
@@ -221,11 +221,14 @@ def _validate_identity(username: str, email: str, password: str) -> tuple[str, s
 
 
 def request_registration(*, username: str, email: str, password: str, source_ip: str | None,
-                         invite_code: str = "", sender: EmailSender | None = None) -> dict[str, object]:
+                         account_type: str = "teacher", invite_code: str = "", sender: EmailSender | None = None) -> dict[str, object]:
+    if account_type not in ("teacher", "student"):
+        raise RegistrationError("registration_unavailable")
     normalized_username, normalized_email = _validate_identity(username, email, password)
     invite_digest = digest_registration_invite(invite_code) if invite_code.strip() else None
     with _process_flow_locks(normalized_email, source_ip, normalized_username):
         return _request_registration_locked(
+            account_type=account_type,
             normalized_username=normalized_username,
             normalized_email=normalized_email,
             password=password,
@@ -235,21 +238,22 @@ def request_registration(*, username: str, email: str, password: str, source_ip:
         )
 
 
-def username_available(username: str) -> bool:
+def username_available(username: str, account_type: str = "teacher") -> bool:
     """Advisory only: account creation must still enforce unique identities."""
     with session_scope() as session:
         return session.scalar(
-            select(UserRecord.id).where(UserRecord.username == username.strip())
+            select(UserRecord.id).where(identity_scope(account_type), UserRecord.username == username.strip())
         ) is None
 
 
-def _ensure_username_available(session, username: str) -> None:
-    if session.scalar(select(UserRecord.id).where(UserRecord.username == username)) is not None:
+def _ensure_username_available(session, username: str, account_type: str) -> None:
+    if session.scalar(select(UserRecord.id).where(identity_scope(account_type), UserRecord.username == username)) is not None:
         raise RegistrationError("registration_username_taken", status_code=409)
 
 
 def _request_registration_locked(
     *,
+    account_type: str,
     normalized_username: str,
     normalized_email: str,
     password: str,
@@ -262,7 +266,7 @@ def _request_registration_locked(
     raw_token = generate_token()
     request_id = uuid.uuid4().hex
     try:
-        subject, text_body, html_body = verification_message(normalized_username, raw_token)
+        subject, text_body, html_body = verification_message(normalized_username, raw_token, account_type)
     except Exception as exc:
         raise RegistrationError("registration_email_delivery_failed", status_code=503) from exc
     try:
@@ -293,14 +297,18 @@ def _request_registration_locked(
                 ) or 0
             if email_count >= config["email_verification_hourly_email_limit"] or ip_count >= config["email_verification_hourly_ip_limit"]:
                 raise RegistrationError("registration_rate_limited", retry_after=3600)
-            _check_resend_cooldown(session, normalized_email, now, config["email_verification_resend_seconds"])
+            _check_resend_cooldown(session, normalized_email, now, config["email_verification_resend_seconds"], account_type)
             # Username occupancy is intentionally public. Email occupancy is
             # still disclosed only after proof of mailbox ownership. This is
             # not a reservation: verify retains its locks and unique checks.
-            _ensure_username_available(session, normalized_username)
-            _require_registration_invite(session, invite_digest)
+            _ensure_username_available(session, normalized_username, account_type)
+            if config["registration_invite_mode"] != "open":
+                _require_registration_invite(session, invite_digest)
+            else:
+                invite_digest = None
             row = EmailVerificationRequestRecord(
                 id=request_id,
+                account_type=account_type,
                 normalized_username=normalized_username,
                 normalized_email=normalized_email,
                 password_hash=hash_password(password),
@@ -408,7 +416,7 @@ def _resend_registration_locked(
             raise RegistrationError("verification_link_expired")
         if not email_domain_allowed(previous.normalized_email, config["allowed_email_domains"]):
             raise RegistrationError("registration_email_domain_not_allowed")
-        _check_resend_cooldown(session, normalized_email, now, config["email_verification_resend_seconds"])
+        _check_resend_cooldown(session, normalized_email, now, config["email_verification_resend_seconds"], previous.account_type)
         window_start = now - 3600
         email_count = session.scalar(
             select(func.count(EmailVerificationRequestRecord.id)).where(
@@ -429,14 +437,16 @@ def _resend_registration_locked(
             or ip_count >= config["email_verification_hourly_ip_limit"]
         ):
             raise RegistrationError("registration_rate_limited", retry_after=3600)
-        _ensure_username_available(session, normalized_username)
-        _require_registration_invite(session, previous.registration_invite_digest)
+        _ensure_username_available(session, normalized_username, previous.account_type)
+        if config["registration_invite_mode"] != "open":
+            _require_registration_invite(session, previous.registration_invite_digest)
         try:
-            subject, text_body, html_body = verification_message(previous.normalized_username, raw_token)
+            subject, text_body, html_body = verification_message(previous.normalized_username, raw_token, previous.account_type)
         except Exception as exc:
             raise RegistrationError("registration_email_delivery_failed", status_code=503) from exc
         replacement = EmailVerificationRequestRecord(
             id=new_request_id,
+            account_type=previous.account_type,
             normalized_username=previous.normalized_username,
             normalized_email=previous.normalized_email,
             password_hash=previous.password_hash,
@@ -530,7 +540,7 @@ def _verify_registration_locked(
             if row is None or row.delivery_status == "failed":
                 raise RegistrationError("verification_link_invalid")
             if row.verified_at is not None:
-                return {"status": "already_verified", "request_id": row.id}
+                return {"status": "already_verified", "request_id": row.id, **({"account_type": "student"} if row.account_type == "student" else {})}
             if row.superseded_at is not None:
                 raise RegistrationError("verification_link_already_used")
             if row.expires_at <= now:
@@ -542,6 +552,7 @@ def _verify_registration_locked(
             identity_exists = (
                 session.scalar(
                     select(UserRecord.id).where(
+                        identity_scope(row.account_type),
                         or_(
                             UserRecord.username == row.normalized_username,
                             stored_email == row.normalized_email,
@@ -559,26 +570,28 @@ def _verify_registration_locked(
                     session,
                     username=row.normalized_username,
                     email=row.normalized_email,
+                    role=row.account_type,
                 )
-                _require_registration_invite(session, row.registration_invite_digest)
-                # The database predicate arbitrates across workers. Claim and
-                # account creation commit together, or both roll back. A used
-                # code stays spent even if the account is later deleted.
-                try:
-                    session.add(RegistrationInviteRecord(
-                        code_digest=row.registration_invite_digest,
-                        created_at=now,
-                        used_at=now,
-                    ))
-                    session.flush()
-                except IntegrityError as exc:
-                    raise RegistrationError("registration_invite_invalid") from exc
+                if config["registration_invite_mode"] != "open":
+                    _require_registration_invite(session, row.registration_invite_digest)
+                    # The database predicate arbitrates across workers. Claim and
+                    # account creation commit together, or both roll back. A used
+                    # code stays spent even if the account is later deleted.
+                    try:
+                        session.add(RegistrationInviteRecord(
+                            code_digest=row.registration_invite_digest,
+                            created_at=now,
+                            used_at=now,
+                        ))
+                        session.flush()
+                    except IntegrityError as exc:
+                        raise RegistrationError("registration_invite_invalid") from exc
                 _persist_user(
                     session=session,
                     username=row.normalized_username,
                     email=row.normalized_email,
                     password_hash=row.password_hash,
-                    role="teacher",
+                    role=row.account_type,
                     now=now,
                 )
                 row.verified_at = now
@@ -591,7 +604,7 @@ def _verify_registration_locked(
         raise RegistrationError("registration_unavailable", status_code=409) from exc
     if identity_exists:
         raise RegistrationError("registration_unavailable", status_code=409)
-    return {"status": "registered", "request_id": row.id}
+    return {"status": "registered", "request_id": row.id, **({"account_type": "student"} if row.account_type == "student" else {})}
 
 
 def _supersede_other_flows(
@@ -609,6 +622,7 @@ def _supersede_other_flows(
         )
     others = session.scalars(
         select(EmailVerificationRequestRecord).where(
+            EmailVerificationRequestRecord.account_type == row.account_type,
             EmailVerificationRequestRecord.id != row.id,
             EmailVerificationRequestRecord.verified_at.is_(None),
             EmailVerificationRequestRecord.superseded_at.is_(None),
@@ -696,6 +710,7 @@ def _record_delivery_success(
             return
         newer = session.scalars(
             select(EmailVerificationRequestRecord).where(
+                EmailVerificationRequestRecord.account_type == row.account_type,
                 EmailVerificationRequestRecord.id != row.id,
                 EmailVerificationRequestRecord.normalized_email == row.normalized_email,
                 EmailVerificationRequestRecord.verified_at.is_(None),
@@ -715,6 +730,7 @@ def _record_delivery_success(
             return
         older = session.scalars(
             select(EmailVerificationRequestRecord).where(
+                EmailVerificationRequestRecord.account_type == row.account_type,
                 EmailVerificationRequestRecord.id != row.id,
                 EmailVerificationRequestRecord.normalized_email == row.normalized_email,
                 EmailVerificationRequestRecord.verified_at.is_(None),

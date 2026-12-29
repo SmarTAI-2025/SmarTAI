@@ -1,3 +1,4 @@
+import "@/test/mockRegistrationPolicy";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router-dom";
@@ -8,6 +9,7 @@ import { LocalizedDraftLeaveProvider } from "@/hooks/useDraftLeave";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { PENDING_REGISTRATION_STORAGE_KEY } from "@/lib/registrationFlow";
 import { RegisterPage } from "@/routes/RegisterPage";
+import { RegisterVerifyPage } from "@/routes/RegisterVerifyPage";
 import { RegisterCheckEmailPage } from "@/routes/RegisterCheckEmailPage";
 import { ResetPasswordPage } from "@/routes/ResetPasswordPage";
 import type { PasswordResetConfirmResponse } from "@/types";
@@ -17,6 +19,7 @@ vi.mock("@/api/auth", () => ({
   checkRegistrationUsername: vi.fn(),
   resendRegistration: vi.fn(),
   confirmPasswordReset: vi.fn(),
+  verifyRegistration: vi.fn(),
 }));
 const api = await import("@/api/auth");
 
@@ -51,6 +54,27 @@ async function submitReset() {
   await act(async () => { screen.getByRole("button", { name: "重置密码" }).click(); });
 }
 
+function accountFlow(entry: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const router = createMemoryRouter([{
+    element: <LocalizedDraftLeaveProvider><Outlet /></LocalizedDraftLeaveProvider>,
+    children: [
+      { path: "/register", element: <RegisterPage /> },
+      { path: "/register/check-email", element: <RegisterCheckEmailPage /> },
+      { path: "/register/verify", element: <RegisterVerifyPage /> },
+      { path: "*", element: null },
+      { path: "/reset-password", element: <ResetPasswordPage /> },
+      { path: "/", element: <><Link to="/register">开始新注册</Link><Link to="/reset-password#token=synthetic-reset-token">打开重置邮件</Link></> },
+    ],
+  }], { initialEntries: [entry] });
+  render(
+    <StrictMode><I18nProvider><QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider></I18nProvider></StrictMode>,
+  );
+  return { client, router };
+}
+
 it.each(["normal", "late"])(
   "preserves an unrelated registration after %s password-reset success while clearing authentication",
   async (mode) => {
@@ -59,21 +83,7 @@ it.each(["normal", "late"])(
     vi.mocked(api.confirmPasswordReset).mockReturnValue(
       mode === "late" ? delayed : Promise.resolve({ status: "password_reset" }),
     );
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    const router = createMemoryRouter([{
-      element: <LocalizedDraftLeaveProvider><Outlet /></LocalizedDraftLeaveProvider>,
-      children: [
-        { path: "/register", element: <RegisterPage /> },
-        { path: "/register/check-email", element: <RegisterCheckEmailPage /> },
-        { path: "/reset-password", element: <ResetPasswordPage /> },
-        { path: "/", element: <><Link to="/register">开始新注册</Link><Link to="/reset-password#token=synthetic-reset-token">打开重置邮件</Link></> },
-      ],
-    }], { initialEntries: [mode === "late" ? "/reset-password#token=synthetic-reset-token" : "/register"] });
-    render(
-      <StrictMode><I18nProvider><QueryClientProvider client={client}>
-        <RouterProvider router={router} />
-      </QueryClientProvider></I18nProvider></StrictMode>,
-    );
+    const { client } = accountFlow(mode === "late" ? "/reset-password#token=synthetic-reset-token" : "/register");
     if (mode === "late") {
       await submitReset();
       expect(api.confirmPasswordReset).toHaveBeenCalledTimes(1);
@@ -101,3 +111,33 @@ it.each(["normal", "late"])(
     expect(sessionStorage.getItem(PENDING_REGISTRATION_STORAGE_KEY)).toBe(registration);
   },
 );
+
+it("keeps the selected registration identity when editing a form and returning from email", async () => {
+  accountFlow("/register");
+  fireEvent.change(screen.getByRole("textbox", { name: "用户名" }), { target: { value: "draft" } });
+  fireEvent.click(screen.getByText("学生"));
+  expect(screen.getByText("创建学生账号")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "用户名" })).toHaveValue("draft");
+  await completeRegistrationForm();
+  fireEvent.click(screen.getByRole("button", { name: "返回修改信息" }));
+  expect(await screen.findByText("创建学生账号")).toBeVisible();
+});
+
+it.each([
+  ["/register/verify", "重新注册", "/register?as=student"],
+  ["/reset-password", "重新申请", "/forgot-password?as=student"],
+  ["/reset-password", "返回登录", "/student/login"],
+])("keeps student navigation on %s via %s", async (path, label, target) => {
+  const { router } = accountFlow(path + "?as=student");
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  await waitFor(() => expect(router.state.location.pathname + router.state.location.search).toBe(target));
+});
+
+it("uses the verified account instead of the student navigation hint after a password reset", async () => {
+  vi.mocked(api.confirmPasswordReset).mockResolvedValue({ status: "password_reset" });
+  const { router } = accountFlow("/reset-password?as=student#token=synthetic-reset-token");
+  expect(screen.getByRole("link", { name: "返回登录" })).toHaveAttribute("href", "/student/login");
+  await submitReset();
+  fireEvent.click(await screen.findByRole("button", { name: "返回登录" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+});

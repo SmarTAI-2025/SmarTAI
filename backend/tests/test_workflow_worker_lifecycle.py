@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.api.student_work import run_student_recognition
 
 import asyncio
 
@@ -56,6 +57,7 @@ def test_app_starts_and_stops_empty_workflow_worker(monkeypatch):
             "constructed",
             {
                 "problem_extraction": run_durable_problem_extraction,
+                "student_recognition": run_student_recognition,
                 "submission_recognition": run_durable_submission_recognition,
                 "material_import": run_durable_material_import,
                 "ai_completion": run_durable_ai_completion,
@@ -105,6 +107,7 @@ def test_workflow_worker_lifecycle_never_bulk_releases_leases(monkeypatch):
 
             assert dict(handlers) == {
                 "problem_extraction": run_durable_problem_extraction,
+                "student_recognition": run_student_recognition,
                 "submission_recognition": run_durable_submission_recognition,
                 "material_import": run_durable_material_import,
                 "ai_completion": run_durable_ai_completion,

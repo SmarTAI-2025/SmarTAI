@@ -1971,6 +1971,11 @@ def enqueue_replaced_source_cleanup_in_session(
     return operation_id
 
 
+# Existing collector generations can still reconcile previously requested
+# deletions. New grading/report transitions retain originals for the uploader.
+RETAIN_TASK_ORIGINALS = True
+
+
 def enqueue_finalized_source_cleanup_in_session(
     session: Session,
     *,
@@ -1981,7 +1986,9 @@ def enqueue_finalized_source_cleanup_in_session(
     finalized_at: float,
     source_file_ids: tuple[str, ...] | None = None,
 ) -> str | None:
-    """Snapshot originals at grading completion or formal finalization."""
+    """Legacy collector generation for deployments predating manual retention."""
+    if RETAIN_TASK_ORIGINALS:
+        return None
     from backend.db.workflow_repository import WorkflowOperationRecord
 
     existing = list(session.scalars(
