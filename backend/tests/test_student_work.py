@@ -458,3 +458,44 @@ async def test_linked_inline_rubric_visibility_and_lifetime(monkeypatch, legacy,
             assert (session.get(workflows.WorkflowOperationRecord, op.id) is None) == (task == third)
         if task != third:
             check(third, True)
+
+
+def test_student_closure_keeps_graded_work_private_to_the_teacher(group, monkeypatch):
+    from backend.db.auth_repository import register_without_invite
+    from backend.services.account_closure import process_one_closure
+    from backend.storage import get_storage
+    from backend.tests.test_admin_account_lifecycle import accounts, headers
+
+    owner, task, code, _ = group
+    path = root + "/" + task
+    api = client("first", "student")
+    assert api.post(root + "/join", json=code).is_success
+    assert upload(api, path).status_code == 202
+    recognize(owner, task, "first")
+    row, = api.get(path).json()["rows"]
+    assert api.post(path + "/grade", json={"revision": row["revision"]}).is_success
+    with session_scope() as session:
+        run = session.get(CollectionMember, (task, "first@example.edu")).run_id
+        key = session.get(StoredFileRecord, row["original_id"]).storage_key
+    finish((task, owner), run, monkeypatch, failed=())
+    assert get_storage().exists(key)
+
+    console, _, admin, _ = accounts()
+    response = console.post("/admin/users/first/closure", headers=headers(admin),
+                            json={"mode": "normal", "confirm_username": "first"})
+    assert response.status_code == 202, response.text
+    assert process_one_closure(raise_errors=True)
+    assert not get_storage().exists(key)
+    replacement = register_without_invite(username="first", email="first@example.edu",
+                                           role="student", password_hash="unused")
+    with session_scope() as session:
+        assert session.get(UserRecord, "first") is None
+        assert session.get(StoredFileRecord, row["original_id"]) is None
+        session.get(UserRecord, replacement.id).real_name = "Different student"
+    other = client(replacement.id, "student")
+    assert other.get(path).status_code == 404
+    assert other.post(root + "/join", json=code).status_code == 404
+    kept, = collection_view.workspace(task, owner)["rows"]
+    assert kept["id"] == "first" and kept["name"] != "Different student"
+    assert kept["original_id"] is None and kept["answers"][0]["content"] == "My solution"
+    assert kept["results"][0]["score"] == 8

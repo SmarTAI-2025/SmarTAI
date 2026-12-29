@@ -37,6 +37,15 @@ class Answer(Version):
     content: str = Field(max_length=200_000)
 
 
+def _require_identity(session, current):
+    # The quota lock serializes this check with a concurrent account closure.
+    user = session.get(UserRecord, current.id)
+    if not user or not user.is_active:
+        raise NotFound("student_work")
+    if not user.real_name:
+        raise InvalidTransition(code="real_name_required")
+
+
 def _lookup(code, current, join=False):
     with session_scope() as session:
         if join:
@@ -47,8 +56,7 @@ def _lookup(code, current, join=False):
             raise NotFound("task")
         info = collection_view.metadata(session, collection)
         if join:
-            if not session.get(UserRecord, current.id).real_name:
-                raise InvalidTransition(code="real_name_required")
+            _require_identity(session, current)
             key = (collection.assignment_id, current.email.lower())
             member = session.get(CollectionMember, key, with_for_update=True)
             if not member:
@@ -194,8 +202,7 @@ def _upload(task_id, current, file, revision, provider_id, registry):
         with session_scope() as session:
             quota._lock_quota_owner(session, current.id)
             owner, member = _access(session, task_id, current, lock=True)
-            if not session.get(UserRecord, current.id).real_name:
-                raise InvalidTransition(code="real_name_required")
+            _require_identity(session, current)
             collection = session.get(TaskCollection, task_id)
             if collection_view.locked(collection, member):
                 raise InvalidTransition(code="submission_locked")

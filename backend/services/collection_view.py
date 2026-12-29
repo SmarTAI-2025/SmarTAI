@@ -154,6 +154,7 @@ def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
     query = select(CollectionMember, UserRecord, GradingRunRecord, workflow_repository.WorkflowOperationRecord).outerjoin(
         UserRecord, (UserRecord.email == CollectionMember.email) & (UserRecord.role == "student")
+        & (CollectionMember.student_id.is_(None) | (CollectionMember.student_id == UserRecord.id))
         & UserRecord.is_active.is_(True)).outerjoin(GradingRunRecord, GradingRunRecord.id == CollectionMember.run_id
         ).outerjoin(workflow_repository.WorkflowOperationRecord,
             workflow_repository.WorkflowOperationRecord.id == CollectionMember.recognition_id

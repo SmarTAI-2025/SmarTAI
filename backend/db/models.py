@@ -553,7 +553,8 @@ class CollectionMember(Base):
     __tablename__ = "collection_members"
     assignment_id: Mapped[str] = mapped_column(ForeignKey("task_collections.assignment_id", ondelete="CASCADE"), primary_key=True)
     email: Mapped[str] = mapped_column(String(320), primary_key=True)
-    student_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    # Matches the task's submission and grading IDs even after login removal.
+    student_id: Mapped[str | None] = mapped_column(String(64), index=True)
     review_until: Mapped[int | None] = mapped_column(BigInteger)
     confirmed_revision: Mapped[int | None] = mapped_column(Integer)
     on_roster: Mapped[bool] = mapped_column(Boolean, default=False)
