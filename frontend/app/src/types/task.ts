@@ -360,7 +360,18 @@ export interface StudentResult {
   student_answers?: StudentAnswerInfo[];
 }
 
+export interface TaskCollection {
+  code: string;
+  soft_due: number | null;
+  hard_due: number | null;
+  late_factor: number;
+  has_roster: boolean;
+  show_prepared_rubric: boolean;
+  show_rubric: boolean;
+}
+
 export interface TaskLite {
+  collection?: TaskCollection;
   linked_questions_locked?: boolean;
   linked_question_replacement_locked?: boolean;
   task_id: string;

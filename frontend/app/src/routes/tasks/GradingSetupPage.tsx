@@ -68,6 +68,7 @@ function GradingSetupPageForm() {
   const { taskId } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const collecting = searchParams.get("for") === "collection";
   const { locale } = useI18n();
   const setupQuery = useGradingSetup(taskId);
   const byok = useByokConnections();
@@ -168,7 +169,7 @@ function GradingSetupPageForm() {
   const saveBlockingIssue = response?.readiness.blocking_issues.find(
     (issue) => issue === "workflow_busy" || issue === "grading_setup_locked",
   );
-  const startBlockingIssue = saveBlockingIssue ?? response?.readiness.blocking_issues.find(
+  const startBlockingIssue = collecting ? saveBlockingIssue : saveBlockingIssue ?? response?.readiness.blocking_issues.find(
     (issue) => issue !== "grading_setup_required"
       && !(isRegrading && issue === "invalid_state"),
   );
@@ -239,7 +240,7 @@ function GradingSetupPageForm() {
       setSyncNoticeKey(null);
       if (!await localDraft.clear({ setup, advancedOpen })) return;
       if (!localDraft.isCurrent()) return;
-      leave.discardAndLeave(() => navigate(`/tasks/${taskId}/grading/preflight`));
+      leave.discardAndLeave(() => navigate(collecting ? "/tasks/" + taskId + "/submissions/upload?mode=student" : "/tasks/" + taskId + "/grading/preflight"));
     } catch (error) {
       setSaveFailure(error);
       const normalized = normalizeAPIError(error);
@@ -394,7 +395,7 @@ function GradingSetupPageForm() {
                 {gradingSetupText(locale, "backToPrevious")}
               </Link>
               <p className="text-center text-[13px] leading-5 text-muted-foreground">
-                {isRegrading
+                {collecting ? (locale === "zh-CN" ? "保存后继续设置作业码" : "Continue to submission code settings") : isRegrading
                   ? gradingSetupText(locale, "regradeFooterHint")
                   : (locale === "zh-CN" ? "设置会在进入批改摘要前保存" : "Settings are saved before the grading summary")}
               </p>
@@ -402,7 +403,7 @@ function GradingSetupPageForm() {
                 {isSaving ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
                 {isSaving
                   ? gradingSetupText(locale, "saving")
-                  : gradingSetupText(locale, isRegrading ? "saveRegradeAndContinue" : "saveAndContinue")}
+                  : collecting ? (locale === "zh-CN" ? "保存并继续" : "Save and continue") : gradingSetupText(locale, isRegrading ? "saveRegradeAndContinue" : "saveAndContinue")}
                 {!isSaving ? <ChevronRight aria-hidden="true" className="h-4 w-4" /> : null}
               </button>
             </footer>

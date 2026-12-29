@@ -1,0 +1,166 @@
+"""Publication of a prepared, reviewable task. No legacy enrollment routes."""
+from __future__ import annotations
+
+import secrets
+import time
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from sqlalchemy import select
+
+from backend.api.errors import domain_error_response
+from backend.auth import get_current_user, require_teacher
+from backend.db import assignment_repository, workflow_repository as workflows
+from backend.db.models import AssignmentQuestionRecord, CollectionMember, TaskCollection
+from backend.db.session import session_scope
+from backend.domain.errors import DomainError, InvalidTransition
+from backend.llm.registry import get_scoped_expert_registry
+from backend.services.linked_questions import has_started_answers, lock_question_group
+from backend.services.roster_import import parse_email_roster
+from backend.services.stage_provider_routing import resolve_stage_provider_route
+from backend.services.task_facade import collection_fields
+from backend.tools.submission_limits import SUBMISSION_ROSTER_MAX_BYTES
+
+router = APIRouter(prefix="/tasks", tags=["collections"])
+
+
+def protect_published_inputs(request: Request):
+    """Teacher mutations on a published task are limited to grading reviews."""
+    task_id = request.path_params.get("task_id")
+    if not task_id or request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    if request.scope["route"].name in {"update_correction_review", "generate_artifacts",
+                                        "delete_artifact", "delete_task", "update_task"}:
+        return
+    with session_scope() as session:
+        if session.get(TaskCollection, task_id):
+            raise HTTPException(409, detail={"code": "collection_inputs_locked"})
+
+
+def publish(task_id, owner_id, expected_revision, recognition_provider_id, emails,
+            soft_due=None, hard_due=None, late_factor=None, show_prepared_rubric=False, show_rubric=False):
+    now = time.time()
+    if (any(t is not None and (t % 60 or t <= now or t > 253402300740) for t in (soft_due, hard_due))
+            or soft_due is not None and hard_due is not None and soft_due >= hard_due
+            or soft_due is not None and (late_factor is None or not 0 <= late_factor <= 1)):
+        raise HTTPException(422, detail={"code": "invalid_deadlines"})
+    from backend.services.task_facade import _question_review_blockers
+
+    with session_scope() as session:
+        workflow, _ = lock_question_group(session, task_id, owner_id)
+        assignment = workflows._lock_live_assignment(session, assignment_id=task_id, owner_id=owner_id)
+        existing = session.get(TaskCollection, task_id)
+        if existing:
+            return collection_fields(existing)
+        if (workflow.workflow_revision != expected_revision or workflow.active_job_id
+                or workflow.active_operation or has_started_answers(session, workflow)):
+            raise InvalidTransition(code="collection_unavailable")
+        questions = [assignment_repository._question_to_dto(row) for row in session.scalars(
+            select(AssignmentQuestionRecord).where(AssignmentQuestionRecord.assignment_id == task_id,
+                                                   assignment_repository.active_question_clause()))]
+        if not questions or _question_review_blockers(questions, require_prepared_tests=True):
+            raise InvalidTransition(code="question_review_blocked")
+        if not workflow.grading_setup:
+            raise InvalidTransition(code="grading_setup_required")
+        if workflow.question_group_id:
+            session.get(workflows.PreparedQuestionGroup, workflow.question_group_id).locked = True
+        else:
+            group = workflows.PreparedQuestionGroup(id=secrets.token_hex(16), owner_id=owner_id, locked=True)
+            session.add(group)
+            workflow.question_group_id = group.id
+        record = TaskCollection(assignment_id=task_id, published_at=now,
+            code="".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(12)),
+            soft_due=soft_due, hard_due=hard_due, late_factor=late_factor if soft_due else 1,
+            show_prepared_rubric=show_prepared_rubric, show_rubric=show_rubric, has_roster=bool(emails))
+        session.add(record)
+        workflow.submission_recognition_provider_id = recognition_provider_id
+        workflow.workflow_revision += 1
+        workflow.updated_at = now
+        assignment.status = "published"
+        assignment.published_at = now
+        session.flush()
+        session.add_all(CollectionMember(assignment_id=task_id, email=email, on_roster=True) for email in emails)
+        return collection_fields(record)
+
+
+@router.post("/{task_id}/collection")
+def publish_collection(task_id: str, revision: int = Form(ge=0), recognition_provider_id: str = Form(max_length=240),
+                       soft_due: int | None = Form(None), hard_due: int | None = Form(None),
+                       late_factor: float | None = Form(None), roster: UploadFile | None = File(None),
+                       show_prepared_rubric: bool = Form(False), show_rubric: bool = Form(False),
+                       current=Depends(require_teacher), registry=Depends(get_scoped_expert_registry)):
+    from backend.api.tasks import _validate_grading_setup
+    from backend.models import TaskGradingSetup
+    try:
+        workflow = workflows.get_live_workflow(task_id, owner_id=current.id)
+        if not workflow.grading_setup:
+            raise InvalidTransition(code="grading_setup_required")
+        _validate_grading_setup(TaskGradingSetup.model_validate(workflow.grading_setup), registry, current.id)
+        route = resolve_stage_provider_route(owner_id=current.id, registry=registry,
+                                             requested_route_id=recognition_provider_id)
+        emails = []
+        if roster:
+            body = roster.file.read(SUBMISSION_ROSTER_MAX_BYTES + 1)
+            if len(body) > SUBMISSION_ROSTER_MAX_BYTES:
+                raise HTTPException(413, detail={"code": "submission_roster_too_large"})
+            emails = parse_email_roster(body, roster.filename or "")
+        return publish(task_id, current.id, revision, route.route_id, emails, soft_due, hard_due, late_factor, show_prepared_rubric, show_rubric)
+    except DomainError as exc:
+        return domain_error_response(exc)
+
+def _own_files(owner_id):
+    from backend.db.models import StoredFileRecord as FileRow
+    from backend.domain.source_storage import TASK_SOURCE_CLEANUP_KINDS
+
+    return select(FileRow).where(FileRow.owner_id == owner_id, FileRow.source_quota_owner_id == owner_id,
+        FileRow.kind.in_([*TASK_SOURCE_CLEANUP_KINDS, "student_original"]), FileRow.source_quota_bytes > 0,
+        FileRow.availability_status == "available")
+
+
+@router.get("/source-storage/originals")
+def originals(current=Depends(get_current_user)):
+    from backend.db.models import StoredFileRecord
+    from backend.db.source_storage_repository import source_quota_usage
+
+    with session_scope() as session:
+        files = [{"id": row.id, "name": row.original_name, "bytes": row.source_quota_bytes,
+                  "created_at": row.created_at} for row in session.scalars(
+                      _own_files(current.id).order_by(StoredFileRecord.created_at.desc()))]
+    return {"usage": source_quota_usage(current.id).as_dict(), "files": files}
+
+
+@router.delete("/source-storage/originals/{file_id}")
+def clean_original(file_id: str, current=Depends(get_current_user)):
+    from backend.db.models import StoredFileRecord
+    from backend.db.source_storage_repository import _lock_quota_owner
+    from backend.storage import get_storage
+    from backend.storage.base import StorageObjectNotFound
+
+    storage = get_storage()
+    with session_scope() as session:
+        _lock_quota_owner(session, current.id)
+        row = session.scalar(_own_files(current.id).where(StoredFileRecord.id == file_id).with_for_update())
+        if row is None:
+            raise HTTPException(404)
+        if row.assignment_id:
+            workflow = session.get(workflows.AssignmentWorkflowRecord, row.assignment_id)
+            if workflow and workflow.active_operation:
+                raise HTTPException(409, detail={"code": "workflow_busy"})
+        if row.replacement_claim_group_id or row.replacement_group_id:
+            raise HTTPException(409, detail={"code": "workflow_busy"})
+        if row.kind == "student_original":
+            member = session.scalar(select(CollectionMember).where(CollectionMember.original_id == row.id))
+            if member and not member.submitted_at:
+                raise HTTPException(409, detail={"code": "submission_in_progress"})
+        try:
+            storage.delete(row.storage_key)
+            if storage.exists(row.storage_key):
+                raise HTTPException(503)
+        except StorageObjectNotFound:
+            pass
+        except OSError as exc:
+            raise HTTPException(503, detail={"code": "source_storage_delete_failed"}) from exc
+        row.availability_status = "unavailable"
+        row.availability_reason = "missing"
+        row.unavailable_at = time.time()
+        row.lifecycle_revision += 1
+    return {"status": "deleted"}

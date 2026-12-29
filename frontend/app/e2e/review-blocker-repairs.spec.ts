@@ -123,6 +123,8 @@ for (const stage of ["submissions", "grading"] as const) for (const locale of ["
         await inspectDialog(stage === "submissions" ? 1 : 2, "q2");
       }
     }
+    // A saved score can appear before the finalization query unlocks analysis.
+    if (stage === "grading") await expect(page.locator('a[href$="/results"]')).toBeAttached();
     await page.getByRole("button", { name: next, exact: true }).click();
     await expect(page).toHaveURL(stage === "submissions" ? /grading-setup/ : /results/);
     await expect(dialog).toHaveCount(0);

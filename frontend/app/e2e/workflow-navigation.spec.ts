@@ -278,6 +278,7 @@ for (const stage of ["problems", "submissions", "grading"] as const) {
   test(`${stage}: one start click → progress → next page; history reopens without reload`, async ({ page }) => {
     const run = await fixture(page, stage);
     await page.goto(`/tasks/navigation-task/${paths[stage]}`);
+    if (stage === "submissions") await page.getByRole("link", { name: /教师统一上传/ }).click();
     if (stage !== "grading") {
       await page.locator('input[type="file"]').first().setInputFiles({ name: "synthetic.txt", mimeType: "text/plain", buffer: Buffer.from("1. What is 6 × 7?") });
       await expect(page.locator(stage === "problems" ? "#question-recognition-provider" : "#submission-recognition-provider")).toHaveValue("test-provider");
