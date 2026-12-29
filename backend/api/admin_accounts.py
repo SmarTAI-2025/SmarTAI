@@ -43,6 +43,8 @@ def update_account(user_id, req, current, idempotency_key, action):
             target.is_read_only = req.access == "read_only"
             revoke = req.access == "login_blocked"
         else:
+            if target.role not in ("teacher", "admin"):
+                raise HTTPException(409, detail="Only teacher accounts can be granted administration")
             if target.role == "admin" and req.role != "admin":
                 protect_administrator(session, current.id, target)
             if req.role == "admin" and (not target.is_active or target.is_read_only or not target.email):
