@@ -471,6 +471,26 @@ for line in sys.stdin:
         process.stdout.close(); process.stderr.close()
 
 
+@pytest.mark.parametrize("target,other", [("student", "teacher"), ("teacher", "student")])
+def test_admin_assisted_reset_targets_selected_role_for_shared_email(client, monkeypatch, target, other):
+    from backend.api import admin
+    from backend.services.password_reset import confirm_password_reset
+
+    sender = Sender()
+    monkeypatch.setattr(admin, "get_email_sender", lambda: sender)
+    client.app.include_router(admin.router)
+    with session_scope() as session:
+        session.add(UserRecord(id="student", username="teacher", email="teacher@example.edu",
+                               role="student", password_hash="synthetic-unused-hash", is_active=True))
+    response = client.post(f"/admin/users/{target}/password-reset", headers=headers(), json={"reason": "support"})
+    assert response.status_code == 202
+    token = re.search(r"#token=([^\s]+)", sender.messages[0][1]).group(1)
+    confirm_password_reset(token, "new-account-password")
+    with session_scope() as session:
+        assert session.scalar(select(PasswordResetRequestRecord.user_id)) == target
+        assert session.get(UserRecord, other).password_hash == "synthetic-unused-hash"
+
+
 def test_admin_assisted_reset_cannot_bypass_live_email_limits(client, monkeypatch):
     from backend.api import admin
     sender = Sender()
