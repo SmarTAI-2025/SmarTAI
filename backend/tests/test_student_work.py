@@ -42,7 +42,7 @@ def group(monkeypatch):
     monkeypatch.setattr(grading_runs, "_registry_for", lambda who: credentials.append(who) or Registry())
     monkeypatch.setattr(task_facade, "_registry_for_owner", lambda who: credentials.append(who) or Registry())
     monkeypatch.setattr(grading_input_security, "provider_configuration_fingerprint", lambda **kw: kw["owner_id"])
-    collection = publish(task, owner, revision, "teacher-route", ["first@example.edu"])
+    collection = publish(task, owner, revision, "teacher-route", ["first@example.edu"], allow_student_grading=True)
     monkeypatch.setattr(student_work, "stage_provider_configuration_fingerprint", lambda **kw: kw["owner_id"])
     async def fake(sources, problems, **kwargs):
         assert not {"criterion", "test_cases", "reference_answer"}.intersection(problems["q1"])

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { taskKeys } from "@/api/hooks/keys";
 import { getProgrammingCases } from "@/api/tasks";
+import { useCollection } from "./CollectionContext";
 import { CaseNumberPicker } from "./CaseNumberPicker";
 import { programmingCaseInput } from "@/lib/programmingCaseInput";
 import type { ProgrammingJudge } from "@/types";
@@ -49,9 +50,12 @@ export function ProgrammingCaseDetails({ taskId, resultId, locale, active = fals
     if (active) setOpened(true);
   }, [active]);
   const zh = locale === "zh-CN";
+  const collection = useCollection();
+  const scope = !collection ? "batch" : collection.student ? "student" : "collection";
+  const key = taskKeys.programmingCases(taskId, resultId);
   const query = useQuery({
-    queryKey: taskKeys.programmingCases(taskId, resultId),
-    queryFn: ({ signal }) => getProgrammingCases(taskId, resultId, signal),
+    queryKey: collection ? [...key, scope] : key,
+    queryFn: ({ signal }) => getProgrammingCases(taskId, resultId, signal, scope),
     enabled: active || opened,
   });
   if (!active && !opened) return <button type="button" onClick={() => setOpened(true)}

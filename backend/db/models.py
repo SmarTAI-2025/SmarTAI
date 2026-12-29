@@ -536,6 +536,7 @@ class TaskCollection(Base):
     grading_basis: Mapped[str | None] = mapped_column(String(64))
     show_prepared_rubric: Mapped[bool] = mapped_column(Boolean, default=False)
     show_rubric: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_student_grading: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     has_roster: Mapped[bool] = mapped_column(Boolean)
     published_at: Mapped[float] = mapped_column(Float, default=time.time)
 
@@ -554,6 +555,7 @@ class CollectionMember(Base):
     email: Mapped[str] = mapped_column(String(320), primary_key=True)
     student_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     review_until: Mapped[int | None] = mapped_column(BigInteger)
+    confirmed_revision: Mapped[int | None] = mapped_column(Integer)
     on_roster: Mapped[bool] = mapped_column(Boolean, default=False)
     joined_at: Mapped[float | None] = mapped_column(Float)
     uploaded_at: Mapped[float | None] = mapped_column(Float)

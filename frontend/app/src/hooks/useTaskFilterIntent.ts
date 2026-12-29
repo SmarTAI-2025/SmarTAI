@@ -1,3 +1,4 @@
+import { useCollection } from "@/components/tasks/CollectionContext";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -22,6 +23,7 @@ interface Resolution {
 
 /** The server executes a scoped query; the caller selects records by stable IDs. */
 export function useTaskFilterIntent({ taskId, surface, resolveLocal, queryParam = "q", contextKey = "" }: Options) {
+  const personal = useCollection()?.student;
   const [params, setParams] = useSearchParams();
   const queryClient = useContext(QueryClientContext);
   // Only exact, whole-command shortcuts run locally; no substring parser may
@@ -95,7 +97,7 @@ export function useTaskFilterIntent({ taskId, surface, resolveLocal, queryParam 
       if (local?.sort) writeQuery(text, local.sort);
       return;
     }
-    if (!taskId) return;
+    if (!taskId || personal) return;
     const abort = new AbortController();
     requestRef.current = { key: requestKey, abort };
     setState({ key: requestKey, result: null, pending: true, error: null, source: null });

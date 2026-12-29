@@ -1,6 +1,6 @@
 import { effortLabels } from "@/components/models/ByokModelSelect";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
-import { collectionDraft } from "@/components/tasks/CollectionSetup";
+import { collectionDraft, gradingModeLabel } from "@/components/tasks/CollectionSetup";
 import { postJSON } from "@/api/client";
 import { taskKeys } from "@/api/hooks/keys";
 import { useByokConnections } from "@/api/hooks/byok";
@@ -248,7 +248,8 @@ function GradingSetupPageForm() {
       const notice = zh
         ? "确认全班使用此批改配置并生成作业码？发码后题目、评分依据、模型、推理强度和反馈设置将锁定，所有批改使用你的额度。"
         : "Use these settings for the class and create a code? Questions, grading basis, models, reasoning and feedback settings will lock. Grading uses your quota.";
-      if (!window.confirm(models.join("\n") + "\n\n" + notice)) return;
+      const mode = gradingModeLabel(draft?.get("allow_student_grading") === "true", zh);
+      if (!window.confirm(mode + "\n" + models.join("\n") + "\n\n" + notice)) return;
     }
     setSavingServerKey(serverKey);
     try {
@@ -271,7 +272,7 @@ function GradingSetupPageForm() {
       if (!await localDraft.clear({ setup, advancedOpen })) return;
       if (!localDraft.isCurrent()) return;
       leave.discardAndLeave(() => {
-        navigate(collecting ? "/tasks/" + taskId + "/submissions/upload?mode=student" : "/tasks/" + taskId + "/grading/preflight");
+        navigate(collecting ? "/tasks/" + taskId + "/submission-code" : "/tasks/" + taskId + "/grading/preflight");
         if (collecting) void client.invalidateQueries({ queryKey: taskKeys.all });
       });
     } catch (error) {
@@ -304,7 +305,7 @@ function GradingSetupPageForm() {
       <h1 className="min-h-9 break-words text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
         {gradingSetupText(locale, "title")}
       </h1>
-      <NewTaskStepper currentStep={5} />
+      <NewTaskStepper currentStep={5} collecting={collecting} />
 
       <section data-draft-width="1190" className="mx-auto mt-[35px] w-full max-w-[1190px] rounded-[12px] border bg-card px-5 pb-5 pt-5 sm:min-h-[620px] sm:px-10 sm:pb-6 sm:pt-6">
         {!taskId ? (

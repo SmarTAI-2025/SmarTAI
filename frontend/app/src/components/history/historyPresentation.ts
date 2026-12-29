@@ -9,7 +9,7 @@ export { TASK_STAGE_KEYS as HISTORY_STAGE_KEYS, TASK_ACTION_KEYS as HISTORY_ACTI
 // Size the tracks once from every visible header and row. Text columns can borrow
 // unused width; the action track always has room for its two icon buttons.
 export const TASK_LIST_COLUMNS = "grid grid-cols-[minmax(0,auto)_minmax(5rem,auto)_minmax(4.5rem,max-content)] md:grid-cols-[minmax(7rem,auto)_minmax(6rem,auto)_minmax(5rem,auto)_minmax(3.5rem,auto)_minmax(4.5rem,auto)_minmax(5rem,auto)_minmax(4.5rem,auto)_minmax(4.5rem,max-content)]";
-export const COLLECTION_COLUMNS = "grid grid-cols-[minmax(0,auto)_minmax(5rem,auto)_minmax(4.5rem,max-content)] md:grid-cols-[minmax(7rem,auto)_minmax(6rem,auto)_minmax(5rem,auto)_minmax(3.5rem,auto)_minmax(4.5rem,auto)_minmax(5rem,auto)_minmax(4.5rem,auto)_minmax(4.5rem,max-content)_4rem]";
+export const COLLECTION_COLUMNS = "grid grid-cols-[minmax(0,auto)_minmax(5rem,auto)_minmax(4.5rem,max-content)] md:grid-cols-[minmax(7rem,auto)_minmax(6rem,auto)_minmax(5rem,auto)_minmax(3.5rem,auto)_minmax(4.5rem,auto)_minmax(5rem,auto)_minmax(4.5rem,auto)_4rem_minmax(4.5rem,max-content)]";
 
 export function taskCourseAndTags(task: TaskLite, facets?: Pick<HistoryFacets, "courses" | "tags">) {
   const course = facets?.courses.find(item => item.id === task.course_id);

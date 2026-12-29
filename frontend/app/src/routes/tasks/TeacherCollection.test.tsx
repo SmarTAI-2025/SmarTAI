@@ -5,10 +5,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CollectionRoute } from "./TeacherCollection";
 
 const send = vi.hoisted(() => vi.fn());
-vi.mock("@/api/hooks/tasks", () => ({ useTask: () => ({ data: { collection: {} } }) }));
+vi.mock("@/api/hooks/tasks", async actual => ({ ...await actual<typeof import("@/api/hooks/tasks")>(), useTask: () => ({ data: { collection: {} } }) }));
 vi.mock("@/api/hooks/gradingSetup", () => ({ useGradingSetup: () => ({}) }));
 vi.mock("@/components/new-task/NewTaskStepper", () => ({ NewTaskStepper: () => null }));
-vi.mock("@/i18n/I18nProvider", () => ({ useI18n: () => ({ locale: "zh-CN" }) }));
+vi.mock("@/i18n/I18nProvider", () => ({ useI18n: () => ({ locale: "zh-CN", t: (key: string) => key }) }));
 vi.mock("@/api/client", async importOriginal => ({
   ...await importOriginal<typeof import("@/api/client")>(),
   postJSON: send,
@@ -16,10 +16,11 @@ vi.mock("@/api/client", async importOriginal => ({
     const answer = { q_id: "q1", content: "Answer", flag: [], review_status: "confirmed" };
     const row = { uploaded: 1, revision: 3, answers: [answer], results: [], number: "001" };
     return {
-      task: { name: "作业一", code: "SAMPLE", hard_due: 4102444800 },
+      task: { id: "sample", name: "作业一", code: "SAMPLE", hard_due: 4102444800 },
       questions: [{ q_id: "q1", number: "1" }],
       rows: [
-        { ...row, name: "甲", id: "a", guest: true },
+        { ...row, name: "甲", id: "a", guest: true, confirmed: true },
+        { ...row, name: "己", id: "f", needs_confirmation: true },
         { ...row, name: "乙", id: "b", uploaded: null, answers: [] },
         { ...row, name: "丙", id: "c", grading: "running" },
         { ...row, name: "丁", id: "d", answers: [{ q_id: "q1", content: "", flag: ["recognition_failed"] }] },
@@ -41,8 +42,9 @@ it("lets the teacher grade ready work before closing, excluding missing, blocked
   </QueryClientProvider>);
   const start = await screen.findByRole("button", { name: "批改剩余作答" });
   expect(screen.getByText("甲(旁听)")).toBeVisible();
-  expect(screen.queryByRole("link", { name: /乙 · 第/ })).toBeNull();
-  expect(screen.getByRole("link", { name: /戊 · 第/ })).toBeVisible();
+  expect(screen.getByText("待确认提交")).toBeVisible();
+  expect(screen.getByText("乙").closest("tr")?.querySelector("a")).toBeNull();
+  expect(screen.getByText("戊").closest("tr")?.querySelector("a[href*=\"row=e\"][href*=\"focus=q1\"]")).toBeVisible();
   fireEvent.click(start);
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("锁定并批改 1 份"));
   expect(send).not.toHaveBeenCalled();

@@ -18,6 +18,51 @@ def submitted(group, sid):
     return api, path
 
 
+def test_teacher_only_rejects_direct_student_grading_and_allows_batch_before_close(group):
+    owner, task, _, credentials = group
+    with session_scope() as session:
+        settings = session.get(TaskCollection, task)
+        settings.allow_student_grading = False
+        settings.hard_due = time.time() + 1200
+    first, path = submitted(group, "first")
+    work = first.get(path).json()
+    assert work["task"]["allow_student_grading"] is False
+    revision = work["rows"][0]["revision"]
+    credentials.clear()
+    denied = first.post(path + "/grade", json={"revision": revision})
+    assert denied.status_code == 403 and denied.json()["error"]["code"] == "teacher_grading_required"
+    assert not credentials
+    assert first.get(path).json()["rows"][0]["grading"] is None
+    teacher = client(owner)
+    grade = f"/tasks/{task}/collection/grade"
+    assert teacher.post(grade, json={"first": revision}).json()["blocked"] == ["first"]
+    with session_scope() as session:
+        session.get(CollectionMember, (task, "first@example.edu")).confirmed_revision = revision
+    assert teacher.post(grade, json={"first": revision}).json()["queued"] == ["first"]
+    assert teacher.post(grade, json={"first": revision}).json()["queued"] == []
+
+
+def test_soft_deadline_includes_both_on_time_and_new_late_work_without_confirmation(group):
+    owner, task, _, _ = group
+    with session_scope() as session:
+        settings = session.get(TaskCollection, task)
+        settings.allow_student_grading = False
+        settings.soft_due, settings.hard_due = time.time() + 300, time.time() + 600
+    first, path = submitted(group, "first")
+    assert first.get(path).json()["rows"][0]["needs_confirmation"]
+    with session_scope() as session:
+        session.get(CollectionMember, (task, "first@example.edu")).uploaded_at = time.time() - 120
+        session.get(TaskCollection, task).soft_due = time.time() - 60
+    second, _ = submitted(group, "second")
+    assert first.get(path).json()["rows"][0]["locked"]
+    late = second.get(path).json()["rows"][0]
+    assert late["late"] and late["can_edit"] and not late["needs_confirmation"]
+    teacher = client(owner)
+    url = f"/tasks/{task}/collection"
+    versions = {r["id"]: r["revision"] for r in teacher.get(url).json()["rows"]}
+    assert teacher.post(url + "/grade", json=versions).json()["queued"] == ["first", "second"]
+
+
 def test_teacher_can_start_before_deadlines_without_repeating_or_locking_unseen_changes(group, monkeypatch):
     owner, task, _, _ = group
     teacher = client(owner)
@@ -43,6 +88,11 @@ def test_teacher_can_start_before_deadlines_without_repeating_or_locking_unseen_
     calls = [finish((task, owner), run, monkeypatch, failed=()) for run in ids]
     assert calls[0]["problem_store"] == calls[1]["problem_store"]
     assert [list(c["student_store"]) for c in calls] == [["first"], ["second"]]
+    record = teacher.get(url).json()["rows"][0]["results"][0]
+    cases = url + "/result/" + record["result_id"] + "/programming-cases"
+    assert teacher.get(cases).json() == {"programming_judge": None}
+    assert first.get(cases).status_code == 403
+    assert teacher.get(url + "/result/unknown/programming-cases").status_code == 404
     review = "/tasks/" + task + "/reviews/first/q1"
     patch = {"teacher_score": 9, "teacher_comment": "Complete", "confirm": True,
              "expected_workflow_revision": teacher.get(url).json()["revision"]}
