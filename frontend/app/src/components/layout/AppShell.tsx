@@ -16,7 +16,8 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { useFrontierWorkspace } from "@/lib/frontierContext";
 import { FrontierExitLink } from "@/components/auth/FrontierExitLink";
 
-export function AppShell() {
+export function AppShell({ studentActions, children }: { studentActions?: React.ReactNode; children?: React.ReactNode } = {}) {
+  const personal = !!studentActions;
   const [mobileOpen, setMobileOpen] = useState(false);
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
   const mobileCloseRef = useRef<HTMLButtonElement>(null);
@@ -91,7 +92,7 @@ export function AppShell() {
     try {
       await logout.mutateAsync();
     } finally {
-      navigate("/login", { replace: true });
+      navigate(personal ? "/student/login" : "/login", { replace: true });
     }
   }
 
@@ -129,18 +130,19 @@ export function AppShell() {
           </button>
 
           <HomeLink
-            to={frontier ? "/" : "/dashboard"}
+            to={personal ? "/student" : frontier ? "/" : "/dashboard"}
             aria-label={t("appName")}
             className="shrink-0 outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <SmarTAINavigationBrand />
+            <SmarTAINavigationBrand compact={personal} />
           </HomeLink>
 
-          <PrimaryNavigation className="ml-7 hidden lg:flex" />
+          <PrimaryNavigation personal={personal} className="ml-7 hidden lg:flex" />
 
           <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
-            <LanguageToggle />
-            {!frontier && <ModelStatusMenu
+            {studentActions}
+            <LanguageToggle className={personal ? "max-sm:px-1.5" : undefined}/>
+            {!frontier && <ModelStatusMenu personal={personal}
               experts={experts}
               enabledCount={enabledCount}
               isLoading={expertsQuery.isLoading}
@@ -177,7 +179,7 @@ export function AppShell() {
           >
             <div className="flex h-[70px] items-center justify-between border-b px-5">
               <HomeLink
-                to={frontier ? "/" : "/dashboard"}
+                to={personal ? "/student" : frontier ? "/" : "/dashboard"}
                 aria-label={t("appName")}
                 className="outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setMobileOpen(false)}
@@ -194,7 +196,7 @@ export function AppShell() {
                 <X aria-hidden="true" size={20} />
               </button>
             </div>
-            <PrimaryNavigation
+            <PrimaryNavigation personal={personal}
               mobile
               className="grid gap-1 p-3"
               onNavigate={() => setMobileOpen(false)}
@@ -210,7 +212,7 @@ export function AppShell() {
       >
         <div className="mx-auto w-full max-w-[1300px] [&:has([role=dialog])>[data-page-draft-footer]]:hidden [&:has([data-draft-width='940'])>[data-page-draft-footer]]:max-w-[940px] [&:has([data-draft-width='900'])>[data-page-draft-footer]]:max-w-[900px] [&:has([data-draft-width='1190'])>[data-page-draft-footer]]:max-w-[1190px]">
           {currentUser.data?.is_read_only && <div role="status" className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{locale === "zh-CN" ? "账号当前为只读：可以浏览历史批改任务与结果，暂不能新建、上传、识别、批改或修改。如有疑问，请联系管理员。" : "Your account is read-only. You can browse past grading tasks and results, but cannot create, upload, recognize, grade or edit. Contact an administrator for help."}</div>}
-          <Outlet />
+          {children ?? <Outlet />}
           <div data-page-draft-footer className="mx-auto w-full"><DraftActions locale={locale} /></div>
         </div>
       </main>

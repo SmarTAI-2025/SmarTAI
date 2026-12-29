@@ -242,6 +242,8 @@ export function questionReviewNextBlocked(problem: ProblemInfo, { confirming = f
 }
 
 export function questionReviewIssues(problem: ProblemInfo): PreparationIssue[] {
+  // Published material is read-only. Withheld fields are not preparation errors.
+  if (problem.material_presence) return [];
   const confirmed = problem.review_status === "confirmed";
   const issues: PreparationIssue[] = (problem.preparation_issues ?? []).flatMap(issue => {
     // The aggregate handoff marker repeats field-specific checks below.
@@ -277,6 +279,7 @@ export function questionReviewIssues(problem: ProblemInfo): PreparationIssue[] {
 /** Detail copy derives missing fields from the current row, not stale failure markers. */
 export function questionReviewNotes(problem: ProblemInfo, locale: string, fallbackLabel: (code: string) => string,
   { splitMissingFields = false, view = "overview" }: { splitMissingFields?: boolean; view?: "overview" | "detail" } = {}) {
+  if (problem.material_presence) return [];
   const issues = questionReviewIssues(problem);
   const missing = [
     [!problem.number?.trim(), "题号", "question number"],

@@ -32,7 +32,16 @@ class SourcePreviewResponseError extends Error {
 export async function getTaskSourceFiles(
   taskId: string,
   expectedWorkflowRevision: number,
+  student = false,
 ): Promise<TaskSourceFiles> {
+  if (student) {
+    const files = await getJSON<Array<SourceFileDescriptor & { role: "problem" | "rubric" | "submission" }>>(
+      "/tasks/student-work/" + encodeURIComponent(taskId) + "/files");
+    const materials = files.flatMap(({ role, ...file }) => role === "submission" ? [] : [{ ...file, role }]);
+    return { task_id: taskId, workflow_revision: expectedWorkflowRevision, material_sources: materials,
+      problem_source: materials.find(f => f.role === "problem") ?? null,
+      submission_sources: Object.fromEntries(files.filter(f => f.role === "submission" && f.source_id).map(f => [f.source_id, f])) };
+  }
   const catalog = await getJSON<TaskSourceFiles>(`/tasks/${encodeURIComponent(taskId)}/source-files`);
   if (
     catalog.task_id !== taskId

@@ -231,6 +231,28 @@ def answer(task_id: str, q_id: str, request: Answer, current=Depends(require_stu
         collection_student=current.id))
 
 
+@router.post("/{task_id}/confirm")
+def confirm(task_id: str, request: Version, current=Depends(require_student)):
+    """Confirm only the reviewed version. No model call, grading job or new submission time."""
+    def submit():
+        owner = _owner(task_id, current)
+        readiness = task_facade.grading_readiness(task_id=task_id, owner_id=owner, collection_student=current.id)
+        if issues := readiness["blocking_issues"]:
+            raise InvalidTransition(code=issues[0])
+        with session_scope() as session:
+            _, member = _access(session, task_id, current, lock=True)
+            if session.get(TaskCollection, task_id).allow_student_grading:
+                raise InvalidTransition(code="individual_grading_enabled")
+            if member.revision != request.revision:
+                raise VersionConflict(code="stale_revision")
+            if member.run_id or not member.recognition_id or session.get(
+                    workflows.WorkflowOperationRecord, member.recognition_id).status != "completed":
+                raise InvalidTransition(code="submission_not_ready")
+            member.confirmed_revision = request.revision
+            return {"status": "confirmed"}
+    return _domain(submit)
+
+
 def start(task_id, owner, sid, revision):
     workflow = workflows.get_live_workflow(task_id, owner_id=owner)
     return task_facade.start_task_grading(task_id=task_id, owner_id=owner,

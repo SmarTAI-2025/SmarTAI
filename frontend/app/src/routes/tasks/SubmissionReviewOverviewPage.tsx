@@ -1,3 +1,4 @@
+import { useReviewTask, usePersistAnswer } from "@/hooks/useReviewTask";
 import { useCollection, CollectionHeading, CollectionStatus } from "@/components/tasks/CollectionContext";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
 import { ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions, reviewActionClass } from "@/components/tasks/ReviewConfirmation";
@@ -5,8 +6,8 @@ import { submissionReviewBlockers, submissionRecognitionIncomplete, answerReview
 import { SortableTableHead, useColumnSort, sortColumnRows, directionFor, type ColumnSort } from "@/components/ui/SortableTableHead";
 import { AlertCircle, CheckCircle2, ChevronRight, RotateCcw, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useTask, useUpdateStudentAnswer, useManuallyCompleteSubmissionRecognition, useAddTaskStudent, useDeleteTaskStudent } from "@/api/hooks/tasks";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { useManuallyCompleteSubmissionRecognition, useAddTaskStudent, useDeleteTaskStudent } from "@/api/hooks/tasks";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
 import { getAPIErrorCode } from "@/api/client";
 import { duplicateIdentityLabel } from "@/lib/reviewLabels";
@@ -61,17 +62,13 @@ interface SubmissionQueueItem {
 }
 
 export function SubmissionReviewOverviewPage() {
-  const route = useParams();
-  const collection = useCollection();
-  const taskId = collection?.taskId ?? route.taskId;
+  const { collection, taskId, taskQuery } = useReviewTask({ refetchOnMount: "always" });
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { locale, t } = useI18n();
   // A completed /state poll may arrive before the cached task detail changes.
-  const batchTask = useTask(collection ? undefined : taskId, { refetchOnMount: "always" });
-  const taskQuery = collection?.taskQuery ?? batchTask;
   const readingCompletion = taskQuery.isFetching && !hasTaskReachedStep(taskQuery.data, 4);
-  const answerMutation = useUpdateStudentAnswer();
+  const persistAnswer = usePersistAnswer();
   const manualMutation = useManuallyCompleteSubmissionRecognition();
   const addStudent = useAddTaskStudent();
   const deleteStudent = useDeleteTaskStudent();
@@ -203,7 +200,7 @@ export function SubmissionReviewOverviewPage() {
     try {
       const progress = (completed: number) => setBatchProgress({ completed, total });
       const revision = taskQuery.data.workflow_revision;
-      const result = await confirmSubmissionBatch(pendingReviews, revision, ({ student, answer }, expectedWorkflowRevision) => answerMutation.mutateAsync({ taskId, studentId: student.stu_id, qId: answer.q_id, answerId: answer.answer_id, reviewStatus: "confirmed", expectedWorkflowRevision }), progress);
+      const result = await confirmSubmissionBatch(pendingReviews, revision, ({ student, answer }, expectedWorkflowRevision) => persistAnswer({ taskId, studentId: student.stu_id, qId: answer.q_id, answerId: answer.answer_id, reviewStatus: "confirmed", expectedWorkflowRevision }, true), progress);
       const unit = locale === "zh-CN" ? "项" : "items";
       if (result.error) {
         const code = getAPIErrorCode(result.error);
@@ -216,13 +213,14 @@ export function SubmissionReviewOverviewPage() {
         const target = failed?.student;
         setBatchResult({
           message: locale === "zh-CN" ? `已确认 ${result.completed} ${unit}，剩余 ${result.remaining} 项未确认。${reason}` : `Confirmed ${result.completed} ${unit}; ${result.remaining} remain. ${reason}`,
-          href: target ? (failed?.answer ? studentReviewPath(taskId, target.stu_id, failed.answer.q_id, returnSearch) : identityReviewPath(taskId, target.stu_id, returnSearch)) : undefined,
+          href: target ? collection?.detail(target.stu_id, failed?.answer?.q_id) ?? (failed?.answer ? studentReviewPath(taskId, target.stu_id, failed.answer.q_id, returnSearch) : identityReviewPath(taskId, target.stu_id, returnSearch)) : undefined,
         });
-        await taskQuery.refetch();
+        if (!collection) await taskQuery.refetch();
       } else {
         setBatchResult({ message: locale === "zh-CN" ? `已确认全部 ${result.completed} ${unit}。` : `Confirmed all ${result.completed} ${unit}.` });
       }
     } finally {
+      if (collection) await collection.refresh();
       batchLock.current = false;
       setBatchProgress(null);
     }
@@ -294,7 +292,7 @@ export function SubmissionReviewOverviewPage() {
         {!isTaskAwaitingGrading(taskQuery.data?.status) && batchResult ? <p role="status" className="mt-3 text-sm">{batchResult.message}</p> : null}
         <TaskQueryBar className="mt-6" filter={smartFilter} taskId={taskId} locale={locale}
           label={locale === "zh-CN" ? "Ask SmarTAI：学生作答" : "Ask SmarTAI: student answers"}
-          placeholder={locale === "zh-CN" ? "找出缺答的学生，或按覆盖率排序" : "Find missing answers, or sort by coverage"} />
+          placeholder={collection?.student ? (locale === "zh-CN" ? "找出缺答或待确认题目" : "Find missing answers or items to check") : locale === "zh-CN" ? "找出缺答的学生，或按覆盖率排序" : "Find missing answers, or sort by coverage"} />
         <div className="mt-2 flex min-h-5 items-start justify-between gap-3 px-1">
           <p className="text-[11px] leading-5 text-muted-foreground">
             {selection.explanation !== "all" ? t(EXPLANATION_KEYS[selection.explanation]) : null}
@@ -374,16 +372,16 @@ export function SubmissionReviewOverviewPage() {
                   </section>
                 )}
                 queue={(
-                  <SubmissionReviewQueue confirmation={collection ? null : <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentities.length && !pendingAnswers.length && !submissionReviewBlockers(taskQuery.data, locale).length} disabled={!pendingReviews.length} busy={batchProgress !== null} onClick={() => void confirmAll()} />} items={queueItems} t={t} />
+                  <SubmissionReviewQueue confirmation={collection && !(collection.student && collection.work.rows[0].can_edit) ? null : <ReviewConfirmButton locale={locale} all confirmed={!pendingIdentities.length && !pendingAnswers.length && !submissionReviewBlockers(taskQuery.data, locale).length} disabled={!pendingReviews.length} busy={batchProgress !== null} onClick={() => void confirmAll()} />} items={queueItems} t={t} />
                 )}
               />
 
               <ReviewStageActions
-                note={locale === "zh-CN" ? `显示 ${selection.students.length}/${students.length} 位学生 · ${selection.questions.length}/${questions.length} 道题` : `Showing ${selection.students.length}/${students.length} students · ${selection.questions.length}/${questions.length} questions`}
+                note={collection?.summary ?? (locale === "zh-CN" ? `显示 ${selection.students.length}/${students.length} 位学生 · ${selection.questions.length}/${questions.length} 道题` : `Showing ${selection.students.length}/${students.length} students · ${selection.questions.length}/${questions.length} questions`)}
                 leftAction={collection?.actions ?? addStudentButton}
 
                 back={{ href: detailHref, disabled: !detailHref, label: locale === "zh-CN" ? "查看作答详情" : "View Submission Details" }}
-                next={collection?.next ?? { label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
+                next={collection ? { ...collection.next, disabled: collection.next.disabled || !!batchProgress } : { label: t("submissionReviewEnterGradingSetup"), pending: pendingSaves, onClick: () => {
                   const issues = submissionReviewBlockers(taskQuery.data, locale);
                   if (issues.length) setBlocked(issues);
                   else navigate(`/tasks/${taskId}/grading-setup`);

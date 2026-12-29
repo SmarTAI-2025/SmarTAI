@@ -89,6 +89,7 @@ export interface QuestionStemSave {
 }
 
 export interface ProblemInfo {
+  material_presence?: Record<"answer" | "rubric" | "tests", boolean>;
   q_id: string;
   number: string;
   type: string;

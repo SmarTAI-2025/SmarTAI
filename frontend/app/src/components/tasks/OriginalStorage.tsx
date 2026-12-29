@@ -21,7 +21,7 @@ export function OriginalStorage({ compact = false }: { compact?: boolean }) {
   });
   const label = zh ? "管理原件" : "Manage originals";
   return <>
-    <Button variant="secondary" aria-label={label} title={label} onClick={() => { setOpen(true); dialog.current?.showModal(); }}>
+    <Button variant="secondary" className={compact ? "max-sm:px-2" : undefined} aria-label={label} title={label} onClick={() => { setOpen(true); dialog.current?.showModal(); }}>
       <HardDrive size={16} />{!compact && label}
     </Button>
     <dialog ref={dialog} aria-label={label} onClose={() => setOpen(false)} className="m-auto max-h-[80vh] w-[calc(100%-2rem)] max-w-xl rounded-xl border bg-card p-6 text-foreground shadow-xl backdrop:bg-slate-950/35">

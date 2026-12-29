@@ -1,3 +1,4 @@
+import { QuestionPreparationOverviewPage, QuestionPreparationDetailPage, SubmissionReviewOverviewPage, StudentAnswerReviewPage, ReviewOverviewPage, ReviewDetailPage } from "@/routes/tasks/reviewPages";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation, useNavigationType } from "react-router-dom";
@@ -53,20 +54,8 @@ const AddSubmissionsPage = React.lazy(() =>
 const SubmissionRecognitionProgressPage = React.lazy(() =>
   import("@/routes/tasks/SubmissionRecognitionProgressPage").then((module) => ({ default: module.SubmissionRecognitionProgressPage })),
 );
-const SubmissionReviewOverviewPage = React.lazy(() =>
-  import("@/routes/tasks/SubmissionReviewOverviewPage").then((module) => ({ default: module.SubmissionReviewOverviewPage })),
-);
-const StudentAnswerReviewPage = React.lazy(() =>
-  import("@/routes/tasks/StudentAnswerReviewPage").then((module) => ({ default: module.StudentAnswerReviewPage })),
-);
 const ProblemRecognitionProgressPage = React.lazy(() =>
   import("@/routes/tasks/ProblemRecognitionProgressPage").then((module) => ({ default: module.ProblemRecognitionProgressPage })),
-);
-const QuestionPreparationOverviewPage = React.lazy(() =>
-  import("@/routes/tasks/QuestionPreparationOverviewPage").then((module) => ({ default: module.QuestionPreparationOverviewPage })),
-);
-const QuestionPreparationDetailPage = React.lazy(() =>
-  import("@/routes/tasks/QuestionPreparationDetailPage").then((module) => ({ default: module.QuestionPreparationDetailPage })),
 );
 const QuestionMaterialImportPage = React.lazy(() =>
   import("@/routes/tasks/QuestionMaterialImportPage").then((module) => ({ default: module.QuestionMaterialImportPage })),
@@ -86,12 +75,6 @@ const GradingPreflightPage = React.lazy(() =>
 const GradingProgressPage = React.lazy(() =>
   import("@/routes/tasks/GradingProgressPage").then((module) => ({ default: module.GradingProgressPage })),
 );
-const ReviewOverviewPage = React.lazy(() =>
-  import("@/routes/tasks/ReviewOverviewPage").then((module) => ({ default: module.ReviewOverviewPage })),
-);
-const ReviewDetailPage = React.lazy(() =>
-  import("@/routes/tasks/ReviewDetailPage").then((module) => ({ default: module.ReviewDetailPage })),
-);
 
 function RouteFallback() {
   const { t } = useI18n();
@@ -110,7 +93,11 @@ function routeElement(element: React.ReactNode) {
 import { LocalizedDraftLeaveProvider as DraftLeaveProvider } from "@/hooks/useDraftLeave";
 
 function PublicRouteLayout() {
-  const { pathname, state } = useLocation();
+  const { pathname, state, search } = useLocation();
+  const params = new URLSearchParams(search);
+  const view = pathname === "/student" || params.has("row")
+    ? [pathname, ...["task", "step", "models", "row", "focus"].map(key => params.get(key))].join("/")
+    : pathname;
   const previousPath = React.useRef<string | null>(null);
   const preserveScroll = useNavigationType() === "REPLACE" && state?.preserveScroll === true;
   React.useLayoutEffect(() => {
@@ -119,10 +106,10 @@ function PublicRouteLayout() {
     return () => { window.history.scrollRestoration = previous; };
   }, []);
   React.useLayoutEffect(() => {
-    if (previousPath.current === pathname) return;
-    previousPath.current = pathname;
+    if (previousPath.current === view) return;
+    previousPath.current = view;
     if (!preserveScroll && !window.location.hash) window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-  }, [pathname, preserveScroll]);
+  }, [view, preserveScroll]);
   return <DraftLeaveProvider><Outlet /></DraftLeaveProvider>;
 }
 
@@ -138,7 +125,7 @@ const router = createBrowserRouter([{ element: <PublicRouteLayout />, children: 
   { path: "/forgot-password/check-email", element: routeElement(<PasswordResetCheckEmailPage />) },
   { path: "/reset-password", element: routeElement(<ResetPasswordPage />) },
   { path: "/student/login", element: routeElement(<LoginPage key="student" student />) },
-  { path: "/student", element: <RequireWorkspaceSession student><DraftLeaveProvider>{routeElement(<StudentHome />)}</DraftLeaveProvider></RequireWorkspaceSession> },
+  { path: "/student", element: <RequireWorkspaceSession student>{routeElement(<StudentHome />)}</RequireWorkspaceSession> },
   {
     errorElement: <RouteRecoveryPage />,
     element: (

@@ -1,3 +1,4 @@
+import { useReviewTask } from "@/hooks/useReviewTask";
 import { useCollection, CollectionHeading, CollectionStatus } from "@/components/tasks/CollectionContext";
 import { userFacingError } from "@/lib/taskActionGuards";
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
@@ -6,11 +7,11 @@ import { ReviewConfirmButton, ReviewStageActions, RetryFailedGrading } from "@/c
 import { SortableTableHead, useColumnSort, sortColumnRows, directionFor, type ColumnSort } from "@/components/ui/SortableTableHead";
 import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, LoaderCircle, Search } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { useConfirmResultReviews } from "@/hooks/useConfirmResultReviews";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
-import { useTask, useTaskFinalization, useTaskResult, useTeacherComments } from "@/api/hooks/tasks";
+import { useTaskFinalization, useTaskResult, useTeacherComments } from "@/api/hooks/tasks";
 import { TaskQueryBar } from "@/components/tasks/AskQueryBar";
 import { useTaskFilterIntent } from "@/hooks/useTaskFilterIntent";
 import { EMPTY_FILTER_INTENT, supportsFilterIntent } from "@/lib/taskFilterIntent";
@@ -31,14 +32,10 @@ import type { Correction, FilterIntentResult } from "@/types";
 
 /** R01: compact Figma-14 review overview backed only by persisted grading results. */
 export function ReviewOverviewPage() {
-  const route = useParams();
-  const collection = useCollection();
-  const taskId = collection?.taskId ?? route.taskId;
+  const { collection, taskId, taskQuery } = useReviewTask({ refetchOnMount: "always" });
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { locale } = useI18n();
-  const batchTask = useTask(collection ? undefined : taskId, { refetchOnMount: "always" });
-  const taskQuery = collection?.taskQuery ?? batchTask;
   const batchResults = useTaskResult(collection ? undefined : taskId);
   const resultQuery = collection?.resultQuery ?? batchResults;
   const commentsQuery = useTeacherComments(collection ? undefined : taskId);
@@ -216,7 +213,7 @@ export function ReviewOverviewPage() {
 
           <TaskQueryBar className="mt-6" filter={smartFilter} taskId={taskId} locale={locale}
             label={locale === "zh-CN" ? "Ask SmarTAI：复核批改" : "Ask SmarTAI: grading review"}
-            placeholder={copy(locale, "searchPlaceholder")} />
+            placeholder={collection?.student ? (locale === "zh-CN" ? "输入题号，或查找待复核的题目" : "Search by question or review status") : copy(locale, "searchPlaceholder")} />
 
 
 
@@ -263,7 +260,7 @@ export function ReviewOverviewPage() {
 
           <ReviewStageActions
             leftAction={collection?.actions}
-            note={collection ? undefined : remainingReviewCount > 0
+            note={collection ? collection.summary : remainingReviewCount > 0
               ? (locale === "zh-CN" ? `还有 ${remainingReviewCount} 个关键问题需要处理。` : `${remainingReviewCount} required items need correction.`)
               : copy(locale, "readyHint")}
 
