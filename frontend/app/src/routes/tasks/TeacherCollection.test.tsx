@@ -19,7 +19,8 @@ vi.mock("@/api/client", async importOriginal => ({
       task: { id: "sample", name: "作业一", code: "SAMPLE", hard_due: 4102444800 },
       questions: [{ q_id: "q1", number: "1" }],
       rows: [
-        { ...row, name: "甲", id: "a", guest: true },
+        { ...row, name: "甲", id: "a", guest: true, confirmed: true },
+        { ...row, name: "己", id: "f", needs_confirmation: true },
         { ...row, name: "乙", id: "b", uploaded: null, answers: [] },
         { ...row, name: "丙", id: "c", grading: "running" },
         { ...row, name: "丁", id: "d", answers: [{ q_id: "q1", content: "", flag: ["recognition_failed"] }] },
@@ -41,6 +42,7 @@ it("lets the teacher grade ready work before closing, excluding missing, blocked
   </QueryClientProvider>);
   const start = await screen.findByRole("button", { name: "批改剩余作答" });
   expect(screen.getByText("甲(旁听)")).toBeVisible();
+  expect(screen.getByText("待确认提交")).toBeVisible();
   expect(screen.getByText("乙").closest("tr")?.querySelector("a")).toBeNull();
   expect(screen.getByText("戊").closest("tr")?.querySelector("a[href*=\"row=e\"][href*=\"focus=q1\"]")).toBeVisible();
   fireEvent.click(start);

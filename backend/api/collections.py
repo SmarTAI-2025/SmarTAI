@@ -46,7 +46,8 @@ def check_deadlines(soft_due, hard_due, late_factor):
 
 
 def publish(task_id, owner_id, expected_revision, recognition_provider_id, emails,
-            soft_due=None, hard_due=None, late_factor=None, show_prepared_rubric=False, show_rubric=False):
+            soft_due=None, hard_due=None, late_factor=None, show_prepared_rubric=False, show_rubric=False,
+            *, allow_student_grading=False):
     now = check_deadlines(soft_due, hard_due, late_factor)
     from backend.services.task_facade import _question_review_blockers
 
@@ -80,7 +81,8 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
         record = TaskCollection(assignment_id=task_id, published_at=now, grading_basis=basis,
             code="".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(12)),
             soft_due=soft_due, hard_due=hard_due, late_factor=late_factor if soft_due else 1,
-            show_prepared_rubric=show_prepared_rubric, show_rubric=show_rubric, has_roster=bool(emails))
+            show_prepared_rubric=show_prepared_rubric, show_rubric=show_rubric, has_roster=bool(emails),
+            allow_student_grading=allow_student_grading)
         session.add(record)
         workflow.submission_recognition_provider_id = recognition_provider_id
         workflow.workflow_revision += 1
@@ -98,6 +100,7 @@ def publish_collection(task_id: str, revision: int = Form(ge=0), recognition_pro
                        soft_due: int | None = Form(None), hard_due: int | None = Form(None),
                        late_factor: float | None = Form(None), roster: UploadFile | None = File(None),
                        show_prepared_rubric: bool = Form(False), show_rubric: bool = Form(False),
+                       allow_student_grading: bool = Form(False),
                        current=Depends(require_teacher), registry=Depends(get_scoped_expert_registry)):
     from backend.api.tasks import _validate_grading_setup
     from backend.models import TaskGradingSetup
@@ -109,7 +112,8 @@ def publish_collection(task_id: str, revision: int = Form(ge=0), recognition_pro
         route = resolve_stage_provider_route(owner_id=current.id, registry=registry,
                                              requested_route_id=recognition_provider_id)
         emails = roster_emails(roster)
-        return publish(task_id, current.id, revision, route.route_id, emails, soft_due, hard_due, late_factor, show_prepared_rubric, show_rubric)
+        return publish(task_id, current.id, revision, route.route_id, emails, soft_due, hard_due, late_factor,
+                       show_prepared_rubric, show_rubric, allow_student_grading=allow_student_grading)
     except DomainError as exc:
         return domain_error_response(exc)
 
@@ -224,7 +228,7 @@ def grade_remaining(task_id: str, revisions: dict[str, int], current=Depends(req
                 continue
             sid = row["id"]
             # Only lock work the teacher actually saw when confirming the batch.
-            if revisions.get(sid) != row["revision"] or row["recognition"] != "completed":
+            if row["needs_confirmation"] or revisions.get(sid) != row["revision"] or row["recognition"] != "completed":
                 blocked.append(sid)
                 continue
             try:

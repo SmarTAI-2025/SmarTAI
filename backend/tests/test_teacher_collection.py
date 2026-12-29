@@ -18,6 +18,30 @@ def submitted(group, sid):
     return api, path
 
 
+def test_teacher_only_rejects_direct_student_grading_and_allows_batch_before_close(group):
+    owner, task, _, credentials = group
+    with session_scope() as session:
+        settings = session.get(TaskCollection, task)
+        settings.allow_student_grading = False
+        settings.hard_due = time.time() + 1200
+    first, path = submitted(group, "first")
+    work = first.get(path).json()
+    assert work["task"]["allow_student_grading"] is False
+    revision = work["rows"][0]["revision"]
+    credentials.clear()
+    denied = first.post(path + "/grade", json={"revision": revision})
+    assert denied.status_code == 403 and denied.json()["error"]["code"] == "teacher_grading_required"
+    assert not credentials
+    assert first.get(path).json()["rows"][0]["grading"] is None
+    teacher = client(owner)
+    grade = f"/tasks/{task}/collection/grade"
+    assert teacher.post(grade, json={"first": revision}).json()["blocked"] == ["first"]
+    with session_scope() as session:
+        session.get(CollectionMember, (task, "first@example.edu")).confirmed_revision = revision
+    assert teacher.post(grade, json={"first": revision}).json()["queued"] == ["first"]
+    assert teacher.post(grade, json={"first": revision}).json()["queued"] == []
+
+
 def test_teacher_can_start_before_deadlines_without_repeating_or_locking_unseen_changes(group, monkeypatch):
     owner, task, _, _ = group
     teacher = client(owner)

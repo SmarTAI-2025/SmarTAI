@@ -8,6 +8,7 @@ export const base = "/tasks/student-work/";
 export interface Head extends TaskCollection { suggested_model?: string; id: string; name: string; semester?: string; course_name: string; teacher: string; tags: string[] }
 export interface Row {
   id: string; name: string; number: string; uploaded?: number; submitted?: number; revision: number;
+  confirmed: boolean; needs_confirmation: boolean;
   recognition?: string; grading?: string; original_id?: string; guest: boolean; locked: boolean; factor: number; late: boolean; can_edit: boolean; review_until?: number; total?: number; raw_total?: number; cap: number;
   answers: StudentAnswerInfo[]; results: Correction[];
 }
@@ -17,6 +18,8 @@ export function status(row: Row, grading: boolean, zh: boolean) {
   if (!row.uploaded) return zh ? "未提交" : "Not submitted";
   if (row.recognition === "failed") return zh ? "识别失败" : "Recognition failed";
   if (!row.answers.length) return zh ? "识别中" : "Recognizing";
+  if (row.needs_confirmation) return zh ? "待确认提交" : "Awaiting confirmation";
+  if (!grading && row.confirmed) return zh ? "已确认提交" : "Submitted";
   if (grading) {
     if (row.results.length) return row.grading === "partial_failed" ? (zh ? "部分失败" : "Partial") : (zh ? "已批改" : "Graded");
     if (["failed", "cancelled"].includes(row.grading ?? "")) return zh ? "批改失败" : "Failed";

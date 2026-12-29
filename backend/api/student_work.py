@@ -13,7 +13,7 @@ from backend.auth import require_student
 from backend.db import file_repository, source_storage_repository as quota, workflow_repository as workflows
 from backend.db.models import (AssignmentRecord, CollectionMember, StoredFileRecord, TaskCollection, UserRecord)
 from backend.db.session import session_scope
-from backend.domain.errors import InvalidTransition, NotFound, SourceStorageQuotaExceeded, ValidationError, VersionConflict
+from backend.domain.errors import Forbidden, InvalidTransition, NotFound, SourceStorageQuotaExceeded, ValidationError, VersionConflict
 from backend.llm.registry import get_scoped_expert_registry
 from backend.services import collection_view, source_files, submission_uploads, task_facade
 from backend.services.stage_provider_routing import resolve_stage_provider_route, stage_provider_configuration_fingerprint
@@ -241,6 +241,12 @@ def start(task_id, owner, sid, revision):
 @router.post("/{task_id}/grade")
 def grade(task_id: str, request: Version, current=Depends(require_student)):
     def begin():
-        start(task_id, _owner(task_id, current), current.id, request.revision)
+        with session_scope() as session:
+            owner, _ = _access(session, task_id, current)
+            # The teacher locks this choice at publication. Check it before any grading work.
+            if not session.scalar(select(TaskCollection.allow_student_grading).where(
+                    TaskCollection.assignment_id == task_id)):
+                raise Forbidden(code="teacher_grading_required")
+        start(task_id, owner, current.id, request.revision)
         return {"status": "queued"}
     return _domain(begin)
