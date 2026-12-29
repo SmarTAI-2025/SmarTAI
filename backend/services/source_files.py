@@ -755,16 +755,17 @@ def _resolve_current_sources(
     personal = [_descriptor_for_stored(storage=storage, task_id=task_id,
         source_id="student-" + stored.owner_id, stored=stored) for stored in originals]
     if student_id:
-        return workflow, materials, personal
-    submissions = _resolve_submission_sources(
-        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, requested_id=file_id
-    )
-    for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
-        if file_id and stored.id != file_id:
-            continue
-        submissions.append(_descriptor_for_stored(storage=storage, task_id=task_id,
-            source_id=f"revision-{stored.submission_revision_id}-{stored.id}", stored=stored))
-    submissions.extend(personal)
+        submissions = personal
+    else:
+        submissions = _resolve_submission_sources(
+            storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, requested_id=file_id
+        )
+        for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
+            if file_id and stored.id != file_id:
+                continue
+            submissions.append(_descriptor_for_stored(storage=storage, task_id=task_id,
+                source_id=f"revision-{stored.submission_revision_id}-{stored.id}", stored=stored))
+        submissions.extend(personal)
     # Preserve the retryable 503 for a failed direct read or a full outage.
     candidates = [item for _, item in materials] + submissions
     originals = [item for item in candidates if item.stored and (not file_id or item.stored.id == file_id)]

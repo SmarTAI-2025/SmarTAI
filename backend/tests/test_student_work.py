@@ -506,3 +506,23 @@ def test_student_closure_keeps_graded_work_private_to_the_teacher(group, monkeyp
     assert kept["id"] == "first" and kept["name"] != "Different student"
     assert kept["original_id"] is None and kept["answers"][0]["content"] == "My solution"
     assert kept["results"][0]["score"] == 8
+
+
+def test_student_original_storage_outage_is_retryable_and_scoped(group, monkeypatch):
+    from backend.storage import get_storage
+    from backend.tests.test_task_source_files import _UnavailableReadStorage
+
+    _, task, code, _ = group
+    api = client("first", "student")
+    assert api.post(root + "/join", json=code).is_success
+    path = root + "/" + task
+    assert upload(api, path).is_success
+    file_id = api.get(path).json()["rows"][0]["original_id"]
+    files = path + "/files"
+    url = files + "/" + file_id
+    assert api.get(url).status_code == 200
+    monkeypatch.setattr(get_storage(), "open", _UnavailableReadStorage().open)
+    for endpoint in (url, files):
+        response = api.get(endpoint)
+        assert response.status_code == 503, response.text
+        assert "secret-bucket" not in response.text

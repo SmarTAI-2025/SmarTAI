@@ -388,11 +388,13 @@ export function submissionReviewBlockers(task: Task | undefined, locale: string,
   return collectSubmissionBlockers(task, locale, studentId, "next");
 }
 
-export function submissionConfirmationBlockers(task: Task | undefined, locale: string, studentId?: string, scope: "all" | "student" = "all"): ReviewBlocker[] {
-  return collectSubmissionBlockers(task, locale, studentId, scope);
+type AnswerDetailLink = (studentId: string, questionId: string) => string;
+
+export function submissionConfirmationBlockers(task: Task | undefined, locale: string, studentId?: string, scope: "all" | "student" = "all", detail?: AnswerDetailLink): ReviewBlocker[] {
+  return collectSubmissionBlockers(task, locale, studentId, scope, detail);
 }
 
-function collectSubmissionBlockers(task: Task | undefined, locale: string, studentId: string | undefined, scope: "next" | "all" | "student"): ReviewBlocker[] {
+function collectSubmissionBlockers(task: Task | undefined, locale: string, studentId: string | undefined, scope: "next" | "all" | "student", detail?: AnswerDetailLink): ReviewBlocker[] {
   if (!task) return [];
   const confirming = scope !== "next";
   const zh = locale === "zh-CN";
@@ -421,7 +423,8 @@ function collectSubmissionBlockers(task: Task | undefined, locale: string, stude
   const answers = students.flatMap(item => item.stu_ans.filter(confirming ? answerReviewBlocked : answerReviewNextBlocked)
     .flatMap(answer => answerReviewNotes(answer, locale, true).filter(note => note.severity === "blocking").map(note => ({
       label: `${item.stu_name || item.stu_id} · ${zh ? `第 ${answer.number || answer.q_id} 题` : `Question ${answer.number || answer.q_id}`} · ${note.label}`,
-      href: `/tasks/${task.task_id}/students/${encodeURIComponent(item.stu_id)}?question=${encodeURIComponent(answer.answer_id ?? answer.q_id)}`,
+      href: detail?.(item.stu_id, answer.answer_id ?? answer.q_id)
+        ?? `/tasks/${task.task_id}/students/${encodeURIComponent(item.stu_id)}?question=${encodeURIComponent(answer.answer_id ?? answer.q_id)}`,
     }))));
   return [...sourceIssues, ...identities, ...answers];
 }

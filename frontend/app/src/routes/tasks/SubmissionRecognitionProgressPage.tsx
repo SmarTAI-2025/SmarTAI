@@ -233,8 +233,8 @@ export function SubmissionRecognitionProgressPage() {
         onChanged={() => Promise.all([taskQuery.refetch(), progressQuery.refetch()])} />}
     outcome={<SubmissionSourceOutcomePanel
         requiredOnly
-        summary={progressQuery.data?.submission_source_summary ?? taskQuery.data?.submission_source_summary}
-        sources={progressQuery.data?.submission_sources ?? taskQuery.data?.submission_sources}
+        summary={taskState?.submission_source_summary}
+        sources={taskState?.submission_sources}
         locale={locale}
         taskId={taskId}
         className="mt-4"

@@ -237,6 +237,16 @@ describe("submission recognition completion", () => {
     show();
     expect(await screen.findByRole("heading", { name: "作答校对页面" })).toBeInTheDocument();
   });
+
+  it("keeps previous upload failures out of a new recognition snapshot", () => {
+    detail = { ...detail, submission_sources: [source("failed")],
+      submission_source_summary: { uploaded: 1, parsed: 0, failed: 1, pending: 0, identity_needs_review: 0 } };
+    snapshot = { ...snapshot, status: "parsing_submissions", parse_job_id: "next-job",
+      submission_sources: undefined, submission_source_summary: undefined };
+    show();
+    expect(screen.queryByText("synthetic.txt")).not.toBeInTheDocument();
+  });
+
   it("keeps real failed files on recovery despite previously successful detail", () => {
     detail = { ...snapshot };
     snapshot!.submission_sources = [source("failed")];
