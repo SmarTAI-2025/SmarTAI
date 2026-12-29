@@ -101,6 +101,7 @@ class SourceFileContent:
 class _ResolvedSource:
     descriptor: dict
     stored: file_repository.StoredFile | None
+    inline: bytes | None = None
 
 
 def _raise_if_source_not_available(stored: file_repository.StoredFile) -> None:
@@ -163,7 +164,7 @@ def _supports_text_preview(stored: file_repository.StoredFile) -> bool:
     extension = PurePosixPath(stored.original_name).suffix.lower()
     if stored.kind == "problem_source" or stored.knowledge_document_id is not None:
         return extension in DOCUMENT_TEXT_EXTENSIONS or extension in {".json", ".csv"}
-    return (stored.kind in {"submission", "submission_source", "submission_archive_member"}
+    return (stored.kind in {"student_original", "submission", "submission_source", "submission_archive_member"}
             and PurePosixPath(stored.original_name).suffix.lower() in SUBMISSION_TEXT_EXTENSIONS)
 
 
@@ -489,12 +490,21 @@ def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedS
     display_name = safe_display_name(selected.get("display_name") or "source")
     source_kind = selected.get("source_kind")
     if source_kind == "inline_text":
-        return _ResolvedSource(
-            descriptor=_unavailable_descriptor(
-                display_name=display_name, reason="not_persisted"
-            ),
-            stored=None,
-        )
+        source_id = selected.get("source_operation_id")
+        if source_id and selected.get("role") in {"problem", "rubric"}:
+            try:
+                operation = workflow_repository.get_operation(source_id, owner_id=owner_id)
+            except DomainError:
+                return _ResolvedSource(_unavailable_descriptor(display_name=display_name, reason="not_persisted"), None)
+            payload = operation.payload or {}
+            if (operation.assignment_id == task_id and operation.operation_type == "problem_source"
+                    and payload.get("role") == selected["role"] and payload.get("source_kind") == "inline_text"
+                    and payload.get("text")):
+                data = payload["text"].encode("utf-8")
+                return _ResolvedSource(dict(file_id="inline-" + source_id, source_id=source_id,
+                    display_name=selected["role"] + ".txt", size_bytes=len(data), mime_type="text/plain",
+                    status="available", preview_kind="text"), None, data)
+        return _ResolvedSource(_unavailable_descriptor(display_name=display_name, reason="not_persisted"), None)
     if source_kind == "library" and selected.get("source_id"):
         material = course_library_repository.get_material(selected.get("library_material_id"), owner_id)
         clone = file_repository.get_file(file_id=selected.get("stored_file_id"), owner_id=owner_id)
@@ -553,7 +563,8 @@ def _preparation_original(*, storage, task_id, owner_id, selected) -> _ResolvedS
 
 
 def _resolve_material_sources(
-    *, storage: StorageBackend, task_id: str, owner_id: str, workflow, file_id: str | None = None
+    *, storage: StorageBackend, task_id: str, owner_id: str, workflow, file_id: str | None = None,
+    allowed_roles: set[str] | None = None,
 ) -> list[tuple[str, _ResolvedSource]]:
     if workflow.question_group_id:
         from backend.services.linked_question_originals import preview_materials
@@ -587,7 +598,9 @@ def _resolve_material_sources(
         for ref in refs or []:
             if not isinstance(ref, dict) or ref.get("role") not in {"problem", "reference_answer", "rubric", "programming_tests"}:
                 continue
-            if file_id and ref.get("stored_file_id") != file_id:
+            if allowed_roles is not None and ref["role"] not in allowed_roles:
+                continue
+            if file_id and ref.get("stored_file_id") != file_id and "inline-" + str(ref.get("source_operation_id")) != file_id:
                 continue
             try:
                 original = _preparation_original(storage=storage, task_id=task_id, owner_id=owner_id, selected=ref)
@@ -689,7 +702,8 @@ def _resolve_submission_sources(
 
 
 def _resolve_current_sources(
-    *, task_id: str, owner_id: str, storage: StorageBackend, file_id: str | None = None
+    *, task_id: str, owner_id: str, storage: StorageBackend, file_id: str | None = None,
+    student_id: str | None = None
 ) -> tuple[object, list[tuple[str, _ResolvedSource]], list[_ResolvedSource]]:
     try:
         assignment_repository.get_assignment(task_id, actor_id=owner_id)
@@ -698,16 +712,42 @@ def _resolve_current_sources(
         )
     except DomainError:
         raise SourcePreviewNotFound("Source preview not found.") from None
+    roles = None
+    from backend.db.models import CollectionMember, StoredFileRecord
+    from backend.db.session import session_scope
+    from sqlalchemy import select
+    query = select(StoredFileRecord).join(CollectionMember, CollectionMember.original_id == StoredFileRecord.id).where(
+        CollectionMember.assignment_id == task_id, CollectionMember.student_id == StoredFileRecord.owner_id,
+        StoredFileRecord.kind == "student_original")
+    if file_id:
+        query = query.where(StoredFileRecord.id == file_id)
+    if student_id:
+        query = query.where(CollectionMember.student_id == student_id)
+        from backend.db.models import TaskCollection
+        with session_scope() as session:
+            collection = session.get(TaskCollection, task_id)
+            if not collection or not session.scalar(select(CollectionMember.joined_at).where(
+                    CollectionMember.assignment_id == task_id, CollectionMember.student_id == student_id)):
+                raise SourcePreviewNotFound("Source preview not found.")
+            roles = {"problem", "rubric"} if collection.show_rubric else {"problem"}
     materials = _resolve_material_sources(
-        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, file_id=file_id
+        storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, file_id=file_id, allowed_roles=roles
     )
+    if roles is not None:
+        materials = [(role, item) for role, item in materials if role in roles]
+    with session_scope() as session:
+        originals = [file_repository._record_to_dto(row) for row in session.scalars(query)]
+    personal = [_descriptor_for_stored(storage=storage, task_id=task_id,
+        source_id="student-" + stored.owner_id, stored=stored) for stored in originals]
+    if student_id:
+        return workflow, materials, personal
     submissions = _resolve_submission_sources(
         storage=storage, task_id=task_id, owner_id=owner_id, workflow=workflow, requested_id=file_id
     )
     for stored in file_repository.list_current_submission_originals(assignment_id=task_id, teacher_id=owner_id):
         submissions.append(_descriptor_for_stored(storage=storage, task_id=task_id,
             source_id=f"revision-{stored.submission_revision_id}-{stored.id}", stored=stored))
-    return workflow, materials, submissions
+    return workflow, materials, submissions + personal
 
 
 def describe_source_files(
@@ -812,11 +852,16 @@ def _read_current_content(
 
 
 def read_source_file_content(
-    *, task_id: str, file_id: str, owner_id: str, storage: StorageBackend, as_text: bool = False
+    *, task_id: str, file_id: str, owner_id: str, storage: StorageBackend, as_text: bool = False,
+    student_id: str | None = None
 ) -> SourceFileContent:
     _workflow, materials, submissions = _resolve_current_sources(
-        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id
+        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id, student_id=student_id
     )
+    for _, item in materials:
+        if item.inline is not None and item.descriptor.get("file_id") == file_id:
+            return SourceFileContent(content=item.inline, mime_type="text/plain; charset=utf-8" if as_text else "text/plain",
+                                     display_name=item.descriptor["display_name"])
     candidates = [item for _, item in materials] + submissions
     selected = next(
         (
@@ -853,7 +898,7 @@ def read_source_file_content(
     )
     # A deletion or revision replacement during object I/O revokes this preview.
     _, current_materials, current_submissions = _resolve_current_sources(
-        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id)
+        task_id=task_id, owner_id=owner_id, storage=storage, file_id=file_id, student_id=student_id)
     current_candidates = [item for _, item in current_materials] + current_submissions
     if not any(item.stored is not None and item.stored.id == file_id
                and item.descriptor.get("status") == "available" for item in current_candidates):

@@ -258,6 +258,12 @@ def require_task_teacher(user: User = Depends(get_task_user)) -> User:
     return user
 
 
+def require_model_user(user: User = Depends(get_current_user)) -> User:
+    if user.role not in {"teacher", "student"}:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Personal account required")
+    return user
+
+
 def require_teacher(user: User = Depends(get_current_user)) -> User:
     if user.role != "teacher":
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Teacher access required")

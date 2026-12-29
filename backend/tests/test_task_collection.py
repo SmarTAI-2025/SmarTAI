@@ -47,7 +47,8 @@ def test_email_spreadsheet_and_csv():
         parse_email_roster(b"email\na@example.edu\ninvalid", "list.csv")
 
 
-def test_issuance_requires_review_and_locks_teacher_input():
+def test_issuance_requires_review_and_locks_teacher_input(monkeypatch):
+    monkeypatch.setattr("backend.services.grading_input_security.provider_configuration_fingerprint", lambda **kw: "test")
     owner, task = _seed_task()
     with pytest.raises(DomainError):
         publish(task, owner, 0, "model", [])

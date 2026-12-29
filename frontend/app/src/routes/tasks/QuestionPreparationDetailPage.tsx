@@ -499,7 +499,8 @@ function QuestionPreparationDetailPageForm() {
   );
 }
 
-function QuestionPackageCard({ problem, index, total, previous, next, readOnly, saving, confirming, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
+export function QuestionPackageCard({ publicView = false, problem, index, total, previous, next, readOnly, saving, confirming, fieldSave, submittingField, locale, onDirtyChange, onSaveScoring, onSaveText, onSaveTests, onNavigate, onConfirm }: {
+  publicView?: boolean;
   problem: ProblemInfo;
   index: number;
   total: number;
@@ -523,7 +524,7 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
   const shownType = typeSave?.status === "pending" || typeSave?.status === "running" || typeSave?.awaitingRefresh
     ? typeSave.type : problem.type;
   const binding = problem.programming_reference_binding;
-  const risks = questionReviewNotes(problem, locale, code => riskShortLabel(code, locale), { view: "detail" });
+  const risks = publicView ? [] : questionReviewNotes(problem, locale, code => riskShortLabel(code, locale), { view: "detail" });
   return (
     <article id={questionAnchorId(problem.q_id)} data-question-id={problem.q_id} className="scroll-mt-[86px] overflow-clip rounded-[10px] border bg-card">
       <header id={questionSaveAnchor(problem.q_id, "confirm")} className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
@@ -536,12 +537,12 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
             {risks.length ? <span tabIndex={0} title={risks.map(issue => issue.label).join("；")} className={cn("cursor-help rounded-full px-2.5 py-1 text-xs font-semibold", risks.some(issue => issue.severity === "blocking") ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-800")}>{tx(locale, `${risks.length} 项待确认`, `${risks.length} to confirm`)}</span> : null}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <p className="text-xs text-muted-foreground">{tx(locale, `筛选结果中的第 ${index + 1} / ${total} 题`, `${index + 1} of ${total}`)}</p>
+            <p className="text-xs text-muted-foreground">{tx(locale, publicView ? `第 ${index + 1} / ${total} 题` : `筛选结果中的第 ${index + 1} / ${total} 题`, `${index + 1} of ${total}`)}</p>
             <ReviewIssueNotes issues={risks} />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs! sm:shrink-0">
-          <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} resolved={questionReviewResolved(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />
+          {!publicView && <ReviewConfirmButton title={tx(locale, `第 ${problem.number || "—"} 题`, `Question ${problem.number || "—"}`)} locale={locale} confirmed={questionReviewConfirmed(problem)} resolved={questionReviewResolved(problem)} blocked={questionReviewNextBlocked(problem, { confirming: true })} busy={confirming} disabled={saving || !onConfirm} onClick={() => onConfirm?.(problem)} />}
           <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} />
         </div>
       </header>
@@ -554,12 +555,12 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
         </div>
         <EditableTextField fieldKey={`${problem.q_id}:stem`} label={tx(locale, "题目", "Question")} value={problem.stem} problem={problem} field="stem" readOnly={readOnly} saving={saving} stemSave={fieldSave("stem")} submittingStem={submittingField === "stem"} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
 
-        <div className="grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
-          <EditableTextField fieldKey={`${problem.q_id}:answer`} label={tx(locale, "标答 / 解题步骤", "Reference Answer / Solution Steps")} value={problem.reference_answer ?? ""} problem={problem} field="reference_answer" stemSave={fieldSave("reference_answer")} submittingStem={submittingField === "reference_answer"} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />
-          <EditableScoringField fieldKey={`${problem.q_id}:scoring`} problem={problem} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveScoring} />
+        <div className={publicView ? "" : "grid divide-y md:grid-cols-2 md:divide-x md:divide-y-0"}>
+          {!publicView && <EditableTextField fieldKey={`${problem.q_id}:answer`} label={tx(locale, "标答 / 解题步骤", "Reference Answer / Solution Steps")} value={problem.reference_answer ?? ""} problem={problem} field="reference_answer" stemSave={fieldSave("reference_answer")} submittingStem={submittingField === "reference_answer"} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveText} />}
+          {(!publicView || problem.criterion) && <EditableScoringField publicView={publicView} fieldKey={`${problem.q_id}:scoring`} problem={problem} readOnly={readOnly} saving={saving} locale={locale} onDirtyChange={onDirtyChange} onSave={onSaveScoring} />}
         </div>
 
-        {programming ? (
+        {programming && !publicView ? (
           <section className="bg-slate-50/45 px-5 py-5 dark:bg-slate-950/15 sm:px-6">
             <h3 className="text-[15px] font-bold text-foreground">{tx(locale, "编程题校验", "Programming Validation")}</h3>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">{tx(locale, "按成熟 OJ 习惯查看公开样例、隐藏测试、输入、期望输出与解释。", "Review examples and hidden tests with explicit input, expected output, and explanation.")}</p>
@@ -578,15 +579,16 @@ function QuestionPackageCard({ problem, index, total, previous, next, readOnly, 
         ) : null}
       </div>
 
-      <footer className="flex items-center justify-between border-t px-5 py-3 sm:px-6">
+      {!publicView && <footer className="flex items-center justify-between border-t px-5 py-3 sm:px-6">
         <span className="text-xs text-muted-foreground">{tx(locale, "浏览态会渲染 LaTeX 或代码；点击修改可编辑源码。", "LaTeX and code are rendered while browsing; click Edit to edit the source.")}</span>
         <QuestionNavigator previous={previous} next={next} locale={locale} onNavigate={onNavigate} compact />
-      </footer>
+      </footer>}
     </article>
   );
 }
 
-function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onDirtyChange, onSave }: {
+function EditableScoringField({ publicView, fieldKey, problem, readOnly, saving, locale, onDirtyChange, onSave }: {
+  publicView?: boolean;
   fieldKey: string;
   problem: ProblemInfo;
   readOnly: boolean;
@@ -732,9 +734,9 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-bold text-foreground">{tx(locale, "本题满分与评分标准", "Maximum Score and Rubric")}</h3>
           </div>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">{sourceLabel} · {programming
+          {!publicView && <p className="mt-1 text-xs leading-5 text-muted-foreground">{sourceLabel} · {programming
             ? tx(locale, "测试配分和代码配分的合计等于本题满分。", "Test points and code points add up to the question maximum.")
-            : tx(locale, "各小问满分之和应等于本题满分。扣分项按实际错误和规定的扣分上限结算。", "Subpart maxima add up to the question maximum. Deductions follow the errors found and the stated caps.")}</p>
+            : tx(locale, "各小问满分之和应等于本题满分。扣分项按实际错误和规定的扣分上限结算。", "Subpart maxima add up to the question maximum. Deductions follow the errors found and the stated caps.")}</p>}
         </div>
         {!readOnly ? <button type="button" disabled={saving} aria-label={tx(locale, `修改第 ${problem.number || "—"} 题满分与评分标准`, `Edit score and rubric for question ${problem.number || "—"}`)} onClick={() => { if (editing) localDraft.requestLeave(() => { localDraft.discardEdits(); setEditing(false); setError(null); }); else setEditing(true); }} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-45">
           {editing ? <X aria-hidden="true" className="h-3.5 w-3.5" /> : <Pencil aria-hidden="true" className="h-3.5 w-3.5" />}
@@ -810,7 +812,7 @@ function EditableScoringField({ fieldKey, problem, readOnly, saving, locale, onD
               {originalOpen && <MarkdownMath className="mt-2">{originalCriterion}</MarkdownMath>}
             </div>
           )}
-          <RubricPointStatus summary={savedSummary} locale={locale} />
+          {!publicView && <RubricPointStatus summary={savedSummary} locale={locale} />}
         </div>
       )}
       {legacyRubricNotes.length > 0 && <aside role="note" className="mt-4 rounded-md bg-amber-50 p-3 text-sm dark:bg-amber-950/30">

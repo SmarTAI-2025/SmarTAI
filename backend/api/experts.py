@@ -21,7 +21,7 @@ from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from backend.auth import require_teacher, require_task_teacher
+from backend.auth import require_model_user, get_task_user
 from backend.config import settings
 from backend.db import byok_repository
 from backend.db.provider_repository import (
@@ -75,7 +75,7 @@ router = APIRouter(prefix="/experts", tags=["experts"])
 
 
 @router.get("/quota")
-def own_model_quota(current: User = Depends(require_teacher)):
+def own_model_quota(current: User = Depends(require_model_user)):
     from backend.db.session import session_scope
     from backend.services.model_quota import model_usage
     with session_scope() as session:
@@ -277,12 +277,12 @@ def _discovery(owner_id: str, provider_type: str, base_url: str | None, protocol
 
 
 @router.get("/connections")
-def list_byok_connections(current: User = Depends(require_teacher)):
+def list_byok_connections(current: User = Depends(require_model_user)):
     return [_connection_view(record) for record in byok_repository.list_connections(current.id)]
 
 
 @router.post("/connections", status_code=201)
-def add_byok_connection(request: CreateByokConnection, current: User = Depends(require_teacher)):
+def add_byok_connection(request: CreateByokConnection, current: User = Depends(require_model_user)):
     master_key = settings.provider_encryption_key
     if not master_key:
         raise provider_encryption_not_configured_error(api_key_was_submitted=True)
@@ -324,7 +324,7 @@ def _save_connection(record, *, new_key: str | None, display_name: str | None, r
 
 
 @router.put("/connections/{connection_id}")
-def edit_byok_connection(connection_id: str, request: EditByokConnection, current: User = Depends(require_teacher)):
+def edit_byok_connection(connection_id: str, request: EditByokConnection, current: User = Depends(require_model_user)):
     record = _require_connection(current.id, connection_id)
     return _save_connection(
         record, new_key=_validated_api_key(request.api_key or "") or None,
@@ -333,13 +333,13 @@ def edit_byok_connection(connection_id: str, request: EditByokConnection, curren
 
 
 @router.post("/connections/{connection_id}/refresh")
-def refresh_byok_connection(connection_id: str, current: User = Depends(require_teacher)):
+def refresh_byok_connection(connection_id: str, current: User = Depends(require_model_user)):
     record = _require_connection(current.id, connection_id)
     return _save_connection(record, new_key=None, display_name=record.display_name, rpm=record.rpm)
 
 
 @router.delete("/connections/{connection_id}")
-def remove_byok_connection(connection_id: str, current: User = Depends(require_teacher)):
+def remove_byok_connection(connection_id: str, current: User = Depends(require_model_user)):
     try:
         removed = byok_repository.delete_connection(current.id, connection_id)
     except DefaultProviderReplacementRequired as exc:
@@ -350,7 +350,7 @@ def remove_byok_connection(connection_id: str, current: User = Depends(require_t
 
 
 @router.post("/connections/{connection_id}/model")
-def choose_byok_model(connection_id: str, request: ByokModelChoice, current: User = Depends(require_teacher)):
+def choose_byok_model(connection_id: str, request: ByokModelChoice, current: User = Depends(require_model_user)):
     if not settings.provider_encryption_key:
         raise provider_encryption_not_configured_error()
     record = _require_connection(current.id, connection_id)
@@ -379,7 +379,7 @@ def choose_byok_model(connection_id: str, request: ByokModelChoice, current: Use
 @router.post("/keys")
 def add_key(
     request: AddKeyRequest,
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Register or update a provider's API key."""
@@ -439,7 +439,7 @@ def add_key(
 
 @router.get("/available")
 def list_available(
-    current: User = Depends(require_task_teacher),
+    current: User = Depends(get_task_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """List all configured providers with redacted API keys.
@@ -448,6 +448,8 @@ def list_available(
     display_name, max_concurrent. The frontend dropdown uses provider_id as
     value and display_name as label.
     """
+    if current.role not in {"teacher", "student"}:
+        raise HTTPException(403)
     default_provider_id = resolve_owner_default_provider_id(current.id, registry)
     return [
         {
@@ -459,7 +461,7 @@ def list_available(
 
 
 @router.get("/catalog")
-def provider_catalog(current: User = Depends(require_teacher)):
+def provider_catalog(current: User = Depends(require_model_user)):
     """Return fixed, non-secret links used by the BYOK settings screen."""
     return [
         {
@@ -478,7 +480,7 @@ def provider_catalog(current: User = Depends(require_teacher)):
 
 @router.get("/stage-options")
 def stage_provider_options(
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """List owner-visible task-stage routes without combining credentials."""
@@ -488,7 +490,7 @@ def stage_provider_options(
 @router.post("/select")
 def select_provider(
     request: SelectRequest,
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Enable or disable a specific provider."""
@@ -544,7 +546,7 @@ def select_provider(
 @router.put("/default")
 def set_default_provider(
     request: DefaultProviderRequest,
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Set the single owner default used to prefill task stages and Ask."""
@@ -570,7 +572,7 @@ def set_default_provider(
 def update_provider(
     provider_id: str,
     request: UpdateKeyRequest,
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Update one persisted BYOK entry without requiring the key again."""
@@ -671,7 +673,7 @@ def _shared_probe_still_current(current, provider_id, config):
 @router.post("/{provider_id}/verify")
 async def verify_provider(
     provider_id: str,
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Perform one bounded verification call and return only a safe summary."""
@@ -783,7 +785,7 @@ async def verify_provider(
 @router.post("/{provider_id}/verify-image")
 async def verify_provider_image(
     provider_id: str,
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """One opt-in image request using the saved endpoint/protocol/model/key."""
@@ -849,7 +851,7 @@ async def verify_provider_image(
 @router.delete("/{provider_id}")
 def remove_provider(
     provider_id: str,
-    current: User = Depends(require_teacher),
+    current: User = Depends(require_model_user),
     registry: ExpertRegistry = Depends(get_scoped_expert_registry),
 ):
     """Remove a provider entirely."""

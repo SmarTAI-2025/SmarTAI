@@ -1,7 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { BadgeCheck, GraduationCap, LogOut, UserRound } from "lucide-react";
+import { BadgeCheck, Settings2, LogOut, UserRound } from "lucide-react";
 import { useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { StudentWork } from "./StudentWork";
+import { OriginalStorage } from "@/components/tasks/OriginalStorage";
+import { Link, useNavigate } from "react-router-dom";
 import { getJSON, putJSON } from "@/api/client";
 import { useCurrentUser, useLogout } from "@/api/hooks";
 import { SmarTAIWordmark } from "@/components/brand/SmarTAIBrand";
@@ -59,6 +61,7 @@ function IdentityButton({ zh }: { zh: boolean }) {
 export default function StudentHome() {
   const zh = useI18n().locale === "zh-CN";
   const user = useCurrentUser().data;
+  const identity = useQuery({ queryKey: ["student-identity"], queryFn: () => getJSON<Identity>(path) });
   const logout = useLogout();
   const navigate = useNavigate();
   return <div className="min-h-screen bg-muted/40">
@@ -66,13 +69,15 @@ export default function StudentHome() {
       <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-3 md:px-8">
         <SmarTAIWordmark alt="SmarTAI" className="mr-auto w-28 md:w-36" />
         <span className="mr-2 hidden max-w-44 truncate text-sm text-muted-foreground sm:block">{user?.username}</span>
+        <Link title={zh ? "模型设置" : "Models"} aria-label={zh ? "模型设置" : "Models"} className="rounded-lg border p-2" to="?models=1"><Settings2 size={16}/></Link>
+        <OriginalStorage compact/>
         <IdentityButton zh={zh} />
         <LanguageToggle />
         <Button variant="ghost" aria-label={zh ? "退出登录" : "Sign out"} onClick={() => logout.mutate(undefined, { onSettled: () => navigate("/student/login", { replace: true }) })}><LogOut size={16} /></Button>
       </div>
     </header>
     <main className="mx-auto max-w-7xl px-4 py-8 md:px-8">
-      <h1 className="flex items-center gap-2 text-xl font-semibold"><GraduationCap className="text-primary" />{zh ? "我的作业" : "My assignments"}</h1>
+      <StudentWork identified={!!identity.data?.real_name}/>
     </main>
   </div>;
 }

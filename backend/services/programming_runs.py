@@ -168,6 +168,9 @@ class ProgrammingRun:
         return self.locks.setdefault(key, asyncio.Lock())
 
     def store(self, kind, key, value):
+        if kind == PREPARED and self.checkpoints and self.checkpoints.manifest.get("collection_task"):
+            from backend.services.collection_basis import require_material
+            require_material(self.checkpoints.manifest, "test_suite", value["q_id"], [key, value["suite_hash"]])
         row = {"kind": kind, "version": VERSION, "owner": self.owner, "assignment": self.assignment,
                "origin_run": self.run_id, "key": key, "value": value, "digest": digest(value)}
         if self.checkpoints:

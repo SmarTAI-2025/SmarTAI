@@ -66,6 +66,8 @@ def provider_configuration_fingerprint(
                 "secret_digest": secret_digest,
                 "scope": "owner",
             })
+            if record.reasoning_effort is not None:
+                rows[-1]["reasoning_effort"] = record.reasoning_effort
             if connection is not None:
                 rows[-1].update(connection_id=connection.id, reasoning_effort=record.reasoning_effort)
             continue

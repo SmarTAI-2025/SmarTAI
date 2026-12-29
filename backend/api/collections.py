@@ -67,7 +67,9 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
             group = workflows.PreparedQuestionGroup(id=secrets.token_hex(16), owner_id=owner_id, locked=True)
             session.add(group)
             workflow.question_group_id = group.id
-        record = TaskCollection(assignment_id=task_id, published_at=now,
+        from backend.services.collection_basis import at_publication
+        basis = at_publication(task_id, owner_id, workflow.grading_setup, questions)
+        record = TaskCollection(assignment_id=task_id, published_at=now, grading_basis=basis,
             code="".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(12)),
             soft_due=soft_due, hard_due=hard_due, late_factor=late_factor if soft_due else 1,
             show_prepared_rubric=show_prepared_rubric, show_rubric=show_rubric, has_roster=bool(emails))
@@ -149,7 +151,8 @@ def clean_original(file_id: str, current=Depends(get_current_user)):
             raise HTTPException(409, detail={"code": "workflow_busy"})
         if row.kind == "student_original":
             member = session.scalar(select(CollectionMember).where(CollectionMember.original_id == row.id))
-            if member and not member.submitted_at:
+            if member and member.recognition_id and session.get(
+                    workflows.WorkflowOperationRecord, member.recognition_id).status not in {"failed", "completed", "cancelled"}:
                 raise HTTPException(409, detail={"code": "submission_in_progress"})
         try:
             storage.delete(row.storage_key)

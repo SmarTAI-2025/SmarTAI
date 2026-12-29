@@ -284,6 +284,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const width of [1440, 390, 320]) {
     await tab("学生作答", "Student answers").click();
     await expect(tabs.getByText("Saved answer DEMO-001 q1", { exact: true })).toBeVisible();
     await expect(list.getByRole("tab")).toHaveCount(2);
+    await expect.poll(() => status).toBe("grading");
     await page.reload();
     await expect(list.getByRole("tab")).toHaveCount(2);
     await tab("题目资料", "Materials").click();

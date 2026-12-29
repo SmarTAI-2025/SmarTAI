@@ -408,6 +408,10 @@ def get_source_file_content(
         )
     except DomainError as exc:
         return domain_error_response(exc)
+    return source_response(source)
+
+
+def source_response(source):
     disposition = "attachment" if source.mime_type == "application/octet-stream" else "inline"
     return Response(
         content=source.content,

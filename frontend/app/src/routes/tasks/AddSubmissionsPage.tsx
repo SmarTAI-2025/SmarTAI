@@ -38,7 +38,7 @@ import { getTaskDestination, hasTaskReachedStep } from "@/lib/taskFlow";
 import type { SubmissionIdentityMode } from "@/types";
 
 const ARCHIVE_SUFFIXES = [".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2"] as const;
-const SUBMISSION_SUFFIXES = [
+export const SUBMISSION_SUFFIXES = [
   ...ARCHIVE_SUFFIXES,
   ".txt", ".md", ".markdown", ".docx", ".pdf", ".jpg", ".jpeg", ".png",
   ".bmp", ".tif", ".tiff", ".webp", ".py", ".c", ".cc", ".cpp",

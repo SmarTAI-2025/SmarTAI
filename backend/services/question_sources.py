@@ -170,7 +170,7 @@ class QuestionSourceRead:
     stored_file_id: str | None = None
 
 
-async def read_question_source(*, owner_id, task_id, content, filename, content_type=None,
+async def read_question_source(*, owner_id, task_id, content, filename, content_type=None, model_owner_id=None,
                                route: StageProviderRoute, registry, stored_file_id=None,
                                extraction_hint="", options=None, purpose="problems", reporter=None, text_reader=None,
                                allow_vision=None, binding=None, retry_key=None, acknowledge_pending_retry=False,
@@ -236,7 +236,7 @@ async def read_question_source(*, owner_id, task_id, content, filename, content_
         search_start_page=scope.search_start_page, search_window_pages=scope.search_window_pages,
         policy=policy,
     )
-    async with recognition_engine(owner_id=owner_id, route=route if allow_vision else None, registry=registry,
+    async with recognition_engine(owner_id=model_owner_id or owner_id, route=route if allow_vision else None, registry=registry,
                                   programming_questions=programming_questions) as engine:
         if media_type.startswith("image/") and engine is None:
             raise RecognitionError("provider_vision_not_supported" if route.provider is not None else "visual_capability_unavailable")
