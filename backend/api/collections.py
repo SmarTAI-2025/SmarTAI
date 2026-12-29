@@ -203,6 +203,15 @@ def overview(task_id: str, current=Depends(require_teacher)):
         return domain_error_response(exc)
 
 
+@router.get("/{task_id}/collection/result/{result_id}/programming-cases")
+def collection_programming_cases(task_id: str, result_id: str, current=Depends(require_teacher)):
+    from backend.services.collection_view import review_cases
+    try:
+        return review_cases(task_id, current.id, result_id, student_id=None)
+    except DomainError as exc:
+        return domain_error_response(exc)
+
+
 @router.post("/{task_id}/collection/grade")
 def grade_remaining(task_id: str, revisions: dict[str, int], current=Depends(require_teacher)):
     from backend.api.student_work import start

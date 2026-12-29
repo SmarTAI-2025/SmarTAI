@@ -43,6 +43,11 @@ def test_teacher_can_start_before_deadlines_without_repeating_or_locking_unseen_
     calls = [finish((task, owner), run, monkeypatch, failed=()) for run in ids]
     assert calls[0]["problem_store"] == calls[1]["problem_store"]
     assert [list(c["student_store"]) for c in calls] == [["first"], ["second"]]
+    record = teacher.get(url).json()["rows"][0]["results"][0]
+    cases = url + "/result/" + record["result_id"] + "/programming-cases"
+    assert teacher.get(cases).json() == {"programming_judge": None}
+    assert first.get(cases).status_code == 403
+    assert teacher.get(url + "/result/unknown/programming-cases").status_code == 404
     review = "/tasks/" + task + "/reviews/first/q1"
     patch = {"teacher_score": 9, "teacher_comment": "Complete", "confirm": True,
              "expected_workflow_revision": teacher.get(url).json()["revision"]}

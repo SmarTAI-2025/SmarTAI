@@ -5,11 +5,12 @@ from collections import defaultdict
 from sqlalchemy import select
 
 from backend.db import assignment_repository, grading_repository, workflow_repository
-from backend.db.models import (AssignmentRecord, AssignmentTagRecord, CollectionMember, CourseRecord,
+from backend.db.models import (AssignmentRecord, AssignmentTagRecord, CollectionMember, CourseRecord, GradeResultRecord,
                                GradingRunRecord, SubmissionAnswerRecord, SubmissionRecord, TagRecord, TaskCollection, UserRecord)
 from backend.db.session import session_scope
 from backend.domain.errors import NotFound
 from backend.services import source_files, task_facade
+from backend.services.programming_judge_results import programming_judge, programming_overview
 from backend.storage import get_storage
 
 
@@ -59,10 +60,11 @@ def _answers(session, task_id, student_ids, questions):
             for sid, answers in grouped.items()}
 
 
-def results(items, personal):
+def results(items, personal, setup):
     output = []
     for item in items:
-        reviewed = task_facade._serialize_correction(item)
+        reviewed = programming_overview(task_facade._serialize_correction(item, primary_provider_id=setup.get("primary_provider_id")),
+                                        language=setup.get("feedback_language", "en"))
         if personal:
             # A new internal field on a teacher review must not become part of the student API.
             reviewed = {key: reviewed[key] for key in (
@@ -116,7 +118,7 @@ def workspace(task_id, owner_id, student_id=None):
             sid = member.student_id
             is_late = late(collection, member)
             factor = collection.late_factor if is_late else 1
-            marks = results(grades.get(member.run_id, ()), bool(student_id))
+            marks = results(grades.get(member.run_id, ()), bool(student_id), workflow.grading_setup or {})
             cap = round(maximum * factor, 6)
             earned = round(sum(m["score"] or 0 for m in marks), 6) if marks else None
             rows.append(dict(id=sid or member.email, name=(user.real_name or user.username) if user else "—",
@@ -138,6 +140,34 @@ def workspace(task_id, owner_id, student_id=None):
                         material_presence=dict(answer=bool((q.reference_answer or "").strip()),
                                                rubric=bool((q.criterion or "").strip()), tests=bool(q.test_cases)),
                         max_score=float(q.max_score)) for q in questions])
+
+
+def review_result(task_id, owner_id, result_id, *, student_id):
+    """Only a member's current, finished result can authorize linked evidence."""
+    run, result = GradingRunRecord, GradeResultRecord
+    query = (select(result.grading_run_id, result.student_id, result.submission_revision_id,
+                    result.q_id, result.ai_expert_results)
+             .join(run, run.id == result.grading_run_id)
+             .join(CollectionMember, CollectionMember.run_id == run.id)
+             .join(AssignmentRecord, AssignmentRecord.id == run.assignment_id)
+             .where(AssignmentRecord.id == task_id, AssignmentRecord.teacher_id == owner_id,
+                    AssignmentRecord.deletion_requested_at.is_(None), AssignmentRecord.status == "published",
+                    CollectionMember.assignment_id == task_id, CollectionMember.joined_at.is_not(None),
+                    CollectionMember.student_id == result.student_id, run.collection_student == result.student_id,
+                    run.teacher_id == owner_id, run.status.in_(("completed", "partial_failed")),
+                    result.id == result_id, result.result_status != "failed"))
+    if student_id is not None:
+        query = query.where(result.student_id == student_id)
+    with session_scope() as session:
+        row = session.execute(query).one_or_none()
+        if row is None:
+            raise NotFound("grade_result")
+        return row
+
+
+def review_cases(task_id, owner_id, result_id, *, student_id):
+    row = review_result(task_id, owner_id, result_id, student_id=student_id)
+    return {"programming_judge": programming_judge(row.grading_run_id, row, owner_id, task_id, include_hidden=True)}
 
 
 def materials(task_id, owner_id, student_id):
