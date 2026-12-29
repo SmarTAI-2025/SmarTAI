@@ -101,4 +101,3 @@ async def test_publication_with_rag_pins_order_and_reuses_existing_chunks(with_k
     collection_basis.require_material(manifest, "test_suite", "q1", ["same tests"])
     with pytest.raises(VersionConflict):
         collection_basis.require_material(manifest, "test_suite", "q1", ["different tests"])
-
