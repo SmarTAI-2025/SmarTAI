@@ -90,6 +90,8 @@ export function NewTaskStepper({
   const currentStep = order.indexOf(active);
   const label = (index: number) => {
     const step = order[index];
+    if (personal?.confirmed && !personal.grading && step === 6) return locale === "zh-CN" ? "等待批改" : "Awaiting grading";
+    if (personal && step === 6 && (personal.grading === "queued" || personal.grading === "running")) return locale === "zh-CN" ? "批改中" : "Grading";
     if (personal) return personalLabels[index][locale === "zh-CN" ? 0 : 1];
     const custom = order === collectionOrder && collectionLabels[step];
     return custom ? custom[locale === "zh-CN" ? 0 : 1] : t(STEP_KEYS[step as number]);
@@ -109,7 +111,7 @@ export function NewTaskStepper({
   // Once the server task is available it is the authority.  Keeping the URL's
   // current step reachable made stale deep links look valid after an upstream
   // replacement had deliberately rewound the workflow.
-  const effectiveReachableStep = personal ? (personal.grading ? 3 : personal.uploaded ? 2 : 1) : published ? order.length - 1
+  const effectiveReachableStep = personal ? (personal.grading || personal.confirmed ? 3 : personal.recognition === "completed" ? 2 : 1) : published ? order.length - 1
     : collecting ? currentStep
     : taskQuery.data
     ? getTaskReachableStep(taskQuery.data)

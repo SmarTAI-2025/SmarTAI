@@ -10,6 +10,7 @@ from backend.db.models import (AssignmentRecord, AssignmentTagRecord, Collection
 from backend.db.session import session_scope
 from backend.domain.errors import NotFound
 from backend.services import source_files, task_facade
+from backend.services.math_final_feedback import final_result_feedback
 from backend.services.programming_judge_results import programming_judge, programming_overview
 from backend.storage import get_storage
 
@@ -60,28 +61,100 @@ def _answers(session, task_id, student_ids, questions):
             for sid, answers in grouped.items()}
 
 
-def results(items, personal, setup):
+def _fields(data, *keys):
+    return {key: data[key] for key in keys if key in data}
+
+
+def _steps(steps):
+    output = []
+    for step in steps or ():
+        value = _fields(step, "part_id", "step_no", "desc", "is_correct", "score", "deduction_base",
+                        "rounding_adjustment", "is_alternative", "programming_test_suite", "programming_test_summary")
+        for key in ("awards", "deductions"):
+            if step.get(key) is not None:
+                value[key] = [_fields(entry, "item_id", "desc", "points", "is_correct") for entry in step[key]]
+        output.append(value)
+    return output
+
+
+def _student_feedback(reviewed, primary):
+    # Keep expert grouping and the primary selection without exposing connection IDs,
+    # raw provider responses, logs, retrieval hits or internal execution records.
+    public = _fields(reviewed, "q_id", "type", "score", "provisional_score", "max_score", "confidence", "comment",
+                     "synthesis_method", "requires_human_review", "review_reasons", "initial_review_reasons",
+                     "teacher_score", "teacher_comment", "review_status", "reviewed_at", "programming_judge_available")
+    experts, aliases = [], {}
+    for expert in reviewed.get("expert_results") or ():
+        vote = _fields(expert, "provider", "score", "max_score", "confidence", "comment", "error_kind")
+        if failure := expert.get("provider_failure"):
+            vote["provider_failure"] = _fields(failure, "code", "http_status")
+        if provider := expert.get("provider_id"):
+            vote["provider_id"] = aliases.setdefault(provider, f"expert-{len(aliases) + 1}")
+        vote["steps"] = _steps(expert.get("steps"))
+        if evidence := expert.get("programming_evidence"):
+            facts = _fields(evidence, "contract", "score_status", "execution_status", "score_review_reason")
+            if evidence.get("partial_check"):
+                facts["partial_check"] = _fields(evidence["partial_check"], "status")
+            vote["programming_evidence"] = facts
+        vote["knowledge_citations"] = [
+            _fields(c, "citation_id", "chunk_id", "document_id", "content_version", "source_sha256", "original_name",
+                    "page_number", "unit", "confidence", "warning_codes", "coverage_complete")
+            for c in expert.get("knowledge_citations") or () if c.get("chunk_id") and c.get("document_id")]
+        experts.append(vote)
+    if primary in aliases:
+        public["primary_provider_id"] = aliases[primary]
+    if public.get("programming_judge_available") or any(e["knowledge_citations"] for e in experts):
+        public["result_id"] = reviewed["result_id"]
+    return dict(public, steps=_steps(reviewed["steps"]), expert_results=experts, logs=None, hits=None)
+
+
+def results(items, personal, setup, private_rubrics):
+    language = setup.get("feedback_language", "en")
+    primary = setup.get("primary_provider_id")
+    if personal and items:
+        items = final_result_feedback(items, language=language)
     output = []
     for item in items:
-        reviewed = programming_overview(task_facade._serialize_correction(item, primary_provider_id=setup.get("primary_provider_id")),
-                                        language=setup.get("feedback_language", "en"))
+        reviewed = programming_overview(task_facade._serialize_correction(item, primary_provider_id=primary),
+                                        language=language)
         if personal:
-            # A new internal field on a teacher review must not become part of the student API.
-            reviewed = {key: reviewed[key] for key in (
-                "q_id", "type", "score", "provisional_score", "max_score", "confidence", "comment",
-                "synthesis_method", "requires_human_review", "review_reasons", "initial_review_reasons",
-                "teacher_score", "teacher_comment", "review_status", "reviewed_at",
-            )}
-            reviewed.update(steps=[], expert_results=[], logs=None, hits=None)
+            reviewed = _student_feedback(reviewed, primary)
+            # Unpublished criteria belong to graded questions only, never to the question preview.
+            if item.result_status != "failed" and item.q_id in private_rubrics:
+                reviewed["review_criterion"] = private_rubrics[item.q_id]
         output.append(reviewed)
     return output
 
 
-def workspace(task_id, owner_id, student_id=None):
+def _personal_progress(recognition, run, owner_id, count):
+    """Only a member's aggregate counters and known steps, never job or provider details."""
+    if run and run.status in {"queued", "running"}:
+        from backend.services.task_history_progress import progress_fields
+        snapshot = task_facade._grading_progress(run.id, owner_id) if run.status == "running" else {}
+        numeric = {key: snapshot[key] for key in ("completed_units", "running_units", "saved_units",
+                   "fully_saved_units", "pending_finalization_units") if isinstance(snapshot.get(key), int)}
+        return dict(phase="grading", total_students=1, total_questions=count, messages=[], active=[],
+                    **numeric, **progress_fields("grading", snapshot))
+    if not recognition or recognition.status not in {"pending", "running"}:
+        return None
+    step, event = {
+        "submission_staged": ("reading_source", "activity_reading"),
+        "submission_parser_pending": ("recognizing_submissions", "activity_recognizing"),
+        "submission_candidate_ready": ("consolidating_submission_results", "activity_saved"),
+    }.get(recognition.checkpoint_stage, ("preparing_submission_files", "activity_preparing"))
+    pending = recognition.status == "pending"
+    return dict(phase="pending" if pending else "parsing", total_students=1, total_questions=count,
+                completed_units=0, active=[],
+                current_step=step, stage_metrics={"identities_matched": 1},
+                messages=[dict(level="info", ts=recognition.updated_at, message="activity_queued" if pending else event)])
+
+
+def workspace(task_id, owner_id, student_id=None, *, _live_claims=None):
     workflow = workflow_repository.get_live_workflow(task_id, owner_id=owner_id)
     questions = assignment_repository.list_questions(task_id, teacher_id=owner_id)
     query = select(CollectionMember, UserRecord, GradingRunRecord, workflow_repository.WorkflowOperationRecord).outerjoin(
         UserRecord, (UserRecord.email == CollectionMember.email) & (UserRecord.role == "student")
+        & (CollectionMember.student_id.is_(None) | (CollectionMember.student_id == UserRecord.id))
         & UserRecord.is_active.is_(True)).outerjoin(GradingRunRecord, GradingRunRecord.id == CollectionMember.run_id
         ).outerjoin(workflow_repository.WorkflowOperationRecord,
             workflow_repository.WorkflowOperationRecord.id == CollectionMember.recognition_id
@@ -113,6 +186,8 @@ def workspace(task_id, owner_id, student_id=None):
                 ready.append(member.student_id)
         answers = _answers(session, task_id, ready, questions)
         grades = grading_repository.collection_results(session, runs, {q.id for q in questions})
+        private_rubrics = ({q.q_id: q.criterion for q in questions}
+                           if student_id and not head["show_prepared_rubric"] else {})
         maximum = sum(float(q.max_score) for q in questions)
         # A late upload may still be editable, but the teacher can grade it immediately.
         cutoff = collection.soft_due or collection.hard_due
@@ -121,7 +196,7 @@ def workspace(task_id, owner_id, student_id=None):
             sid = member.student_id
             is_late = late(collection, member)
             factor = collection.late_factor if is_late else 1
-            marks = results(grades.get(member.run_id, ()), bool(student_id), workflow.grading_setup or {})
+            marks = results(grades.get(member.run_id, ()), bool(student_id), workflow.grading_setup or {}, private_rubrics)
             cap = round(maximum * factor, 6)
             earned = round(sum(m["score"] or 0 for m in marks), 6) if marks else None
             confirmed = member.confirmed_revision == member.revision
@@ -139,7 +214,14 @@ def workspace(task_id, owner_id, student_id=None):
                 original_id=member.original_id))
     if student_id and len(rows) != 1:
         raise NotFound("task")
-    return dict(task=head, revision=workflow.workflow_revision, rows=rows,
+    progress = None
+    if student_id:
+        # These records have been scoped to this assignment and member above.
+        _, _, run, recognition = members[0]
+        progress = _personal_progress(recognition, run, owner_id, len(questions))
+        if _live_claims is not None and run and run.status == "running":
+            _live_claims[run.id] = (run.lease_owner, run.lease_expiry)
+    return dict(task=head, revision=workflow.workflow_revision, rows=rows, progress=progress,
         questions=[dict(q_id=q.q_id, number=q.number, type=q.type, stem=q.stem,
                         criterion=q.criterion if not student_id or head["show_prepared_rubric"] else "",
                         # Presence is public. Never serialize solutions, cases, filenames or private provenance.

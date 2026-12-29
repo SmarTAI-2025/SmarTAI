@@ -13,6 +13,7 @@ differ between SQLite and PostgreSQL against a live database:
 """
 from __future__ import annotations
 from backend.tests.registration_invite_helpers import invite_code
+from backend.tests.test_student_work import group
 
 import asyncio
 import hashlib
@@ -1833,3 +1834,8 @@ def test_knowledge_deadline_sweep_defers_locked_owner_only(pg_database):
                 assert session.get(KnowledgeIngestionRecord, jobs[1][2]).status == "paused"
     repo.expire_overdue_ingestions()
     assert repo.manifest(jobs[0][1], jobs[0][0])["summary"]["error_code"] == "knowledge_wall_time_limit_reached"
+
+
+def test_postgres_student_closure_preserves_teacher_grades(pg_database, group, monkeypatch):
+    from backend.tests.test_student_work import test_student_closure_keeps_graded_work_private_to_the_teacher
+    test_student_closure_keeps_graded_work_private_to_the_teacher(group, monkeypatch)

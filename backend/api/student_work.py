@@ -37,6 +37,15 @@ class Answer(Version):
     content: str = Field(max_length=200_000)
 
 
+def _require_identity(session, current):
+    # The quota lock serializes this check with a concurrent account closure.
+    user = session.get(UserRecord, current.id)
+    if not user or not user.is_active:
+        raise NotFound("student_work")
+    if not user.real_name:
+        raise InvalidTransition(code="real_name_required")
+
+
 def _lookup(code, current, join=False):
     with session_scope() as session:
         if join:
@@ -47,8 +56,7 @@ def _lookup(code, current, join=False):
             raise NotFound("task")
         info = collection_view.metadata(session, collection)
         if join:
-            if not session.get(UserRecord, current.id).real_name:
-                raise InvalidTransition(code="real_name_required")
+            _require_identity(session, current)
             key = (collection.assignment_id, current.email.lower())
             member = session.get(CollectionMember, key, with_for_update=True)
             if not member:
@@ -97,8 +105,47 @@ def _owner(task_id, current):
 
 
 @router.get("/{task_id}")
-def work(task_id: str, current=Depends(require_student)):
-    return _domain(lambda: collection_view.workspace(task_id, _owner(task_id, current), current.id))
+async def work(task_id: str, current=Depends(require_student)):
+    claims = {}
+    data = await run_in_threadpool(_domain, lambda: collection_view.workspace(
+        task_id, _owner(task_id, current), current.id, _live_claims=claims))
+    for run_id, claim in claims.items():
+        await task_facade.merge_live_grading_counts(data["progress"], run_id, claim)
+    return data
+
+
+@router.get("/{task_id}/result/{result_id}/programming-cases")
+def review_cases(task_id: str, result_id: str, current=Depends(require_student)):
+    return _domain(lambda: collection_view.review_cases(task_id, _owner(task_id, current), result_id,
+                                                       student_id=current.id))
+
+
+def _review_citation(task_id, result_id, chunk_id, current, download=False):
+    from backend.api.knowledge import read_citation, _download_original
+    owner = _owner(task_id, current)
+    result = collection_view.review_result(task_id, owner, result_id, student_id=current.id)
+    for expert in result.ai_expert_results or ():
+        for ref in expert.get("knowledge_citations") or ():
+            if ref.get("chunk_id") != chunk_id or not ref.get("document_id"):
+                continue
+            doc_id = ref["document_id"]
+            live = read_citation(doc_id, chunk_id, owner)
+            if not all(ref.get(k) and ref[k] == live[k] for k in ("content_version", "source_sha256")):
+                raise NotFound("knowledge_citation")
+            if download:
+                return _download_original(doc_id, owner, chunk_id=chunk_id, expected_sha256=ref["source_sha256"])
+            return {key: live[key] for key in ("content", "content_version", "source_sha256")}
+    raise NotFound("knowledge_citation")
+
+
+@router.get("/{task_id}/result/{result_id}/citations/{chunk_id}")
+def review_citation(task_id: str, result_id: str, chunk_id: str, current=Depends(require_student)):
+    return _domain(lambda: _review_citation(task_id, result_id, chunk_id, current))
+
+
+@router.get("/{task_id}/result/{result_id}/citations/{chunk_id}/download")
+def review_document(task_id: str, result_id: str, chunk_id: str, current=Depends(require_student)):
+    return _domain(lambda: _review_citation(task_id, result_id, chunk_id, current, download=True))
 
 
 @router.get("/{task_id}/files")
@@ -155,8 +202,7 @@ def _upload(task_id, current, file, revision, provider_id, registry):
         with session_scope() as session:
             quota._lock_quota_owner(session, current.id)
             owner, member = _access(session, task_id, current, lock=True)
-            if not session.get(UserRecord, current.id).real_name:
-                raise InvalidTransition(code="real_name_required")
+            _require_identity(session, current)
             collection = session.get(TaskCollection, task_id)
             if collection_view.locked(collection, member):
                 raise InvalidTransition(code="submission_locked")

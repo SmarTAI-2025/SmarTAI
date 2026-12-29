@@ -34,7 +34,7 @@ export function ModelStatusMenu({
   return (
     <HeaderPopover
       ariaLabel={t("modelMenu")}
-      triggerClassName={cn("gap-1.5 px-2.5 sm:px-3", personal && "max-sm:gap-1 max-sm:px-1")}
+      triggerClassName="gap-1.5 px-2.5 sm:px-3"
       panelClassName="max-sm:fixed max-sm:left-4 max-sm:right-4 max-sm:top-[72px] max-sm:w-auto sm:w-[22rem]"
       renderTrigger={(open) => (
         <>

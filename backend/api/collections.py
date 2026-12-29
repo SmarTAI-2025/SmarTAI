@@ -157,11 +157,8 @@ def clean_original(file_id: str, current=Depends(get_current_user)):
                 raise HTTPException(409, detail={"code": "workflow_busy"})
         if row.replacement_claim_group_id or row.replacement_group_id:
             raise HTTPException(409, detail={"code": "workflow_busy"})
-        if row.kind == "student_original":
-            member = session.scalar(select(CollectionMember).where(CollectionMember.original_id == row.id))
-            if member and member.recognition_id and session.get(
-                    workflows.WorkflowOperationRecord, member.recognition_id).status not in {"failed", "completed", "cancelled"}:
-                raise HTTPException(409, detail={"code": "submission_in_progress"})
+        if row.kind == "student_original" and workflows.student_recognition_in_progress(session, current.id, file_id=row.id):
+            raise HTTPException(409, detail={"code": "submission_in_progress"})
         try:
             storage.delete(row.storage_key)
             if storage.exists(row.storage_key):

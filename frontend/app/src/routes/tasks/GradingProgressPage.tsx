@@ -1,3 +1,4 @@
+import { studentUrl, useCollection } from "@/components/tasks/CollectionContext";
 import { enabledStageProviders } from "@/lib/modelPresentation";
 import { taskWorkspacePath } from "@/lib/frontierSession";
 import { AlertTriangle, CheckCircle2, LoaderCircle } from "lucide-react";
@@ -156,12 +157,7 @@ export function GradingProgressPage() {
   );
 
   return (
-    <div className="w-full max-w-[1300px]">
-      <h1 className="min-h-9 text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
-        {status === "error" ? copy(locale, "failedTitle") : status === "grading_paused" ? (locale === "zh-CN" ? "批改进度" : "Grading progress") : copy(locale, "title")}
-      </h1>
-      <NewTaskStepper currentStep={5} />
-      <div className="mx-auto mt-[25px] w-full max-w-[940px]">
+    <GradingFrame title={status === "error" ? copy(locale, "failedTitle") : status === "grading_paused" ? (locale === "zh-CN" ? "批改进度" : "Grading progress") : copy(locale, "title")}>
       <TaskExecutionControls taskId={taskId} state={state} progress={progress}
         onChanged={() => Promise.all([taskQuery.refetch(), progressQuery.refetch()])} />
 
@@ -199,60 +195,8 @@ export function GradingProgressPage() {
             />
           ) : (
             <>
-              <section className="relative flex min-h-[220px] flex-col overflow-hidden rounded-[10px] border bg-card px-5 pb-5 pt-7 sm:px-10 sm:pb-5 sm:pt-8" aria-live="polite" aria-busy={completedView ? undefined : true}>
-                <SmarTAIMascot variant="grading" size="md" className="absolute right-7 top-4 hidden sm:inline-flex" />
-                <h2 className="text-[22px] font-bold leading-8 tracking-[-0.01em] text-foreground sm:pr-32 sm:text-[24px]">
-                  {completedView
-                    ? (locale === "en-US" ? "Grading Completed" : "批改已完成")
-                    : waitingLabel ?? copy(locale, isFinalizing ? "finalizing" : "gradingAnswers")}
-                </h2>
-                <p className="mt-1 text-[13px] leading-5 text-muted-foreground sm:pr-32 sm:text-[14px]">
-                  {copy(locale, "completedPrefix")} {queue.completed} / {queue.total} {copy(locale, "unitSuffix")}
-                  <span aria-hidden="true"> · </span>
-                  {completedView
-                    ? (locale === "en-US" ? "Historical progress snapshot" : "历史进度快照")
-                    : waitingLabel ?? `${copy(locale, "etaPrefix")} ${isFinalizing ? copy(locale, "almostDone") : eta}`}
-                </p>
-                <ModelProgressRows models={progress?.model_progress ?? []} locale={locale} />
-                {progress?.saved_units !== undefined ? <p className="mt-1 text-xs text-muted-foreground">{locale === "zh-CN" ? "已保存至少一个模型评分的题次" : "Responses with at least one saved model grade"}: {progress.saved_units} / {queue.total}</p> : null}
-                <GradingStageCounts progress={progress} total={queue.total} locale={locale} />
-
-                <p className="mt-4 text-xs text-muted-foreground">{locale === "zh-CN" ? "整体进度（含初评与核验汇总）" : "Overall progress (initial grading, verification and aggregation)"}</p>
-                <div className="mt-1 flex items-center gap-3">
-                  <div
-                    className="relative h-2 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
-                    role="progressbar"
-                    aria-label={copy(locale, "title")}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={percent ?? undefined}
-                    aria-valuetext={percent === null ? copy(locale, "syncing") : undefined}
-                  >
-                    {percent === null ? (
-                      waitingLabel ? null : <span className="absolute inset-y-0 left-0 w-1/3 animate-pulse rounded-full bg-primary" />
-                    ) : (
-                      <span className="block h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
-                    )}
-                  </div>
-                  <span className="w-14 shrink-0 text-right text-[18px] font-bold leading-6 text-primary sm:text-[20px]">
-                    {percent === null ? "—" : `${percent}%`}
-                  </span>
-                </div>
-
-                <div className="mt-auto flex flex-col gap-3 pt-5 sm:flex-row sm:items-center sm:justify-between">
-                  <span className="inline-flex min-h-7 w-fit items-center rounded-full bg-teal-100 px-3 text-[11px] font-semibold text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 sm:text-[12px]">
-                    {completedView ? (locale === "en-US" ? "Completed" : "已完成") : copy(locale, "backgroundChip")}
-                  </span>
-                  <Link to={completedView ? `/tasks/${taskId}/review` : taskWorkspacePath(taskId)} className="inline-flex h-10 w-full items-center justify-center rounded-[8px] border bg-card px-5 text-[13px] font-semibold text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring sm:w-[150px] sm:text-[14px]">
-                    {completedView ? (locale === "en-US" ? "View Grading Review" : "查看复核批改") : copy(locale, "backWorkspace")}
-                  </Link>
-                </div>
-              </section>
-
-              {progress?.job_id && <GradingActivity key={progress.job_id} taskId={taskId} progress={progress} locale={locale} />}
-
-              <QueueTable locale={locale} queue={queue} completed={completedView} />
-
+              <GradingProgress taskId={taskId} progress={progress} queue={queue} completedView={completedView}
+                isFinalizing={isFinalizing} waitingLabel={waitingLabel} percent={percent} eta={eta} />
               {latestError ? <section className="mt-4 flex min-h-[74px] items-center rounded-[10px] border bg-transparent px-5 py-4 text-[13px] leading-5 text-muted-foreground sm:px-[30px] sm:text-[14px]">
                   <span className="flex items-start gap-2 text-danger">
                     <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
@@ -267,8 +211,115 @@ export function GradingProgressPage() {
           </>}
         </div>
       )}
+    </GradingFrame>
+  );
+}
+
+function GradingFrame({ title, children, student }: { title: string; children: ReactNode; student?: boolean }) {
+  return (
+    <div className="w-full max-w-[1300px]">
+      <h1 className="min-h-9 text-[30px] font-bold leading-9 tracking-[-0.02em] text-foreground">
+        {title}
+      </h1>
+      <NewTaskStepper currentStep={student ? 6 : 5} />
+      <div className="mx-auto mt-[25px] w-full max-w-[940px]">
+        {children}
       </div>
     </div>
+  );
+}
+
+export function StudentGradingProgress() {
+  const { work, taskId } = useCollection()!;
+  const { locale } = useI18n();
+  const zh = locale === "zh-CN";
+  const row = work.rows[0];
+  if (row.confirmed && !row.grading) return <GradingFrame student title={zh ? "等待教师统一批改" : "Waiting for your teacher to start grading"}>
+    <PageState title={zh ? "作答已确认提交" : "Submission confirmed"}
+      description={(row.can_edit
+        ? (zh ? "在批改开始或作答锁定前，你可以返回修改。修改后请重新确认提交。" : "You can still edit until grading begins or your work locks. Confirm again after making changes.")
+        : (zh ? "作答已锁定，不能再修改或换文件。" : "Your answers are locked.")) +
+        (zh ? "批改完成后，这里会自动显示结果。你也可以稍后从「我的作业」查看。" : "Results will appear here automatically. You can also return later from My work.")}
+      action={zh ? "我的作业" : "My work"} href="/student"
+      secondaryAction={row.can_edit ? (zh ? "返回修改" : "Edit answers") : (zh ? "查看已提交作答" : "View submitted answers")}
+      secondaryHref={studentUrl(taskId, "answers")} />
+  </GradingFrame>;
+  const progress = work.progress ?? null;
+  const queue = deriveQueue(progress, work.questions.length, 1);
+  const queued = work.rows[0].grading === "queued";
+  const failed = !["queued", "running"].includes(work.rows[0].grading ?? "");
+  return <GradingFrame student title={copy(locale, failed ? "failedTitle" : "title")}>
+    {failed ? <PageState title={zh ? "暂时没有批改结果" : "Grades are not available"}
+      description={zh ? "作答已保存，请联系教师处理。无需重新上传。" : "Your work is saved. Contact your teacher. You do not need to upload again."}
+      action={zh ? "查看已提交作答" : "View submitted answers"} href={studentUrl(taskId, "answers")} />
+      : <GradingProgress taskId={taskId} student progress={progress} queue={queue}
+          waitingLabel={queued ? (zh ? "排队中" : "Queued") : null}
+          percent={queued ? null : work.progress?.progress_percent ?? null}
+          eta={estimateRemaining(progress, queue.total, queue.completed, locale, work.progress?.eta_seconds)} />}
+  </GradingFrame>;
+}
+
+function GradingProgress({ taskId, progress, queue, completedView, isFinalizing, waitingLabel, percent, eta, student }: {
+  taskId: string; progress: JobProgress | null; queue: QueueSummary; completedView?: boolean;
+  isFinalizing?: boolean; waitingLabel: string | null; percent: number | null; eta: string; student?: boolean;
+}) {
+  const { locale } = useI18n();
+  return (
+    <>
+      <section className="relative flex min-h-[220px] flex-col overflow-hidden rounded-[10px] border bg-card px-5 pb-5 pt-7 sm:px-10 sm:pb-5 sm:pt-8" aria-live="polite" aria-busy={completedView ? undefined : true}>
+        <SmarTAIMascot variant="grading" size="md" className="absolute right-7 top-4 hidden sm:inline-flex" />
+        <h2 className="text-[22px] font-bold leading-8 tracking-[-0.01em] text-foreground sm:pr-32 sm:text-[24px]">
+          {completedView
+            ? (locale === "en-US" ? "Grading Completed" : "批改已完成")
+            : waitingLabel ?? (student ? (locale === "zh-CN" ? "正在批改你的作答" : "Grading your answers") : copy(locale, isFinalizing ? "finalizing" : "gradingAnswers"))}
+        </h2>
+        <p className="mt-1 text-[13px] leading-5 text-muted-foreground sm:pr-32 sm:text-[14px]">
+          {copy(locale, "completedPrefix")} {queue.completed} / {queue.total} {copy(locale, "unitSuffix")}
+          <span aria-hidden="true"> · </span>
+          {completedView
+            ? (locale === "en-US" ? "Historical progress snapshot" : "历史进度快照")
+            : waitingLabel ?? `${copy(locale, "etaPrefix")} ${isFinalizing ? copy(locale, "almostDone") : eta}`}
+        </p>
+        <ModelProgressRows models={progress?.model_progress ?? []} locale={locale} />
+        {progress?.saved_units !== undefined ? <p className="mt-1 text-xs text-muted-foreground">{locale === "zh-CN" ? "已保存至少一个模型评分的题次" : "Responses with at least one saved model grade"}: {progress.saved_units} / {queue.total}</p> : null}
+        <GradingStageCounts progress={progress} total={queue.total} locale={locale} />
+
+        <p className="mt-4 text-xs text-muted-foreground">{locale === "zh-CN" ? "整体进度（含初评与核验汇总）" : "Overall progress (initial grading, verification and aggregation)"}</p>
+        <div className="mt-1 flex items-center gap-3">
+          <div
+            className="relative h-2 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
+            role="progressbar"
+            aria-label={copy(locale, "title")}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percent ?? undefined}
+            aria-valuetext={percent === null ? copy(locale, "syncing") : undefined}
+          >
+            {percent === null ? (
+              waitingLabel ? null : <span className="absolute inset-y-0 left-0 w-1/3 animate-pulse rounded-full bg-primary" />
+            ) : (
+              <span className="block h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
+            )}
+          </div>
+          <span className="w-14 shrink-0 text-right text-[18px] font-bold leading-6 text-primary sm:text-[20px]">
+            {percent === null ? "—" : `${percent}%`}
+          </span>
+        </div>
+
+        <div className="mt-auto flex flex-col gap-3 pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <span className="inline-flex min-h-7 w-fit items-center rounded-full bg-teal-100 px-3 text-[11px] font-semibold text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 sm:text-[12px]">
+            {completedView ? (locale === "en-US" ? "Completed" : "已完成") : copy(locale, "backgroundChip")}
+          </span>
+          <Link to={completedView ? `/tasks/${taskId}/review` : student ? "/student" : taskWorkspacePath(taskId)} className="inline-flex h-10 w-full items-center justify-center rounded-[8px] border bg-card px-5 text-[13px] font-semibold text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring sm:w-[150px] sm:text-[14px]">
+            {completedView ? (locale === "en-US" ? "View Grading Review" : "查看复核批改") : student ? (locale === "zh-CN" ? "返回我的作业" : "Back to my work") : copy(locale, "backWorkspace")}
+          </Link>
+        </div>
+      </section>
+
+      {!student && progress?.job_id && <GradingActivity key={progress.job_id} taskId={taskId} progress={progress} locale={locale} />}
+
+      <QueueTable locale={locale} queue={queue} completed={!!completedView} />
+    </>
   );
 }
 

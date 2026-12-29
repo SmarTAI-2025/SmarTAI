@@ -5580,23 +5580,7 @@ async def async_task_state(*, task_id: str, owner_id: str) -> dict:
         and (payload.get("status") in {"grading", "grading_paused"} or grading_owns_failure)
     ):
         grading_progress = await asyncio.to_thread(_grading_progress, grading_job_id, owner_id)
-        # Borrow only a deduplicated running count from live units. Student,
-        # skill and internal step identifiers must stay server-side. Phase
-        # stays durable because the reporter finishes before persistence.
-        if ((reporter := get_reporter(grading_job_id)) is not None
-                and matches_claim(reporter, claims.get(grading_job_id))):
-            live = (await reporter.snapshot()).model_dump(mode="json")
-            if grading_progress.get("phase") == "grading":
-                grading_progress["running_units"] = len({
-                    (unit["student_id"], unit["q_id"]) for unit in live.get("active", [])
-                })
-            live_completed = live.get("completed_units")
-            if (
-                isinstance(live_completed, int)
-                and not isinstance(live_completed, bool)
-                and live_completed > grading_progress.get("completed_units", 0)
-            ):
-                grading_progress["completed_units"] = live_completed
+        await merge_live_grading_counts(grading_progress, grading_job_id, claims.get(grading_job_id))
         # A reporter can reach ``done`` before result persistence finishes.
         # Prefer the durable failed-run projection so clients never render a
         # stale success phase after the database marks the run failed.
@@ -5608,6 +5592,26 @@ async def async_task_state(*, task_id: str, owner_id: str) -> dict:
                 payload["active_operation"] = "grading"
     _project_recognition_progress(payload)
     return payload
+
+
+async def merge_live_grading_counts(grading_progress: dict, grading_job_id: str, claim) -> None:
+    # Borrow only a deduplicated running count from live units. Student,
+    # skill and internal step identifiers must stay server-side. Phase
+    # stays durable because the reporter finishes before persistence.
+    if ((reporter := get_reporter(grading_job_id)) is not None
+            and matches_claim(reporter, claim)):
+        live = (await reporter.snapshot()).model_dump(mode="json")
+        if grading_progress.get("phase") == "grading":
+            grading_progress["running_units"] = len({
+                (unit["student_id"], unit["q_id"]) for unit in live.get("active", [])
+            })
+        live_completed = live.get("completed_units")
+        if (
+            isinstance(live_completed, int)
+            and not isinstance(live_completed, bool)
+            and live_completed > grading_progress.get("completed_units", 0)
+        ):
+            grading_progress["completed_units"] = live_completed
 
 
 def _grading_progress(run_id: str, owner_id: str) -> dict:

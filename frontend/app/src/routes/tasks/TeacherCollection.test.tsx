@@ -22,6 +22,7 @@ vi.mock("@/api/client", async importOriginal => ({
         { ...row, name: "甲", id: "a", guest: true, confirmed: true },
         { ...row, name: "己", id: "f", needs_confirmation: true },
         { ...row, name: "乙", id: "b", uploaded: null, answers: [] },
+        { ...row, name: "庚", id: "g", recognition: "running", answers: [] },
         { ...row, name: "丙", id: "c", grading: "running" },
         { ...row, name: "丁", id: "d", answers: [{ q_id: "q1", content: "", flag: ["recognition_failed"] }] },
         { ...row, name: "戊", id: "e", grading: "completed", results: [{ q_id: "q1", score: 8, max_score: 10 }] },
@@ -32,14 +33,30 @@ vi.mock("@/api/client", async importOriginal => ({
 
 afterEach(() => vi.restoreAllMocks());
 
+function openMatrix(step: 4 | 6) {
+  render(<QueryClientProvider client={new QueryClient()}>
+    <MemoryRouter initialEntries={["/tasks/sample/review"]}>
+      <Routes><Route path="/tasks/:taskId/review" element={<CollectionRoute step={step}>旧流程</CollectionRoute>} /></Routes>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
+
+it.each([4, 6] as const)("reserves inert question cells while a student is not ready at step %i", async step => {
+  openMatrix(step);
+  const table = await screen.findByRole("table");
+  expect(table).toHaveTextContent(step === 4 ? "提交状态" : "批改状态");
+  expect(table).not.toHaveTextContent("总分");
+  for (const name of step === 4 ? ["乙", "庚"] : ["乙", "庚", "己", "丙", "甲(旁听)"]) {
+    const row = screen.getByText(name).closest("tr")!;
+    expect(row.querySelector('[role="img"]')).toHaveTextContent("−");
+    expect(row.querySelector("a,button")).toBeNull();
+  }
+});
+
 it("lets the teacher grade ready work before closing, excluding missing, blocked and started work", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   send.mockResolvedValue({ queued: ["a"], blocked: ["d"] });
-  render(<QueryClientProvider client={new QueryClient()}>
-    <MemoryRouter initialEntries={["/tasks/sample/review"]}>
-      <Routes><Route path="/tasks/:taskId/review" element={<CollectionRoute step={6}>旧流程</CollectionRoute>} /></Routes>
-    </MemoryRouter>
-  </QueryClientProvider>);
+  openMatrix(6);
   const start = await screen.findByRole("button", { name: "批改剩余作答" });
   expect(screen.getByText("甲(旁听)")).toBeVisible();
   expect(screen.getByText("待确认提交")).toBeVisible();

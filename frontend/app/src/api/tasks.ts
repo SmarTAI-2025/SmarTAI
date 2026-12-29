@@ -98,6 +98,10 @@ export function createTask({ idempotencyKey, authScope, ...body }: CreateTaskInp
   } as AuthAwareRequestConfig);
 }
 
+export function listStudentWork() {
+  return getJSON<{ id: string; name: string }[]>("/tasks/student-work/mine");
+}
+
 export function listTasks(): Promise<TaskListResponse> {
   return getJSON<TaskListResponse>("/tasks/");
 }

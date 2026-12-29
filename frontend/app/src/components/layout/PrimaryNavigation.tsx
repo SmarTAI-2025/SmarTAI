@@ -40,8 +40,8 @@ export function PrimaryNavigation({
   );
   return (
     <nav aria-label={t("primaryNavigation")} className={className}>
-      {personal ? <NavLink to="/student" onClick={onNavigate}
-        className={cn(linkClass, "bg-primary/[0.08] font-semibold text-primary")}>
+      {personal ? <NavLink to="/student" end onClick={onNavigate}
+        className={({ isActive }) => cn(linkClass, isActive && "bg-primary/[0.08] font-semibold text-primary")}>
         {locale === "zh-CN" ? "我的作业" : "My work"}
       </NavLink> : PRIMARY_NAVIGATION.map((item) => (
         <NavLink

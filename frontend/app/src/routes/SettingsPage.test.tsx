@@ -6,11 +6,13 @@ import type { SourceStorageUsage } from "@/types/sourcePreview";
 import { SettingsPage } from "./SettingsPage";
 
 const mocks = vi.hoisted(() => ({
+  getJSON: vi.fn(),
   getSourceStorageUsage: vi.fn(),
   useCurrentUser: vi.fn(),
 }));
 
-vi.mock("@/components/ModelQuotaCard", () => ({ ModelQuotaCard: () => null }));
+vi.mock("@/api/client", async actual => ({ ...await actual<typeof import("@/api/client")>(), getJSON: mocks.getJSON }));
+vi.mock("@/components/ModelQuotaCard", () => ({ ModelQuotaCard: () => <div>共享模型周额度</div> }));
 
 vi.mock("@/api/tasks", () => ({
   getSourceStorageUsage: mocks.getSourceStorageUsage,
@@ -69,6 +71,8 @@ describe("SettingsPage task-original storage", () => {
     expect(screen.getByText("/ 512.0 MB")).toBeInTheDocument();
     expect(screen.getByText(/1 个原文件刚才未能彻底清理/)).toHaveTextContent("无需手动操作");
     expect(screen.getByText(/课程资料库单独计算/)).toBeInTheDocument();
+    expect(screen.queryByText("实名认证")).toBeNull();
+    expect(mocks.getJSON).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: /清理|重试/ })).not.toBeInTheDocument();
     expect(mocks.getSourceStorageUsage).toHaveBeenCalledTimes(1);
   });
@@ -88,7 +92,8 @@ describe("SettingsPage task-original storage", () => {
     expect(screen.getByText("/ 5.00 GB")).toBeInTheDocument();
   });
 
-  it("does not request or expose teacher storage usage to a student", () => {
+  it("shows the same account sections with the student's own quota, originals and saved identity", async () => {
+    mocks.getJSON.mockResolvedValue({ real_name: "同学甲", student_number: "00123" });
     mocks.useCurrentUser.mockReturnValue({
       data: { id: "student-1", username: "student", email: "student@example.test", role: "student" },
       isLoading: false,
@@ -96,7 +101,12 @@ describe("SettingsPage task-original storage", () => {
 
     renderPage();
 
-    expect(screen.queryByRole("heading", { name: "任务原文件空间" })).not.toBeInTheDocument();
-    expect(mocks.getSourceStorageUsage).not.toHaveBeenCalled();
+    expect(await screen.findByText("同学甲 · 00123")).toBeVisible();
+    expect(screen.getByRole("button", { name: "查看实名信息" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "管理原件" })).toBeVisible();
+    expect(screen.getByText("共享模型周额度")).toBeVisible();
+    expect(screen.getByText("界面偏好")).toBeVisible();
+    expect(mocks.getSourceStorageUsage).toHaveBeenCalledOnce();
+    expect(mocks.getJSON).toHaveBeenCalledWith("/auth/student-identity");
   });
 });

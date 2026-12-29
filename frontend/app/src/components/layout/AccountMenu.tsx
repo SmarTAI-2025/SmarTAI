@@ -48,12 +48,12 @@ export function AccountMenu({ user, isSigningOut, onSignOut }: AccountMenuProps)
             </p>
           </div>
           <div className="border-y py-1">
-            {!personal && <MenuLink
-              to="/settings/account"
+            <MenuLink
+              to={personal ? "/student/settings/account" : "/settings/account"}
               label={t("accountSettings")}
               icon={<Settings aria-hidden="true" size={16} />}
               onClick={close}
-            />}
+            />
             <MenuLink
               to={personal ? "/student?models=1" : "/settings/byok"}
               label={t("modelsAndByok")}

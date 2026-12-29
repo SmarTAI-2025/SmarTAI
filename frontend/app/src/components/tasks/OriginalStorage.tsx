@@ -9,7 +9,7 @@ const path = "/tasks/source-storage/originals";
 type Files = { usage: { used_bytes: number; limit_bytes: number }; files: { id: string; name: string; bytes: number; created_at: number }[] };
 const size = (bytes: number) => bytes < 1024 ** 2 ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1024 ** 2).toFixed(1) + " MB";
 
-export function OriginalStorage({ compact = false }: { compact?: boolean }) {
+export function OriginalStorage() {
   const zh = useI18n().locale === "zh-CN";
   const client = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -21,8 +21,8 @@ export function OriginalStorage({ compact = false }: { compact?: boolean }) {
   });
   const label = zh ? "管理原件" : "Manage originals";
   return <>
-    <Button variant="secondary" className={compact ? "max-sm:px-2" : undefined} aria-label={label} title={label} onClick={() => { setOpen(true); dialog.current?.showModal(); }}>
-      <HardDrive size={16} />{!compact && label}
+    <Button variant="secondary" aria-label={label} title={label} onClick={() => { setOpen(true); dialog.current?.showModal(); }}>
+      <HardDrive size={16} />{label}
     </Button>
     <dialog ref={dialog} aria-label={label} onClose={() => setOpen(false)} className="m-auto max-h-[80vh] w-[calc(100%-2rem)] max-w-xl rounded-xl border bg-card p-6 text-foreground shadow-xl backdrop:bg-slate-950/35">
       <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">{label}</h2>
