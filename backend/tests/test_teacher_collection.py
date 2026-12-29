@@ -91,4 +91,3 @@ def test_grace_only_for_blocked_work_keeps_time_and_cannot_replace_file(group, m
     graded = row()
     assert graded["total"] == graded["cap"] == 5
     assert graded["raw_total"] == graded["results"][0]["score"] == 8
-

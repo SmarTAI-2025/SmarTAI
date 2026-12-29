@@ -17,6 +17,7 @@ from backend.db.auth_repository import create_invite
 from backend.db.models import CourseEnrollmentRecord, CourseRecord, UserRecord
 from backend.db.session import session_scope
 from backend.models import User
+from backend.services.admin_transactions import require_staff_role_change
 from backend.state import get_user_store, remove_user
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -83,6 +84,7 @@ def patch_user(user_id: str, req: PatchUserRequest, current: User = Depends(get_
             detail="Email cannot be changed",
         )
     if req.role is not None and current.role == "admin":
+        require_staff_role_change(user.role, req.role)
         # Admin may reassign roles, but never to a role that would orphan a
         # course they own (a course needs a teacher owner).
         if req.role != "teacher":
