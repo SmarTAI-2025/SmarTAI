@@ -36,17 +36,25 @@ def protect_published_inputs(request: Request):
             raise HTTPException(409, detail={"code": "collection_inputs_locked"})
 
 
-def publish(task_id, owner_id, expected_revision, recognition_provider_id, emails,
-            soft_due=None, hard_due=None, late_factor=None, show_prepared_rubric=False, show_rubric=False):
+def check_deadlines(soft_due, hard_due, late_factor):
     now = time.time()
     if (any(t is not None and (t % 60 or t <= now or t > 253402300740) for t in (soft_due, hard_due))
             or soft_due is not None and hard_due is not None and soft_due >= hard_due
             or soft_due is not None and (late_factor is None or not 0 <= late_factor <= 1)):
         raise HTTPException(422, detail={"code": "invalid_deadlines"})
+    return now
+
+
+def publish(task_id, owner_id, expected_revision, recognition_provider_id, emails,
+            soft_due=None, hard_due=None, late_factor=None, show_prepared_rubric=False, show_rubric=False):
+    now = check_deadlines(soft_due, hard_due, late_factor)
     from backend.services.task_facade import _question_review_blockers
 
     with session_scope() as session:
         workflow, _ = lock_question_group(session, task_id, owner_id)
+        # Use the same workflow -> knowledge owner -> assignment order as grading.
+        from backend.db.knowledge_storage_repository import lock_knowledge_owner_in_session
+        lock_knowledge_owner_in_session(session, owner_id)
         assignment = workflows._lock_live_assignment(session, assignment_id=task_id, owner_id=owner_id)
         existing = session.get(TaskCollection, task_id)
         if existing:
@@ -67,8 +75,8 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
             group = workflows.PreparedQuestionGroup(id=secrets.token_hex(16), owner_id=owner_id, locked=True)
             session.add(group)
             workflow.question_group_id = group.id
-        from backend.services.collection_basis import at_publication
-        basis = at_publication(task_id, owner_id, workflow.grading_setup, questions)
+        from backend.services.collection_basis import at_publication, freeze_shared_routes
+        basis = at_publication(session, task_id, owner_id, workflow.grading_setup, questions)
         record = TaskCollection(assignment_id=task_id, published_at=now, grading_basis=basis,
             code="".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(12)),
             soft_due=soft_due, hard_due=hard_due, late_factor=late_factor if soft_due else 1,
@@ -80,6 +88,7 @@ def publish(task_id, owner_id, expected_revision, recognition_provider_id, email
         assignment.status = "published"
         assignment.published_at = now
         session.flush()
+        freeze_shared_routes(session, task_id, workflow.grading_setup["selected_provider_ids"])
         session.add_all(CollectionMember(assignment_id=task_id, email=email, on_roster=True) for email in emails)
         return collection_fields(record)
 
@@ -174,9 +183,12 @@ def roster_emails(roster):
 
 
 @router.post("/{task_id}/collection/preview")
-def preview(task_id: str, roster: UploadFile | None = File(None), current=Depends(require_teacher)):
+def preview(task_id: str, roster: UploadFile | None = File(None), soft_due: int | None = Form(None),
+            hard_due: int | None = Form(None), late_factor: float | None = Form(None),
+            current=Depends(require_teacher)):
     try:
         workflows.get_live_workflow(task_id, owner_id=current.id)
+        check_deadlines(soft_due, hard_due, late_factor)
         return {"emails": roster_emails(roster)}
     except DomainError as exc:
         return domain_error_response(exc)

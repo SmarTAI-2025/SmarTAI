@@ -63,18 +63,24 @@ export function dateTime(seconds: number, locale: string) {
 function PublishForm({ task }: { task: Task }) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
-  const [prepared, showPrepared] = useState(false);
-  const [rubric, showRubric] = useState(false);
+  const client = useQueryClient();
+  const cached = client.getQueryData<FormData>(collectionDraft(task.task_id));
+  const localTime = (key: string) => {
+    if (!cached?.has(key)) return "";
+    const date = new Date(Number(cached.get(key)) * 1000);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+  };
+  const [prepared, showPrepared] = useState(cached?.get("show_prepared_rubric") === "true");
+  const [rubric, showRubric] = useState(cached?.get("show_rubric") === "true");
   const navigate = useNavigate();
-  const [soft, setSoft] = useState("");
-  const [hard, setHard] = useState("");
-  const [factor, setFactor] = useState("0.8");
-  const [file, setFile] = useState<File>();
-  const [provider, setProvider] = useState("");
+  const [soft, setSoft] = useState(() => localTime("soft_due"));
+  const [hard, setHard] = useState(() => localTime("hard_due"));
+  const [factor, setFactor] = useState(String(cached?.get("late_factor") ?? "0.8"));
+  const [file, setFile] = useState<File | undefined>(() => cached?.get("roster") as File || undefined);
+  const [provider, setProvider] = useState(String(cached?.get("recognition_provider_id") ?? ""));
   const [applying, setApplying] = useState(false);
   const models = useStageProviders();
   const experts = enabledStageProviders(models.data, "recognition");
-  const client = useQueryClient();
   const root = "/tasks/" + task.task_id;
   const preview = useMutation({
     mutationFn: () => {
@@ -101,6 +107,15 @@ function PublishForm({ task }: { task: Task }) {
     const emails = preview.data.emails;
     return <section className="grid gap-5 rounded-xl border bg-card p-6">
       <h2 className="text-xl font-semibold">{zh ? "核对学生名单" : "Review roster"} · {emails.length}</h2>
+      <div className="grid gap-2 text-sm text-muted-foreground">
+        <p>{soft ? (zh ? "迟交开始 " : "Late from ") + dateTime(Date.parse(soft)/1000, locale) + (zh ? " · 总分上限 " : " · Total cap ") + Number((Number(factor)*100).toFixed(2)) + "%" : (zh ? "不设迟交上限" : "No late cap")}
+          {" · "}{hard ? (zh ? "停止提交 " : "Closes ") + dateTime(Date.parse(hard)/1000, locale) : (zh ? "不限提交时间" : "No closing time")}</p>
+        <p>{zh ? "学生可见" : "Students can view"} · {[
+          zh ? "题目及原件" : "Questions and originals",
+          prepared && (zh ? "AI 整理的评分标准" : "Prepared rubric"),
+          rubric && (zh ? "教师提交的评分标准原件" : "Original rubric"),
+        ].filter(Boolean).join(" · ")}</p>
+      </div>
       {!emails.length ? <p className="text-sm">{zh ? "未导入名单，持码加入的学生均正常显示。" : "No roster. All students with the code are included."}</p> :
         <div className="max-h-72 overflow-auto rounded-lg border"><table className="w-full text-left text-sm"><thead className="bg-muted"><tr><th className="p-3">#</th><th>{zh ? "学生注册邮箱" : "Student email"}</th></tr></thead>
           <tbody>{emails.map((email, i) => <tr key={email} className="border-t"><td className="p-3">{i+1}</td><td>{email}</td></tr>)}</tbody>
@@ -124,10 +139,13 @@ function PublishForm({ task }: { task: Task }) {
         <Field label={zh ? "迟交开始时间" : "Late period starts"}><Input type="datetime-local" step={60} value={soft} onChange={e => setSoft(e.target.value)} /></Field>
         <Field label={zh ? "停止提交时间" : "Submissions close"}><Input type="datetime-local" step={60} value={hard} onChange={e => setHard(e.target.value)} /></Field>
       </div>
-      {soft && <Field label={zh ? "迟交折扣倍率（0 到 1）" : "Late multiplier (0 to 1)"}>
-        <div className="flex items-center gap-4"><input className="flex-1 accent-primary" type="range" step="0.01" min="0" max="1" value={factor} onChange={e => setFactor(e.target.value)} />
+      {soft && <Field label={zh ? "迟交总分上限（满分的 0 到 1 倍）" : "Late score cap (0 to 1)"}>
+        <div className="flex items-center gap-4"><input className="flex-1 accent-primary" type="range" aria-label={zh ? "迟交总分上限" : "Late score cap"} step="0.01" min="0" max="1" value={factor} onChange={e => setFactor(e.target.value)} />
           <Input className="w-24" type="number" required step="any" min="0" max="1" value={factor} onChange={e => setFactor(e.target.value)} /></div>
       </Field>}
+      {soft && <p className="text-sm text-muted-foreground">{zh
+        ? "迟交只限制整份作业的总分，逐题得分不变。满分 100 分时，迟交最高可得 " + Number((Number(factor)*100).toFixed(2)) + " 分。"
+        : "Only the total is capped. Individual scores stay unchanged."}</p>}
     </section>
     <fieldset className="grid gap-3 rounded-xl border bg-card p-6 text-sm">
       <h3 className="font-semibold">{zh ? "学生可见资料" : "Materials visible to students"}</h3>

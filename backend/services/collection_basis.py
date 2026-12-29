@@ -31,13 +31,61 @@ def signature(setup, questions, provider, refs):
         questions=[q.model_dump(mode="json") for q in sorted(questions, key=lambda q: q.id)], knowledge=refs))
 
 
-def at_publication(task_id, owner, setup, questions):
-    from backend.knowledge.snapshots import freeze_documents
+def at_publication(session, task_id, owner, setup, questions):
+    from backend.knowledge.snapshots import freeze_in_session
     from backend.services.grading_input_security import provider_configuration_fingerprint
     from backend.services.task_facade import _selected_knowledge
     provider = provider_configuration_fingerprint(owner_id=owner, selected_provider_ids=setup["selected_provider_ids"])
     ids = sorted(_selected_knowledge(task_id, owner)) if setup.get("knowledge_scope") != "none" else []
-    return signature(setup, questions, provider, freeze_documents(owner, ids) if ids else [])
+    return signature(setup, questions, provider, freeze_in_session(session, owner, ids) if ids else [])
+
+
+def route_signature(offer, connection, effort):
+    # Keys can rotate. The grading model, interface and effective effort cannot.
+    return digest([connection.provider_type, connection.endpoint_identity, connection.base_url,
+                   connection.wire_protocol, offer.model, effort or offer.reasoning_effort])
+
+
+def managed_offers(session, selected):
+    from backend.services.shared_connections import active_offers, published_configs
+    managed = [pid for pid in selected if pid.startswith(("sg_", "sm_"))]
+    if not managed:
+        return
+    configs = {config.shared_model_id: config for config in published_configs(include_legacy=True)}
+    for pid in managed:
+        config = configs.get(pid)
+        if not config:
+            raise VersionConflict(code="collection_grading_basis_changed")
+        name, effort = config.display_name, config.reasoning_effort
+        offers = active_offers(session, public_name=name, effort=effort, legacy=pid.startswith("sm_"))
+        if not offers:
+            raise VersionConflict(code="collection_grading_basis_changed")
+        yield pid, name, effort, offers
+
+
+def freeze_shared_routes(session, task_id, selected):
+    from backend.db.shared_key_models import SharedKeyPool
+    from backend.services.shared_connections import prioritized_keys, public_model_id
+    from backend.services.shared_keys import POOL_ID
+    for pid, name, effort, offers in managed_offers(session, selected):
+        pool = session.get(SharedKeyPool, POOL_ID, with_for_update=True)
+        if not pool:
+            raise VersionConflict(code="collection_grading_basis_changed")
+        first = prioritized_keys(pool, public_model_id(name), (key.id for key, _, _ in offers))[0]
+        _, offer, connection = next(row for row in offers if row[0].id == first)
+        session.add(CollectionEvidence(assignment_id=task_id, key=digest(["shared_route", pid]),
+            data={"hash": route_signature(offer, connection, effort)}))
+
+
+def locked_route(session, provider_id, task_id=None):
+    from backend.services.grading_checkpoints import current_checkpoints
+    task_id = task_id or (getattr(current_checkpoints(), "manifest", None) or {}).get("collection_task")
+    if not task_id:
+        return None
+    saved = session.get(CollectionEvidence, (task_id, digest(["shared_route", provider_id])))
+    if not saved:
+        raise VersionConflict(code="collection_grading_basis_changed")
+    return saved.data["hash"]
 
 
 def require_basis(task_id, setup, questions, manifest):
@@ -46,6 +94,10 @@ def require_basis(task_id, setup, questions, manifest):
     with session_scope() as session:
         if current != session.scalar(select(TaskCollection.grading_basis).where(TaskCollection.assignment_id == task_id)):
             raise VersionConflict(code="collection_grading_basis_changed")
+        for pid, _, effort, offers in managed_offers(session, setup["selected_provider_ids"]):
+            required = locked_route(session, pid, task_id)
+            if not any(route_signature(offer, conn, effort) == required for _, offer, conn in offers):
+                raise VersionConflict(code="collection_grading_basis_changed")
 
 
 def pin(task_id, key, value=None):
