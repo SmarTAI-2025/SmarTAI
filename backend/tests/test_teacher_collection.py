@@ -36,10 +36,76 @@ def test_teacher_only_rejects_direct_student_grading_and_allows_batch_before_clo
     teacher = client(owner)
     grade = f"/tasks/{task}/collection/grade"
     assert teacher.post(grade, json={"first": revision}).json()["blocked"] == ["first"]
-    with session_scope() as session:
-        session.get(CollectionMember, (task, "first@example.edu")).confirmed_revision = revision
+    assert teacher.post(path + "/confirm", json={"revision": revision}).status_code == 403
+    assert first.post(path + "/confirm", json={"revision": revision - 1}).status_code == 409
+    for _ in range(2):
+        assert first.post(path + "/confirm", json={"revision": revision}).json() == {"status": "confirmed"}
+    row = first.get(path).json()["rows"][0]
+    assert row["confirmed"] and not row["needs_confirmation"] and not row["grading"]
+    assert not credentials and row["submitted"] == work["rows"][0]["submitted"]
     assert teacher.post(grade, json={"first": revision}).json()["queued"] == ["first"]
     assert teacher.post(grade, json={"first": revision}).json()["queued"] == []
+    assert first.post(path + "/confirm", json={"revision": revision}).status_code == 409
+
+
+def test_no_deadline_requires_current_confirmation_after_edits_and_replacements(group, monkeypatch):
+    owner, task, _, _ = group
+    with session_scope() as session:
+        session.get(TaskCollection, task).allow_student_grading = False
+    api, path = submitted(group, "first")
+    teacher = client(owner)
+    grade = f"/tasks/{task}/collection/grade"
+
+    def row():
+        return api.get(path).json()["rows"][0]
+
+    for replace in (False, True):
+        previous = row()
+        version = previous["revision"]
+        assert previous["needs_confirmation"] and not previous["confirmed"]
+        assert teacher.post(grade, json={"first": version}).json()["blocked"] == ["first"]
+        assert api.post(path + "/confirm", json={"revision": version}).is_success
+        assert row()["can_edit"] and row()["confirmed"]
+        if replace:
+            assert upload(api, path, body=b"new file", revision=version).is_success
+            recognize(owner, task, "first")
+        else:
+            assert api.put(path + "/answers/q1", json={"revision": version, "content": "updated"}).is_success
+        assert teacher.post(grade, json={"first": version}).json()["blocked"] == ["first"]
+        assert api.post(path + "/confirm", json={"revision": version}).status_code == 409
+    current = row()
+    assert current["needs_confirmation"] and not current["confirmed"]
+    version = current["revision"]
+    assert api.post(path + "/confirm", json={"revision": version}).is_success
+    assert teacher.post(grade, json={"first": version}).json()["queued"] == ["first"]
+    assert not row()["can_edit"]
+    with session_scope() as session:
+        run = session.get(CollectionMember, (task, "first@example.edu")).run_id
+    finish((task, owner), run, monkeypatch, failed=())
+    assert row()["results"][0]["score"] == 8
+
+
+def test_unconfirmed_work_requires_finished_recognition_and_no_red_issues_even_after_close(group):
+    owner, task, code, _ = group
+    with session_scope() as session:
+        session.get(TaskCollection, task).allow_student_grading = False
+    first, path = submitted(group, "first")
+    second = client("second", "student")
+    assert second.post(root + "/join", json=code).is_success
+    assert upload(second, path).is_success
+    with session_scope() as session:
+        session.get(TaskCollection, task).hard_due = time.time() - 1
+        session.scalar(select(SubmissionAnswerRecord)).flag = ["recognition_failed"]
+    versions = {}
+    for sid, api in (("first", first), ("second", second)):
+        versions[sid] = api.get(path).json()["rows"][0]["revision"]
+        assert api.post(path + "/confirm", json={"revision": versions[sid]}).status_code == 409
+    teacher = client(owner)
+    grade = f"/tasks/{task}/collection/grade"
+    assert teacher.post(grade, json=versions).json() == {"blocked": ["first", "second"], "queued": []}
+    recognize(owner, task, "second")
+    versions["second"] = second.get(path).json()["rows"][0]["revision"]
+    assert teacher.post(grade, json=versions).json() == {"blocked": ["first"], "queued": ["second"]}
 
 
 def test_teacher_can_start_before_deadlines_without_repeating_or_locking_unseen_changes(group, monkeypatch):
@@ -54,6 +120,7 @@ def test_teacher_can_start_before_deadlines_without_repeating_or_locking_unseen_
     first, path = submitted(group, "first")
     second, _ = submitted(group, "second")
     versions = {r["id"]: r["revision"] for r in teacher.get(url).json()["rows"]}
+    assert first.post(path+"/confirm", json={"revision": versions["first"]}).status_code == 409
     assert first.post(path+"/grade", json={"revision": versions["first"]}).is_success
     assert second.put(path+"/answers/q1", json={"revision": versions["second"], "content": "New answer"}).is_success
     assert teacher.post(url+"/grade", json=versions).json() == {"blocked": ["second"], "queued": []}
