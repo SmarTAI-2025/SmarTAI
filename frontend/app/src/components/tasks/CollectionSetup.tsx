@@ -47,6 +47,12 @@ export function SubmissionCodePage() {
   </div>;
 }
 
+function FeedbackVisibility({ zh }: { zh: boolean }) {
+  return <p className="text-xs text-muted-foreground">{zh
+    ? "每位学生的作答批改完成后，即可在自己的批改详情中查看评分标准、评分步骤、专家评语、测试用例和引用的资料原件，无需等到截止时间。"
+    : "Once their work is graded, each student can see the rubric, scoring steps, expert comments, test cases and cited documents in their own results, even before the deadline."}</p>;
+}
+
 function Rules({ soft, hard, factor, prepared, rubric }: {
   soft: number | null; hard: number | null; factor: number; prepared: boolean; rubric: boolean;
 }) {
@@ -55,11 +61,12 @@ function Rules({ soft, hard, factor, prepared, rubric }: {
   return <div className="grid gap-2 text-sm text-muted-foreground">
     <p>{soft ? (zh ? "迟交开始 " : "Late from ") + dateTime(soft, locale) + (zh ? " · 总分上限 " : " · Total cap ") + Number((factor*100).toFixed(2)) + "%" : (zh ? "不设迟交上限" : "No late cap")}
       {" · "}{hard ? (zh ? "停止提交 " : "Closes ") + dateTime(hard, locale) : (zh ? "不限提交时间" : "No closing time")}</p>
-    <p>{zh ? "学生可见" : "Students can view"} · {[
+    <p>{zh ? "学生查看题目时可见" : "Visible on the questions page"} · {[
       zh ? "题目及原件" : "Questions and originals",
       prepared && (zh ? "AI 整理的评分标准" : "Prepared rubric"),
       rubric && (zh ? "教师提交的评分标准原件" : "Original rubric"),
     ].filter(Boolean).join(" · ")}</p>
+    <FeedbackVisibility zh={zh} />
   </div>;
 }
 
@@ -187,10 +194,11 @@ function PublishForm({ task }: { task: Task }) {
         : "Only the total is capped. Individual scores stay unchanged."}</p>}
     </section>
     <fieldset className="grid gap-3 rounded-xl border bg-card p-6 text-sm">
-      <h3 className="font-semibold">{zh ? "学生可见资料" : "Materials visible to students"}</h3>
-      <p className="text-xs text-muted-foreground">{zh ? "题目及题目原件始终可见。请先检查文件内容，防止夹带标答。标答、代码、测试样例和内部备注不公开。" : "Questions and their originals are visible. Check them for embedded answers. Tests and internal notes stay private."}</p>
+      <h3 className="font-semibold">{zh ? "学生查看题目时可见的资料" : "Materials on the questions page"}</h3>
+      <p className="text-xs text-muted-foreground">{zh ? "题目及题目原件始终可见，请检查文件中是否包含标答。以下选项只影响题目页。" : "Questions and their originals are always visible. Check for embedded answers. These options apply only to the questions page."}</p>
       <label className="flex items-center gap-2"><input type="checkbox" checked={prepared} onChange={e => showPrepared(e.target.checked)} />{zh ? "公开 AI 整理后的评分标准" : "Show prepared rubric"}</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={rubric} onChange={e => showRubric(e.target.checked)} />{zh ? "公开教师提交的评分标准文字或文件" : "Show original rubric text or files"}</label>
+      <FeedbackVisibility zh={zh} />
     </fieldset>
     <label className="flex cursor-pointer flex-wrap items-center gap-4 rounded-xl border border-dashed bg-card p-6 hover:border-primary focus-within:ring-2">
       <FileSpreadsheet size={26} className="text-primary" />
