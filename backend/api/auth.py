@@ -184,6 +184,14 @@ def _registration_error(exc: RegistrationError) -> HTTPException:
     return HTTPException(exc.status_code, detail={"code": exc.code}, headers=headers)
 
 
+@router.get("/registration-policy")
+def registration_policy(response: Response):
+    from backend.services.business_config import read_business_config
+    response.headers["Cache-Control"] = "no-store"
+    with session_scope() as session:
+        return {"invite_required": read_business_config(session).values["registration_invite_mode"] != "open"}
+
+
 @router.post("/register/request", status_code=status.HTTP_202_ACCEPTED)
 def request_email_registration(req: EmailRegistrationRequest, request: Request):
     try:

@@ -15,6 +15,7 @@ from backend.config import settings
 from backend.db.business_config_models import BusinessConfigRecord, UserStorageConfigRecord
 
 DEFAULTS: dict[str, str | int] = {
+    "registration_invite_mode": "required",
     "allowed_email_domains": "",
     "email_verification_expiry_seconds": 1800,
     "email_verification_resend_seconds": 60,
@@ -51,6 +52,10 @@ def validate_changes(changes: dict[str, Any], *, user_scope: bool = False) -> di
     for key, value in changes.items():
         if value is None:
             result[key] = None
+        elif key == "registration_invite_mode":
+            if value not in ("open", "required"):
+                raise ValueError("Choose open or invitation-only registration")
+            result[key] = value
         elif key == "shared_pool_quota_period":
             if value not in SHARED_POOL_QUOTA_PERIODS:
                 raise ValueError("Shared quota period must be daily, weekly or monthly")

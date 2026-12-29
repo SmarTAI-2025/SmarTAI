@@ -302,7 +302,10 @@ def _request_registration_locked(
             # still disclosed only after proof of mailbox ownership. This is
             # not a reservation: verify retains its locks and unique checks.
             _ensure_username_available(session, normalized_username, account_type)
-            _require_registration_invite(session, invite_digest)
+            if config["registration_invite_mode"] != "open":
+                _require_registration_invite(session, invite_digest)
+            else:
+                invite_digest = None
             row = EmailVerificationRequestRecord(
                 id=request_id,
                 account_type=account_type,
@@ -435,7 +438,8 @@ def _resend_registration_locked(
         ):
             raise RegistrationError("registration_rate_limited", retry_after=3600)
         _ensure_username_available(session, normalized_username, previous.account_type)
-        _require_registration_invite(session, previous.registration_invite_digest)
+        if config["registration_invite_mode"] != "open":
+            _require_registration_invite(session, previous.registration_invite_digest)
         try:
             subject, text_body, html_body = verification_message(previous.normalized_username, raw_token, previous.account_type)
         except Exception as exc:
@@ -568,19 +572,20 @@ def _verify_registration_locked(
                     email=row.normalized_email,
                     role=row.account_type,
                 )
-                _require_registration_invite(session, row.registration_invite_digest)
-                # The database predicate arbitrates across workers. Claim and
-                # account creation commit together, or both roll back. A used
-                # code stays spent even if the account is later deleted.
-                try:
-                    session.add(RegistrationInviteRecord(
-                        code_digest=row.registration_invite_digest,
-                        created_at=now,
-                        used_at=now,
-                    ))
-                    session.flush()
-                except IntegrityError as exc:
-                    raise RegistrationError("registration_invite_invalid") from exc
+                if config["registration_invite_mode"] != "open":
+                    _require_registration_invite(session, row.registration_invite_digest)
+                    # The database predicate arbitrates across workers. Claim and
+                    # account creation commit together, or both roll back. A used
+                    # code stays spent even if the account is later deleted.
+                    try:
+                        session.add(RegistrationInviteRecord(
+                            code_digest=row.registration_invite_digest,
+                            created_at=now,
+                            used_at=now,
+                        ))
+                        session.flush()
+                    except IntegrityError as exc:
+                        raise RegistrationError("registration_invite_invalid") from exc
                 _persist_user(
                     session=session,
                     username=row.normalized_username,

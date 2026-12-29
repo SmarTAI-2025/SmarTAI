@@ -1,3 +1,4 @@
+import "@/test/mockRegistrationPolicy";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router-dom";
