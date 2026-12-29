@@ -200,7 +200,7 @@ RECOGNITION_ERROR_CODES = SUBMISSION_RESULT_SAVE_ERRORS | frozenset({
     "recognition_artifact_invalid", "recognition_artifact_limit", "recognition_artifact_unavailable",
     "recognition_artifact_scope_unsupported",
     "recognition_source_unavailable", "source_extent_unavailable", "recognition_assembly_limit", "submission_time_limit_reached",
-    "recognition_already_running",
+    "recognition_already_running", "submission_memory_busy",
     "target_location_needs_hint", "target_selection_limit_exceeded", "scan_response_truncated", "teacher_page_output_truncated", "submission_page_output_truncated", "visual_capability_unavailable",
     "recognition_cache_not_success", "recognition_cache_corrupt", "recognition_cache_unavailable",
     "recognition_cache_source_unavailable",

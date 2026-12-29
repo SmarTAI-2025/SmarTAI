@@ -7,7 +7,7 @@ from backend.services.question_matching import QUESTION_IDENTIFIER_CONFLICT_FLAG
 _ANSWER_FLAGS = frozenset({
     "answer_assignment_conflict", "recognition_matching_review", "recognition_matching_advisory", "recognition_failed", "parse_failed",
     "no_matching_answer", "recognition_manual_pending", "recognition_paused", "recognition_incomplete", "submission_source_empty",
-    "recognition_partial", "recognition_needs_review", "recognition_metadata_review", "recognition_boundary_uncertain", "recognition_boundary_previous_page_failed",
+    "recognition_partial", "recognition_blank_review", "recognition_needs_review", "recognition_metadata_review", "recognition_boundary_uncertain", "recognition_boundary_previous_page_failed",
     "recognition_boundary_next_page_failed",
     "ocr_only_structure_requires_teacher_review", "recognition_very_low_confidence", "very_low_confidence",
     "recognition_low_confidence", "low_confidence", "manual_blank_confirmed", "provider_submit_uncertain",

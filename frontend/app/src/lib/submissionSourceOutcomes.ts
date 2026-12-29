@@ -1,7 +1,12 @@
 import type { Locale } from "@/i18n/messages";
-import type { SubmissionPageError, SubmissionSourceOutcome } from "@/types";
+import type { SubmissionPageError, SubmissionSourceOutcome, TaskStateSnapshot } from "@/types";
 import type { WorkflowTimeoutMinutes } from "@/types/health";
 import { workflowTimeoutNote } from "@/lib/workflowTimeouts";
+
+export function hasUnstartedSubmissions(task: TaskStateSnapshot | undefined): boolean {
+  return task?.status === "error" && (task.submission_source_summary?.pending ?? 0) > 0
+    && (task.error === "submission_memory_busy" || task.error === "provider_submit_uncertain");
+}
 
 export function submissionRequiresReupload(sources: SubmissionSourceOutcome[] | undefined): boolean {
   const unfinished = (sources ?? []).filter(source => source.status === "failed" || source.status === "processing");
@@ -378,6 +383,7 @@ const REASON_COPY: Record<string, ReasonFactory> = {
     nextStep: tx(locale, "检查资料识别状态后继续；文件与模型设置未变时会复用可用结果，结果未知的模型请求需要确认后才能重新提交。", "Check the source recognition status before continuing. Eligible results are reused if the file and model settings are unchanged; model requests with unknown outcomes need confirmation before resubmission."),
   }),
   recognition_already_running: recognitionStateCopy,
+  submission_memory_busy: (locale) => fileCopy(locale, "服务器暂时没有足够的可用内存", "Not enough server memory available", "原文件已保留，请稍后重试。", "The original file is retained. Retry shortly."),
   recognition_artifact_invalid: recognitionStorageCopy,
   recognition_artifact_limit: recognitionLimitCopy,
   recognition_assembly_limit: recognitionLimitCopy,

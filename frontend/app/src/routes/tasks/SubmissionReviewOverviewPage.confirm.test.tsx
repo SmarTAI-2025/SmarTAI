@@ -76,6 +76,43 @@ describe("submission review confirmation", () => {
     }
   });
 
+  it("lists duplicate IDs and a doubtful blank as suggestions without hiding a missing identity", async () => {
+    const students = Object.values(state.data.student_data);
+    state.data.submission_sources = students.map(({ source_id }, index) => ({
+      source_id, file_id: `file-${index}`, file_name: `paper-${index}.pdf`, content_type: "application/pdf",
+      size_bytes: 42, status: "identity_needs_review", internal_status: "identity_conflict",
+      reason_code: index < 2 ? "duplicate_student_identity" : "identity_needs_review",
+      student_candidate: index < 2 ? "S" : null, retryable: false, matched_answer_count: 1,
+      unknown_question_ids: [], job_id: "recognition-1", attempt: 1, created_at: 1,
+    }));
+    students[0].stu_ans[0].content = "";
+    students[0].stu_ans[0].flag = ["recognition_blank_review"];
+    renderPage();
+    expect(screen.getByRole("tab", { name: "需要处理 (1)" })).toBeInTheDocument();
+    const hints = screen.getByRole("tab", { name: "建议处理 (3)" });
+    await userEvent.click(hints);
+    expect(screen.getByRole("link", { name: /Student S001.*本题识别为空白/ })).toHaveAttribute("href", "/tasks/task-1/students/S001?question=Q1");
+    expect(screen.getByRole("link", { name: /Student S002.*学号重复/ }))
+      .toHaveAttribute("href", "/tasks/task-1/students/S002?identity=edit");
+  });
+
+  it("does not reopen a corrected ID because a sibling has the same original candidate", () => {
+    const first = state.data.student_data.S001;
+    first.identity_status = "matched";
+    state.data.student_data.S003.identity_status = "matched";
+    state.data.submission_sources = [{
+      source_id: "source-S002", file_id: "file-2", file_name: "paper.pdf", content_type: "application/pdf",
+      size_bytes: 42, status: "identity_needs_review", internal_status: "identity_conflict",
+      reason_code: "duplicate_student_identity", student_candidate: first.stu_id, retryable: false,
+      matched_answer_count: 1, unknown_question_ids: [], job_id: "recognition-1", attempt: 1, created_at: 1,
+    }];
+    renderPage();
+    expect(screen.getByRole("tab", { name: "需要处理 (0)" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "建议处理 (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Student S002.*学号重复/ }))
+      .toHaveAttribute("href", "/tasks/task-1/students/S002?identity=edit");
+  });
+
   it("links identity queue entries directly to the identity editor", () => {
     renderPage();
     const identityLink = screen.getAllByRole("link").find((link) => link.getAttribute("href")?.includes("identity=edit"));

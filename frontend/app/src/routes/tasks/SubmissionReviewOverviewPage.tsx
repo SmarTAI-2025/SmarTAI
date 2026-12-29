@@ -1,6 +1,6 @@
 import { ReviewQueue as ReviewQueuePanel } from "@/components/tasks/ReviewQueue";
 import { ReviewConfirmButton, ReviewBlockDialog, ReviewStageActions, reviewActionClass } from "@/components/tasks/ReviewConfirmation";
-import { submissionReviewBlockers, submissionRecognitionIncomplete, answerReviewBlocked, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
+import { submissionReviewBlockers, submissionRecognitionIncomplete, answerReviewBlocked, duplicateIdentityReview, studentIdentityReviewBlocked, type ReviewBlocker } from "@/lib/reviewConfirmation";
 import { SortableTableHead, useColumnSort, sortColumnRows, directionFor, type ColumnSort } from "@/components/ui/SortableTableHead";
 import { AlertCircle, CheckCircle2, ChevronRight, RotateCcw, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -8,6 +8,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-r
 import { useTask, useUpdateStudentAnswer, useManuallyCompleteSubmissionRecognition, useAddTaskStudent, useDeleteTaskStudent } from "@/api/hooks/tasks";
 import { UnsavedChangesDialog } from "@/components/ui/UnsavedChangesDialog";
 import { getAPIErrorCode } from "@/api/client";
+import { duplicateIdentityLabel } from "@/lib/reviewLabels";
 import { confirmSubmissionBatch } from "@/lib/submissionReviewBatch";
 import { answerNeedsConfirmation, answerReviewAttention, answerReviewQueueReason, submissionSourceHasNoMatchedResponses } from "@/lib/submissionReview";
 import { isWorkflowRevisionConflictCode } from "@/lib/taskActionGuards";
@@ -96,6 +97,7 @@ export function SubmissionReviewOverviewPage() {
   );
   const stats = useMemo(() => getSubmissionReviewStats(students, questions), [questions, students]);
   const pendingIdentities = students.filter((student) => student.identity_status === "needs_review" || studentIdentityReviewBlocked(student, taskQuery.data?.submission_sources));
+  const identityTone = pendingIdentities.every(student => duplicateIdentityReview(student, taskQuery.data?.submission_sources)) ? "warning" : "danger";
   const pendingAnswers = students.flatMap((student) => (student.stu_ans ?? [])
     .filter(answerNeedsConfirmation)
     .map((answer) => ({ student, answer })));
@@ -249,7 +251,7 @@ export function SubmissionReviewOverviewPage() {
             label={t("submissionReviewMetricIdentity")}
             value={formatPercent(stats.identityMatched, stats.students)}
             detail={`${stats.identityMatched}/${stats.students}`}
-            tone={stats.identityAnomalies > 0 ? "danger" : "accent"}
+            tone={stats.identityAnomalies > 0 ? identityTone : "accent"}
           />
           <ReviewMetric
             label={t("submissionReviewMetricCoverage")}
@@ -266,7 +268,7 @@ export function SubmissionReviewOverviewPage() {
             label={t("submissionReviewMetricIdentityIssues")}
             value={String(stats.identityAnomalies)}
             detail={locale === "zh-CN" ? t("submissionReviewMetricStudents") : stats.identityAnomalies === 1 ? "student" : "students"}
-            tone={stats.identityAnomalies > 0 ? "danger" : "neutral"}
+            tone={stats.identityAnomalies > 0 ? identityTone : "neutral"}
           />
         </dl>
 
@@ -482,7 +484,7 @@ function SubmissionMatrix({
                     title={student.stu_id}
                   >
                     {studentIdentityReviewBlocked(student, sources) ? (
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-red-500" aria-label={t("submissionReviewIdentityNeedsReview")} />
+                      <span className={cn("h-2 w-2 shrink-0 rounded-full", duplicateIdentityReview(student, sources) ? "bg-amber-500" : "bg-red-500")} aria-label={t("submissionReviewIdentityNeedsReview")} />
                     ) : null}
                     <span>{student.stu_id}</span>
                   </Link>
@@ -684,6 +686,7 @@ function buildSubmissionQueueItems(
       });
     }
     if (studentIdentityReviewBlocked(student, sources)) {
+      const duplicate = duplicateIdentityReview(student, sources);
       items.push({
         key: `${student.stu_id}:identity`,
         href: identityReviewPath(taskId, student.stu_id, returnSearch),
@@ -691,7 +694,8 @@ function buildSubmissionQueueItems(
         studentName: student.stu_name || student.stu_id,
         questionLabel: "ID",
         reasonKey: "submissionReviewQueueIdentity",
-        severity: "blocking",
+        reason: duplicate ? duplicateIdentityLabel(locale) : undefined,
+        severity: duplicate ? "advisory" : "blocking",
       });
     }
 

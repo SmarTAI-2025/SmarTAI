@@ -707,6 +707,34 @@ describe("background task failure guidance", () => {
     expect(info.actionKind).toBe("retry");
   });
 
+  it("summarizes mixed failures by file count for the current job", () => {
+    const submissionSources = [
+      { job_id: "now", status: "failed", reason_code: "submission_parse_invalid" },
+      { job_id: "now", status: "failed", reason_code: "submission_archive_processing_unavailable" },
+      { job_id: "now", status: "failed", reason_code: "submission_archive_processing_unavailable" },
+      { job_id: "old", status: "failed", reason_code: "submission_parse_invalid" },
+    ] as import("@/types").SubmissionSourceOutcome[];
+    for (const sources of [submissionSources, [...submissionSources].reverse()]) {
+      const context = { submissionSources: sources, jobId: "now" };
+      const zh = classifyRecoverableError("submission_batch_incomplete", context);
+      const en = classifyRecoverableError("submission_batch_incomplete", { ...context, locale: "en-US" });
+      expect(zh.title).toBe("3 份文件未完成识别");
+      expect(zh.description).toBe("2 份文件：压缩包内文件暂时无法处理 · 1 份文件：作答识别结果未通过校验。 请查看每份文件的详情。");
+      expect(en.title).toBe("3 files need further processing");
+      expect(en.description).toBe("2 files: Archive member processing is temporarily unavailable · 1 file: Submission recognition results failed validation. See each file’s details.");
+      expect(zh.actionKind).toBe("retry");
+    }
+
+    const sameReason = classifyRecoverableError("submission_parse_invalid", {
+      jobId: "now",
+      submissionSources: submissionSources.slice(0, 3).map(source => ({
+        ...source, reason_code: "submission_parse_invalid",
+      })),
+    });
+    expect(sameReason.title).toBe("作答识别结果未通过校验");
+    expect(sameReason.description).toBe("请查看失败文件的提示，重试未通过的部分。");
+  });
+
   it("explains an empty OCR result instead of using submission_parse_failed", () => {
     const info = classifyRecoverableError("ocr_empty_result", { locale: "zh-CN" });
 

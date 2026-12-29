@@ -138,6 +138,7 @@ from backend.services.question_structure import (
 )
 from backend.services.submission_source_pipeline import (
     BOUNDARY_REVIEW_FLAG,
+    ClassZipPaused,
     PreparedSubmissionSource,
     attach_submission_recognition,
     failed_pdf_without_identity,
@@ -494,7 +495,10 @@ def get_task(*, task_id: str, owner_id: str, full: bool = True, _include_source_
         causes = {row["reason_code"] for row in source_rows if row["status"] == "failed"}
         # Correct older snapshots that promoted a member error. Retain independent
         # operation-level errors such as a deadline or an interrupted commit.
-        if incomplete_submissions or workflow.error_code in causes:
+        # An active file may also hit the memory limit. Unread members
+        # make the memory stop a job-level reason even in a mixed batch.
+        memory_stop = workflow.error_code == "submission_memory_busy" and source_summary["pending"]
+        if incomplete_submissions or (workflow.error_code in causes and not memory_stop):
             submission_error_code = submission_failure_code(causes)
     if incomplete_submissions:
         status = "error"
@@ -818,7 +822,9 @@ def _submission_source_projection(workflow, owner_id: str, *, current_students=N
             "trace_id": f"{operation.id}:{operation.attempt}:{result.source.id}",
             "created_at": outcome.created_at if outcome else result.source.created_at,
         })
-    if operation.operation_type == "submission_recognition" and operation.status == "running":
+    if operation.operation_type == "submission_recognition" and (
+        operation.status == "running" or _zip_waiting_for_memory(operation)
+    ):
         # Archive expansion knows the batch size before individual workers register every member.
         total = ((operation.progress or {}).get("stage_metrics") or {}).get("files_total")
         if type(total) is int and total > len(results):
@@ -3264,11 +3270,18 @@ def queue_task_submission_parsing(
     }
 
 
+def _zip_waiting_for_memory(operation) -> bool:
+    return (operation.status == "error" and operation.error_code in {"submission_memory_busy", "provider_submit_uncertain"}
+            and bool((operation.payload or {}).get("large_class_zip")))
+
+
 def require_submission_retryable_sources(*, operation, owner_id: str) -> None:
     """Reject unchanged, unusable originals at every automatic restart entry."""
     results = source_outcome_repository.list_source_results(
         operation_id=operation.id, owner_id=owner_id, attempt=operation.attempt,
     )
+    if _zip_waiting_for_memory(operation) and len(results) < len(operation.payload.get("class_zip", {}).get("sizes", [])):
+        return  # Unread members still have the original archive, even if an earlier file was invalid.
     unfinished = [result.outcome for result in results
                   if result.outcome is None or result.outcome.status not in {"parsed", "identity_conflict"}]
     if unfinished and all(outcome is not None
@@ -3797,6 +3810,7 @@ async def run_task_submission_parsing(
     reporter = get_or_create_reporter(job_id)
     current_failure_phase = "source_persistence"
     parsed_artifact = None
+    paused_total = None
     document_ocr_skill = None
     try:
         await reporter.set_phase("parsing")
@@ -4001,6 +4015,12 @@ async def run_task_submission_parsing(
                     source_question_ids[source_id] = expected
                 key = (raw.filename, raw.saved_sha256 or hashlib.sha256(raw.content).hexdigest())
                 saved = retry_results.get((*key, stored_file_id) if zip_manifest else key)
+                # A retry can change which IDs collide. Reconcile the original
+                # candidate again, never an earlier display suffix or hash.
+                if (saved and saved.student and saved.student_candidate
+                        and saved.student_candidate != saved.student["stu_id"]
+                        and saved.student.get("identity_status") == "needs_review"):
+                    saved = replace(saved, student={**saved.student, "stu_id": saved.student_candidate})
                 if not (saved and saved.student and saved.status in {"parsed", "identity_conflict"}
                         and expected <= {a["q_id"] for a in saved.student["stu_ans"]}
                         and not _submission_result_incomplete(saved)):
@@ -4227,7 +4247,8 @@ async def run_task_submission_parsing(
                 # Each response is saved before a repair is dispatched. Repairs
                 # see only unfinished questions and cannot overwrite valid fields.
                 with llm_attempt_budget():
-                    for repair_index in range(3):
+                    attempts = range(3)
+                    for repair_index in attempts:
                         async def invoke():
                             parser_kwargs = dict(identity_mode=identity_mode, roster_entries=roster_entries,
                                 source_question_ids={unit.source_id: list(pending)})
@@ -4235,8 +4256,13 @@ async def run_task_submission_parsing(
                                 parsed = await parse_student_answer_sources_from_ocr_markdown(
                                     [unit], problem_data, **parser_kwargs)
                             else:
+                                review_blank_ids = frozenset()
+                                if repair_index == attempts[-1] and retained and retained.student:
+                                    review_blank_ids = frozenset(a["q_id"] for a in retained.student["stu_ans"]
+                                        if not (a.get("content") or "").strip() and "recognition_incomplete" in (a.get("flag") or []))
                                 parsed = await parse_student_answer_sources([unit], problem_data, provider,
-                                    single_attempt=True, independent_answers=True, **parser_kwargs)
+                                    single_attempt=True, independent_answers=True,
+                                    review_blank_ids=review_blank_ids, **parser_kwargs)
                             return merge_parse_repair(retained, parsed[0], target_ids, problems=problem_data)
                         retained = await durable_source_parse(unit, invoke, pending, repair_index=repair_index)
                         if route.is_baidu_ocr or retained.stable_error_code == "provider_submit_uncertain":
@@ -4417,7 +4443,7 @@ async def run_task_submission_parsing(
                     owner_id=owner_id, task_id=task_id, job_id=job_id, job_attempt=job_attempt,
                     operation_lease_token=leased_operation.lease_token if leased_operation is not None else None,
                     ocr_skill=None, recognition_reader=read_submission_source, reuse_source=reuse_source,
-                    on_archive_members=plan_archive_questions,
+                    on_archive_members=plan_archive_questions if programming and "scopes" not in (zip_manifest or {}) else None,
                     zip_manifest=zip_manifest, document_scopes=document_scopes,
                     prior_archive_members=prior_archive_members,
                     recovered_ocr_text_by_source=recovered_ocr_text, blocked_ocr_source_ids=blocked_source_ids,
@@ -4429,7 +4455,12 @@ async def run_task_submission_parsing(
                 # Allow preparation to release the container as soon as its
                 # members own their input, even while parsing is still busy.
                 del content
-                all_sources = await preparation
+                try:
+                    all_sources = await preparation
+                except ClassZipPaused as pause:
+                    # Finish the work already dispatched. The remaining
+                    # members have not been attempted and have no result.
+                    all_sources, paused_total = pause.prepared, pause.total
                 current_failure_phase = "recognition"
                 values = await gather_work(*source_tasks.values())
             finally:
@@ -4447,7 +4478,7 @@ async def run_task_submission_parsing(
             reused.clear()
             results = finalize_identities(individual_results)
             await reporter.set_current_step("consolidating_submission_results", message="Saving submission results.")
-            if leased_operation is not None:
+            if leased_operation is not None and paused_total is None:
                 current_failure_phase = "outcome_persistence"
                 # A restart or failed-item retry needs the original contribution
                 # of each member, before combining attachments into student rows.
@@ -4480,9 +4511,10 @@ async def run_task_submission_parsing(
         # Reconcile both a fresh run and an aggregate restored after a worker
         # restart. Use final normalized identities, not pre-merge candidates.
         recognized = [result for result in results if result.student is not None]
-        await reporter.set_totals(students=len(results), questions=len(questions))
+        total = paused_total if paused_total is not None else len(results)
+        await reporter.set_totals(students=total, questions=len(questions))
         await reporter.set_completed_units(len(results))
-        await reporter.update_stage_metrics(files_total=len(results), files_processed=len(results),
+        await reporter.update_stage_metrics(files_total=total, files_processed=len(results),
             submissions_recognized=len(recognized),
             identities_matched=sum(result.student.get("identity_status") == "matched" for result in recognized),
             identities_needing_review=sum(result.student.get("identity_status") != "matched" for result in recognized),
@@ -4524,7 +4556,7 @@ async def run_task_submission_parsing(
             if result.student is not None
             and result.status in {"parsed", "identity_conflict"}
         ]
-        if not students or summary.failed_count or summary.pending_count:
+        if paused_total is not None or not students or summary.failed_count or summary.pending_count:
             # A different file's earlier error must not hide an uncertain paid
             # request from the explicit-retry acknowledgement boundary.
             causes = {result.stable_error_code for result in results
@@ -4532,6 +4564,8 @@ async def run_task_submission_parsing(
             code = submission_failure_code(causes)
             if code != "provider_submit_uncertain" and current_budget() is not None and current_budget().blocked:
                 code = current_budget().code
+            elif code != "provider_submit_uncertain" and paused_total is not None:
+                code = "submission_memory_busy"
             safe_code = safe_background_error_code(code, "submission_parse_failed")
             await reporter.set_error(safe_code)
             snapshot = (await reporter.snapshot()).model_dump(mode="json")
@@ -5797,7 +5831,7 @@ def grading_readiness(
                         pending_advice = bool(_ASSIGNMENT_REVIEW_FLAGS.intersection(answer.flag or []))
                     else:
                         pending_advice = status not in {"confirmed", "edited"} and (
-                            has_matching_related_advice or BOUNDARY_REVIEW_FLAG in (answer.flag or [])
+                            has_matching_related_advice or bool({BOUNDARY_REVIEW_FLAG, "recognition_blank_review"}.intersection(answer.flag or []))
                             or confidence_needs_attention(_answer_recognition_confidence(answer.flag))
                             or (status == "edited_assignment" and bool(public_answer_diagnostics([{
                                 "flag": answer.flag, "review_status": "edited", "reviewed_field": "assignment"}])))

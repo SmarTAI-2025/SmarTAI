@@ -220,7 +220,8 @@ def extract(kind, body, *, preserve_docx_layout=False):
 def main():
     if sys.platform.startswith("linux"):
         import resource
-        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+        limit = (320 if sys.argv[-1] == "--class-zip" else 512) * 1024**2
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
         resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
     max_input = 100 * 1024 * 1024 if sys.argv[1] == ".docx" else MAX_BYTES
     body = sys.stdin.buffer.read(max_input + 1)

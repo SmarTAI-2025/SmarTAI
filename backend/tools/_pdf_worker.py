@@ -79,7 +79,8 @@ def main() -> int:
                 import resource
                 from pathlib import Path
                 pages = int(Path("/proc/self/statm").read_text().split()[0])
-                ceiling = pages * os.sysconf("SC_PAGE_SIZE") + 192 * 1024**2
+                image_workspace = sys.argv[-2] == "--image-workspace"
+                ceiling = pages * os.sysconf("SC_PAGE_SIZE") + (320 if image_workspace else 192) * 1024**2
                 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
                 resource.setrlimit(resource.RLIMIT_AS, (min([ceiling] + [v for v in (soft, hard) if v >= 0]), hard))
         if sys.argv[1] == "inspect-upload":

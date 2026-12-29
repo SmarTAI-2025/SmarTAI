@@ -16,7 +16,6 @@ import struct
 import sys
 from typing import Annotated, Callable, Literal, TYPE_CHECKING
 
-from fastapi import HTTPException
 from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from backend.domain.errors import PDF_EVIDENCE_STATUS_CODES, PdfEvidenceError, RecognitionError
@@ -539,27 +538,22 @@ async def _read_evidence(
     if file_processing.fitz is None:
         raise PdfEvidenceError("pdf_processing_unavailable")
     slots = file_processing._PDF_EXTRACTION_SLOTS
-    from backend.services.submission_work_budget import current_budget, wait_for_admission
+    from backend.services.submission_work_budget import current_budget
+    from backend.tools.class_zip_memory import acquire_worker
     budget = current_budget()
     if budget is not None:
         budget.check()
     # Model calls may run concurrently while local PDF workers remain bounded.
     # Task pipelines wait only for this short CPU step, never hold its slot
     # throughout a model response. Other callers retain fail-fast admission.
-    while not slots.acquire(blocking=False):
-        if budget is not None:
-            budget.check()
-        if not wait_for_slot:
-            raise PdfEvidenceError("pdf_evidence_busy")
-        await wait_for_admission(asyncio.sleep(0.02))
+    permit = await acquire_worker(slots, wait=wait_for_slot, image=image)
+    if permit is None:
+        raise PdfEvidenceError("pdf_evidence_busy")
+    permits, worker_args = permit
     launch_task = None
     failure: BaseException | None = None
     work_started = False
     try:
-        try:
-            worker_args = file_processing.class_zip_worker_args()
-        except HTTPException:
-            raise PdfEvidenceError("pdf_processing_unavailable") from None
         if budget is not None:
             budget.start()
             work_started = True
@@ -613,4 +607,5 @@ async def _read_evidence(
         finally:
             if work_started:
                 budget.finish()
-            slots.release()
+            for _ in range(permits):
+                slots.release()
