@@ -1420,6 +1420,19 @@ def get_operation(operation_id: str, *, owner_id: str) -> WorkflowOperationRecor
         return _detach_operation(row)
 
 
+def student_recognition_in_progress(session, student_id, *, file_id=None):
+    """Check under the user lock shared by upload, cleanup and account closure."""
+    from backend.db.models import CollectionMember
+
+    query = select(WorkflowOperationRecord.id).join(
+        CollectionMember, CollectionMember.recognition_id == WorkflowOperationRecord.id
+    ).where(CollectionMember.student_id == student_id,
+            WorkflowOperationRecord.status.not_in(("failed", "completed", "cancelled")))
+    if file_id is not None:
+        query = query.where(CollectionMember.original_id == file_id)
+    return session.scalar(query.limit(1)) is not None
+
+
 def completed_recognition_for_input(*, assignment_id, owner_id, operation_type, identity_key):
     """Successful preflight children have distinct input hashes. Match the full OCR identity."""
     with session_scope() as session:

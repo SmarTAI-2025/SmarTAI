@@ -471,6 +471,15 @@ def test_student_closure_keeps_graded_work_private_to_the_teacher(group, monkeyp
     api = client("first", "student")
     assert api.post(root + "/join", json=code).is_success
     assert upload(api, path).status_code == 202
+    console, _, admin, _ = accounts()
+
+    def close():
+        return console.post("/admin/users/first/closure", headers=headers(admin),
+                            json={"mode": "normal", "confirm_username": "first"})
+
+    pending = close()
+    assert pending.status_code == 409 and pending.json()["detail"]["code"] == "submission_in_progress"
+    assert api.get(path).status_code == 200
     recognize(owner, task, "first")
     row, = api.get(path).json()["rows"]
     assert api.post(path + "/grade", json={"revision": row["revision"]}).is_success
@@ -480,9 +489,7 @@ def test_student_closure_keeps_graded_work_private_to_the_teacher(group, monkeyp
     finish((task, owner), run, monkeypatch, failed=())
     assert get_storage().exists(key)
 
-    console, _, admin, _ = accounts()
-    response = console.post("/admin/users/first/closure", headers=headers(admin),
-                            json={"mode": "normal", "confirm_username": "first"})
+    response = close()
     assert response.status_code == 202, response.text
     assert process_one_closure(raise_errors=True)
     assert not get_storage().exists(key)

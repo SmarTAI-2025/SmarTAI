@@ -46,9 +46,15 @@ export function AdminUserDetailPage() {
       const normalized = normalizeAPIError(e);
       const status = normalized.status;
       const detail = normalized.payload?.detail;
-      if (detail && typeof detail === "object" && "code" in detail && detail.code === "account_has_shared_student_work") {
-        setError("该账号可能参与其他教师的批改任务，请先处理相关任务后再销户。");
-        return;
+      if (detail && typeof detail === "object" && "code" in detail) {
+        if (detail.code === "submission_in_progress") {
+          setError("这名学生的作答正在识别。请等识别结束后再销户。");
+          return;
+        }
+        if (detail.code === "account_has_shared_student_work") {
+          setError("该账号可能参与其他教师的批改任务，请先处理相关任务后再销户。");
+          return;
+        }
       }
       setError(status === 409 ? "当前账号状态不允许此操作，请刷新后检查；不能限制自己或最后一个管理员。" : status === 403 ? "管理权限已变化，请重新登录确认。" : "操作结果尚未确认。请重试核对；重试使用相同操作编号，避免重复执行。");
     } finally { busyRef.current = false; setBusy(false); }
@@ -80,7 +86,7 @@ export function AdminUserDetailPage() {
     </div></Card>
     {(u.role === "teacher" || u.role === "admin") && <Card><h2 className="font-semibold">管理员授权</h2><p className="mb-4 mt-2 text-sm text-muted-foreground">只为需要承担平台管理职责的人授权。普通注册无需经过这里审批。</p><Button variant="secondary" disabled={restricted} onClick={() => open({ label: u.role === "admin" ? "撤销管理员授权" : "授予管理员权限", path: "role", method: "patch", body: { role: u.role === "admin" ? "teacher" : "admin" }, effect: "更改管理角色后，目标账号的全部登录立即失效，需要重新登录。不能撤销最后一个有效管理员。", dangerous: true })}>{u.role === "admin" ? "撤销管理员授权" : "授予管理员权限"}</Button></Card>}
     <Card className="border-red-200"><h2 className="font-semibold text-danger">销户</h2><p className="mb-4 mt-2 text-sm text-muted-foreground">{deletion}清理失败时会保留进度。</p><div className="flex flex-wrap gap-3">
-      <Button variant="danger" disabled={restricted} onClick={() => open({ label: "正常销户", path: "closure", method: "post", body: { mode: "normal" }, effect: `${closureWarning}完成后用户名与邮箱均释放，可以重新注册。`, dangerous: true })}>正常销户</Button>
+      <Button variant="danger" disabled={restricted} onClick={() => open({ label: "正常销户", path: "closure", method: "post", body: { mode: "normal" }, effect: `${closureWarning}完成后用户名可重新使用。未被拉黑的邮箱可重新注册。`, dangerous: true })}>正常销户</Button>
       <Button variant="danger" disabled={restricted || !u.email} onClick={() => open({ label: "拉黑销户", path: "closure", method: "post", body: { mode: "blacklist" }, effect: `${closureWarning}完成后用户名释放。该邮箱将无法再注册教师或学生账号，已有的其他账号不受影响。`, dangerous: true })}>拉黑销户</Button>
     </div></Card>
     {action && <LibraryDialog title={action.label} description={`目标账号：${u.username} · ${accountDescription(u)}`} closeLabel="关闭对话框" onClose={close} footer={<><Button variant="secondary" disabled={busy} onClick={close}>取消</Button><Button variant={action.dangerous ? "danger" : "primary"} disabled={busy || !reason.trim() || (action.path === "closure" && confirmation !== u.username)} onClick={() => void submit()}>{busy ? "正在处理…" : "确认操作"}</Button></>}>
